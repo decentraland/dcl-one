@@ -44,6 +44,13 @@
     composes: lg from '../CtaButton/CtaButton.module.css';
   }
 
+  /* The mobile height of Button's lg, for a CTA that sits beside one. */
+  @media (max-width: 767px), (pointer: coarse) {
+    .lg[data-viewport='responsive'] {
+      height: 52px;
+    }
+  }
+
   .md {
     composes: md from '../CtaButton/CtaButton.module.css';
   }

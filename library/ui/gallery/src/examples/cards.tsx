@@ -6,6 +6,7 @@ import {
   CampaignBanner,
   Button,
   CardActionButton,
+  CartItem,
   CommunityCard,
   EquippedItemCard,
   CopyFeedback,
@@ -325,6 +326,48 @@ function FocusedBlogCard() {
 }
 
 export const cardEntries: GalleryEntry[] = [
+  {
+    name: 'CartItem',
+    group: 'Cards',
+    summary:
+      'One item in a cart or a purchase: its card, name, creator and price, with an optional quantity.',
+    components: ['CartItem'],
+    examples: [
+      {
+        id: 'purchase',
+        title: 'In a purchase (no quantity) and in a cart (with one)',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <CartItem
+              art={
+                <img
+                  src={covers.wearable}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              }
+              title="Cyberpunk gloves"
+              creator={{ name: people.ada.name, avatar: <img src={people.ada.picture} alt="" /> }}
+              price={<span>97 Credits</span>}
+            />
+            <CartItem
+              art={
+                <img
+                  src={covers.emote}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              }
+              title="Unicycle with a name long enough to end in an ellipsis"
+              creator={{ name: people.grace.name }}
+              price={<span>1,200 MANA</span>}
+              quantity={<span>×2</span>}
+            />
+          </div>
+        )
+      }
+    ]
+  },
   {
     name: 'EventCard',
     group: 'Cards',
@@ -684,6 +727,24 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'note',
+        title: "A suggestion's note",
+        note: 'The reason a suggestion was made, one line under the creator: on a hovering desktop it shows with the actions, and the card grows by its height.',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Suggested gloves"
+              image={covers.wearable}
+              rarity="rare"
+              creator={people.ada}
+              price={<ShopCardPrice kind="credits" amount="120" />}
+              note="Because you own items from this creator"
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
         id: 'price-start',
         title: 'Price leading its row',
         note: 'priceAlign="start", as the NAMEs card draws it (no tags before the price).',
@@ -696,6 +757,35 @@ export const cardEntries: GalleryEntry[] = [
               subtitle="Decentraland Name"
               price={<ShopCardPrice kind="mana" amount="250" network="ethereum" />}
               priceAlign="start"
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'large-flap-status',
+        title: 'Large flap and a status price',
+        note: 'flapSize="large" and priceStatus, as the in-world Shop grid draws its 187px cards: the 74px flap, and a status beside the tags, on two lines beside the widest.',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Common, not for sale"
+              image={covers.wearable}
+              rarity="common"
+              categoryIcon={<BackpackUpperBody size={26} aria-hidden="true" />}
+              flapSize="large"
+              price="Not for sale"
+              priceStatus
+              href="#item"
+            />
+            <ShopCard
+              name="Legendary, not for sale"
+              image={covers.emote}
+              rarity="legendary"
+              categoryIcon={<BackpackUpperBody size={26} aria-hidden="true" />}
+              flapSize="large"
+              price="Not for sale"
+              priceStatus
               href="#item"
             />
           </div>

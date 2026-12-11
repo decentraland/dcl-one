@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// A campaign shop-api answers as active: the overview's banner and rail, the event page's banner and single items,
-// each text in the visitor's language with English behind; and none of it without a campaign.
+// A campaign shop-api answers as active: the overview's banner and rail, the event page's banner and grid, each text in
+// the visitor's language with English behind; and none of it without a campaign.
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SitesLocaleContext } from "@dcl/one-ui";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
+import { CAMPAIGN_KEYS } from "@shop/discovery/campaign";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { campaignFixture, catalogClient, ShopHarness, type CatalogAnswers } from "../fixtures";
 import Event from "./Event";
@@ -30,10 +31,10 @@ function Where() {
   return <output data-testid="where">{pathname}</output>;
 }
 
-function mount(page: ReactElement, entry: string, overrides: CatalogAnswers, locale?: "en" | "es") {
+function mount(page: ReactElement, entry: string, overrides: CatalogAnswers, locale?: "en" | "es", primed?: [readonly unknown[], unknown, number][]) {
   const client = catalogClient("ok", overrides);
   const tree = (
-    <ShopHarness path="/shop/*" entry={entry} client={client}>
+    <ShopHarness path="/shop/*" entry={entry} client={client} primed={primed}>
       <>
         {page}
         <Where />
@@ -51,6 +52,10 @@ async function bannerNamed(alt: string) {
 }
 
 const active = (overrides = {}) => ({ "/v1/campaigns/active": { ok: true, data: campaignFixture(overrides) } });
+
+/** The listings feed's reads the page made, oldest first. */
+const gridReads = (client: { calls: { url: string }[] }) =>
+  client.calls.map((c) => new URL(c.url, "http://shop.test")).filter((u) => u.pathname.endsWith("/v3/catalog/unified"));
 
 describe("the overview while a campaign runs", () => {
   it("draws the campaign's banner, named by its alt, with its call to action to the campaign page, and no Shop hero", async () => {
@@ -142,16 +147,49 @@ describe("the overview without a campaign", () => {
 });
 
 describe("the campaign page", () => {
-  it("draws the banner without a call to action, then the single items, then the collections' grid", async () => {
-    mount(<Event />, "/shop/event", active());
+  it("draws the banner without a call to action, then one grid of the collections' items and the single items", async () => {
+    const campaign = campaignFixture();
+    const client = mount(<Event />, "/shop/event", active());
     const banner = await bannerNamed("JollyDays: get your backpack ready");
     expect(within(banner).queryByRole("link")).toBeNull();
-    const single = await screen.findByTestId("campaign-items-rail");
-    expect(await within(single).findByText("Nacho Hat")).toBeInTheDocument();
+    const grid = await waitFor(() => {
+      const read = gridReads(client).at(-1);
+      if (!read) throw new Error("no grid read yet");
+      return read;
+    });
+    expect(grid.searchParams.get("contractAddress")).toBe(campaign.collections[0]!.contractAddress);
+    expect(grid.searchParams.get("items")).toBe(`${campaign.items[0]!.contractAddress}-${campaign.items[0]!.itemId}`);
+    expect(screen.queryByTestId("campaign-items-rail")).toBeNull();
+  });
+
+  it("lists a campaign of single items only in the grid, asking for those items alone", async () => {
+    const campaign = campaignFixture({ collections: [] });
+    const client = mount(<Event />, "/shop/event", active({ collections: [] }));
+    await bannerNamed("JollyDays: get your backpack ready");
+    const grid = await waitFor(() => {
+      const read = gridReads(client).at(-1);
+      if (!read) throw new Error("no grid read yet");
+      return read;
+    });
+    expect(grid.searchParams.get("items")).toBe(`${campaign.items[0]!.contractAddress}-${campaign.items[0]!.itemId}`);
+    expect(grid.searchParams.has("contractAddress")).toBe(false);
   });
 
   it("sends the visitor to the collectibles when shop-api answers that no campaign runs", async () => {
     mount(<Event />, "/shop/event", { "/v1/campaigns/active": { ok: true, data: null } });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/items"));
+  });
+
+  it("reads a stale \"none\" again before sending the visitor away, and stays for the campaign it finds", async () => {
+    // What a server that could not read the campaign primes the other pages with, kept from an earlier visit.
+    mount(<Event />, "/shop/event", active(), undefined, [[CAMPAIGN_KEYS.active, null, 0]]);
+    await bannerNamed("JollyDays: get your backpack ready");
+    expect(screen.getByTestId("where")).toHaveTextContent("/shop/event");
+  });
+
+  it("sends the visitor away once a stale \"none\" is read again as none", async () => {
+    mount(<Event />, "/shop/event", { "/v1/campaigns/active": { ok: true, data: null } }, undefined, [[CAMPAIGN_KEYS.active, null, 0]]);
+    expect(screen.getByTestId("event-loading")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/items"));
   });
 

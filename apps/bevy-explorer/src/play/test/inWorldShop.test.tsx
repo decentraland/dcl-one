@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import * as hudDesign from '@hud/design'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -13,6 +14,7 @@ import type { Wearable } from '@explorer-core/engine/protocol'
 import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -74,6 +76,8 @@ interface Routes {
   flags?: Record<string, boolean>
   /** shop-api's active campaign; none runs without it. */
   campaign?: Record<string, unknown>
+  /** The catalog's suggest answer (the search box's suggestions); a 404 without it. */
+  suggest?: Record<string, unknown>
 }
 
 const answer = (queue: Feed[] | undefined, total?: number): Response => {
@@ -92,6 +96,7 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
     if (path.endsWith('/v3/catalog/trending')) return routes.trending === 'down' ? new Response('', { status: 503 }) : Response.json({ data: routes.trending ?? [] })
     if (path.endsWith('/v1/outfits')) return Response.json({ outfits: routes.outfits ?? [] })
     if (path.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: routes.campaign ?? null })
+    if (path.endsWith('/v3/catalog/suggest') && routes.suggest != null) return Response.json(routes.suggest)
     if (path.endsWith('/dapps.json') && routes.flags != null) return Response.json({ flags: routes.flags })
     if (path.endsWith('/content/entities/active') && init?.method === 'POST') {
       const e = routes.entity
@@ -101,6 +106,16 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
   })
   vi.stubGlobal('fetch', f)
   return f
+}
+
+/** `serve`'s answers, with a 503 for every request `down` picks while `outage.on` holds. */
+function withOutage(f: ReturnType<typeof vi.fn>, down: (url: URL) => boolean): { on: boolean } {
+  const outage = { on: true }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+    return outage.on && down(url) ? new Response('', { status: 503 }) : (f as unknown as typeof fetch)(input, init)
+  }))
+  return outage
 }
 
 const calls = (f: ReturnType<typeof vi.fn>, suffix: string): URL[] =>
@@ -148,7 +163,7 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
         <PopupHost />
       </QueryClientProvider>
     )
-  return { props, rerender, unmount: view.unmount }
+  return { props, rerender, unmount: view.unmount, client }
 }
 
 async function openTab(name: 'Wearables' | 'Emotes' | 'All'): Promise<void> {
@@ -240,6 +255,43 @@ describe('in-world shop campaign', () => {
     await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)?.searchParams.has('contractAddress')).toBe(false))
   })
 
+  it("hangs the holiday decorations only on the campaign's catalogue, with the night stage behind the avatar", async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { props } = renderShop()
+    await openTab('All')
+    await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 })
+    expect(screen.queryByTestId('holiday-lights')).toBeNull()
+    expect(screen.queryByTestId('snowfall-back')).toBeNull()
+    expect(props.stage).toHaveBeenLastCalledWith(expect.anything(), 'catalog', undefined)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Explore collection' }))
+    expect(await screen.findByTestId('holiday-lights')).toBeInTheDocument()
+    expect(screen.getByTestId('snowfall-back')).toHaveAttribute('data-area', 'parent')
+    expect(screen.getByTestId('snowfall-front')).toHaveAttribute('data-area', 'parent')
+    expect(screen.getByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toHaveAttribute('data-accent', 'holidays')
+    expect(props.stage).toHaveBeenLastCalledWith(expect.anything(), 'catalog', 'holidays')
+
+    await openTab('Emotes')
+    expect(await screen.findByTestId('holiday-lights')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Show the whole Shop, not only JollyDays' }))
+    expect(screen.queryByTestId('holiday-lights')).toBeNull()
+    expect(screen.queryByTestId('snowfall-front')).toBeNull()
+    expect(props.stage).toHaveBeenLastCalledWith(expect.anything(), 'catalog', undefined)
+  })
+
+  it('draws the chip of a campaign without the holiday theme in its own colours, and hangs nothing', async () => {
+    serve({ campaign: { ...CAMPAIGN, theme: null, accent: { from: '#ff3355', to: '#ffd166' } }, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 }))
+    const chip = await screen.findByRole('button', { name: 'Show the whole Shop, not only JollyDays' })
+    expect(chip).toHaveAttribute('data-accent', 'campaign')
+    expect(chip.style.getPropertyValue('--chip-campaign-gradient')).toBe('linear-gradient(90deg, #ff3355, #ffd166, #ff3355)')
+    expect(screen.queryByTestId('holiday-lights')).toBeNull()
+    expect(props.stage).toHaveBeenLastCalledWith(expect.anything(), 'catalog', undefined)
+  })
+
   it('offers no call to action for a target that is not the campaign, nor a scope a campaign without collections lacks', async () => {
     const external = { ...CAMPAIGN, banner: { ...CAMPAIGN.banner, cta: { label: { en: 'Read more' }, target: 'https://decentraland.org/blog' } } }
     serve({ campaign: external, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
@@ -291,6 +343,131 @@ describe('in-world shop campaign', () => {
     await openTab('Wearables')
     expect(screen.queryByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toBeNull()
   })
+
+  const SCOPE_CHIP = 'Show the whole Shop, not only JollyDays'
+  const openScope = async (): Promise<void> => {
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 }))
+    await screen.findByRole('button', { name: SCOPE_CHIP })
+  }
+  const lastListing = (f: ReturnType<typeof vi.fn>): URL => calls(f, '/v3/catalog/unified').at(-1)!
+
+  it('opens a campaign whose row is all emotes on Emotes', async () => {
+    const moonwalk = { category: 'emote', name: 'Moonwalk' }
+    const f = serve({
+      campaign: CAMPAIGN,
+      byIds: [catalogueRow({ ...moonwalk, data: { emote: { category: 'dance', loop: false } } })],
+      listings: [[listingRow({ ...moonwalk, wearableCategory: null })]],
+      trending: []
+    })
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    await within(row).findAllByText('Moonwalk', {}, { timeout: 5000 })
+    await userEvent.click(screen.getByRole('button', { name: 'Explore collection' }))
+    expect(await screen.findByRole('button', { name: SCOPE_CHIP })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Emotes' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect([lastListing(f).searchParams.get('category'), lastListing(f).searchParams.get('contractAddress')]).toEqual(['emote', CONTRACT]))
+  })
+
+  it('searches inside the scope among what is on sale, with no status to pick', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], catalogue: [[catalogueRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect([lastListing(f).searchParams.get('search'), lastListing(f).searchParams.get('contractAddress')]).toEqual(['armor', CONTRACT]))
+    // Outside a scope a search reads every status, the catalogue's own feed: inside, never.
+    expect(calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('search'))).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: 'Status' })).toBeNull()
+  })
+
+  it("keeps the scope's chip out of the categories", async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    const categories = screen.getByRole('group', { name: 'Categories' })
+    expect(within(categories).queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+    expect(within(categories).getByRole('button', { name: 'All' })).toBeInTheDocument()
+  })
+
+  it('leaves the scope when a scene opens the Shop', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { props, rerender } = renderShop()
+    await openScope()
+    rerender({ shop: { ...props.shop, request: { kind: 'shopRequest', id: 1, section: 'overview' } } })
+    // A search typed on the All home leads into the catalogue with the filters it holds: none of the scope's.
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.get('search') === 'armor')).toBe(true))
+    expect(calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('contractAddress'))).toEqual([])
+    expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+  })
+
+  it("leaves the scope on an empty scope's EXPLORE WEARABLES", async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    // Nothing of the campaign's collections is on sale: its row holds its single item, and the scope lists nothing.
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      return url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('contractAddress') ? Response.json({ data: [], total: 0 }) : (f as unknown as typeof fetch)(input, init)
+    }))
+    renderShop()
+    await openScope()
+    await userEvent.click(await screen.findByRole('button', { name: 'EXPLORE WEARABLES' }, { timeout: 5000 }))
+    expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+    expect(await findCard()).toBeInTheDocument()
+  })
+
+  it("offers Retry on the campaign's row when it fails, and reads it again", async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    // Both of the row's reads fail: its single items and its collections' sales.
+    const outage = withOutage(f, (u) => (u.pathname.endsWith('/v3/catalog/items') && u.searchParams.has('id')) || (u.pathname.endsWith('/v3/catalog/unified') && u.searchParams.has('contractAddress')))
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    expect(await within(row).findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent('Couldn’t load these items.')
+    outage.on = false
+    await userEvent.click(within(row).getByRole('button', { name: 'Retry' }))
+    expect(await within(row).findByText('Golden Armor', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  it('leaves a scope whose campaign has ended or changed its collections once the Shop reads it again', async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { client } = renderShop()
+    await openScope()
+    const other = '0x3333333333333333333333333333333333333333'
+    serve({ campaign: { ...CAMPAIGN, collections: [{ tag: 'jollydays', network: 'matic', contractAddress: other }], updatedAt: 2 }, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    await act(() => client.invalidateQueries({ queryKey: ['shop', 'campaign', 'active'] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull())
+
+    await openScope()
+    serve({ byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    await act(() => client.invalidateQueries({ queryKey: ['shop', 'campaign', 'active'] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull())
+    expect(await findCard()).toBeInTheDocument()
+  })
+
+  it('reports the campaign with the filters and searches made inside its scope, and leaving it as a filter', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    // Top-level on both events, as Shop Searched carries it.
+    const applied = (): Record<string, unknown>[] =>
+      track.mock.calls.filter(([name]) => name === 'Shop Applied Filter').map(([, props]) => props as Record<string, unknown>)
+    await waitFor(() => expect(applied().at(-1)).toEqual(expect.objectContaining({ campaign: 'jollydays-2026', filters: expect.objectContaining({ status: 'on_sale' }) })))
+    expect(applied().at(-1)?.filters).not.toHaveProperty('campaign')
+
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Searched', expect.objectContaining({ campaign: 'jollydays-2026' })))
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: '' } })
+    await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
+
+    const before = applied().length
+    await userEvent.click(screen.getByRole('button', { name: SCOPE_CHIP }))
+    await waitFor(() => expect(applied().length).toBeGreaterThan(before))
+    expect(applied().at(-1)).not.toHaveProperty('campaign')
+  })
 })
 
 describe('in-world shop catalogue query', () => {
@@ -310,6 +487,13 @@ describe('in-world shop catalogue query', () => {
     // The default and the same status picked are one page.
     const key = (f: CatalogueFilters): string => JSON.stringify(shopQueries.catalogue(f, 0, { creatorSales: false }).queryKey)
     expect(key(base)).toBe(key({ ...base, status: 'on_sale' }))
+  })
+
+  it("reads what is on sale inside a campaign's scope, a search or a picked status included, as the web's event page", () => {
+    const scoped = { ...base, contracts: [CONTRACT] }
+    expect(statusOf({ ...scoped, search: 'armor' })).toBe('on_sale')
+    expect(statusOf({ ...scoped, status: 'not_for_sale' })).toBe('on_sale')
+    expect(readsListings({ ...scoped, search: 'armor' }, false)).toBe(true)
   })
 
   it('reads the listings feed for what is on sale (the default) and deals, the catalogue otherwise', () => {
@@ -847,6 +1031,721 @@ describe('in-world shop', () => {
     await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
   })
 
+  it('suggests items and collections under the search, and a suggested item opens its panel', async () => {
+    const f = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [catalogueRow()],
+      suggest: {
+        items: { data: [{ ...catalogueRow(), creatorName: 'Smith' }], total: 7 },
+        collections: { data: [{ contractAddress: CONTRACT, name: 'Armory Set', creator: CREATOR, creatorName: null }] }
+      }
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    await waitFor(() => expect(calls(f, '/v3/catalog/suggest').at(-1)?.searchParams.get('search')).toBe('gold'))
+    const items = within(panel).getByRole('group', { name: 'Items' })
+    const item = await within(items).findByRole('option', { name: /Golden Armor/ })
+    // The typed word in bold, and the creator's name
+    expect(within(item).getByText('Gold', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(item).getByText('By Smith')).toBeInTheDocument()
+    const collections = within(panel).getByRole('group', { name: 'Collections' })
+    expect(within(collections).getByRole('option', { name: /Armory Set/ })).toHaveTextContent('By 0x2222')
+    // See all counts what the grid shows for this text (one row), not the suggestions' own total across categories
+    expect(await within(panel).findByRole('option', { name: 'See all 1 result' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('option', { name: /See all 7/ })).toBeNull()
+    await userEvent.click(item)
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+    // Read again with its running sale before it is shown
+    expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.has('id'))).toBe(true)
+  })
+
+  it('drives the suggestions as a combobox: the arrows mark an option with the focus kept in the field, Enter picks it, and Cancel closes them', async () => {
+    serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [catalogueRow()],
+      suggest: {
+        items: { data: [catalogueRow()], total: 1 },
+        collections: { data: [{ contractAddress: CONTRACT, name: 'Armory Set', creator: CREATOR, creatorName: 'Smith' }] }
+      }
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'arm')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    const item = await within(panel).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(item).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(field).toHaveAttribute('role', 'combobox')
+    expect(field).toHaveAttribute('aria-expanded', 'true')
+    expect(field).toHaveAttribute('aria-controls', panel.id)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(field).toHaveFocus()
+    expect(field).toHaveAttribute('aria-activedescendant', item.id)
+    expect(item).toHaveAttribute('aria-selected', 'true')
+    await userEvent.keyboard('{ArrowDown}')
+    const armory = within(panel).getByRole('option', { name: /Armory Set/ })
+    expect(field).toHaveAttribute('aria-activedescendant', armory.id)
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expect(field).not.toHaveAttribute('aria-activedescendant')
+    // The cancel key in the field closes the open panel and stops there: the field keeps its focus, and the session's
+    // window handler (which blurs a field on that key, and then the engine's Cancel closes the Shop) never sees it
+    const sessionKeys = vi.fn()
+    window.addEventListener('keydown', sessionKeys)
+    try {
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+      expect(field).toHaveAttribute('aria-expanded', 'false')
+      expect(field).toHaveFocus()
+      expect(sessionKeys).not.toHaveBeenCalled()
+      // With the panel closed, the next press is the session's, as for any field
+      await userEvent.keyboard('{Escape}')
+      expect(sessionKeys).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('keydown', sessionKeys)
+    }
+    // A Cancel reaching the session with the panel open closes it first, as its own cancel layer
+    await userEvent.type(field, 'o')
+    await screen.findByRole('listbox', { name: 'Search suggestions' })
+    act(() => void expect(dispatchCancelLayer()).toBe(true))
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+    // Typing opens them again; Enter on the active collection searches by its name
+    await userEvent.type(field, 'r')
+    const again = await within(await screen.findByRole('listbox', { name: 'Search suggestions' })).findByRole('option', { name: /Armory Set/ })
+    await waitFor(() => expect(again).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(field).toHaveValue('Armory Set')
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+  })
+
+  it('picks a row with the pointer without the field losing its focus, and closes the suggestions on Enter with none marked', async () => {
+    serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]], byIds: [catalogueRow()], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'gold')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    // A press on the panel's padding or a header leaves the focus in the field and the panel open
+    fireEvent.mouseDown(panel)
+    expect(field).toHaveFocus()
+    expect(screen.getByRole('listbox', { name: 'Search suggestions' })).toBeInTheDocument()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+    await userEvent.type(field, 'e')
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+  })
+
+  it('confirms a suggestion that names no network under the read row’s own network, over the grid’s older copy', async () => {
+    let release: (() => void) | null = null
+    const { network: _n, chainId: _c, ...bare } = catalogueRow() as Record<string, unknown>
+    const base = serve({ listings: [[listingRow()]], suggest: { items: { data: [bare], total: 1 }, collections: { data: [] } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+          await new Promise<void>((done) => (release = done))
+          return Response.json({ data: [{ ...catalogueRow(), priceCredits: 250 }] })
+        }
+        if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [{ ...catalogueRow(), priceCredits: 500 }], total: 1 })
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    await waitFor(() => expect(release).not.toBeNull())
+    await act(async () => release!())
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('250')).toBeInTheDocument()
+    expect(within(panel()).queryByText('500')).toBeNull()
+  })
+
+  it('lists both network twins of one id as two suggestions, each opening its own item', async () => {
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
+    serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      byIds: [ethereum, catalogueRow()],
+      suggest: { items: { data: [catalogueRow(), ethereum], total: 2 }, collections: { data: [] } }
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    const golden = await within(panel).findByRole('option', { name: /Golden Armor/ })
+    expect(within(panel).getByRole('option', { name: /Ethereum Armor/ })).toBeInTheDocument()
+    await waitFor(() => expect(golden).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(within(panel).getByRole('option', { name: /Ethereum Armor/ }))
+    expect(await screen.findByRole('complementary', { name: 'Ethereum Armor' })).toBeInTheDocument()
+  })
+
+  it('keeps a suggested item on its own network when another network has the same contract and item id', async () => {
+    const polygon = { ...catalogueRow(), creatorName: 'Smith' }
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
+    const cases: { suggested: Record<string, unknown>; name: string; other: string; byIds: Record<string, unknown>[]; expected: string }[] = [
+      { suggested: polygon, name: 'Golden Armor', other: 'Ethereum Armor', byIds: [ethereum, { ...catalogueRow(), name: 'Golden Armor Read' }], expected: 'Golden Armor Read' },
+      {
+        suggested: { ...ethereum, creatorName: null },
+        name: 'Ethereum Armor',
+        other: 'Golden Armor',
+        byIds: [{ ...catalogueRow(), name: 'Golden Armor Read' }, { ...ethereum, name: 'Ethereum Armor Read' }],
+        expected: 'Ethereum Armor Read'
+      }
+    ]
+    for (const { suggested, name, other, byIds, expected } of cases) {
+      // The grid lists the other network's row under the same id (and the feed under it, an item of its own)
+      serve({
+        listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+        catalogue: [[suggested === polygon ? ethereum : catalogueRow()]],
+        byIds,
+        suggest: { items: { data: [suggested], total: 1 }, collections: { data: [] } }
+      })
+      const view = renderShop()
+      await openTab('Wearables')
+      await findCard('Other Item')
+      await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
+      const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+      const row = await within(panel).findByRole('option', { name: new RegExp(name) })
+      await waitFor(() => expect(row).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(row)
+      await waitFor(() => expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe(expected))
+      expect(screen.queryByRole('complementary', { name: other })).toBeNull()
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens a suggested item at once and lets a late sale read change nothing once the Shop closed or another item opened', async () => {
+    const held: (() => void)[] = []
+    const base = serve({
+      listings: [[listingRow(), listingRow({ itemId: '2', name: 'Silver Helm', wearableCategory: 'helmet' })]],
+      catalogue: [[catalogueRow()]],
+      byIds: [
+        { ...catalogueRow(), name: 'Golden Armor Read' },
+        catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Silver Helm Read' }),
+        catalogueRow({ id: `${CONTRACT}-3`, itemId: '3', name: 'Bronze Boots Read', data: { wearable: { category: 'feet', bodyShapes: [], isSmart: false } } })
+      ],
+      suggest: {
+        items: {
+          data: [
+            catalogueRow(),
+            catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Silver Helm' }),
+            catalogueRow({ id: `${CONTRACT}-3`, itemId: '3', name: 'Bronze Boots', data: { wearable: { category: 'feet', bodyShapes: [], isSmart: false } } })
+          ],
+          total: 3
+        },
+        collections: { data: [] }
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((release) => held.push(release))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    const { props, rerender } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    const pick = async (name: string): Promise<void> => {
+      await userEvent.type(field, 'e')
+      const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+      const row = await within(panel).findByRole('option', { name: new RegExp(name) })
+      await waitFor(() => expect(row).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(row)
+    }
+    // Two picks whose reads answer in the order asked: the older read lands while the newer one is pending, and the
+    // newer pick stays open
+    await pick('Golden Armor')
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+    await pick('Silver Helm')
+    expect(await screen.findByRole('complementary', { name: 'Silver Helm' })).toBeInTheDocument()
+    await waitFor(() => expect(held).toHaveLength(2))
+    await act(async () => held[0]!())
+    expect(screen.getByRole('complementary', { name: 'Silver Helm' })).toBeInTheDocument()
+    await act(async () => held[1]!())
+    expect(await screen.findByRole('complementary', { name: 'Silver Helm Read' })).toBeInTheDocument()
+    // A pick whose read answers after the Shop closed: nothing is worn or opened then
+    const BOOTS_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:3`
+    await pick('Bronze Boots')
+    await waitFor(() => expect(held).toHaveLength(3))
+    rerender({ shop: { ...props.shop, open: false } })
+    const previews = (props.preview as ReturnType<typeof vi.fn>).mock.calls.length
+    await act(async () => held[2]!())
+    expect((props.preview as ReturnType<typeof vi.fn>).mock.calls.slice(previews).some(([urns]) => Array.isArray(urns) && urns.includes(BOOTS_URN))).toBe(false)
+    rerender({ shop: { ...props.shop, open: true } })
+    expect(screen.queryByRole('complementary')).toBeNull()
+  })
+
+  it('keeps the newer pick when the reads answer in reverse: the newer first, then the older', async () => {
+    const held: (() => void)[] = []
+    const row = (n: string, name: string): Record<string, unknown> => catalogueRow({ id: `${CONTRACT}-${n}`, itemId: n, name })
+    const base = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [{ ...row('4', 'Red Cape'), name: 'Red Cape Read' }, { ...row('5', 'Blue Cape'), name: 'Blue Cape Read' }],
+      suggest: { items: { data: [row('4', 'Red Cape'), row('5', 'Blue Cape')], total: 2 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((release) => held.push(release))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    const pick = async (name: string): Promise<void> => {
+      await userEvent.type(field, 'c')
+      const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+      const option = await within(panel).findByRole('option', { name: new RegExp(name) })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(option)
+    }
+    await pick('Red Cape')
+    await pick('Blue Cape')
+    await waitFor(() => expect(held).toHaveLength(2))
+    await act(async () => held[1]!())
+    expect(await screen.findByRole('complementary', { name: 'Blue Cape Read' })).toBeInTheDocument()
+    await act(async () => held[0]!())
+    expect(screen.getByRole('complementary', { name: 'Blue Cape Read' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: /Red Cape/ })).toBeNull()
+  })
+
+  it('holds BUY and ADD TO CART on a suggested item until its sale price is read', async () => {
+    let release: (() => void) | null = null
+    const base = serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      byIds: [{ ...catalogueRow(), priceCredits: 250 }],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((done) => (release = done))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    const { props } = renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    const panel = await screen.findByRole('complementary', { name: 'Golden Armor' })
+    // Tried on at once; the price it shows (the suggestion's) can't be bought until the read confirms it
+    expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ARMOR_URN]))
+    expect(within(panel).getByRole('button', { name: 'Buy item' })).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: /Add to cart/ })).toBeDisabled()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Buy item' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(release).not.toBeNull())
+    await act(async () => release!())
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByText('250')).toBeInTheDocument()
+  })
+
+  it('closes a suggested item whose sale price can’t be read, rather than offer a price it couldn’t confirm', async () => {
+    const base = serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    withOutage(base, (url) => url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id'))
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+  })
+
+  it('shows the confirmed price over a copy the grid listed before it', async () => {
+    let release: (() => void) | null = null
+    const base = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [{ ...catalogueRow(), priceCredits: 250 }],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((done) => (release = done))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    // The grid lists the item at 500 before the pick
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    await waitFor(() => expect(release).not.toBeNull())
+    await act(async () => release!())
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('250')).toBeInTheDocument()
+    expect(within(panel()).queryByText('500')).toBeNull()
+  })
+
+  it('confirms again a later grid copy that charges otherwise, and a new pick waits for a fresh confirmation', async () => {
+    let gridPrice = 500
+    let readPrice = 250
+    let reads = 0
+    const base = serve({ listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+          reads++
+          return Response.json({ data: [{ ...catalogueRow(), priceCredits: readPrice }] })
+        }
+        if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [{ ...catalogueRow(), priceCredits: gridPrice }], total: 1 })
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    const { client } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const pick = async (): Promise<void> => {
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(option)
+    }
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await pick()
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('250')).toBeInTheDocument()
+    expect(reads).toBe(1)
+    // The price really changes: the grid reads 350 later, which the strict read then confirms
+    gridPrice = 350
+    readPrice = 350
+    await act(async () => client.invalidateQueries({ queryKey: ['shop', 'catalogue'] }))
+    await waitFor(() => expect(reads).toBe(2))
+    await waitFor(() => expect(within(panel()).getByText('350')).toBeInTheDocument())
+    expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled()
+    // Closed and picked again: a fresh read, never the earlier confirmation
+    await userEvent.click(within(panel()).getByRole('button', { name: /close/i }))
+    await userEvent.click(field)
+    await pick()
+    await waitFor(() => expect(reads).toBe(3))
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('350')).toBeInTheDocument()
+  })
+
+  it('confirms again, and closes, when a browse refresh loses the sale and the strict read can’t read it either', async () => {
+    let saleDown = false
+    const sale = { ...listingRow(), tradeId: 'trade-1', priceCredits: 250, compareAtCredits: 500 }
+    const row = { ...catalogueRow(), tradeId: 'trade-1', priceCredits: 500 }
+    const base = serve({ flags: { 'dapps-shop-creator-sales': true }, listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('items')) return saleDown ? new Response('', { status: 503 }) : Response.json({ data: [sale], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) return Response.json({ data: [row] })
+      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
+      return (base as unknown as typeof fetch)(input, init)
+    })
+    vi.stubGlobal('fetch', f)
+    const { client } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByText('250')).toBeInTheDocument()
+    // The sale read goes down: the grid falls back to the list price, and the strict read can't confirm any
+    saleDown = true
+    const strictReads = (): number => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).length
+    const before = strictReads()
+    await act(async () => client.invalidateQueries({ queryKey: ['shop', 'catalogue'] }))
+    await waitFor(() => expect(strictReads()).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+  })
+
+  it('confirms again a later copy whose sale ends at another time, even with the same amounts and trade', async () => {
+    const future = Math.floor(Date.now() / 1000) + 3600
+    let endsAt = future
+    const row = { ...catalogueRow(), tradeId: 'trade-1', priceCredits: 500 }
+    const base = serve({ flags: { 'dapps-shop-creator-sales': true }, listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('items'))
+        return Response.json({ data: [{ ...listingRow(), tradeId: 'trade-1', priceCredits: 250, compareAtCredits: 500, saleEndsAt: endsAt }], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) return Response.json({ data: [row] })
+      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
+      return (base as unknown as typeof fetch)(input, init)
+    })
+    vi.stubGlobal('fetch', f)
+    const { client } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    const strictReads = (): number => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).length
+    const before = strictReads()
+    // Only the sale's end moves (it has ended): same credits, compare-at and trade
+    endsAt = Math.floor(Date.now() / 1000) - 60
+    await act(async () => client.invalidateQueries({ queryKey: ['shop', 'catalogue'] }))
+    await waitFor(() => expect(strictReads()).toBeGreaterThan(before))
+  })
+
+  it('makes a second visit of the same suggestion wait for its own read, whatever the first visit’s read answers late', async () => {
+    const held: { price: number; release: () => void }[] = []
+    let price = 250
+    const base = serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+          const asked = price
+          await new Promise<void>((release) => held.push({ price: asked, release }))
+          return Response.json({ data: [{ ...catalogueRow(), priceCredits: asked }] })
+        }
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'gold')
+    const pick = async (): Promise<void> => {
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(option)
+    }
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await pick()
+    await waitFor(() => expect(held).toHaveLength(1))
+    // Closed before its read answers; the price a new read would give is now 350
+    await userEvent.click(within(panel()).getByRole('button', { name: /close/i }))
+    price = 350
+    await userEvent.click(field)
+    await pick()
+    // The second visit asked for its own read
+    await waitFor(() => expect(held).toHaveLength(2))
+    await act(async () => held[0]!.release())
+    expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeDisabled()
+    expect(within(panel()).queryByText('250')).toBeNull()
+    await act(async () => held[1]!.release())
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('350')).toBeInTheDocument()
+  })
+
+  it('lets a closed suggestion’s late read, success or failure, change nothing on the same item opened from its card', async () => {
+    for (const outcome of ['success', 'failure'] as const) {
+      let release: (() => void) | null = null
+      const base = serve({ listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+          if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+            await new Promise<void>((done) => (release = done))
+            return outcome === 'success' ? Response.json({ data: [{ ...catalogueRow(), priceCredits: 250 }] }) : new Response('', { status: 503 })
+          }
+          if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [{ ...catalogueRow(), priceCredits: 350 }], total: 1 })
+          return (base as unknown as typeof fetch)(input, init)
+        })
+      )
+      const view = renderShop()
+      await openTab('Wearables')
+      await findCard()
+      await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+      expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(option)
+      await waitFor(() => expect(release).not.toBeNull())
+      // Closed while its read is on its way, then opened from its card in the grid, at 350
+      await userEvent.click(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: /close/i }))
+      const card = (await findCard()).closest('article') as HTMLElement
+      await userEvent.click(within(card).getByRole('button', { name: 'Golden Armor' }))
+      const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+      expect(within(panel()).getByText('350')).toBeInTheDocument()
+      await act(async () => release!())
+      // The late answer belongs to no panel: still open, at 350, BUY as the card's
+      expect(within(panel()).getByText('350')).toBeInTheDocument()
+      expect(within(panel()).queryByText('250')).toBeNull()
+      expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled()
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('closes a suggested item when the read answers without its network’s row', async () => {
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
+    for (const byIds of [[], [ethereum]]) {
+      serve({
+        listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+        catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+        byIds,
+        suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+      })
+      const view = renderShop()
+      await openTab('Wearables')
+      await findCard('Other Item')
+      await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+      await userEvent.click(option)
+      await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('closes a suggested item when its running sale has to be read and can’t be', async () => {
+    const base = serve({
+      flags: { 'dapps-shop-creator-sales': true },
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      byIds: [catalogueRow({ tradeId: 'trade-1' })],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('items')) return new Response('', { status: 503 })
+      return (base as unknown as typeof fetch)(input, init)
+    })
+    vi.stubGlobal('fetch', f)
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    // The sale was asked for, failed, and the panel closed rather than sell at the list price
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').some((u) => u.searchParams.has('items'))).toBe(true))
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+  })
+
+  it('keeps the other network’s twin card on TRY ON while the suggested item is on, and tries its own item on', async () => {
+    const ETH_URN = 'urn:decentraland:ethereum:collections-v1:golden_armor_eth:golden_armor'
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETH_URN })
+    serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[ethereum]],
+      byIds: [ethereum, catalogueRow()],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    const { props } = renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ARMOR_URN]))
+    const twin = (await findCard('Ethereum Armor')).closest('article') as HTMLElement
+    expect(within(twin).queryByRole('button', { name: 'TAKE OFF' })).toBeNull()
+    await userEvent.click(within(twin).getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ETH_URN]))
+  })
+
+  it('shows rows left from an earlier text disabled until the current text answers', async () => {
+    let answer: (() => void) | null = null
+    const base = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/suggest') && url.searchParams.get('search') === 'goldx') await new Promise<void>((release) => (answer = release))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    await waitFor(() => expect(within(panel).getByRole('option', { name: /Golden Armor/ })).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'x')
+    // While "goldx" is read, the "gold" row stays, disabled, and the arrows can't mark it
+    expect(within(panel).getByRole('option', { name: /Golden Armor/ })).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByPlaceholderText('Search')).not.toHaveAttribute('aria-activedescendant')
+    await waitFor(() => expect(answer).not.toBeNull())
+    await act(async () => answer!())
+    await waitFor(() => expect(within(panel).getByRole('option', { name: /Golden Armor/ })).not.toHaveAttribute('aria-disabled', 'true'))
+  })
+
+  it('says when no suggestion matches', async () => {
+    serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]], suggest: { items: { data: [], total: 0 }, collections: { data: [] } } })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'zzz')
+    expect(await screen.findByText('No results for ‘zzz’', {}, { timeout: 3000 })).toBeInTheDocument()
+  })
+
+  it('offers Retry when the suggestions can’t be read, and asks again', async () => {
+    const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'zzz')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    expect(await within(panel).findByText(/Couldn’t load suggestions/)).toBeInTheDocument()
+    const asked = calls(f, '/v3/catalog/suggest').length
+    await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(calls(f, '/v3/catalog/suggest').length).toBeGreaterThan(asked))
+  })
+
   it('tracks one filter and search for the same criteria across reopen and tab changes', async () => {
     const track = vi.spyOn(commerce, 'trackShop')
     const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
@@ -969,6 +1868,30 @@ describe('in-world shop', () => {
     expect(open).toHaveBeenCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
   })
 
+  it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {
+    serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
+    renderShop()
+    await openTab('Wearables')
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Not for sale' }))
+    const card = await cardOf()
+    expect(card).toHaveAttribute('data-flap', 'large')
+    expect(within(card).getByText('Not for sale').closest('[data-price-status]')).not.toBeNull()
+    // the item card's VIEW goes without the external mark, so it shares the 155px row with TAKE OFF
+    const view = within(card).getByRole('button', { name: /view/i })
+    expect(view).toHaveTextContent(/^VIEW$/)
+    expect(view.children).toHaveLength(0)
+  })
+
+  it('keeps an amount price as an amount, on the large-flap card', async () => {
+    serve({ listings: [[listingRow()]] })
+    renderShop()
+    await openTab('Wearables')
+    const card = await cardOf()
+    expect(card).toHaveAttribute('data-flap', 'large')
+    expect(card.querySelector('[data-price-status]')).toBeNull()
+  })
+
   it('frames the whole avatar when it opens', () => {
     serve({})
     const { props } = renderShop()
@@ -987,6 +1910,84 @@ describe('in-world shop', () => {
     await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
     rerender({ shop: { open: false, toggle: vi.fn() } })
     expect(props.preview).toHaveBeenLastCalledWith(null)
+  })
+
+  it('takes off what would hide the tried item, so it shows on the avatar', async () => {
+    const JOGGERS_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:5`
+    serve({ listings: [[listingRow({ itemId: '5', name: 'Chrome Joggers', wearableCategory: 'lower_body' })]] })
+    // a one-piece swimsuit that hides the legs, over the jeans
+    const look = [...LOOK, { urn: 'urn:swimsuit', category: 'upper_body', hides: ['lower_body', 'hands'] }] as Wearable[]
+    const { props } = renderShop({ equipped: look.filter((w) => w.urn !== 'urn:old-shirt') })
+    await openTab('Wearables')
+    await findCard('Chrome Joggers')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, JOGGERS_URN])
+  })
+
+  it('keeps one card selected: trying another item on picks it and leaves the other', async () => {
+    serve({ listings: [[listingRow({ itemId: '2', category: 'emote', wearableCategory: null, name: 'Moonwalk' }), listingRow({ itemId: '3', category: 'emote', wearableCategory: null, name: 'Robot' })]] })
+    const { props } = renderShop()
+    await openTab('Emotes')
+    await findCard('Moonwalk')
+    await userEvent.click(screen.getByRole('button', { name: 'Moonwalk' }))
+    expect(screen.getByRole('complementary', { name: 'Moonwalk' })).toBeInTheDocument()
+    const robot = screen.getByRole('button', { name: 'Robot' }).closest('article') as HTMLElement
+    await userEvent.click(within(robot).getByRole('button', { name: 'TRY ON' }))
+    expect(screen.getByRole('complementary', { name: 'Robot' })).toBeInTheDocument()
+    expect(props.emote).toHaveBeenLastCalledWith(`urn:decentraland:matic:collections-v2:${CONTRACT}:3`)
+    expect(screen.getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Robot' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('takes off every worn item that hides the tried category, when two do', async () => {
+    const PANTS_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:7`
+    serve({ listings: [[listingRow({ itemId: '7', name: 'Cargo Pants', wearableCategory: 'lower_body' })]] })
+    // a skin and a long coat both hide the legs
+    const look = [
+      { urn: BODY, category: 'body_shape' },
+      { urn: 'urn:coat', category: 'upper_body', hides: ['lower_body'] },
+      { urn: 'urn:skin', category: 'skin', hides: ['lower_body', 'upper_body', 'feet'] },
+      { urn: 'urn:old-pants', category: 'lower_body' },
+      { urn: 'urn:hat', category: 'hat' }
+    ] as Wearable[]
+    const { props } = renderShop({ equipped: look })
+    await openTab('Wearables')
+    await findCard('Cargo Pants')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:hat', PANTS_URN])
+  })
+
+  it('keeps a hider on when the Backpack forces the tried category to show, and takes it off when it does not', async () => {
+    const HAIR_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:6`
+    serve({ listings: [[listingRow({ itemId: '6', name: 'Blue Hair', wearableCategory: 'hair' })]] })
+    const look = [{ urn: BODY, category: 'body_shape' }, { urn: 'urn:hat', category: 'hat', hides: ['hair'] }, { urn: 'urn:old-hair', category: 'hair' }] as Wearable[]
+    const forced = renderShop({ equipped: look, forceRender: ['hair'] })
+    await openTab('Wearables')
+    await findCard('Blue Hair')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    // Hair forced to show: the hat doesn't hide it, so it stays on
+    expect(forced.props.preview).toHaveBeenLastCalledWith([BODY, 'urn:hat', HAIR_URN])
+    forced.unmount()
+    const plain = renderShop({ equipped: look })
+    await openTab('Wearables')
+    await findCard('Blue Hair')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(plain.props.preview).toHaveBeenLastCalledWith([BODY, HAIR_URN])
+  })
+
+  it('rings only the open card in a mixed row: a wearable tried on stays on, unpressed, when an emote is tried after it', async () => {
+    serve({ listings: [[listingRow(), listingRow({ itemId: '2', category: 'emote', wearableCategory: null, name: 'Moonwalk' })]], trending: [] })
+    const { props } = renderShop()
+    await openTab('All')
+    const armor = (await findCard()).closest('article') as HTMLElement
+    await userEvent.click(within(armor).getByRole('button', { name: 'TRY ON' }))
+    const moonwalk = (await findCard('Moonwalk')).closest('article') as HTMLElement
+    await userEvent.click(within(moonwalk).getByRole('button', { name: 'TRY ON' }))
+    expect(props.emote).toHaveBeenLastCalledWith(`urn:decentraland:matic:collections-v2:${CONTRACT}:2`)
+    expect(within(armor).getByRole('button', { name: 'Golden Armor' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(moonwalk).getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'true')
+    // the wearable is still on: its action still takes it off
+    expect(within(armor).getByRole('button', { name: 'TAKE OFF' })).toBeInTheDocument()
   })
 
   it('waits for the look before trying anything on', async () => {
@@ -1171,8 +2172,8 @@ describe('in-world shop', () => {
     serve({})
     const { props, rerender } = renderShop()
     // jsdom lays nothing out: the image's 1920×1080 at scale 1, its top 70px above the page (under the top bar). The
-    // avatar framed as the catalogue draws it.
-    expect(props.stage).toHaveBeenLastCalledWith({ x: 0, y: -70, width: 1920, height: 1080 }, 'catalog')
+    // avatar framed as the catalogue draws it, on the Shop's own stage.
+    expect(props.stage).toHaveBeenLastCalledWith({ x: 0, y: -70, width: 1920, height: 1080 }, 'catalog', undefined)
     rerender({ shop: { open: false, toggle: vi.fn() } })
     expect(props.stage).toHaveBeenLastCalledWith(null)
   })
@@ -1255,5 +2256,140 @@ describe('in-world shop', () => {
     const nav = screen.getAllByRole('navigation').find((n) => n.getAttribute('aria-label') !== 'Pages')!
     const labels = within(nav).getAllByRole('button').map((b) => b.textContent?.replace(/\s*\[.*\]$/, ''))
     expect(labels).toEqual(['Events', 'Places', 'Shop', 'Communities', 'Map', 'Backpack', 'Gallery', 'Settings'])
+  })
+})
+
+describe('in-world shop opened on an item', () => {
+  const MOONWALK_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:2`
+  const moonwalk = (): Record<string, unknown> => catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Moonwalk', category: 'emote', data: { emote: { category: 'dance' } } })
+  const asked = (urn: string) => ({ open: true, toggle: vi.fn(), item: { urn } })
+
+  it('opens on its home with the asked wearable’s panel beside it, tried on over the look', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'All', selected: true })).toBeInTheDocument()
+    // the shirt it replaces comes off, the rest of the look stays
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('plays an asked emote on the avatar', async () => {
+    serve({ byIds: [moonwalk()], trending: [] })
+    const { props } = renderShop({ shop: asked(MOONWALK_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Moonwalk' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(props.emote).toHaveBeenCalledWith(MOONWALK_URN)
+  })
+
+  it('waits for the look before it opens a wearable, so the try-on never dresses a bare avatar', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('drops an ask still waiting for the look when the Shop closes', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    rerender({ shop: { open: false, toggle: vi.fn(), item: null }, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 100))
+    // opened again from its own button: nothing asked, so nothing opens on its own
+    rerender({ shop: { open: true, toggle: vi.fn(), item: null }, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it("opens the asked urn's own network row when the contract names another item on Ethereum", async () => {
+    // the catalogue lists the Ethereum item at the same address and ID first
+    serve({ byIds: [catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 }), catalogueRow()], trending: [] })
+    renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Ethereum Armor' })).toBeNull()
+  })
+
+  it('stays on its home when the catalogue lists only the other network’s item', async () => {
+    serve({ byIds: [catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('gives up an ask still waiting for the look once the player goes elsewhere', async () => {
+    serve({ byIds: [catalogueRow()], trending: [], catalogue: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    await openTab('Emotes')
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('gives up an ask still being read once the player tries something on from a card', async () => {
+    let release: () => void = () => {}
+    const f = serve({ byIds: [moonwalk()], trending: [listingRow()] })
+    const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    f.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((r) => (release = r))
+      return served(input, init)
+    })
+    const { props } = renderShop({ shop: asked(MOONWALK_URN) })
+    const card = await cardOf()
+    await userEvent.click(within(card).getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+    release()
+    await new Promise((r) => setTimeout(r, 150))
+    expect(props.emote).not.toHaveBeenCalledWith(MOONWALK_URN)
+    expect(screen.queryByRole('complementary', { name: 'Moonwalk' })).toBeNull()
+  })
+
+  it('gives up an ask still waiting for the look once the player types a search', async () => {
+    serve({ byIds: [catalogueRow()], trending: [], catalogue: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'boots' } })
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Wearables', selected: true })).toBeInTheDocument(), { timeout: 3000 })
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('stays on its home for an item the catalogue does not list, and says so', async () => {
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    serve({ byIds: [], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    await waitFor(() => expect(notice).toHaveBeenCalledWith("This item couldn't be found in the Shop.", { tone: 'error' }))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('opens a wearable without the try-on when the look never comes', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN), equipped: [] })
+    await new Promise((r) => setTimeout(r, 1000))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('takes the same item asked again after the Shop closed', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { rerender } = renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    rerender({ shop: { open: false, toggle: vi.fn(), item: null } })
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    rerender({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
   })
 })

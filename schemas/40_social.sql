@@ -1263,6 +1263,18 @@ CREATE TABLE social.world_access_rechecks (
 -- row at infinity, at the end, so the scan never reads enforced history.
 CREATE INDEX world_access_rechecks_due_idx ON social.world_access_rechecks (next_attempt_at, world_name);
 
+-- Gatekeeper records successful password admission for the authenticated Pulse session.
+CREATE TABLE social.pulse_world_password_admissions (
+    world_name text NOT NULL REFERENCES worlds.worlds(name) ON DELETE CASCADE,
+    wallet text NOT NULL,
+    session text NOT NULL,
+    authorized_at timestamp without time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    PRIMARY KEY (world_name, wallet, session)
+);
+CREATE INDEX pulse_world_password_admissions_expiry_idx
+    ON social.pulse_world_password_admissions (expires_at);
+
 CREATE TABLE social.user_warnings (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     warned_address text NOT NULL,
@@ -1327,8 +1339,12 @@ CREATE TABLE social.player_report_evidence (
     uploaded_at timestamp without time zone,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     source_key text,
+    -- The blob tree that holds the slot's bytes: 'content' (the common tree, legacy) or
+    -- 'report-evidence' (the restricted tree); the collector keeps only that tree's copy.
+    storage_namespace text NOT NULL DEFAULT 'content',
     CONSTRAINT player_report_evidence_pkey PRIMARY KEY (report_id, evidence_key),
-    CONSTRAINT player_report_evidence_upload_check CHECK ((uploaded_at IS NULL) = (content_hash IS NULL))
+    CONSTRAINT player_report_evidence_upload_check CHECK ((uploaded_at IS NULL) = (content_hash IS NULL)),
+    CONSTRAINT player_report_evidence_namespace_check CHECK (storage_namespace IN ('content', 'report-evidence'))
 );
 
 -- The per-reporter pending-slot quota.
