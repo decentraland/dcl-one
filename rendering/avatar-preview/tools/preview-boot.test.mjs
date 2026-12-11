@@ -17,9 +17,15 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const fetches = [];
   const commands = [];
   const listeners = {};
-  // the view switcher's buttons: a click runs the page's own listener
-  const button = () => ({ clicks: [], addEventListener(type, listener) { if (type === 'click') this.clicks.push(listener); }, classList: { toggle() {} } });
-  const elements = { 'show-item': button(), 'show-avatar': button() };
+  // the view switcher and its buttons: a click runs the page's own listener; attributes are kept
+  const button = () => ({
+    clicks: [], attributes: {},
+    addEventListener(type, listener) { if (type === 'click') this.clicks.push(listener); },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    removeAttribute(name) { delete this.attributes[name]; },
+    classList: { toggle() {} },
+  });
+  const elements = { switcher: button(), 'show-item': button(), 'show-avatar': button() };
   let started = false;
   let onEngineEvent = null;
   const window = {
@@ -94,7 +100,13 @@ async function preview(backend, missingCache = false, files = null, initialise =
   };
   const engine = (event) => onEngineEvent(JSON.stringify(event));
   const click = (id) => elements[id].clicks.forEach((listener) => listener());
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, click, stored, imports, trims, fetches, started: () => started };
+  // the switcher as a visitor reads it: the view it marks and the button checked
+  const switcher = () => ({
+    view: elements.switcher.attributes['data-view'],
+    item: elements['show-item'].attributes['aria-checked'],
+    avatar: elements['show-avatar'].attributes['aria-checked'],
+  });
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, click, switcher, stored, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -353,8 +365,8 @@ const views = (commands) => commands.filter((command) => ['view', 'screenshot'].
   .map(({ op, item, instant }) => (op === 'view' ? { op, item, instant } : { op }));
 
 // a booted page showing the hat, the avatar view last picked
-async function hatPage(query) {
-  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}${query}`, hatFetch, { PreviewAvatarShown: '1' });
+async function hatPage(query, stored = { PreviewAvatarShown: '1' }) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}${query}`, hatFetch, stored);
   await page.boot();
   return page;
 }
@@ -682,6 +694,146 @@ test('a page with a switcher opens on the stored view and follows the visitor', 
   assert.equal(page.stored.PreviewAvatarShown, '0');
   const disabled = await hatPage('&disableSwitcher=true');
   assert.deepEqual(views(disabled.commands).at(-1), { op: 'view', item: true, instant: undefined });
+});
+
+// the page's storage, recording every value the page writes to it
+function recordedStore(initial) {
+  const writes = [];
+  const store = new Proxy({ ...initial }, { set(target, key, value) { writes.push(value); target[key] = value; return true; } });
+  return { store, writes };
+}
+
+// a sized capture's request, answered (or refused) by `answer` once it reaches the engine
+async function capture(page, answer = (asked) => ({ type: 'screenshot', id: asked.id, png: 'AAAA' }), during = async () => {}) {
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  await during();
+  const asked = page.commands.slice(from).find((command) => command.op === 'screenshot');
+  page.engine(answer(asked));
+  await tick();
+  return { id, sent: views(page.commands.slice(from)) };
+}
+
+test('a view picked on the switcher survives a sized capture', async () => {
+  const { store, writes } = recordedStore({ PreviewAvatarShown: '0' });
+  const page = await hatPage('', store);
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  page.click('show-avatar');
+  assert.deepEqual(writes, ['1']);
+  let onScreen;
+  const shot = await capture(page, undefined, async () => { onScreen = page.switcher(); });
+  // the capture switches to the item and comes back to the picked view
+  assert.deepEqual(shot.sent, [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
+  // the switcher keeps marking the visitor's view through the capture's frames, and writes nothing
+  assert.deepEqual(onScreen, { view: 'avatar', item: 'false', avatar: 'true' });
+  assert.deepEqual(page.switcher(), { view: 'avatar', item: 'false', avatar: 'true' });
+  assert.deepEqual(writes, ['1']);
+  // the pick still holds: an update that keeps `type` opens on it, whatever the storage now says
+  store.PreviewAvatarShown = '0';
+  writes.length = 0;
+  await page.update({});
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
+  assert.deepEqual(writes, []);
+});
+
+test('a click during a capture is applied once after it and sets the pick', async () => {
+  const { store, writes } = recordedStore({ PreviewAvatarShown: '1' });
+  const page = await hatPage('', store);
+  let held;
+  const shot = await capture(page, undefined, async () => {
+    page.click('show-item');
+    page.click('show-item');
+    // the switcher follows the visitor at once; the engine keeps the capture's view
+    held = { sent: views(page.commands), switcher: page.switcher() };
+  });
+  assert.deepEqual(held.switcher, { view: 'item', item: 'true', avatar: 'false' });
+  assert.deepEqual(shot.sent, [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: true, instant: true },
+  ]);
+  // one pick, stored once
+  assert.deepEqual(writes, ['0']);
+  // the pick holds over the storage on the next update that keeps `type`
+  store.PreviewAvatarShown = '1';
+  await page.update({});
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+});
+
+test('a click held by a refused capture is still applied', async () => {
+  const { store, writes } = recordedStore({ PreviewAvatarShown: '0' });
+  const page = await hatPage('', store);
+  page.click('show-avatar');
+  page.click('show-item');
+  writes.length = 0;
+  // the item view is up: put the avatar back first so the capture has a switch to make
+  page.click('show-avatar');
+  const shot = await capture(page, (asked) => ({ type: 'requestFailed', id: asked.id, message: 'The preview is reloading' }),
+    async () => { page.click('show-item'); });
+  assert.equal(page.response(shot.id).ok, false);
+  assert.deepEqual(shot.sent.at(-1), { op: 'view', item: true, instant: true });
+  assert.deepEqual(writes, ['1', '0']);
+  store.PreviewAvatarShown = '1';
+  await page.update({});
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+});
+
+test('a page with no switcher opens on the item over a stored avatar view, and stores nothing', async () => {
+  const { store, writes } = recordedStore({ PreviewAvatarShown: '1' });
+  const page = await hatPage('&disableSwitcher=true', store);
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  const before = views(page.commands).length;
+  await page.update({});
+  assert.equal(views(page.commands).length, before + 1);
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  assert.deepEqual(writes, []);
+});
+
+test("a view picked on the Shop's item page holds across an update that keeps `type`", async () => {
+  const { store } = recordedStore({ PreviewAvatarShown: '1' });
+  const page = await hatPage('&mode=marketplace', store);
+  assert.deepEqual(page.switcher(), { view: 'avatar', item: 'false', avatar: 'true' });
+  page.click('show-item');
+  assert.deepEqual(page.switcher(), { view: 'item', item: 'true', avatar: 'false' });
+  // another page stores the avatar view meanwhile; this one keeps the pick
+  store.PreviewAvatarShown = '1';
+  const before = views(page.commands).length;
+  await page.update({ mode: 'marketplace', background: '000000' });
+  assert.equal(views(page.commands).length, before + 1);
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  assert.deepEqual(page.switcher(), { view: 'item', item: 'true', avatar: 'false' });
+  // asking for another `type` drops it
+  await page.update({ mode: 'marketplace', type: 'avatar' });
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
+});
+
+test('a view picked during a sized capture holds over the update held by it', async () => {
+  // the page names its view: the capture keeps the view on screen, so the click reaches the engine
+  // at once, while the update sent meanwhile (same item, same `type`) waits for the capture's end
+  const { store, writes } = recordedStore({ PreviewAvatarShown: '0' });
+  const page = await hatPage('&type=wearable', store);
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  let during;
+  const from = page.commands.length;
+  const shot = await capture(page, undefined, async () => {
+    page.click('show-avatar');
+    await page.update({ type: 'wearable', hair: '00ff00' });
+    during = page.commands.slice(from);
+  });
+  assert.equal(during.some((command) => command.op === 'outfit'), false);
+  assert.equal(page.response(shot.id).ok, true);
+  await tick();
+  // the held update applied after the capture, on the picked view rather than the page's `type`
+  const after = page.commands.slice(from + during.length);
+  assert.ok(after.some((command) => command.op === 'outfit'));
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
+  assert.deepEqual(page.switcher(), { view: 'avatar', item: 'false', avatar: 'true' });
+  assert.deepEqual(writes, ['1']);
 });
 
 test("spring bone params go to the engine under the item's urn and resolve once it holds them", async () => {

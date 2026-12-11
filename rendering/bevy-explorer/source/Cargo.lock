@@ -3609,6 +3609,7 @@ dependencies = [
  "bevy_kira_audio",
  "dcl_component",
  "futures-lite",
+ "half",
  "hex",
  "image",
  "itertools 0.14.0",
@@ -4581,6 +4582,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcl-satellite-tiles"
+version = "0.1.0"
+dependencies = [
+ "basisu",
+ "image",
+]
+
+[[package]]
 name = "dcl_component"
 version = "0.1.0"
 dependencies = [
@@ -4902,7 +4911,6 @@ dependencies = [
  "wgpu",
  "windows 0.58.0",
  "winit",
- "world_ui",
  "zip",
 ]
 
@@ -7631,6 +7639,7 @@ dependencies = [
  "clap",
  "common",
  "console 0.1.0",
+ "dcl-satellite-tiles",
  "ddsfile",
  "draco-oxide-core",
  "draco-oxide-decoder",
@@ -12270,6 +12279,7 @@ dependencies = [
  "multihash-codetable",
  "nalgebra",
  "petgraph 0.7.1",
+ "pipeline_test",
  "platform",
  "prost 0.11.9",
  "rand 0.8.8",
@@ -13536,7 +13546,6 @@ dependencies = [
  "uuid",
  "wallet",
  "web-time",
- "world_ui",
 ]
 
 [[package]]
@@ -16241,9 +16250,6 @@ name = "world_ui"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "boimp",
- "common",
- "scene_material",
 ]
 
 [[package]]
