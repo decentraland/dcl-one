@@ -141,8 +141,9 @@ An unknown count is never reported as a count where the shape can say unknown; o
 a pinned integer field it reads 0 and the row names the signal that marks it
 unknown. What an `Unavailable` view answers depends on who owns the shape:
 
-- `/v1` shapes answer `user_count`, or their own count field, as `null`, and their
-  clients show no number.
+- Shapes this repository owns (`/v1`, and `/api/worlds/{world}/scenes`) answer
+  `user_count`, or their own count field, as `null`, and their clients show no
+  number.
 - Shapes pinned for external clients keep their types and mark unknown with the
   signal they already carry. External clients parse the count fields below as
   integers, so a `null` would break their whole page.
@@ -150,10 +151,10 @@ unknown. What an `Unavailable` view answers depends on who owns the shape:
 | Surface | Answer |
 |---|---|
 | Places `/v1` (`connected_addresses`, `user_count`) | `connected_addresses: null`, `user_count: null` |
-| Explore parity `/api/places`, `/api/events`, destinations | the integer `user_count` stays and reads 0, together with `connected_addresses: null`, which is what marks it unknown. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
-| Explore parity `/api/map` | `MapEntry.user_count` is an integer with no `connected_addresses`, so it reads 0 with no signal that marks it unknown. This is the one known gap, because the shape has no field for it |
+| Explore parity `/api/places`, `/api/events`, `POST /api/events/search`, `/api/destinations` | the integer `user_count` stays and reads 0. `/api/events`, `POST /api/events/search` and `/api/destinations` also send `connected_addresses: null`; `/api/places` never sends `connected_addresses`. Every Explore answer that reads the population carries the response header `X-Population-State: fresh`, `stale` or `unavailable`, exposed through CORS, and that header is what marks the count unknown on a pinned route. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
+| Explore parity `/api/map` | `MapEntry.user_count` is an integer with no `connected_addresses`; it reads 0 and `X-Population-State: unavailable` marks it unknown, which closes the gap this shape would otherwise have |
 | Events `connected_addresses` (parity) | `null`. The field is an array in the OpenAPI contract and in the generated Sites schema, which drops a row that fails it, so the contract, the regenerated schema and the HUD type become nullable together, before any surface answers `null` there. Unity's place card reads `connected_addresses?.Length ?? user_count`, so on that route unknown still renders as 0 online |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (legacy comms statistics, pinned) | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/islands/{id}`, `/parcels`, `/core-status` (legacy comms statistics, pinned) | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
 | `/about`, `/realms`, `/main/about`, `bff.userCount` (pinned) | `usersCount` stays an integer (0 while unknown). `comms.healthy` stays true until the view's last update is older than 90 s and is false after that. `acceptingUsers` follows `healthy`, and the capacity gate does not refuse while the count is unknown |
 | `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (pinned shape, no health field) |
 | `/live-data`, `/wallet/{w}/connected-world` | HTTP 503 with `Retry-After`; their upstream shapes carry no unknown |
@@ -177,10 +178,12 @@ reader swap.
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
 byte, except the `Unavailable` answer of the legacy statistics routes above (HTTP 503).
 What changes is what the numbers mean: the legacy statistics routes list
-native Pulse members instead of heartbeat peers, with lower-cased ids (the
-2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed order (it keeps
-insertion order), with positions up to five seconds old,
-and a place's count is the number of distinct wallets on its parcels now.
+native Pulse members instead of heartbeat peers. `/comms/peers`, `/islands` and
+`/islands/{id}` list Genesis members only, the same set, so no World player's wallet
+or position is in a public roster, while World totals still count them. Ids are
+lower-cased (the 2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed
+order (it keeps insertion order), with positions up to five seconds old, and a
+place's count is the number of distinct wallets on its parcels now.
 
 **Readers that are not online status.** These keep their sources and are not
 exceptions to the rule, because none of them answers who is online:
@@ -286,8 +289,10 @@ throughout, except the `Unavailable` answers listed above.
 - Pulse is a single process per deployment. When it is down the counts age to
   `Stale` and then `null` instead of silently reading 0; a restart repopulates the
   view as clients reconnect, and the count is low, not frozen, until then.
-- Every supported client connects to Pulse, so a connection that only uses `/ws` is
-  not online.
+- Every supported client is required to run Pulse, and no exception is made. A
+  connection that only uses `/ws` is not online and is not in `/comms/peers`, so
+  scene servers that verify signed fetches against `/comms/peers` no longer accept
+  its signed fetches.
 - Realm and position are claimed by the client, as heartbeats were. One wallet is
   one member, so inflating a count takes many wallets, and admission is not keyed
   on them.
