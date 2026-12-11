@@ -751,6 +751,14 @@ fn engine_imports(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             let source = host.state.borrow().borrow::<SceneJsFile>().0.clone();
             if cap as u32 as usize >= source.len() {
                 write(data, ptr, source.as_bytes())?;
+                // the guest takes it once; only a profile of the bundle as built reads it again
+                let mut state = host.state.borrow_mut();
+                if !state
+                    .try_borrow::<dcl_js::profile::KeepsProfile>()
+                    .is_some_and(|keeps| keeps.runs_as_built)
+                {
+                    state.put(SceneJsFile(Default::default()));
+                }
             }
             Ok(source.len() as i32)
         },
