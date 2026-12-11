@@ -282,6 +282,8 @@ fn hermite(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
 
 /// Past the newest point: its velocity for [`EXTRAPOLATE_LINEAR_SECS`], then slowing to a halt,
 /// so the offset never exceeds `v·0.2 s`. Without a velocity, the chord of a regular last pair.
+/// No horizontal velocity the newest regular pair's own travel does not confirm (see
+/// [`overstated`]).
 /// A grounded avatar does not extrapolate vertically, and a falling one stops at the height it
 /// last stood at, unless it is already below that (off a ledge).
 ///
@@ -303,6 +305,9 @@ fn extrapolate(points: &[Point], t: f64) -> CurvePose {
         }
         None => Vec3::ZERO,
     };
+    if overstated(points) {
+        velocity = Vec3::Y * velocity.y;
+    }
     if last.grounded {
         velocity.y = 0.0;
     }
@@ -336,9 +341,7 @@ fn extrapolate(points: &[Point], t: f64) -> CurvePose {
     }
 }
 
-/// The velocities of the newest pair and its length in seconds, when it is the regular stream (no
-/// pause, no snap) with no take-off, landing, jump impulse or announced move (a glide opening or
-/// closing) between its points.
+/// The velocities of the [`last_regular`] pair and its length in seconds.
 ///
 /// The length is the longer of the server times' gap and the chord over the mean of the two
 /// velocities, exact under a constant acceleration. A sample held up on its way to the server
@@ -348,15 +351,7 @@ fn extrapolate(points: &[Point], t: f64) -> CurvePose {
 /// gap only by that much. What inflation remains only shortens the path, as does the longer gap
 /// where the chord is too short to tell (a body almost at rest).
 fn regular_last_pair(points: &[Point]) -> Option<(Vec3, Vec3, f32)> {
-    let [.., a, b] = points else {
-        return None;
-    };
-    let edge = a.grounded != b.grounded
-        || (a.jump_count != b.jump_count && !b.grounded)
-        || a.announced != b.announced;
-    if edge || !b.continuous || b.snap {
-        return None;
-    }
+    let (a, b) = last_regular(points)?;
     let (previous, current) = (a.velocity?, b.velocity?);
     let mean = 0.5 * (previous + current);
     let sent = if mean.length_squared() > 0.0 {
@@ -365,6 +360,42 @@ fn regular_last_pair(points: &[Point]) -> Option<(Vec3, Vec3, f32)> {
         0.0
     };
     Some((previous, current, ((b.s - a.s) as f32).max(sent)))
+}
+
+/// The newest pair, when it is the regular stream (no pause, no snap) with no take-off, landing,
+/// jump impulse or announced move (a glide opening or closing) between its points.
+fn last_regular(points: &[Point]) -> Option<(&Point, &Point)> {
+    let [.., a, b] = points else {
+        return None;
+    };
+    let edge = a.grounded != b.grounded
+        || (a.jump_count != b.jump_count && !b.grounded)
+        || a.announced != b.announced;
+    (!edge && b.continuous && !b.snap).then_some((a, b))
+}
+
+/// Whether the horizontal velocities of the newest regular pair carry it further along their
+/// course than it went, by more than a hole's mismatch ([`HOLE_MISMATCH`] plus
+/// [`HOLE_MISMATCH_SHARE`] of their trapezoid): the body stopped while the velocity it was sent
+/// with did not, as when a tier that leaves the velocity out of its deltas keeps the one from
+/// before the stop, or when a wall stops the body early in the pair. A pair leaving rest is exempt:
+/// a speed set outright covers less than its trapezoid. The height is left out: across an apex the
+/// fall is not a constant acceleration, and a rise and a fall past the newest point have their own
+/// bounds.
+fn overstated(points: &[Point]) -> bool {
+    let Some((a, b)) = last_regular(points) else {
+        return false;
+    };
+    let (Some(v0), Some(v1)) = (a.velocity, b.velocity) else {
+        return false;
+    };
+    if v0.length() < REST_SPEED {
+        return false;
+    }
+    let trapezoid = horizontal(v0 + v1) * (0.5 * (b.s - a.s) as f32);
+    let length = trapezoid.length();
+    let along = horizontal(b.position - a.position).dot(trapezoid) / length.max(f32::EPSILON);
+    length - along > HOLE_MISMATCH + HOLE_MISMATCH_SHARE * length
 }
 
 fn horizontal(velocity: Vec3) -> Vec3 {
@@ -1344,6 +1375,88 @@ mod tests {
                 assert!(
                     (x - without).abs() <= 1e-5,
                     "{name} t {t}: {x} m vs {without} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_sent_with_a_velocity_it_does_not_travel_is_not_carried_on() {
+        // A run at 6.56 m/s along −z sampled at 0 and 0.1 s, then standing 0.9 m on from 0.2 s
+        // with samples at 0.2 and 0.4 s that still carry the run's velocity, as a tier that leaves
+        // the velocity out of its deltas sends them. The newest pair stands still while its
+        // velocities ask for 1.31 m: the body stays where it stopped instead of running on for
+        // v·0.2 s.
+        let run = Vec3::Z * -6.56;
+        let stop = Vec3::Z * -0.9;
+        let buffer = buffer_of([
+            (0.0, moving(Vec3::ZERO, run, true)),
+            (0.1, moving(run * 0.1, run, true)),
+            (0.2, moving(stop, run, true)),
+            (0.4, moving(stop, run, true)),
+        ]);
+        for t in millis(0.4, 1.0) {
+            let pose = pose_at(&buffer, t, EdgeMode::default());
+            assert!(
+                (pose.position - stop).length() < 0.01,
+                "t {t}: {} m from the stop",
+                (pose.position - stop).length()
+            );
+            assert_eq!(pose.velocity, Vec3::ZERO, "t {t}");
+        }
+    }
+
+    #[test]
+    fn a_steady_run_or_a_speed_set_outright_from_rest_is_carried_on() {
+        // A steady run, and a start from a sample at rest whose 6 m/s is set at once and covers
+        // 5 cm of the pair's 30 cm trapezoid: both go on at the newest velocity, then the fade.
+        let run = Vec3::new(4.0, 0.0, -5.0);
+        let steady = buffer_of((0..3).map(|k| {
+            let s = 0.1 * k as f64;
+            (s, moving(run * s as f32, run, true))
+        }));
+        let start = buffer_of([
+            (0.0, moving(Vec3::ZERO, Vec3::ZERO, true)),
+            (0.1, moving(Vec3::X * 0.05, Vec3::X * 6.0, true)),
+        ]);
+        for (name, buffer) in [("steady", steady), ("start", start)] {
+            let last = *buffer.points().last().unwrap();
+            let sent = last.velocity.unwrap();
+            for t in millis(last.s, last.s + 1.0) {
+                let position = pose_at(&buffer, t, EdgeMode::default()).position;
+                let without = last.position + sent * first_order_travel(t - last.s);
+                assert!(
+                    (position - without).length() <= 1e-5,
+                    "{name} t {t}: {position} vs {without}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_across_an_apex_that_falls_faster_than_its_trapezoid_keeps_falling() {
+        // 200 ms across the apex, 4.24 m/s up then 1.24 m/s down, rising 5 cm where a constant
+        // acceleration would rise 30 cm, standing and jogging at 3 m/s: the fall and the jog go
+        // on.
+        for jog in [0.0, 3.0] {
+            let buffer = buffer_of([
+                (0.0, airborne(Vec3::Y * 0.745, Vec3::new(jog, 4.24, 0.0), 1)),
+                (
+                    0.2,
+                    airborne(
+                        Vec3::new(jog * 0.2, 0.795, 0.0),
+                        Vec3::new(jog, -1.24, 0.0),
+                        1,
+                    ),
+                ),
+            ]);
+            let last = *buffer.points().last().unwrap();
+            for t in millis(0.2, 1.0) {
+                let position = pose_at(&buffer, t, EdgeMode::default()).position;
+                let without = last.position + last.velocity.unwrap() * first_order_travel(t - 0.2);
+                assert!(
+                    (position - without).length() <= 1e-5,
+                    "jog {jog} t {t}: {position} vs {without}"
                 );
             }
         }
