@@ -9,7 +9,7 @@ import { PopupHost, ToastHost, closeTopPopup, resetPopups } from '../../design'
 import type { Community, CommunityDetailMessage, CommunityMember, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
 import type { CommunitiesState, CommunityMembers, CommunitySave } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
-import type { CardAction } from '../../features/chat/ProfileCardPresentation'
+import type { CardAction } from '../../features/communities/MemberMenu'
 import { setPlaceLike } from '@explorer-core/features/map/mapApi'
 import { pending, sessionId } from '@explorer-core/lib/analytics'
 
@@ -461,7 +461,7 @@ describe('community modal clicks', () => {
   })
 })
 
-// The card's Places tab, as unity-explorer's: owners and moderators get an ADD PLACE tile that opens
+// The card's Places tab: owners and moderators get an ADD PLACE tile that opens
 // the Edit Community form, and can delete, after a confirmation, the linked places they own.
 describe('community card places', () => {
   const mine = { id: 'pl-mine', title: 'My Plaza', positions: '1,2', isMine: true }
@@ -522,7 +522,7 @@ describe('community card places', () => {
     expect(screen.queryByRole('button', { name: 'Delete Their Plaza' })).toBeNull()
   })
 
-  it("asks with unity-explorer's texts, and deletes only on DELETE", async () => {
+  it('asks first, and deletes only on DELETE', async () => {
     const s = renderCard('moderator', [mine])
     await openPlaces()
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
@@ -544,7 +544,7 @@ describe('community card places', () => {
   })
 })
 
-// As unity-explorer's PlaceCardView: a place the places service read shows Like, Dislike, Favorite,
+// A place the places service read shows Like, Dislike, Favorite,
 // Set as Home, Share and JUMP IN (on hover; jsdom has no layout, so they are in the tree), JUMP IN
 // travels and closes the card, and a press on the card opens Place Detail.
 describe('community card place actions', () => {
@@ -696,7 +696,7 @@ describe('community card place actions', () => {
   })
 })
 
-// The create form, as unity-explorer's: it holds typed details (the scrim refuses, the deliberate
+// The create form: it holds typed details (the scrim refuses, the deliberate
 // closes ask), needs a name and a description, waits for the content check, and shows how it ended.
 /** The form's places as the session holds them once read: none owned, none linked. */
 const noPlaces = (over: Partial<CommunityPlaceOptionsMessage> = {}): CommunityPlaceOptionsMessage => ({
@@ -891,7 +891,7 @@ describe('community create modal', () => {
     expect(screen.getByRole('button', { name: 'Add a place' })).toHaveTextContent('Select LAND or World')
   })
 
-  it("shows unity-explorer's message for each places read that failed", async () => {
+  it('shows a message for each places read that failed', async () => {
     renderCreate(noPlaces({ errors: ['There was an error getting places. Please try again.'] }))
     expect(await screen.findByText('There was an error getting places. Please try again.')).toBeInTheDocument()
   })
@@ -924,7 +924,7 @@ describe('community create modal', () => {
   })
 })
 
-// Edit Community, as unity-explorer's: owners and moderators open it from the card, it loads the
+// Edit Community: owners and moderators open it from the card, it loads the
 // community, only the owner changes name, membership and discoverability, and only changes are sent.
 describe('community edit', () => {
   const owned = community({ id: 'c9', name: 'Builders', description: 'We build', role: 'owner', privacy: 'private', visibility: 'unlisted', thumbnail: 'https://cdn/c9.png' })
@@ -1054,7 +1054,7 @@ describe('community edit', () => {
   })
 })
 
-// Delete Community, as unity-explorer's: the owner's ⋮ menu, asked first, and the card closes once
+// Delete Community: the owner's ⋮ menu, asked first, and the card closes once
 // the community is gone.
 describe('community delete', () => {
   const spies = () => ({ onJoin: vi.fn(), onRequestToJoin: vi.fn(), onCancelRequest: vi.fn(), onLeave: vi.fn(), onOpenChat: vi.fn(), onClose: vi.fn() })
@@ -1117,7 +1117,7 @@ describe('community delete', () => {
   })
 })
 
-// unity-explorer's checks on a picked picture, with its three messages.
+// The checks on a picked picture, with their three messages.
 describe('community picture checks', () => {
   const file = (bytes: number, type = 'image/png'): File => new File([new Uint8Array(bytes)], 'pic', { type })
   const stubImage = (w: number, h: number): void => {
@@ -1163,9 +1163,62 @@ describe('community picture checks', () => {
   })
 })
 
-// The card's Members tab, as unity-explorer's member list: the row opens the passport, carries the
+// The card's Members tab: the row opens the passport, carries the
 // friendship button for the relationship, and a menu with View Profile, Chat, the owner's and
 // moderators' actions, Block and Report.
+// The Members tab's look, as the community card draws it: the sections as pills, their empty states with their
+// pictures, placeholder rows while a section loads, and a request's REJECT before ACCEPT.
+describe('community card members look', () => {
+  const owned = (): Community => community({ id: 'c8', name: 'Builders', role: 'owner', privacy: 'private' })
+  function renderSections(sections: React.ComponentProps<typeof CommunityModal>['sections']) {
+    const onLoadSection = vi.fn()
+    render(
+      <>
+        <PopupHost />
+        <CommunityModal community={owned()} detail={null} sections={sections} onLoadSection={onLoadSection} onJoin={vi.fn()} onRequestToJoin={vi.fn()} onCancelRequest={vi.fn()} onLeave={vi.fn()} onOpenChat={vi.fn()} onClose={vi.fn()} />
+      </>
+    )
+    return onLoadSection
+  }
+  const read = (section: 'banned' | 'requests' | 'invites', members: Array<{ address: string; name: string; requestId: string }>) => ({
+    kind: 'communityMemberSection' as const,
+    id: 'c8',
+    section,
+    page: 1,
+    members: members.map((m) => ({ ...m, role: 'none' })),
+    total: members.length,
+    loadingMore: false
+  })
+
+  it('draws the sections as the HUD pills, above the list', async () => {
+    renderSections({})
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    const strip = screen.getByRole('tablist', { name: 'Member sections' })
+    expect(within(strip).getAllByRole('tab').map((t) => t.textContent)).toEqual(['MEMBERS', 'JOIN REQUESTS', 'INVITED', 'BANNED'])
+  })
+
+  it('shows placeholder rows while a section loads, and its picture when it is empty', async () => {
+    renderSections({})
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
+    expect(screen.getAllByRole('status', { name: 'Loading' }).length).toBeGreaterThan(0)
+    cleanup()
+    renderSections({ banned: read('banned', []) })
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
+    expect(screen.getByText('No Banned Accounts')).toBeInTheDocument()
+    expect(screen.getByText("Banned accounts won't be able to find your Community.")).toBeInTheDocument()
+    expect(document.querySelector('img[src*="banned-img"]')).not.toBeNull()
+  })
+
+  it("puts a request's REJECT before its ACCEPT", async () => {
+    renderSections({ requests: read('requests', [{ address: '0xr', name: 'Asker', requestId: 'q1' }]) })
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    await userEvent.click(screen.getByRole('tab', { name: /JOIN REQUESTS/ }))
+    expect(screen.getAllByRole('button', { name: /^(REJECT|ACCEPT)$/ }).map((b) => b.textContent)).toEqual(['REJECT', 'ACCEPT'])
+  })
+})
+
 describe('community card members', () => {
   const owner = { address: '0xowner', name: 'Boss', role: 'owner', hasClaimedName: true }
   const mod = { address: '0xmod', name: 'Mod', role: 'moderator', hasClaimedName: true }
@@ -1251,10 +1304,11 @@ describe('community card members', () => {
   it('says the members are loading until the first page arrives, with no detail needed', async () => {
     const s = renderCard('member', { detail: null, members: listOf([], { loading: true }) })
     await openMembers()
-    // the members and the events, each still to arrive
-    expect(screen.getAllByText('Loading…')).toHaveLength(2)
+    // the members' placeholder rows, and the events still to arrive
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    expect(screen.getAllByText('Loading…')).toHaveLength(1)
     s.rerender({ detail: null, members: withMembers })
-    // the events alone
+    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
     expect(screen.getAllByText('Loading…')).toHaveLength(1)
     expect(screen.getByRole('button', { name: "View Plain's profile" })).toBeInTheDocument()
   })
@@ -1316,7 +1370,7 @@ describe('community card members', () => {
     expect((await menuFor(s, 'Boss')).labels).toEqual([])
   })
 
-  it('greys out handing over to a member without a NAME, with unity-explorer\'s reason', async () => {
+  it('greys out handing over to a member without a NAME, with the reason', async () => {
     const s = renderCard('owner')
     await openMembers()
     const { actions } = await menuFor(s, 'Plain')
@@ -1335,7 +1389,7 @@ describe('community card members', () => {
   it.each([
     ['Remove Member', 'Are you sure you want to remove [Plain] from the [Builders] Community?', 'KICK', 'kick'],
     ['Ban', 'Are you sure you want to ban [Plain] from the [Builders] Community?', 'BAN', 'ban']
-  ] as const)('%s asks first, with unity-explorer\'s question', async (label, question, confirm, action) => {
+  ] as const)('%s asks first', async (label, question, confirm, action) => {
     const s = renderCard('owner')
     await openMembers()
     const { actions } = await menuFor(s, 'Plain')

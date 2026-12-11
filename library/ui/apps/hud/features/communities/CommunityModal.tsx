@@ -1,11 +1,11 @@
-// Community detail modal — matches Unity's CommunityCardView: a wide card with a header
+// Community detail modal: a wide card with a header
 // (thumbnail, name, public/private, members, description, open-chat, Join/Joined, ⋮),
 // ANNOUNCEMENTS / MEMBERS / PLACES / PHOTOS tabs, and an Upcoming Events sidebar. Data
 // (places/events/photos) arrives via the bridge `communityDetail` relay; the announcements
 // (Announcements.tsx), the members and the Members tab's sections are read a page at a time.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, KebabMenu, Plus, Tabs, Trash, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -21,6 +21,8 @@ import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
 import publicIcon from '../../assets/lobby/public-icn.png'
 import privateIcon from '../../assets/lobby/private-icn.png'
 import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
+import invitesRequestImage from '../../assets/communities/invites-request-img.png'
+import bannedImage from '../../assets/communities/banned-img.png'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
@@ -31,10 +33,9 @@ import { PlaceActionButtons, PlaceJumpIn, travelToPlace, usePlaceActions } from 
 import { openCommunityEditModal } from './CommunityCreateModal'
 import { RequestRowActions } from './RequestRowActions'
 import { openPassport } from '../profile/Passport'
-import { openProfileCard } from '../profileCard/ProfileCard'
+import { openMemberMenu, type CardAction } from './MemberMenu'
 import { confirmUnblock } from '../friends/friendDialogs'
 import { openFriendRequest } from '../friends/FriendRequestPopup'
-import type { CardAction } from '../chat/ProfileCardPresentation'
 import type {
   Community,
   CommunityDetailMessage,
@@ -55,7 +56,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon, Spinner } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -97,15 +98,6 @@ function Description({ text }: { text: string }): React.JSX.Element {
   return <p ref={ref} className={styles.desc} title={text}>{text}</p>
 }
 
-function AddFriendIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-      <circle cx="9" cy="8" r="3.2" stroke="currentColor" strokeWidth="1.7" />
-      <path d="M3.5 19c0-3 2.5-4.6 5.5-4.6s5.5 1.6 5.5 4.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-      <path d="M19 8v6M16 11h6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-    </svg>
-  )
-}
 function PinIcon(): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
@@ -114,39 +106,38 @@ function PinIcon(): React.JSX.Element {
     </svg>
   )
 }
-/** The row's friendship buttons, as unity-explorer's member row: Add Friend, Accept Friend, Request
+/** The row's friendship buttons: Add Friend, Accept Friend, Request
  *  Sent (Cancel Request on hover) and Blocked (Unblock on hover). Friends get none. */
 export type FriendAction = 'add' | 'accept' | 'cancel' | 'unblock'
 
 function FriendButton({ relationship, onAction }: { relationship: Relationship; onAction: (action: FriendAction) => void }): React.JSX.Element | null {
-  if (relationship === 'none') {
-    return (
-      <button type="button" className={styles.addFriend} onClick={() => onAction('add')}>
-        <AddFriendIcon /> ADD FRIEND
-      </button>
-    )
-  }
-  if (relationship === 'incoming') {
-    return (
-      <button type="button" className={styles.addFriend} onClick={() => onAction('accept')}>
-        ACCEPT FRIEND
-      </button>
-    )
-  }
+  const plate = (className: string, label: string, onClick: () => void, children: React.ReactNode): React.JSX.Element => (
+    <Button appearance="hud" size="bare" variant="clear" className={`${styles.friendBtn} ${className}`} aria-label={label} onClick={onClick}>
+      {children}
+    </Button>
+  )
+  if (relationship === 'none') return plate(styles.friendAdd, 'ADD FRIEND', () => onAction('add'), <><MenusAdd size={20} aria-hidden="true" /> ADD FRIEND</>)
+  if (relationship === 'incoming') return plate(styles.friendAdd, 'ACCEPT FRIEND', () => onAction('accept'), <><MenusAdd size={20} aria-hidden="true" /> ACCEPT FRIEND</>)
   if (relationship === 'requested') {
-    return (
-      <button type="button" className={`${styles.requested} ${styles.swap}`} aria-label="Request Sent, Cancel Request" onClick={() => onAction('cancel')}>
-        <span className={styles.swapIdle}>REQUEST SENT</span>
-        <span className={styles.swapHover}>CANCEL REQUEST</span>
-      </button>
+    return plate(
+      styles.friendSent,
+      'Request Sent, Cancel Request',
+      () => onAction('cancel'),
+      <>
+        <span className={styles.friendIdle}><MenusPending size={18} /> REQUEST SENT</span>
+        <span className={`${styles.friendHover} ${styles.friendSmall}`}><MenusUnfriend size={18} /> CANCEL REQUEST</span>
+      </>
     )
   }
   if (relationship === 'blocked') {
-    return (
-      <button type="button" className={`${styles.requested} ${styles.swap}`} aria-label="Blocked, Unblock" onClick={() => onAction('unblock')}>
-        <span className={styles.swapIdle}>BLOCKED</span>
-        <span className={styles.swapHover}>UNBLOCK</span>
-      </button>
+    return plate(
+      styles.friendBlocked,
+      'Blocked, Unblock',
+      () => onAction('unblock'),
+      <>
+        <span className={styles.friendIdle}><MenusBlock size={20} /> BLOCKED</span>
+        <span className={styles.friendHover}>UNBLOCK</span>
+      </>
     )
   }
   return null
@@ -183,7 +174,7 @@ export function MemberRow({
   return (
     <div className={`${styles.member} ${menuOpen ? styles.memberActive : ''}`.trim()}>
       <button type="button" className={styles.memberMain} aria-label={`View ${base}'s profile`} onClick={onView}>
-        <Avatar src={member.picture} name={base} color={color} size={40} />
+        <Avatar src={member.picture} name={base} color={color} size={60} framed className={styles.memberAvatar} />
         <span className={styles.memberInfo}>
           <span className={styles.memberName} style={{ color }}>
             {base}
@@ -193,29 +184,45 @@ export function MemberRow({
         </span>
       </button>
       {actions != null ? <span className={styles.rowActions}>{actions}</span> : !self && <FriendButton relationship={relationship} onAction={onFriend} />}
-      {!self && (
-        <ControlButton
-          shape="circle"
-          size="lg"
-          className={styles.memberMenu}
-          aria-label={`More options for ${base}`}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-pressed={undefined}
-          active={menuOpen}
-          disabled={busy}
-          onClick={(e) => onMenu(e.currentTarget)}
-        >
-          <Kebab vertical />
-        </ControlButton>
-      )}
+      {/* its place is kept while hidden, so the row's buttons stay put as the pointer comes and goes */}
+      <Button
+        appearance="hud"
+        size="bare"
+        variant="clear"
+        className={styles.memberMenu}
+        aria-label={`More options for ${base}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        disabled={busy || self}
+        hidden={self ? true : undefined}
+        onClick={(e) => onMenu(e.currentTarget)}
+      >
+        <MaskIcon src={menuIcon} width={5.5} height={20} />
+      </Button>
     </div>
   )
 }
 
 function MemberTabs({ tabs, value, requests, onChange }: { tabs: MemberTab[]; value: MemberTab; requests: number; onChange: (tab: MemberTab) => void }): React.JSX.Element {
   const items: TabItem<MemberTab>[] = tabs.map((t) => ({ id: t, label: SECTION_LABEL[t], ...(t === 'requests' && requests > 0 ? { badge: requests } : {}) }))
-  return <Tabs variant="subtab" className={styles.memberTabs} items={items} value={value} onChange={onChange} aria-label="Member sections" />
+  return <Tabs variant="pill" className={styles.memberTabs} items={items} value={value} onChange={onChange} aria-label="Member sections" />
+}
+
+/** Placeholder rows while the members load. */
+function MemberSkeleton(): React.JSX.Element {
+  return (
+    <div className={styles.memberGrid} role="status" aria-label="Loading" aria-busy="true">
+      {Array.from({ length: 12 }, (_, i) => (
+        <div key={i} className={styles.memberSkeleton}>
+          <Skeleton tone="band" className={styles.skeletonFace} />
+          <span className={styles.skeletonLines}>
+            <Skeleton tone="band" className={styles.skeletonName} />
+            <Skeleton tone="band" className={styles.skeletonLine} />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 /** The end of a paged list of member rows: reads the next page when it comes into view, and shows
@@ -234,7 +241,7 @@ function MoreRows({ count, total, loadingMore, onLoadMore }: { count: number; to
 }
 
 /** A linked place: cover, name, like rate and position, and delete for a place the user owns. With
- *  the places service's row and a session, as unity-explorer's PlaceCardView: hovering (or focusing)
+ *  the places service's row and a session, hovering (or focusing)
  *  shows Like, Dislike, Favorite, Set as Home, Share and JUMP IN, and a press on the card opens
  *  Place Detail. A jump closes the community card (`onTravelled`). */
 function PlaceCard({ place, onDelete, deleting = false, onTravelled }: { place: CommunityPlace; onDelete?: () => void; deleting?: boolean; onTravelled: () => void }): React.JSX.Element {
@@ -300,7 +307,7 @@ function ActionablePlaceCard({ place, detail, onDelete, deleting, onTravelled }:
   )
 }
 
-/** unity-explorer's first tile in the card's Places grid for owners and moderators: opens the
+/** The first tile in the card's Places grid for owners and moderators: opens the
  *  Edit Community form, where places are linked. */
 function AddPlaceTile({ onClick }: { onClick: () => void }): React.JSX.Element {
   return (
@@ -333,7 +340,6 @@ function EventRow({ event }: { event: CommunityEvent }): React.JSX.Element {
   )
 }
 
-// unity-explorer's member menu (CommunityMemberListContextMenuSettings, MembersListView)
 const MEMBER_ACTION_LABEL: Record<CommunityMemberAction, string> = {
   demote: 'Demote Moderator',
   promote: 'Promote Moderator',
@@ -342,11 +348,11 @@ const MEMBER_ACTION_LABEL: Record<CommunityMemberAction, string> = {
   ban: 'Ban'
 }
 const MEMBER_ACTION_ICON: Record<CommunityMemberAction, React.ReactNode> = {
-  demote: <DemoteModeratorIcon />,
-  promote: <PromoteModeratorIcon />,
-  transfer: <TransferIcon />,
-  kick: <RemoveMemberIcon />,
-  ban: <BanIcon />
+  demote: <MenusRevokeOp size={20} />,
+  promote: <MenusGrantOp size={20} />,
+  transfer: <MenusTransferCommunity size={20} />,
+  kick: <MenusRemoveMember size={20} />,
+  ban: <MenusBanMember size={20} />
 }
 const TRANSFER_NEEDS_NAME = 'Community ownership can only be transferred to users who own a NAME.'
 
@@ -354,12 +360,14 @@ const TRANSFER_NEEDS_NAME = 'Community ownership can only be transferred to user
 // only, each with its empty text
 type MemberTab = 'members' | CommunityMemberSection
 const SECTION_LABEL: Record<MemberTab, string> = { members: 'MEMBERS', banned: 'BANNED', requests: 'JOIN REQUESTS', invites: 'INVITED' }
-const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: string }> = {
-  banned: { title: 'No Banned Accounts', body: "Banned accounts won't be able to find your Community." },
-  requests: { title: 'No Requests' },
-  invites: { title: 'No Invites' }
+const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: string; image: string }> = {
+  banned: { title: 'No Banned Accounts', body: "Banned accounts won't be able to find your Community.", image: bannedImage },
+  requests: { title: 'No Requests', image: invitesRequestImage },
+  invites: { title: 'No Invites', image: invitesRequestImage }
 }
 export const SECTION_LOAD_ERROR = 'There was an error loading this list. Please try again.'
+
+const ROW_LOOK = { accept: `${styles.rowBtn} ${styles.rowAccept}`, quiet: `${styles.rowBtn} ${styles.rowQuiet}` }
 
 // one object, so a card without sections keeps the same props between renders
 const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> = {}
@@ -465,7 +473,7 @@ export function CommunityModal({
   /** Open a member's menu at its button, with the owner's or moderator's actions; `onClose` runs
    *  when it closes. */
   onMemberMenu?: (member: CommunityMember, anchor: HTMLElement, actions: CardAction[], onClose: () => void) => void
-  /** Run an owner's or moderator's action on a member (asked first where unity-explorer asks). */
+  /** Run an owner's or moderator's action on a member (asked first for a transfer, a kick or a ban). */
   onMemberAction?: (id: string, address: string, action: CommunityMemberAction) => void
   onOpenChat: () => void
   /** The community's voice stream: live, whether the local user is in it, and whether they may
@@ -498,6 +506,7 @@ export function CommunityModal({
   onClose: () => void
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('announcements')
+  const scroller = useRef<HTMLDivElement>(null)
   const [coverFailed, setCoverFailed] = useState(false)
   // the places being deleted: their delete waits for the card's places (or an error) to come back
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set())
@@ -539,6 +548,7 @@ export function CommunityModal({
   }
   const rowActions = (section: CommunityMemberSection, row: CommunityRequestMember): React.ReactNode => (
     <RequestRowActions
+      look={ROW_LOOK}
       section={section}
       busy={acting.has(row.address)}
       onAnswer={(intention) => runRowAction(row, () => onManageRequest?.(row, intention))}
@@ -554,7 +564,7 @@ export function CommunityModal({
     setActing((prev) => new Set(prev).add(member.address))
     onMemberAction?.(community.id, member.address, action)
   }
-  // unity-explorer asks before a transfer, a kick or a ban; promoting and demoting run at once
+  // a transfer, a kick or a ban is asked first; promoting and demoting run at once
   const askMemberAction = (member: CommunityMember, action: CommunityMemberAction): void => {
     const name = splitName(member.name).base
     const face = <Avatar src={member.picture} name={name} color={knownUserColor(member.address, member.name)} size={64} />
@@ -566,7 +576,7 @@ export function CommunityModal({
               <div className={styles.confirmTransfer}>
                 <div className={styles.confirmFaces}>
                   {me != null && <Avatar src={me.picture} name={splitName(me.name).base} color={knownUserColor(me.address, me.name)} size={64} />}
-                  <TransferIcon size={24} />
+                  <MenusTransferCommunity size={24} />
                   {face}
                 </div>
                 <p>Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you.</p>
@@ -597,7 +607,6 @@ export function CommunityModal({
     setMenuFor(member.address)
     onMemberMenu(member, anchor, actions, () => setMenuFor(null))
   }
-  // unity-explorer's confirmation, with the community's picture
   const confirmDelete = (): void => {
     void showConfirm({
       title: `Are you sure you want to delete [${community.name}] Community?`,
@@ -608,7 +617,7 @@ export function CommunityModal({
       if (yes) onDelete?.(community.id)
     })
   }
-  // as unity-explorer: owners and moderators get the ADD PLACE tile, and delete on the places they own
+  // owners and moderators get the ADD PLACE tile, and delete on the places they own
   const canModify = community.role === 'owner' || community.role === 'moderator'
   const confirmRemovePlace = (place: CommunityPlace): void => {
     void showConfirm({
@@ -752,7 +761,9 @@ export function CommunityModal({
 
         <Tabs variant="underline" className={styles.tabs} items={TABS} value={tab} onChange={setTab} aria-label="Community sections" />
 
-        <div className={styles.tabBody}>
+        {tab === 'members' && memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
+        <div className={styles.tabScroll}>
+        <div ref={scroller} className={styles.tabBody}>
           {tab === 'announcements' ? (
             <Announcements
               posts={posts}
@@ -766,10 +777,9 @@ export function CommunityModal({
             />
           ) : tab === 'members' && memberTabs.length > 1 && shownTab !== 'members' ? (
             <>
-              <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />
               {(() => {
                 const read = sections[shownTab]
-                if (read == null) return <div className={styles.empty}>Loading…</div>
+                if (read == null) return <MemberSkeleton />
                 // a list that could not be read says so, rather than claiming there is nothing in it
                 if (read.failed === true) {
                   return (
@@ -783,11 +793,15 @@ export function CommunityModal({
                 }
                 if (read.members.length === 0) {
                   const empty = SECTION_EMPTY[shownTab]
-                  return <EmptyState variant="inline" title={empty.title} subtitle={empty.body} />
+                  return (
+                    <div className={styles.sectionEmpty}>
+                      <EmptyState icon={<img src={empty.image} alt="" className={styles.sectionEmptyImage} />} title={empty.title} subtitle={empty.body} />
+                    </div>
+                  )
                 }
                 return (
                   <>
-                    <div className={`${styles.memberGrid} ${styles.sectionGrid}`}>
+                    <div className={styles.memberGrid}>
                       {read.members.map((m) => (
                         <MemberRow
                           key={m.address}
@@ -811,9 +825,8 @@ export function CommunityModal({
             </>
           ) : tab === 'members' ? (
             <>
-            {memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
             {members == null || members.loading ? (
-              <div className={styles.empty}>Loading…</div>
+              <MemberSkeleton />
             ) : members.members.length > 0 ? (
               <>
                 <div className={styles.memberGrid}>
@@ -857,6 +870,8 @@ export function CommunityModal({
           ) : (
             <div className={styles.empty}>No photos shared yet.</div>
           )}
+        </div>
+        <ScrollThumb target={scroller} className={styles.tabThumb} />
         </div>
       </div>
 
@@ -1010,26 +1025,22 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
         else void confirmUnblock(splitName(member.name).base).then((ok) => ok && friends.act('unblock', member.address))
       }}
       onViewProfile={(address) => openPassport(address)}
-      onMemberMenu={(member, anchor, actions, closed) => {
-        // as the friends list's menu: up from the button, 5px right of and 10px above its centre
-        const r = anchor.getBoundingClientRect()
-        openProfileCard(member.address, r.left + r.width / 2 + 5 * (getHudScale() || 1), r.top + r.height / 2 - 10 * (getHudScale() || 1), {
-          above: true,
-          context: 'community',
+      onMemberMenu={(member, anchor, actions, closed) =>
+        openMemberMenu(member, anchor, getHudScale() || 1, {
           communityActions: actions,
-          // as unity-explorer, a chat closes the card first
+          inWorld: session.phase === 'world',
+          // a chat or a call opens the conversation, so the card closes first
           onMessage: (address) => {
             onClose()
             chat.openConversation(address)
           },
-          // a call opens the DM too, so it closes the card first as well
           onCall: (address) => {
             onClose()
             startCallWith(session, address)
           },
           onClose: closed
         })
-      }}
+      }
       onMemberAction={communities.memberAction}
       onEdit={() => openCommunityEditModal(community)}
       onDelete={communities.remove}
