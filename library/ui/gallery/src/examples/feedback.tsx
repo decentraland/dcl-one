@@ -575,7 +575,12 @@ export const feedbackEntries: GalleryEntry[] = [
         title: 'Illustrated World access card',
         render: () => (
           <div className={layout.hudHost}>
-            <ModalCard appearance="illustrated" ariaLabel="World entry refused" modal={false} width={480}>
+            <ModalCard
+              appearance="illustrated"
+              ariaLabel="World entry refused"
+              modal={false}
+              width={480}
+            >
               <ModalTitle title="World entry refused" centered />
               <p>This World is unavailable. Choose another destination.</p>
               <ModalActions align="center">
