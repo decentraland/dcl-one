@@ -41,6 +41,7 @@ impl TestWebsocket {
                     let data = message.into_data();
                     // Websocket still sends messages that are not protobuf messages
                     if &data == b"update" || data[0] == b'{' {
+                        log::debug!("Non-protobuf message {}", String::from_utf8_lossy(&data));
                         continue;
                     }
                     let ws_message = match WsSceneMessage::decode(data.as_slice()) {
