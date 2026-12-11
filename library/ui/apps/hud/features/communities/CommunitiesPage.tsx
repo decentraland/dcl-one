@@ -154,7 +154,7 @@ function RequestCard({
   return (
     <div className={`${styles.requestCard} ${menuOpen ? styles.requestCardActive : ''}`.trim()}>
       <button type="button" className={styles.requestCardMain} aria-label={`View ${base}'s profile`} onClick={onView}>
-        <Avatar src={member.picture} name={base} color={color} size={50} framed />
+        <Avatar src={member.picture} name={base} color={color} size={50} />
         <span className={styles.requestCardName}>
           <span className={styles.requestCardBase} style={{ color }}>{base}</span>
           {member.hasClaimedName === true ? <VerifiedBadge /> : <span className={styles.requestCardTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
