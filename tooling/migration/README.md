@@ -10,7 +10,8 @@ would each re-implement them.
 
 It reads from the sources (sessions are read-only) and writes only to the
 target. It needs `psql` and libpq 16 or later (`sslrootcert=system`) and Python 3.11 or later
-(`tomllib`), nothing else; `blobs --from-s3` also needs `boto3`.
+(`tomllib`), nothing else; `blobs --from-s3` also needs `boto3` (`blobs builder-server
+--from-url` reads the same files without it).
 
 Out of scope: the Catalyst content servers (`content.*` comes from peer sync;
 their operator denylist file has its own import, below),
@@ -45,7 +46,8 @@ in-app purchases cannot be clawed back by a later Apple refund
   (world images are rewritten to the copied thumbnails' CIDs).
 - **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET
   --item-files-dir "$STORAGE_ITEM_FILES_DIR"` copies the files and videos upstream
-  items name from the bucket's `contents/` into the node's item-files tree, the
+  items name from the bucket's `contents/` (or from the public URL that serves them,
+  `--from-url BASE`, with no credentials) into the node's item-files tree, the
   tree the node reads them from: `STORAGE_ITEM_FILES_DIR` when the node sets it,
   else `<STORAGE_ROOT_FOLDER>/item-files` (`--to "$STORAGE_ROOT_FOLDER"`).
   Run it, its `--verify` and `run builder-server` with the node's `STORAGE_*`
@@ -200,6 +202,7 @@ python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR"
+python3 tooling/migration/migrate.py blobs builder-server --from-url https://BUCKET-WEBSITE-HOST/contents --item-files-dir "$STORAGE_ITEM_FILES_DIR"
 python3 tooling/migration/migrate.py blobs builder-server --verify --item-files-dir "$STORAGE_ITEM_FILES_DIR"
 python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR" --repair
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`

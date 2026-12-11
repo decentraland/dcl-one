@@ -283,10 +283,17 @@ size is over 250,000,000 bytes, the largest file the node keeps
 (`builder.uploaded_contents.size`; an item's video up to that size, any other file too).
 
 `migrate.py blobs builder-server` fills that inventory. Upstream stored every item file
-and video in its bucket under `contents/<hash>`. The copy reads each hash the source's
-`items.contents` and `items.video` name from the bucket (`--from-s3 BUCKET`, keys under
-`contents/`) or from a local copy of that prefix (`--from-dir`, `aws s3 sync
-s3://<bucket>/contents DIR`), checks the bytes hash to the name, and stores them in the
+and video in its bucket under `contents/<hash>`, and serves each one publicly, unsigned,
+at `<BASE>/<hash>`. The copy reads each hash the source's `items.contents` and
+`items.video` name from exactly one of: the bucket (`--from-s3 BUCKET`, keys under
+`contents/`), a local copy of that prefix (`--from-dir`, `aws s3 sync
+s3://<bucket>/contents DIR`), or that public URL (`--from-url BASE`, such as the bucket's
+website endpoint ending in `/contents`), which needs no credentials. Over HTTP a 404 is a
+file absent upstream, as a missing key is; a 403 is one too once a file has read (a public
+bucket that doesn't list answers 403 for a missing key), and before that it stops the copy
+as wrong credentials do; a 429, a 5xx, a timeout or a body ending before its length is a
+read failure, retried. A file over 250,000,000 bytes is not read on and counts as a read
+failure. The copy checks the bytes hash to the name, and stores them in the
 item-files tree, `<STORAGE_ITEM_FILES_DIR>/<shard>/<hash>` (`--item-files-dir`, else that
 variable; `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<hash>` on a node that does not set it),
 where the node keeps item files apart from the content tree. Every item's files are copied, published ones

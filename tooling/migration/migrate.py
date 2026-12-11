@@ -1789,6 +1789,7 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex'
         'steps': {'item_content'},
         'tree': 'item-files',
         's3_prefix': 'contents/',
+        'from_url': True,
         'verify_bytes': True,
         'corrupt_named_by': """
 SELECT encode(convert_to(k, 'UTF8'), 'hex'), encode(convert_to(id::text, 'UTF8'), 'hex') FROM (
@@ -2289,7 +2290,8 @@ def cmd_blobs(args, sources):
         return cmd_event_posters(args)
     if args.source not in BLOB_SETS:
         raise MigrationError(f'no blob set for {args.source!r}; known: {", ".join(sorted(BLOB_SETS))}')
-    if args.from_url or args.refresh:
+    by_url = BLOB_SETS[args.source].get('from_url', False)
+    if (args.from_url and not by_url) or args.refresh:
         raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
     blobs = load_blobs_module()
     store = blob_store(args.source, args, blobs)
@@ -2300,12 +2302,20 @@ def cmd_blobs(args, sources):
             ensure_checkpoint_table(target_url)  # the ledger, which names the rows the import wrote
         return verify_blobs(args.source, store, target_url, log,
                             rehash=BLOB_SETS[args.source].get('verify_bytes', False))
-    if bool(args.from_dir) == bool(args.from_s3):
+    if by_url:
+        if sum(map(bool, (args.from_dir, args.from_s3, args.from_url))) != 1:
+            raise MigrationError('pass exactly one of --from-dir DIR, --from-s3 BUCKET or --from-url BASE')
+        if args.from_url and args.s3_prefix is not None:
+            raise MigrationError('--s3-prefix applies to --from-s3; --from-url BASE already ends at the prefix')
+    elif bool(args.from_dir) == bool(args.from_s3):
         raise MigrationError('pass exactly one of --from-dir DIR or --from-s3 BUCKET')
     prefix = args.s3_prefix if args.s3_prefix is not None else BLOB_SETS[args.source].get('s3_prefix', '')
     try:
-        upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
-    except (OSError, RuntimeError) as e:
+        if args.from_url:
+            upstream = blobs.HttpSource(args.from_url)
+        else:
+            upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
+    except (OSError, RuntimeError, ValueError) as e:
         raise MigrationError(str(e)) from e
     source_url = database_url(sources[args.source].database_env)
     keys = [k for (k,) in hex_rows(psql(source_url, BLOB_SETS[args.source]['source'] + ';\n', read_only=True), 1)]
@@ -2778,7 +2788,9 @@ def parser():
     blobs.add_argument('--object-metadata', type=Path, help='Camera: required JSONL with literal object_key and original content_type')
     blobs.add_argument('--from-dir', help='upstream storage folder (or a local sync of its bucket)')
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'
-                                          ' (default: its production one)')
+                                          ' (default: its production one); builder-server: the base URL that serves'
+                                          ' each file publicly at <BASE>/<hash>, such as the bucket\'s contents/'
+                                          ' prefix, in place of --from-s3 or --from-dir')
     blobs.add_argument('--refresh', action='store_true',
                        help='badges: copy every texture again; shop-server: recheck every source picture, including confirmed ones')
     blobs.add_argument('--from-s3', metavar='BUCKET', help='upstream S3 bucket (needs boto3)')

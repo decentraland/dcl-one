@@ -959,6 +959,151 @@ class ShortResponse(io.BytesIO):
         return self.promised - self.tell()
 
 
+class HeadedResponse(io.BytesIO):
+    """An HTTP body with its headers and the `length` http.client counts down."""
+
+    def __init__(self, data, headers=None, length=True):
+        super().__init__(data)
+        self.headers = headers or {}
+        self.counted = length
+
+    @property
+    def length(self):
+        return len(self.getvalue()) - self.tell() if self.counted else None
+
+
+class FakeHttp:
+    """`urlopen` for `HttpSource`: answers per URL, in order; an int is an HTTP error status."""
+
+    def __init__(self):
+        self.answers, self.requests = {}, []
+
+    def __call__(self, request, timeout):
+        self.requests.append(request)
+        answers = self.answers.get(request.full_url) or [404]
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(request.full_url, answer, 'x', {}, None)
+        if isinstance(answer, Exception):
+            raise answer
+        return HeadedResponse(answer) if isinstance(answer, bytes) else answer
+
+
+class HttpBlobCopy(unittest.TestCase):
+    BASE = 'https://bucket.example.test/contents'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.store = blobs.Store(self.tmp / 'node', tree='item-files')
+        self.http = FakeHttp()
+        self.source = blobs.HttpSource(self.BASE + '/', opener=self.http)
+        retry = unittest.mock.patch.object(blobs, 'RETRY_DELAY', 0)
+        retry.start()
+        self.addCleanup(retry.stop)
+
+    def serve(self, key, *answers):
+        self.http.answers[f'{self.BASE}/{key}'] = list(answers)
+
+    def copy(self, key):
+        return blobs.copy_one(self.source, self.store, key)
+
+    def test_when_the_file_is_served_it_should_store_it_by_hash_asking_with_a_fixed_user_agent(self):
+        data = pattern(blobs.READ_SIZE + 10)
+        key = blobs.hash_bytes_v1(data)
+        self.serve(key, data)
+        self.assertEqual(self.copy(key).status, 'copied')
+        self.assertEqual(self.store.path(key).read_bytes(), data)
+        request = self.http.requests[0]
+        self.assertEqual((request.full_url, request.get_header('User-agent'), request.get_header('Accept-encoding')),
+                         (f'{self.BASE}/{key}', 'dcl-migration', 'identity'))
+
+    def test_when_the_url_answers_404_it_should_record_the_file_missing_as_an_absent_s3_key(self):
+        outcome = self.copy(blobs.hash_bytes_v1(b'gone'))
+        self.assertEqual((outcome.status, outcome.reason), ('missing', 'absent upstream'))
+
+    def test_when_the_url_answers_403_before_any_file_read_it_should_stop_the_copy_and_after_one_record_it_missing(self):
+        key = blobs.hash_bytes_v1(b'hidden')
+        self.serve(key, 403)
+        with self.assertRaises(blobs.Denied):
+            self.copy(key)
+        self.source.readable = True
+        outcome = self.copy(key)
+        self.assertEqual(outcome.status, 'missing')
+        self.assertIn('access denied', outcome.reason)
+
+    def test_when_a_probed_file_reads_it_should_mark_the_source_readable(self):
+        data = b'present'
+        self.serve(blobs.hash_bytes_v1(data), data)
+        result = blobs.probe(self.source, [blobs.hash_bytes_v1(data), blobs.hash_bytes_v1(b'gone')])
+        self.assertEqual((result.readable, self.source.readable), (1, True))
+
+    def test_when_the_server_fails_or_times_out_once_it_should_retry_and_store_the_file(self):
+        for answer in (503, 429, urllib.error.URLError(TimeoutError('timed out'))):
+            data = repr(answer).encode()
+            key = blobs.hash_bytes_v1(data)
+            self.serve(key, answer, data)
+            self.assertEqual(self.copy(key).status, 'copied', answer)
+
+    def test_when_the_server_keeps_failing_it_should_report_the_file_failed(self):
+        key = blobs.hash_bytes_v1(b'x')
+        self.serve(key, 502)
+        outcome = self.copy(key)
+        self.assertEqual(outcome.status, 'failed')
+        self.assertIn('HTTP 502', outcome.reason)
+        self.assertEqual(len(self.http.requests), blobs.READ_ATTEMPTS)
+
+    def test_when_the_server_answers_another_client_error_it_should_stop_the_copy(self):
+        key = blobs.hash_bytes_v1(b'x')
+        self.serve(key, 400)
+        with self.assertRaisesRegex(blobs.SourceError, 'HTTP 400'):
+            self.copy(key)
+
+    def test_when_the_body_ends_before_its_content_length_it_should_retry_rather_than_call_it_corrupt(self):
+        data = pattern(5000)
+        key = blobs.hash_bytes_v1(data)
+        self.serve(key, ShortResponse(data[:100], len(data)), data)
+        self.assertEqual(self.copy(key).status, 'copied')
+        self.serve(key, *(ShortResponse(data[:100], len(data)) for _ in range(blobs.READ_ATTEMPTS)))
+        self.store.path(key).unlink()
+        outcome = self.copy(key)
+        self.assertEqual(outcome.status, 'failed')
+        self.assertIn('cut short', outcome.reason)
+
+    def test_when_the_bytes_do_not_hash_to_the_name_it_should_report_the_file_corrupt(self):
+        key = blobs.hash_bytes_v1(b'expected')
+        self.serve(key, b'something else')
+        self.assertEqual(self.copy(key).status, 'corrupt')
+        self.assertFalse(self.store.path(key).exists())
+
+    def test_when_the_file_is_gzip_encoded_it_should_store_the_inflated_bytes(self):
+        data = pattern(5000)
+        key = blobs.hash_bytes_v1(data)
+        self.serve(key, HeadedResponse(gzip.compress(data), {'Content-Encoding': 'gzip'}))
+        self.assertEqual(self.copy(key).status, 'copied')
+        self.assertEqual(self.store.path(key).read_bytes(), data)
+
+    def test_when_a_file_is_over_the_largest_the_node_keeps_it_should_fail_without_reading_it_again(self):
+        source = blobs.HttpSource(self.BASE, opener=self.http, cap=10)
+        for counted in (True, False):
+            with self.subTest(content_length=counted):
+                self.http.requests.clear()
+                data = pattern(11 + counted)
+                key = blobs.hash_bytes_v1(data)
+                self.serve(key, HeadedResponse(data, length=counted))
+                outcome = blobs.copy_one(source, self.store, key)
+                self.assertEqual(outcome.status, 'failed')
+                self.assertIn('over 10 bytes, the largest file the node keeps', outcome.reason)
+                self.assertEqual(len(self.http.requests), 1)
+                self.assertEqual(list((self.tmp / 'node').rglob('*.tmp')), [])
+                self.assertFalse(self.store.path(key).exists())
+
+    def test_when_the_base_is_not_an_http_url_it_should_refuse_it(self):
+        for base in ('s3://bucket/contents', 'bucket.example.test/contents', 'https://b.example.test/c?x=1', ''):
+            with self.assertRaises(ValueError, msg=base):
+                blobs.HttpSource(base)
+
+
 class BadgeArt(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -1310,6 +1455,26 @@ class ItemFilesTreeSelection(unittest.TestCase):
                     code, err = self.run_cli(*argv)
                     self.assertEqual((code, message in err), (1, True), err)
         self.assertFalse(Path(missing).exists())
+
+    def test_when_a_builder_copy_names_no_source_or_more_than_one_it_should_refuse_before_any_database(self):
+        os.environ['TARGET_DATABASE_URL'] = 'postgres://localhost/unused'
+        tree = ('--item-files-dir', str(self.item_files))
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for argv, message in (
+                    (('blobs', 'builder-server', *tree), 'exactly one of --from-dir DIR, --from-s3 BUCKET or --from-url BASE'),
+                    (('blobs', 'builder-server', *tree, '--from-url', 'https://b.example.test/contents',
+                      '--from-s3', 'bucket'), 'exactly one of'),
+                    (('blobs', 'builder-server', *tree, '--from-url', 'https://b.example.test/contents',
+                      '--from-dir', str(self.tmp)), 'exactly one of'),
+                    (('blobs', 'builder-server', *tree, '--from-url', 'https://b.example.test/contents',
+                      '--s3-prefix', 'contents/'), '--s3-prefix applies to --from-s3'),
+                    (('blobs', 'builder-server', *tree, '--from-url', 'ftp://b.example.test/contents'),
+                     'is not an http(s) base URL'),
+                    (('blobs', 'worlds-content-server', '--to', str(self.tmp), '--from-url', 'https://b.example.test'),
+                     '--from-url and --refresh apply')):
+                with self.subTest(argv=argv):
+                    code, err = self.run_cli(*argv)
+                    self.assertEqual((code, message in err), (1, True), err)
 
     def test_when_a_run_checks_builder_and_worlds_blobs_it_should_open_each_tree_from_its_own_setting(self):
         content = self.tmp / 'shared' / 'content'

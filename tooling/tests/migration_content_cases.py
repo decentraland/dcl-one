@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import unittest.mock
+import urllib.error
 from unittest.mock import patch
 
 from tooling.tests import migration_harness as harness
@@ -209,6 +210,52 @@ class ContentMigrationCases:
                                      '--accept-corrupt', model, sources_dir=harness.migrate.SOURCES)
         self.assertEqual(code, 1, out + err.getvalue())
         self.assertIn('--accept-corrupt applies only', out + err.getvalue())
+
+    BUCKET_URL = 'https://bucket.example.test/contents'
+
+    def served_from(self, upstream):
+        """`urlopen` answering `<BUCKET_URL>/<hash>` with the file of that name in `upstream`, else 404."""
+        def urlopen(request, timeout):
+            assert request.get_header('User-agent') == 'dcl-migration'
+            name = request.full_url.removeprefix(self.BUCKET_URL + '/')
+            if '/' in name or not (upstream / name).is_file():
+                raise urllib.error.HTTPError(request.full_url, 404, 'Not Found', {}, None)
+            return io.BytesIO((upstream / name).read_bytes())
+        return unittest.mock.patch.object(harness.blobs.urllib.request, 'urlopen', urlopen)
+
+    def test_when_copying_builder_item_files_from_a_public_url_it_should_treat_them_as_from_the_bucket(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_url')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes', 'thumbnail.png': b'png bytes'})
+        lost = hashes['thumbnail.png']
+        (upstream / lost).rename(upstream.parent / 'aside')
+        missing = "SELECT string_agg(object_key || ' ' || reason, ',') FROM dcl_migration.blob_missing WHERE source = 'builder-server';\n"
+        with self.served_from(upstream):
+            code, out = copy('--from-url', self.BUCKET_URL)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'from {self.BUCKET_URL}/ into', out)
+            self.assertEqual(self.sql(tgt, missing).strip(), f'{lost} absent upstream')
+            stored = self.in_tree(node / 'item-files', hashes['model.glb'])
+            self.assertEqual(stored.read_bytes(), b'glb bytes')
+
+            (upstream.parent / 'aside').rename(upstream / lost)
+            code, out = copy('--from-url', self.BUCKET_URL, '--retry-missing')
+            self.assertEqual(code, 0, out)
+            self.assertTrue(self.in_tree(node / 'item-files', lost).is_file())
+
+            stored.write_bytes(b'xxx bytes')
+            code, out = copy('--from-url', self.BUCKET_URL, '--repair')
+            self.assertEqual(code, 0, out)
+            self.assertEqual(stored.read_bytes(), b'glb bytes')
+
+            other = '7b500000-0000-4000-8000-00000000005b'
+            damaged = item(other, {'model.glb': b'cap bytes'})[0]['model.glb']
+            (upstream / damaged).write_bytes(b'other bytes')
+            code, out = copy('--from-url', self.BUCKET_URL)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f'{damaged}: bytes do not hash to the key, named by items {other}', out)
+            code, out = copy('--from-url', self.BUCKET_URL, '--accept-corrupt', damaged)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'{damaged} bytes do not hash to the key', self.sql(tgt, missing))
 
     def test_when_a_draft_names_only_entries_the_import_drops_it_should_judge_its_video_and_names_without_them(self):
         clip, slashed, nameless = ('7b400000-0000-4000-8000-00000000007a', '7b400000-0000-4000-8000-00000000007b',
