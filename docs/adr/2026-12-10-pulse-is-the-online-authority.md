@@ -49,8 +49,8 @@ older session, also between a scene listener and a player session of one wallet.
 Scene listeners and the authoritative host do hold native sessions and can state a
 realm; they are excluded by their markers (`PeerState.scene_listener` and the
 authoritative-server address). Cast streamers and watchers, voice-only participants
-and bots never connect to Pulse, so no filter is needed for them. Where a member is means the
-realm that admission resolved for its session and the parcel of its last accepted
+and bots never connect to Pulse, so no filter is needed for them. Where a member
+is means the realm that admission resolved for its session and the parcel of its last accepted
 position.
 
 **Which realm is which.** Admission decides, once, and Pulse stamps the result on
@@ -184,12 +184,14 @@ byte, except what this ADR lists: the `Unavailable` answers in the table above (
 `connected_addresses` on events and `null` counts on world scenes) and the
 Genesis-only rosters below. What changes is what the numbers mean: the legacy
 statistics routes list native Pulse members instead of heartbeat peers. Every peer
-and island route, under every prefix the stats router mounts (`/`, `/comms`,
-`/stats`), lists Genesis members only, the same set, and so do `/parcels` and
-`/hot-scenes`: all four legacy statistics answers (`peers`, `islands`, `parcels`,
-`hot-scenes`) read Genesis members only. No World player's wallet or position is in
-a public roster, while World totals still count them. Ids are
-lower-cased (the 2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed
+and island route, under every prefix the stats router mounts (`/` and `/comms`,
+and `/stats` only with `shared_root`), lists Genesis members only, the same set, and
+so do `/parcels` and `/hot-scenes`: all four legacy statistics answers (`peers`,
+`islands`, `parcels`, `hot-scenes`) read Genesis members only. No World player's
+wallet or position appears in them, while World totals still count them. Explore's
+`connected_addresses` (with `with_connected_users=true`) keeps its parity behaviour:
+it lists wallets, never positions, for World places and events, as the pinned
+upstream API does, and nothing is filtered there. Ids are lower-cased (the 2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed
 order (it keeps insertion order), with positions up to five seconds old, and a
 place's count is the number of distinct wallets on its parcels now.
 
@@ -303,7 +305,7 @@ throughout, except what "Public shapes stay" lists.
   its signed fetches. The same holds for World players: a World's `/about` hostname
   is this node and there is no per-World statistics route, so a World scene cannot
   verify signed fetches against `/comms/peers`. That is the price of keeping World
-  positions out of public rosters.
+  positions out of the legacy statistics rosters.
 - Realm and position are claimed by the client, as heartbeats were. One wallet is
   one member, so inflating a count takes many wallets, and admission is not keyed
   on them.
