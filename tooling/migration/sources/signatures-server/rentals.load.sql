@@ -11,22 +11,46 @@
 -- periods step matches.
 UPDATE stage s
    SET status = rent.status, started_at = rent.started_at, rented_days = rent.rented_days,
-       tenant = COALESCE(rent.tenant, s.tenant)
-  FROM (SELECT DISTINCT ON (s.id) s.id, src.status, src.started_at, src.rented_days, src.tenant
+       period_chosen = COALESCE(rent.period_chosen, s.period_chosen), tenant = COALESCE(rent.tenant, s.tenant)
+  FROM (SELECT DISTINCT ON (s.id) s.id, src.status, src.started_at, src.rented_days, src.period_chosen, src.tenant
           FROM stage s
           JOIN (SELECT n.id, n.signature, n.expiration < '1970-01-02' AS synced, n.status::text AS status,
-                       n.started_at AT TIME ZONE 'UTC' AS started_at, n.rented_days, l.tenant,
+                       n.started_at AT TIME ZONE 'UTC' AS started_at, n.rented_days, n.period_chosen, l.tenant,
                        n.updated_at AT TIME ZONE 'UTC' AS updated_at
                   FROM signatures.rentals n LEFT JOIN signatures.rental_listings l ON l.id = n.id
                 UNION ALL
                 SELECT t.id, t.signature, t.expiration AT TIME ZONE 'UTC' < '1970-01-02', t.status, t.started_at,
-                       t.rented_days, t.tenant, t.updated_at
+                       t.rented_days, t.period_chosen, t.tenant, t.updated_at
                   FROM stage t) src
             ON src.signature = s.signature AND src.status IN ('executed', 'claimed')
            AND (src.synced OR src.id = s.id)
          WHERE s.status NOT IN ('executed', 'claimed')
          ORDER BY s.id, src.status = 'claimed' DESC, src.updated_at DESC) rent
  WHERE s.id = rent.id;
+
+-- The same rent reaches a listing the node already holds when its sync-made
+-- row comes later (and is skipped below). Its `updated_at` is kept, so its
+-- periods and later upstream versions still match it.
+CREATE TEMP TABLE rental_node_rent AS
+SELECT DISTINCT ON (r.id) r.id, h.status, h.started_at, h.rented_days, h.period_chosen, h.tenant
+  FROM signatures.rentals r
+  JOIN stage h ON h.signature = r.signature AND h.id <> r.id
+ WHERE r.expiration >= '1970-01-02' AND r.status NOT IN ('executed', 'claimed')
+   AND h.expiration AT TIME ZONE 'UTC' < '1970-01-02' AND h.status IN ('executed', 'claimed')
+ ORDER BY r.id, h.status = 'claimed' DESC, h.updated_at DESC;
+
+UPDATE signatures.rentals r
+   SET status = n.status::signatures.rental_status, started_at = n.started_at AT TIME ZONE 'UTC',
+       rented_days = n.rented_days, period_chosen = COALESCE(n.period_chosen, r.period_chosen), cancel_reason = NULL
+  FROM rental_node_rent n
+ WHERE r.id = n.id;
+
+UPDATE signatures.rental_listings l
+   SET tenant = COALESCE(n.tenant, l.tenant)
+  FROM rental_node_rent n
+ WHERE l.id = n.id;
+
+DROP TABLE rental_node_rent;
 
 -- Listings leaving `open` first, so the checks below see them closed when the
 -- same batch carries their open replacement. Only open rows match, so the

@@ -50,9 +50,9 @@ LAND/Estate rentals listings.
   age leaves the rent of a target row of its id that is `executed` or
   `claimed`, and a listing takes the rent of a sync-made row of its
   signature (below). The row then lands with that rent's status,
-  `started_at`, `rented_days` and tenant, and the upstream `updated_at`, so
-  a spent signature never lands `open` and the listing's periods still
-  match.
+  `started_at`, `rented_days`, `period_chosen` and tenant, and the upstream
+  `updated_at`, so a spent signature never lands `open` and the listing's
+  periods still match.
 - No other older upstream status replaces a newer target row. An older
   upstream `open` or `cancelled` leaves a node cancellation and its reason
   as they are.
@@ -76,7 +76,10 @@ LAND/Estate rentals listings.
   sync-made row, then the row the node already holds, then the earliest
   `(updated_at, id)`. So a refused listing does not hold back the node's
   row of its signature. The others are skipped, with their listing rows and
-  periods, and reported in a NOTICE. A listing new to the node replaces a
+  periods, and reported in a NOTICE. A rented sync-made row that arrives
+  after its listing is skipped, and the node's listing, when not rented,
+  takes its rent (its `updated_at` kept, its reason cleared). A listing new
+  to the node replaces a
   sync-made row holding its signature under another id (the row and its
   listing row are deleted, then the listing is inserted with the rent it
   took), whatever that row's `updated_at`, when the listing passes the
