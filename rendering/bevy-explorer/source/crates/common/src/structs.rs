@@ -2982,7 +2982,39 @@ pub enum Rolloff {
     /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
     /// smooth fade to silence at 50 m.
     InverseDistance,
+    /// A nearby player's voice: full volume within 3 m, half at 8 m, 3% at 14 m, silent from
+    /// 16 m, along a cubic curve through those points (see [`NEARBY_VOICE_CURVE`]).
+    NearbyVoice,
 }
+
+/// One point of [`NEARBY_VOICE_CURVE`]: a distance in metres, the gain there, and the slope (gain
+/// per metre) arriving at it and leaving it.
+struct CurvePoint {
+    distance: f32,
+    gain: f32,
+    slope_in: f32,
+    slope_out: f32,
+}
+
+const fn point(distance: f32, gain: f32, slope_in: f32, slope_out: f32) -> CurvePoint {
+    CurvePoint {
+        distance,
+        gain,
+        slope_in,
+        slope_out,
+    }
+}
+
+/// The gain of a nearby voice by distance. Between two points the gain is the cubic Hermite
+/// curve through their gains, leaving the first at its `slope_out` and arriving at the second at
+/// its `slope_in`; past the last point it stays at the last gain, which is zero.
+const NEARBY_VOICE_CURVE: [CurvePoint; 5] = [
+    point(0.0, 1.0, 0.0, 0.0),
+    point(3.0, 1.0, 0.0, 0.0),
+    point(8.0, 0.5, -0.15, -0.15),
+    point(14.0, 0.03, -0.04, -0.02),
+    point(16.0, 0.0, -0.01, 0.0),
+];
 
 impl Rolloff {
     /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
@@ -2998,7 +3030,31 @@ impl Rolloff {
             Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
             Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
             Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
+            Rolloff::NearbyVoice => Self::nearby_voice(distance),
         }
+    }
+
+    fn nearby_voice(distance: f32) -> f32 {
+        let last = &NEARBY_VOICE_CURVE[NEARBY_VOICE_CURVE.len() - 1];
+        // a distance that is not a number is silent, not loud
+        if distance.is_nan() || distance >= last.distance {
+            return last.gain;
+        }
+        let distance = distance.max(0.0);
+        for pair in NEARBY_VOICE_CURVE.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            if distance <= to.distance {
+                let span = to.distance - from.distance;
+                let s = (distance - from.distance) / span;
+                let (s2, s3) = (s * s, s * s * s);
+                let gain = (2. * s3 - 3. * s2 + 1.) * from.gain
+                    + (s3 - 2. * s2 + s) * span * from.slope_out
+                    + (-2. * s3 + 3. * s2) * to.gain
+                    + (s3 - s2) * span * to.slope_in;
+                return gain.clamp(0.0, 1.0);
+            }
+        }
+        last.gain
     }
 
     /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
@@ -3640,6 +3696,38 @@ mod tests {
                 (gain - expected).abs() < 1e-5,
                 "{distance} m: {gain}, expected {expected}"
             );
+        }
+    }
+
+    /// A nearby voice holds full volume to 3 m, is half at 8 m, 3% at 14 m and silent from 16 m,
+    /// falling smoothly between those points and never rising with distance.
+    #[test]
+    fn a_nearby_voice_fades_to_silence_at_16_m() {
+        for (distance, expected) in [
+            (0.0, 1.0),
+            (3.0, 1.0),
+            (8.0, 0.5),
+            (14.0, 0.03),
+            (16.0, 0.0),
+            (30.0, 0.0),
+            (f32::INFINITY, 0.0),
+            (f32::NAN, 0.0),
+            (-1.0, 1.0),
+        ] {
+            let gain = Rolloff::NearbyVoice.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+        let mut previous = 1.0;
+        for step in 0..=1700 {
+            let gain = Rolloff::NearbyVoice.gain(step as f32 * 0.01);
+            assert!(
+                (0.0..=1.0).contains(&gain) && gain <= previous + 1e-6,
+                "step {step}: {gain}"
+            );
+            previous = gain;
         }
     }
 
