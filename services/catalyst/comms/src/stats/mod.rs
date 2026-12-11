@@ -37,7 +37,7 @@ impl Replica {
                 .or_insert(index);
         }
     }
-    /// A snapshot carries one record per wallet (`Update::valid` refuses duplicates).
+    /// A snapshot carries one record per wallet (`Update::sanitize` drops repeats).
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {

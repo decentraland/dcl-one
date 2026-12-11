@@ -509,6 +509,87 @@ mod members {
     }
 
     #[test]
+    fn a_dropped_upsert_keeps_the_old_record_and_repeated_wallets_keep_the_first() {
+        let mut stream = Stream::new();
+        let old = member(1, (1, 1), 10);
+        stream.send(&Update::Snapshot {
+            revision: 0,
+            state: Snapshot {
+                members: vec![old.clone()],
+                ..Default::default()
+            },
+        });
+        // An upsert for a known wallet that is malformed is dropped: the old record stays.
+        let mut moved = member(1, (5, 5), 50);
+        moved.position[0] = f64::NAN;
+        stream.send(&change(1, 100, vec![moved], &[]));
+        assert_eq!(sorted(&stream.reader.snapshot()), vec![old.clone()]);
+        // Repeated wallets in one change keep the first record.
+        stream.send(&change(
+            2,
+            200,
+            vec![member(1, (6, 6), 60), member(1, (7, 7), 70)],
+            &[],
+        ));
+        assert_eq!(
+            sorted(&stream.reader.snapshot()),
+            vec![member(1, (6, 6), 60)]
+        );
+        // The same holds inside a checkpoint.
+        stream.send(&Update::Snapshot {
+            revision: 3,
+            state: Snapshot {
+                members: vec![member(2, (1, 1), 10), member(2, (2, 2), 20)],
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            sorted(&stream.reader.snapshot()),
+            vec![member(2, (1, 1), 10)]
+        );
+    }
+
+    #[test]
+    fn an_update_with_every_record_dropped_still_applies_its_other_parts() {
+        let mut stream = Stream::new();
+        stream.send(&Update::Snapshot {
+            revision: 0,
+            state: Snapshot {
+                members: vec![member(1, (1, 1), 10)],
+                taken_at_ms: 10,
+                ..Default::default()
+            },
+        });
+        let mut bad = member(2, (2, 2), 20);
+        bad.realm = Some("".into());
+        // Nothing valid is left, yet the change is accepted: the table is unchanged, the
+        // timestamp advances and the next revision is not a gap.
+        stream.send(&change(1, 100, vec![bad.clone()], &[]));
+        let view = stream.reader.snapshot();
+        assert_eq!(sorted(&view), vec![member(1, (1, 1), 10)]);
+        assert_eq!(view.taken_at_ms, 100);
+        stream.send(&change(2, 200, vec![member(3, (3, 3), 30)], &[]));
+        assert_eq!(stream.reader.snapshot().members.len(), 2);
+        // A checkpoint whose members are all bad replaces the table with an empty one and
+        // keeps its peers.
+        stream.send(&Update::Snapshot {
+            revision: 3,
+            state: Snapshot {
+                peers: vec![Peer {
+                    address: "0xabc".into(),
+                    position: [1.0, 2.0, 3.0],
+                    time: 1,
+                }],
+                members: vec![bad],
+                ..Default::default()
+            },
+        });
+        let view = stream.reader.snapshot();
+        assert!(view.members.is_empty());
+        assert_eq!(view.peers.len(), 1);
+    }
+
+    #[test]
     fn a_held_snapshot_shares_member_strings_with_the_next_view() {
         let mut stream = Stream::new();
         stream.send(&Update::Snapshot {
