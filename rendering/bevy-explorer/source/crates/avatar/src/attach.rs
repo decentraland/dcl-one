@@ -14,7 +14,7 @@ use common::{
     structs::{AttachPoints, PrimaryUser},
     util::TryPushChildrenEx,
 };
-use comms::global_crdt::{ForeignPlayer, GlobalCrdtState};
+use comms::global_crdt::{CrdtContexts, ForeignPlayer, GlobalCrdtState};
 use dcl_component::{
     proto_components::sdk::components::{AvatarAnchorPointType, PbAvatarAttach},
     SceneComponentId,
@@ -22,7 +22,7 @@ use dcl_component::{
 use dcl_types::interface::ComponentPosition;
 use scene_material::{SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG};
 use scene_runner::{
-    renderer_context::SceneCrdtContexts,
+    renderer_context::RendererSceneContext,
     update_world::{
         mesh_collider::DisableCollisions,
         transform_and_parent::{AvatarAttachStage, ParentPositionSync},
@@ -124,7 +124,8 @@ struct Targets<'w, 's> {
             Option<&'static AttachPoints>,
         ),
     >,
-    scene_contexts: SceneCrdtContexts<'w, 's>,
+    scenes: Query<'w, 's, &'static RendererSceneContext>,
+    crdt_contexts: Res<'w, CrdtContexts>,
     contexts: Query<'w, 's, &'static GlobalCrdtState>,
     changed_avatars: Query<'w, 's, (), Or<(Added<AttachPoints>, Changed<AvatarShape>)>>,
     new_players: Query<'w, 's, &'static ForeignPlayer, Added<ForeignPlayer>>,
@@ -159,7 +160,12 @@ impl Targets<'_, '_> {
             Arrivals::None => false,
             Arrivals::Avatars => true,
             Arrivals::Players(contexts) => scene
-                .and_then(|scene| self.scene_contexts.of(scene.root))
+                .and_then(|scene| {
+                    self.scenes
+                        .get(scene.root)
+                        .ok()
+                        .and_then(|s| self.crdt_contexts.try_for_scene_hash(&s.hash))
+                })
                 .is_some_and(|context| contexts.contains(&context)),
         }
     }
@@ -207,10 +213,12 @@ impl Targets<'_, '_> {
             }
             (AttachTargets::Players, None) => None,
             (AttachTargets::Players, Some(id)) => {
-                let found = id
-                    .parse::<Address>()
-                    .ok()
-                    .zip(scene.and_then(|scene| self.scene_contexts.of(scene.root)));
+                let found = id.parse::<Address>().ok().zip(scene.and_then(|scene| {
+                    self.scenes
+                        .get(scene.root)
+                        .ok()
+                        .and_then(|s| self.crdt_contexts.try_for_scene_hash(&s.hash))
+                }));
                 let found = found.and_then(|(address, context)| {
                     let player = self.contexts.get(context).ok()?.player(&address)?;
                     self.players.get(player).ok()
