@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
@@ -8,8 +8,9 @@ import Text from '/@/atoms/Text';
 import { t } from '/@/modules/store/translation/utils';
 import InfluencePng from '/assets/images/influence.png';
 
+import { GITHUB_RELEASES_URL } from '/shared/urls';
 import { actions } from '/@/modules/store/settings';
-import { analytics } from '#preload';
+import { analytics, misc } from '#preload';
 import { useDispatch, useSelector } from '#store';
 import { Modal } from '../index';
 import { Row } from '../../Row';
@@ -19,13 +20,14 @@ interface Props {
   open: boolean;
   onClose: () => void;
   version: string;
-  /** The release asks every older app to update, so the prompt offers no way out. */
+  /** The release asks every older app to update, so the prompt has no close button. */
   required?: boolean;
 }
 
 export function UpdateAvailableModal({ open, onClose, version, required = false }: Props) {
   const dispatch = useDispatch();
   const installing = useSelector(state => state.settings.installingUpdate);
+  const [installFailed, setInstallFailed] = useState(false);
 
   useEffect(() => {
     if (open) void analytics.track('Update Prompt', { action: 'shown', version });
@@ -35,6 +37,14 @@ export function UpdateAvailableModal({ open, onClose, version, required = false 
     void analytics.track('Update Prompt', { action: 'dismiss', version });
     onClose();
   }, [onClose, version]);
+
+  const handleInstall = useCallback(() => {
+    void analytics.track('Update Prompt', { action: 'install', version });
+    setInstallFailed(false);
+    void dispatch(actions.installUpdate())
+      .unwrap()
+      .catch(() => setInstallFailed(true));
+  }, [dispatch, version]);
 
   return (
     <Modal
@@ -78,10 +88,7 @@ export function UpdateAvailableModal({ open, onClose, version, required = false 
                   />
                 ) : undefined
               }
-              onClick={() => {
-                void analytics.track('Update Prompt', { action: 'install', version });
-                dispatch(actions.installUpdate());
-              }}
+              onClick={handleInstall}
             >
               {installing
                 ? t('modal.app_settings.update.installing')
@@ -97,6 +104,14 @@ export function UpdateAvailableModal({ open, onClose, version, required = false 
                 )}
               </Text>
             </Row>
+            {required && installFailed && (
+              <Button
+                variant="text"
+                onClick={() => void misc.openExternal(`${GITHUB_RELEASES_URL}/${version}`)}
+              >
+                {t('modal.app_settings.update.install_failed')}
+              </Button>
+            )}
           </div>
         </div>
       </div>

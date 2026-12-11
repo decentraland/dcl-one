@@ -80,6 +80,14 @@ const initialState: UpdateStatus = {
   releaseNotes: null,
 };
 
+const forgetUpdate = (state: UpdateStatus) => {
+  state.updateInfo = {
+    ...initialState.updateInfo,
+    version: state.updateInfo.version,
+    required: state.updateInfo.required,
+  };
+};
+
 const stopDownloading = (state: UpdateStatus) => {
   state.downloadingUpdate.isDownloading = false;
   if (!state.downloadingUpdate.finished) state.downloadingUpdate.progress = 0;
@@ -117,7 +125,7 @@ const slice = createSlice({
       .addCase(checkForUpdates.pending, (state, action) => {
         if (action.meta.arg.silent) return;
         state.checkForUpdates.status = 'loading';
-        state.updateInfo = initialState.updateInfo;
+        forgetUpdate(state);
         state.releaseNotes = initialState.releaseNotes;
       })
       .addCase(checkForUpdates.fulfilled, (state, action) => {
@@ -127,7 +135,7 @@ const slice = createSlice({
       .addCase(checkForUpdates.rejected, (state, action) => {
         if (action.meta.arg.silent) return;
         state.checkForUpdates.status = 'failed';
-        state.updateInfo = initialState.updateInfo;
+        forgetUpdate(state);
       })
       .addCase(downloadUpdate.pending, state => {
         state.downloadingUpdate.isDownloading = true;
@@ -169,14 +177,16 @@ export const notifyUpdate = createAsyncThunk(
   },
 );
 
-/** `silent` is a background check: it tells the user nothing and leaves what Settings shows alone. */
+/** `silent` is a background check: it tells the user nothing and leaves the Settings status alone. */
 export type CheckForUpdatesArg = { autoDownload?: boolean; silent?: boolean };
 
 export const checkForUpdates = createAsyncThunk(
   'settings/checkForUpdates',
   async ({ autoDownload = false, silent = false }: CheckForUpdatesArg, { dispatch, getState }) => {
+    const downloadedVersion = getState().settings.lastDownloadedVersion;
+    const busy = getState().settings.downloadingUpdate.isDownloading || !!downloadedVersion;
     try {
-      const checkPromise = settingsPreload.checkForUpdates({ autoDownload });
+      const checkPromise = settingsPreload.checkForUpdates({ autoDownload: autoDownload && !busy });
       const timeoutPromise = new Promise<never>((_, reject) => {
         setTimeout(() => reject(new UpdateError('CHECK_TIMEOUT')), 5000);
       });
@@ -189,17 +199,20 @@ export const checkForUpdates = createAsyncThunk(
       }
 
       const { updateAvailable, version, required } = result;
-      const lastDownloadedVersion = getState().settings.downloadingUpdate.version;
+      const fetchedVersion = getState().settings.downloadingUpdate.version;
       dispatch(
         actions.setUpdateInfo({
           available: !!updateAvailable,
           version: version ?? null,
-          isDownloaded: !!lastDownloadedVersion && lastDownloadedVersion === version,
+          isDownloaded: !!fetchedVersion && fetchedVersion === version,
           required: !!required,
         }),
       );
 
       if (updateAvailable) {
+        if (required && downloadedVersion && version !== downloadedVersion) {
+          void dispatch(downloadUpdate());
+        }
         if (version) {
           const releaseNotes = await settingsPreload.getReleaseNotes(version);
           if (releaseNotes) {
@@ -233,13 +246,6 @@ export const checkForUpdates = createAsyncThunk(
       );
       throw error;
     }
-  },
-  {
-    condition: ({ silent }, { getState }) => {
-      if (!silent) return true;
-      const { downloadingUpdate, lastDownloadedVersion, updateInfo } = getState().settings;
-      return !downloadingUpdate.isDownloading && !lastDownloadedVersion && !updateInfo.isDownloaded;
-    },
   },
 );
 

@@ -286,54 +286,120 @@ describe('checkForUpdates', () => {
     });
 
     describe('and an update is already downloaded', () => {
-      it('should not check again', async () => {
+      it('should check again without downloading what it finds', async () => {
         const store = createTestStore();
         const emit = await subscribeToUpdater(store);
         emit({ percent: 100, finished: true, isDownloading: false, version: '1.2.3' });
 
-        await store.dispatch(checkForUpdates({ silent: true }));
+        await store.dispatch(checkForUpdates({ autoDownload: true, silent: true }));
 
-        expect(settingsPreload.checkForUpdates).not.toHaveBeenCalled();
+        expect(settingsPreload.checkForUpdates).toHaveBeenCalledWith({ autoDownload: false });
       });
     });
 
     describe('and an update is downloading', () => {
-      it('should not check again', async () => {
+      it('should check again without downloading what it finds', async () => {
         const store = createTestStore();
         const emit = await subscribeToUpdater(store);
         emit(progressEvent(42));
 
-        await store.dispatch(checkForUpdates({ silent: true }));
+        await store.dispatch(checkForUpdates({ autoDownload: true, silent: true }));
 
-        expect(settingsPreload.checkForUpdates).not.toHaveBeenCalled();
+        expect(settingsPreload.checkForUpdates).toHaveBeenCalledWith({ autoDownload: false });
+      });
+    });
+
+    describe('and the release requires an update other than the downloaded one', () => {
+      it('should download the required version', async () => {
+        const store = createTestStore();
+        const emit = await subscribeToUpdater(store);
+        emit({ percent: 100, finished: true, isDownloading: false, version: '1.2.3' });
+        vi.mocked(settingsPreload.checkForUpdates).mockResolvedValue({
+          updateAvailable: true,
+          version: '1.3.0',
+          required: true,
+        } as never);
+
+        await store.dispatch(checkForUpdates({ autoDownload: true, silent: true }));
+
+        expect(settingsPreload.downloadUpdate).toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('when a required update is known and another check runs', () => {
+    let store: TestStore;
+    let pending: ReturnType<typeof deferred>;
+
+    beforeEach(async () => {
+      store = createTestStore();
+      available(true);
+      await store.dispatch(checkForUpdates({}));
+      pending = deferred();
+      vi.mocked(settingsPreload.checkForUpdates).mockReturnValue(pending.promise as never);
+    });
+
+    it('should keep the update required while the check is in flight', async () => {
+      const recheck = store.dispatch(checkForUpdates({}));
+      const inFlight = store.getState().settings.updateInfo;
+
+      pending.reject(new Error('offline'));
+      await recheck;
+
+      expect(inFlight).toMatchObject({ required: true, version: '1.2.3' });
+    });
+
+    it('should keep the update required when the check fails', async () => {
+      const recheck = store.dispatch(checkForUpdates({}));
+
+      pending.reject(new Error('offline'));
+      await recheck;
+
+      expect(store.getState().settings.updateInfo).toMatchObject({
+        required: true,
+        version: '1.2.3',
       });
     });
   });
 });
 
 describe('startUpdateChecks', () => {
-  beforeEach(() => {
+  let store: TestStore;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
     vi.mocked(settingsPreload.checkForUpdates).mockReset();
     vi.mocked(settingsPreload.checkForUpdates).mockResolvedValue({
-      updateAvailable: false,
-      version: '1.0.0',
+      updateAvailable: true,
+      version: '1.2.3',
       required: false,
     } as never);
+    store = createTestStore();
+    await store.dispatch(startUpdateChecks());
   });
 
   afterEach(() => {
+    vi.clearAllTimers();
     vi.useRealTimers();
   });
 
-  describe('when the app has been open for an hour', () => {
-    it('should check again in the background and download what it finds', async () => {
-      vi.useFakeTimers();
-      const store = createTestStore();
-      await store.dispatch(startUpdateChecks());
+  describe('when the app has been open for an hour and an update is waiting', () => {
+    beforeEach(async () => {
+      await vi.advanceTimersByTimeAsync(UPDATE_CHECK_INTERVAL_MS);
+    });
 
-      vi.advanceTimersByTime(UPDATE_CHECK_INTERVAL_MS);
-
+    it('should let the check download what it finds', () => {
       expect(settingsPreload.checkForUpdates).toHaveBeenCalledWith({ autoDownload: true });
+    });
+
+    it('should record the update it found', () => {
+      expect(store.getState().settings.updateInfo).toMatchObject({
+        available: true,
+        version: '1.2.3',
+      });
+    });
+
+    it('should tell the user nothing', () => {
       expect(store.getState().snackbar.notifications).toHaveLength(0);
     });
   });

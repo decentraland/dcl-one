@@ -129,13 +129,9 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     }
 
     if (updateInfo.available) {
-      const buttonText = updateInfo.isDownloaded
-        ? t('modal.app_settings.update.install')
-        : t('modal.app_settings.update.update');
-
       return {
-        action: updateInfo.isDownloaded ? handleInstallUpdate : handleDownloadUpdate,
-        text: buttonText,
+        action: handleDownloadUpdate,
+        text: t('modal.app_settings.update.update'),
         look: 'primary',
       };
     }

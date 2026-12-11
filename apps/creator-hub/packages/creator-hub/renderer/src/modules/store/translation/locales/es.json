@@ -830,6 +830,7 @@
         "dont_close": "Por favor no cierres la aplicación.",
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
         "required_notice": "Esta actualización incluye correcciones importantes y es obligatoria. Creator Hub se reiniciará después de la actualización.",
+        "install_failed": "La instalación falló. Descarga la última versión manualmente.",
         "downloading": "Descargando... {progress}%",
         "install": "Instalar ahora",
         "installing": "Instalando…",
