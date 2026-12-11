@@ -110,3 +110,20 @@ async fn an_unavailable_view_answers_service_unavailable_never_zero() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(presence.world_realm_counts().is_err());
 }
+
+#[tokio::test]
+async fn a_view_that_holds_no_member_pass_yet_answers_service_unavailable() {
+    // Pulse publishes a snapshot before its first member pass: no members, no `taken_at`.
+    let (presence, view) = presence_with(Vec::new());
+    view.replace_members_for_test(Vec::new(), 0);
+    let (status, _) = get(&presence, "/live-data").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = get(&presence, &format!("/wallet/{ALICE}/connected-world")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(presence.world_realm_counts().is_err());
+    // The first member pass makes an empty view a known zero.
+    view.replace_members_for_test(Vec::new(), 1_800_000_000_000);
+    let (status, live) = get(&presence, "/live-data").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(live["data"]["totalUsers"], 0);
+}

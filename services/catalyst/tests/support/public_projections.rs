@@ -208,7 +208,7 @@ impl Projection {
     async fn live_data(&mut self) -> Value {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                self.world.pass();
+                self.world.pass_with_members();
                 let response =
                     reqwest::get(format!("http://127.0.0.1:{}/live-data", self.port)).await;
                 if let Ok(response) = response
@@ -277,11 +277,11 @@ impl Projection {
                             x: 1.0, y: 2.0, z: 3.0 }),
                         desired_room: Some("shared-realm".into()), sample_sequence: None,
                     })))).await.unwrap();
-                self.world.pass();
+                self.world.pass_with_members();
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }).await.expect("signed heartbeat -> configured control NATS -> real Pulse -> social");
-        self.world.pass();
+        self.world.pass_with_members();
     }
 
     async fn island(&mut self, socket: &mut WsStream) -> IslandChangedMessage {
@@ -291,7 +291,7 @@ impl Projection {
         loop {
             tokio::select! {
                 island = &mut receiving => return island,
-                _ = tick.tick() => self.world.pass(),
+                _ = tick.tick() => self.world.pass_with_members(),
             }
         }
     }
@@ -345,7 +345,7 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         .execute(&fixture.db.pool).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fixture.state.statistics.snapshot().peers.is_empty() {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -372,7 +372,7 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     socket.close(None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
         while fixture.social.ctx.is_online(&address) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -386,7 +386,7 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     // Stop sending heartbeats while keeping the authenticated socket open.
     tokio::time::timeout(Duration::from_secs(15), async {
         while fixture.social.ctx.is_online(&address) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -481,7 +481,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     fixture.world.place(0, wallet, session);
     tokio::time::timeout(Duration::from_secs(8), async {
         while !fixture.social.ctx.is_online(wallet) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -491,7 +491,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     let empty_started = tokio::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(3), async {
         while fixture.social.ctx.is_online(wallet) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -502,7 +502,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         while !catalyst::comms::stats::render::public_islands(&fixture.state.statistics.snapshot())
             .is_empty()
         {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -510,7 +510,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     .expect("complete statistical topology eventually publishes empty");
     assert_eq!(fixture.get("/islands").await["islands"], json!([]));
     fixture.world.place(0, wallet, session);
-    fixture.world.pass();
+    fixture.world.pass_with_members();
     assert!(
         catalyst::shared::test_wait::until(async || fixture.social.ctx.is_online(wallet)).await
     );
@@ -595,8 +595,7 @@ async fn advertised_counts_follow_produced_native_discovery() {
     );
     tokio::time::timeout(Duration::from_secs(8), async {
         while fixture.state.statistics.core_status() != (true, 1) {
-            fixture.world.pass();
-            fixture.world.member_pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -608,8 +607,7 @@ async fn advertised_counts_follow_produced_native_discovery() {
         while fixture.state.statistics.core_status() != (true, 0)
             || !fixture.state.statistics.parcel_counts().is_empty()
         {
-            fixture.world.pass();
-            fixture.world.member_pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })

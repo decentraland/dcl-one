@@ -209,8 +209,8 @@ A difference not listed here is a gap, not a decision.
   and voice-only participants are not members. `/live-data` sets
   `lastUpdated` to the time Pulse took the members and lists Worlds in name
   order. `connected-world` answers 404 for a wallet that is not in a World.
-  When the view is unavailable (nothing applied for more than 30 seconds),
-  the count is unknown, never zero: `/live-data` and `connected-world`
+  When the view is unavailable (nothing applied for more than 30 seconds, or
+  Pulse has not yet taken its first member pass), the count is unknown, never zero: `/live-data` and `connected-world`
   keep their upstream shapes and answer 503 with `Retry-After`, and
   the `/worlds/status` comms block reports `rooms` and `users` as `null`.
   World admission and capacity still read LiveKit occupancy and SQL

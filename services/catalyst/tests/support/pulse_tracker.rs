@@ -91,6 +91,12 @@ impl World {
         self.members.remove(&peer);
     }
 
+    /// A clustering pass and a member pass: what the server runs, on two timers, once each.
+    pub fn pass_with_members(&mut self) {
+        self.pass();
+        self.member_pass();
+    }
+
     /// One member pass, as the server's own timer drives it: the placed peers are published as
     /// the native members. `pass` is the clustering pass and publishes none.
     pub fn member_pass(&self) {

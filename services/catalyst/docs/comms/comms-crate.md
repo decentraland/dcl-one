@@ -431,8 +431,8 @@ applied update; unset before the first), `comms_population_members{realm_class}`
 `comms_population_rebuild_seconds` (histogram: index rebuild from a complete snapshot). Gauges
 refresh every second.
 
-The realm answers read one state of the view: `/about` (`comms.usersCount`, `bff.userCount`),
-`/realms` and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the
+The realm answers read one state of the view: `/about` (`comms.usersCount`; the realm-provider `/about` also fills `bff.userCount`, and the
+content `/about` keeps a fixed 0 there), `/realms` and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the
 view's total (every wallet with a native Pulse session, in any realm) and `userParcels` are
 the Genesis realm's parcel counts. While the view is `Unavailable` the count is unknown and
 these shapes keep their integers: `usersCount` is 0 and `userParcels` is empty. `comms.healthy`

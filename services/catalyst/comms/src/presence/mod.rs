@@ -432,10 +432,12 @@ impl Presence {
         self.population.set(population).is_ok()
     }
 
-    /// The current population, unless the view is missing or `Unavailable`.
+    /// The current population, unless the view is missing, `Unavailable`, or holds only
+    /// what Pulse published before its first member pass (`as_of() == 0`: no members were
+    /// ever taken, so an empty view says nothing about who is online).
     fn population(&self) -> Result<Arc<crate::population::Population>, PresenceUnavailable> {
         let population = self.population.get().ok_or(PresenceUnavailable)?.read();
-        if population.state() == crate::population::State::Unavailable {
+        if population.state() == crate::population::State::Unavailable || population.as_of() <= 0 {
             return Err(PresenceUnavailable);
         }
         Ok(population)
