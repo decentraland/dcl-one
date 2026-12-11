@@ -37,7 +37,7 @@ export function PlaceCard({ place, onClick, onTravel }: { place: DiscoverPlace; 
     coords: placeCoords(place),
     rating: placeRating(place),
     featured: placeIsFeatured(place),
-    players: placePlayers(place)
+    players: placePlayers(place) ?? undefined
   }
   return session && onTravel ? <BrowsablePlace place={place} card={card} onTravel={onTravel} /> : <SharedPlaceCard {...card} />
 }

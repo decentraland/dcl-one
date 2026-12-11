@@ -56,8 +56,12 @@ export function EventInfo({
             <span className={styles.eventLiveBadge}>
               <MaskIcon src={PANEL_ART.live} size={16} />
               LIVE
-              <MaskIcon src={PANEL_ART.players} size={16} />
-              {place.user_count ?? 0}
+              {place.user_count != null && (
+                <>
+                  <MaskIcon src={PANEL_ART.players} size={16} />
+                  {place.user_count}
+                </>
+              )}
             </span>
             <span className={styles.eventWhen}>{eventSchedule(event)}</span>
           </div>

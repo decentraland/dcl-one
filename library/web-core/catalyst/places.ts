@@ -1,4 +1,4 @@
-import { serviceBase } from "./client";
+import { serviceBase, type PopulationState } from "./client";
 import { isRecord } from "./rows";
 import type { PlaceWire, PlaceCategoryWire } from "./schemas/places";
 import { publicImageUrl } from "../publicImage";
@@ -8,7 +8,8 @@ export const PLACES_LIMIT = 40;
 
 export { isPlaceholderThumbnail, placeViewerOf, type PlaceViewer } from "../place-view";
 
-export function normalizePlace(p: PlaceWire) {
+/** `population` is the state the answer carried: `unavailable` makes the place's live count unknown (null). */
+export function normalizePlace(p: PlaceWire, population: PopulationState | null = null) {
   return {
     ...p,
     title: p.title ?? null,
@@ -17,7 +18,7 @@ export function normalizePlace(p: PlaceWire) {
     owner: p.owner ?? null,
     creator_address: p.creator_address ?? null,
     contact_name: p.contact_name ?? null,
-    user_count: p.user_count ?? null,
+    user_count: population === "unavailable" ? null : (p.user_count ?? null),
     like_rate: p.like_rate ?? null,
     world_name: p.world_name ?? null,
     updated_at: p.updated_at ?? null,

@@ -34,6 +34,12 @@ describe('placeOnline', () => {
     expect(placeOnline({ connected_addresses: null, user_count: 0 })).toBeNull()
     expect(placeOnline({ connected_addresses: null })).toBeNull()
   })
+
+  it('is unknown when the count is null, whatever the wallet list holds', () => {
+    // fails under the old max(roster, count) rule, which answered 5
+    expect(placeOnline({ connected_addresses: wallets(5), user_count: null })).toBeNull()
+    expect(placeOnline({ user_count: null })).toBeNull()
+  })
 })
 
 describe('the lobby counts while it stays open', () => {

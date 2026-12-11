@@ -51,7 +51,7 @@ function ActionButton({ label, on, icon, iconOn, disabled, size, flipped, onClic
   )
 }
 
-function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void }): React.JSX.Element {
+function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; placeUsers: number | null; referrer: string | undefined; onOpen: () => void }): React.JSX.Element {
   const [attending, setAttending] = useState(event.attending === true)
   const share = useShareMenu()
   const reminds = useRef(0)
@@ -72,8 +72,12 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
           <span className={styles.liveBadge}>
             <MaskIcon src={PANEL_ART.live} size={14} />
             LIVE
-            <MaskIcon src={PANEL_ART.players} size={12} />
-            {placeUsers}
+            {placeUsers != null && (
+              <>
+                <MaskIcon src={PANEL_ART.players} size={12} />
+                {placeUsers}
+              </>
+            )}
           </span>
         )}
       </span>
@@ -132,7 +136,7 @@ function EventsTab({ place, referrer, onOpenEvent }: { place: DiscoverPlace; ref
   return (
     <ul className={styles.eventList}>
       {events.map((e) => (
-        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? 0} referrer={referrer} onOpen={() => onOpenEvent(e)} />
+        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? null} referrer={referrer} onOpen={() => onOpenEvent(e)} />
       ))}
     </ul>
   )
@@ -289,8 +293,12 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
         </p>
         <div className={styles.stats}>
           <span className={styles.statsDot} />
-          <MaskIcon src={PANEL_ART.players} size={22} />
-          <span>{place.user_count ?? 0}</span>
+          {place.user_count != null && (
+            <>
+              <MaskIcon src={PANEL_ART.players} size={22} />
+              <span>{place.user_count}</span>
+            </>
+          )}
           <MaskIcon className={styles.statsLike} src={PANEL_ART.likeOutline} size={20} />
           <span>{((likeRate(place) ?? 0) * 100).toFixed(0)}%</span>
         </div>

@@ -1,3 +1,4 @@
+import { countFrom, type PopulationState } from "./client";
 import type { z } from "zod";
 
 import { reportSchemaDrift } from "./schema-drift";
@@ -46,7 +47,7 @@ export type Category = {
 
 export type Envelope<T> = { ok: boolean; data: T; total: number };
 
-function normalizePlace(row: PlaceRow): Place {
+function normalizePlace(row: PlaceRow, population: PopulationState | null): Place {
   return {
     id: row.id,
     title: row.title,
@@ -61,7 +62,7 @@ function normalizePlace(row: PlaceRow): Place {
     categories: row.categories,
     highlighted: row.highlighted,
     highlighted_image: row.highlighted_image,
-    user_count: row.user_count,
+    user_count: countFrom(row.user_count, population),
     user_visits: row.user_visits,
     favorites: row.favorites,
     likes: row.likes,
@@ -87,15 +88,16 @@ const CompatiblePlaceRowSchema = PlaceRowSchema.extend({
   textsearch: PlaceRowSchema.shape.textsearch.default(null),
 });
 
-export function parsePlace(raw: unknown): Place | null {
+/** `population` is the state the response carried: `unavailable` makes the row's live count unknown (null). */
+export function parsePlace(raw: unknown, population: PopulationState | null = null): Place | null {
   const r = CompatiblePlaceRowSchema.safeParse(raw);
-  if (r.success) return normalizePlace(r.data);
+  if (r.success) return normalizePlace(r.data, population);
   reportSchemaDrift("Place", r.error.issues);
   return null;
 }
 
-export function parsePlaces(raw: unknown[]): Place[] {
-  return (raw ?? []).map(parsePlace).filter((p): p is Place => p !== null);
+export function parsePlaces(raw: unknown[], population: PopulationState | null = null): Place[] {
+  return (raw ?? []).map((row) => parsePlace(row, population)).filter((p): p is Place => p !== null);
 }
 
 export function parseCategory(raw: unknown): Category | null {
