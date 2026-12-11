@@ -6,9 +6,12 @@ use super::{
     wrap_angle,
 };
 
-/// A velocity change on one axis larger than this between two samples is an edge (a take-off,
-/// a landing, a jump impulse) rather than acceleration the cubic can follow, m/s. Gravity changes
-/// the vertical velocity by 2 m/s over a 100 ms pair.
+/// A velocity change larger than this between two samples is an edge (a stop, a turn round, a
+/// take-off, a landing, a jump impulse) rather than acceleration the cubic can follow, m/s: across
+/// the ground of the whole horizontal velocity, so a stop or a turn reads the same in any
+/// direction, and in height apart, only off the air ([`EdgeMode::OneSidedHermite`] reads it on
+/// each axis, the air's height included). Gravity changes the vertical velocity by 2 m/s over a
+/// 100 ms pair and more across a loss, and the cubic through the sent velocities draws its arc.
 const EDGE_SPEED_CHANGE: f32 = 3.0;
 /// A pair across a pause or a loss is drawn from its velocities only while their trapezoid,
 /// `Δs·(v0 + v1)/2`, lands within this much of its end, m, plus [`HOLE_MISMATCH_SHARE`] of the
@@ -85,21 +88,38 @@ const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 /// Fritsch–Carlson: a cubic segment is monotone when its end slopes, as multiples of the
 /// chord's, lie within this radius.
 const MONOTONE_RADIUS_SQ: f64 = 9.0;
+/// Fritsch–Carlson: a cubic segment is also monotone when each end slope, as a multiple of the
+/// chord's, lies within `[0, 3]`.
+const MONOTONE_SIDE: f64 = 3.0;
 /// A chord shorter than this is flat for the monotone clamp, m or radians.
 const FLAT_CHORD: f64 = 1e-6;
 
 /// How a segment that crosses an edge is drawn. An edge is a take-off or a landing (the grounded
-/// state changes), a jump impulse (the jump count changes), or, per axis, a velocity change
-/// larger than [`EDGE_SPEED_CHANGE`].
+/// state changes), a jump impulse (the jump count changes), or a velocity change larger than
+/// [`EDGE_SPEED_CHANGE`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum EdgeMode {
-    /// The sender's velocity changed at the segment's end, in the frame of the edge, so on an
-    /// edge axis the end slope is the one just before the edge under constant acceleration,
-    /// `2·Δp/Δs − v_start`, clamped monotone (Fritsch–Carlson). A take-off does not dip under
-    /// the ground, a landing does not sink under it, and a stop does not overshoot and come
-    /// back. Only the vertical axis between two airborne samples is left unclamped, so a jump
-    /// arc keeps its apex.
+    /// One slope at each point, which both segments meeting there share, so the drawn velocity
+    /// does not step at a point: a segment starts on the slope the one before it ended on, unless
+    /// a snap, a hole drawn straight, or a step of the sender's own velocity (a take-off, a
+    /// landing, a jump impulse, a glide opening or closing) lies between them. A segment ends on
+    /// the sent velocity,
+    /// except across an edge, where the sender's velocity changed in the frame of the edge and the
+    /// end slope is the one just before it under constant acceleration, `2·Δp/Δs − v_start` from
+    /// the sent start velocity, and at a point at rest (slower than [`REST_SPEED`]), where it is
+    /// zero. On an edge segment or one ending at rest only the end slope is clamped monotone
+    /// (Fritsch–Carlson's square), and a start slope steeper than that square allows eases out to
+    /// its rest along `1 − (1 − u)^α` instead of overshooting: a take-off does not dip under the
+    /// ground, a landing does not sink under it, and a stop arrives at rest without passing its
+    /// point. Only the vertical axis between two airborne samples is left unclamped, so a jump arc
+    /// keeps its apex.
     #[default]
+    SharedTangent,
+    /// Each segment starts on the sent velocity, and on an axis whose velocity changed by more
+    /// than [`EDGE_SPEED_CHANGE`], or across a take-off, landing or jump impulse, ends on
+    /// `2·Δp/Δs − v_start`, with both end slopes clamped monotone: the velocity steps at the
+    /// points of an edge. Only the self replica's ghost plays it, to compare against
+    /// [`Self::SharedTangent`].
     OneSidedHermite,
     /// A straight line across every edge segment, and across a segment with an idle end. No
     /// cubic can dip on such a segment, but it cuts any apex inside it short.
@@ -199,16 +219,16 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
     let (a, b) = (&points[i], &points[i + 1]);
     let span = b.s - a.s;
     let chord = (b.position - a.position).to_array().map(f64::from);
+    if edge == EdgeMode::SharedTangent && !unexplained_hole(a, b) {
+        return shared_segment(points, i, u, chord);
+    }
     let mut m0 = [0.0; 3];
     let mut m1 = [0.0; 3];
     for axis in 0..3 {
         m0[axis] = tangent(points, i, i, span, axis);
         m1[axis] = tangent(points, i + 1, i, span, axis);
     }
-    let contact = a.grounded != b.grounded;
-    // A count changed on the ground is a jump clip ending or a count kept after landing, not an
-    // impulse.
-    let edge_pair = contact || (a.jump_count != b.jump_count && !(a.grounded && b.grounded));
+    let edge_pair = edge_pair(a, b);
     if unexplained_hole(a, b) {
         // A straight line: the silence says nothing of how the sender got there.
         m0 = chord;
@@ -245,6 +265,8 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
                 m0 = chord;
                 m1 = chord;
             }
+            // Drawn by `shared_segment` above.
+            EdgeMode::SharedTangent => {}
         }
     }
     if a.synthetic {
@@ -262,6 +284,118 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
         slope[axis] = derivative as f32;
     }
     (a.position + Vec3::from(offset), Vec3::from(slope))
+}
+
+/// Position on segment `i` at `u ∈ [0, 1)` and its derivative in `u`, drawn as
+/// [`EdgeMode::SharedTangent`] draws a pair whose velocities explain it.
+fn shared_segment(points: &[Point], i: usize, u: f64, chord: [f64; 3]) -> (Vec3, Vec3) {
+    let m0 = start_slope(points, i);
+    let (m1, clamped) = end_slope(points, i);
+    let mut offset = [0.0f32; 3];
+    let mut slope = [0.0f32; 3];
+    for axis in 0..3 {
+        let (value, derivative) = if clamped[axis] {
+            eased(chord[axis], m0[axis], m1[axis], u)
+        } else {
+            hermite(chord[axis], m0[axis], m1[axis], u)
+        };
+        offset[axis] = value as f32;
+        slope[axis] = derivative as f32;
+    }
+    (points[i].position + Vec3::from(offset), Vec3::from(slope))
+}
+
+/// The slope segment `i` starts on, per unit of its parameter: the one segment `i − 1` ended on
+/// ([`end_slope`]), as a velocity, when that segment is a curve up to the shared point (no snap,
+/// no hole drawn straight); else the sent velocity, or without one a Catmull-Rom slope. A
+/// take-off, a landing, a jump impulse or an announced move (a glide opening or closing) in
+/// segment `i − 1` is a step of the sender's own velocity, which the point after it carries: the
+/// segment starts on the sent velocity there, and a jump arc keeps its height.
+fn start_slope(points: &[Point], i: usize) -> [f64; 3] {
+    let span = points[i + 1].s - points[i].s;
+    if i > 0
+        && !points[i].snap
+        && !unexplained_hole(&points[i - 1], &points[i])
+        && !stepped(&points[i - 1], &points[i])
+    {
+        let before = points[i].s - points[i - 1].s;
+        return end_slope(points, i - 1).0.map(|m| m / before * span);
+    }
+    std::array::from_fn(|axis| tangent(points, i, i, span, axis))
+}
+
+/// The slope segment `i` ends on, per unit of its parameter, and the axes on which the segment is
+/// clamped monotone ([`eased`]): the sent velocity; on an edge axis `2·Δp/Δs − v_start` from the
+/// sent start velocity, so this stays a function of the pair alone; at rest zero. Its end slope is
+/// clamped into Fritsch–Carlson's square on an edge axis, at rest and after a synthetic start,
+/// except on the vertical axis between two airborne points.
+fn end_slope(points: &[Point], i: usize) -> ([f64; 3], [bool; 3]) {
+    let (a, b) = (&points[i], &points[i + 1]);
+    let span = b.s - a.s;
+    let chord = (b.position - a.position).to_array().map(f64::from);
+    // The velocity's change across the ground, in any direction, and in height apart: in the air
+    // gravity changes the height's, which the sent velocities follow.
+    let (across, height) = match (a.velocity, b.velocity) {
+        (Some(va), Some(vb)) => {
+            let change = vb - va;
+            (horizontal(change).length(), change.y.abs())
+        }
+        _ => (0.0, 0.0),
+    };
+    let contact = edge_pair(a, b);
+    let rest = b.velocity.is_some_and(|v| v.length() < REST_SPEED);
+    let airborne = !a.grounded && !b.grounded;
+    let mut m1 = [0.0; 3];
+    let mut clamped = [false; 3];
+    for axis in 0..3 {
+        let change = if axis == 1 { height } else { across };
+        let edge = contact || (change > EDGE_SPEED_CHANGE && !(axis == 1 && airborne));
+        m1[axis] = if rest {
+            0.0
+        } else if edge {
+            2.0 * chord[axis] - tangent(points, i, i, span, axis)
+        } else {
+            tangent(points, i + 1, i, span, axis)
+        };
+        clamped[axis] = a.synthetic || ((edge || rest) && !(axis == 1 && airborne));
+        if clamped[axis] {
+            m1[axis] = if chord[axis].abs() < FLAT_CHORD {
+                0.0
+            } else {
+                (m1[axis] / chord[axis]).clamp(0.0, MONOTONE_SIDE) * chord[axis]
+            };
+        }
+    }
+    (m1, clamped)
+}
+
+/// A segment clamped monotone from 0 to `chord` at `u`, its value and its derivative in `u`: the
+/// cubic, unless its start slope is steeper than three chords and it ends at rest, which the cubic
+/// would only reach by overshooting and coming back. That segment eases out along
+/// `chord·(1 − (1 − u)^α)`, `α = m0/chord`: it starts on the same slope, never passes its end and
+/// arrives there at rest. A flat chord holds.
+fn eased(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
+    if chord.abs() < FLAT_CHORD {
+        return (0.0, 0.0);
+    }
+    let alpha = m0 / chord;
+    if alpha > MONOTONE_SIDE && m1 == 0.0 {
+        let left = (1.0 - u).powf(alpha - 1.0);
+        return (chord * (1.0 - left * (1.0 - u)), m0 * left);
+    }
+    hermite(chord, m0, m1, u)
+}
+
+/// A take-off, a landing, a jump impulse or an announced move between `a` and `b`: the sender's
+/// own velocity steps there.
+fn stepped(a: &Point, b: &Point) -> bool {
+    edge_pair(a, b) || a.announced != b.announced
+}
+
+/// A take-off, a landing or a jump impulse between `a` and `b`. A count changed on the ground is a
+/// jump clip ending or a count kept after landing, not an impulse.
+fn edge_pair(a: &Point, b: &Point) -> bool {
+    a.grounded != b.grounded || (a.jump_count != b.jump_count && !(a.grounded && b.grounded))
 }
 
 /// Whether the pair `a`–`b` spans a pause or a loss its velocities do not account for: a
@@ -1265,7 +1399,11 @@ mod tests {
         true
     }
     const JUMP_SPEED: f32 = 8.9;
-    const MODES: [EdgeMode; 2] = [EdgeMode::OneSidedHermite, EdgeMode::Linear];
+    const MODES: [EdgeMode; 3] = [
+        EdgeMode::SharedTangent,
+        EdgeMode::OneSidedHermite,
+        EdgeMode::Linear,
+    ];
 
     /// Position and velocity `t` seconds into a free flight from `p0` at `v0`.
     fn ballistic(t: f64, p0: Vec3, v0: Vec3) -> (Vec3, Vec3) {
@@ -1400,6 +1538,87 @@ mod tests {
         }
     }
 
+    /// How much the drawn velocity steps at server time `s`, m/s.
+    fn velocity_step(buffer: &SampleBuffer, s: f64) -> f32 {
+        let before = pose_at(buffer, s - 1e-6, EdgeMode::default()).velocity;
+        let at = pose_at(buffer, s, EdgeMode::default()).velocity;
+        (at - before).length()
+    }
+
+    #[test]
+    fn a_turn_round_keeps_the_velocity_continuous_at_every_point() {
+        // Running at 6 m/s along x, turned round between two samples 10 cm apart.
+        let run = Vec3::X * 6.0;
+        let buffer = buffer_of([
+            (0.0, moving(Vec3::ZERO, run, true)),
+            (0.1, moving(Vec3::X * 0.6, run, true)),
+            (0.2, moving(Vec3::X * 0.7, -run, true)),
+            (0.3, moving(Vec3::X * 0.1, -run, true)),
+            (0.4, moving(Vec3::X * -0.5, -run, true)),
+        ]);
+        for s in [0.1, 0.2, 0.3] {
+            let step = velocity_step(&buffer, s);
+            assert!(step <= 0.01, "at {s}: {step} m/s");
+        }
+    }
+
+    #[test]
+    fn a_stop_comes_to_rest_on_its_point_without_passing_it() {
+        // A walk at 2.5 m/s, under an edge's change, and a run at 6 m/s, each stopped early in
+        // the pair: the sent speed is four and five times the stop's chord.
+        for (speed, stop) in [(2.5f32, 0.3f32), (6.0, 0.75)] {
+            let moving_at = |x: f32| moving(Vec3::X * x, Vec3::X * speed, true);
+            let at_rest = moving(Vec3::X * stop, Vec3::ZERO, true);
+            let buffer = buffer_of([
+                (0.0, moving_at(0.0)),
+                (0.1, moving_at(0.1 * speed)),
+                (0.2, at_rest),
+                (0.3, at_rest),
+            ]);
+            let furthest = millis(0.0, 0.3)
+                .map(|t| pose_at(&buffer, t, EdgeMode::default()).position.x)
+                .fold(f32::MIN, f32::max);
+            assert!(
+                furthest <= stop + 1e-6,
+                "{speed} m/s: {furthest} m past {stop}"
+            );
+            // The last frame at 60 Hz before the point.
+            let last = pose_at(&buffer, 0.2 - 1.0 / 60.0, EdgeMode::default());
+            let arriving = last.velocity.length();
+            assert!(
+                arriving <= REST_SPEED,
+                "{speed} m/s: arrives at {arriving} m/s"
+            );
+            let step = velocity_step(&buffer, 0.1);
+            assert!(step <= 0.01, "{speed} m/s: {step} m/s step into the stop");
+        }
+    }
+
+    #[test]
+    fn a_stop_draws_the_same_speeds_along_an_axis_and_across_one() {
+        // A jog at 4 m/s stopped 10 cm into a pair: an edge along x, and per axis under one
+        // across the diagonal.
+        let speeds = |direction: Vec3| {
+            let buffer = buffer_of([
+                (0.0, moving(Vec3::ZERO, direction * 4.0, true)),
+                (0.1, moving(direction * 0.4, direction * 4.0, true)),
+                (0.2, moving(direction * 0.5, Vec3::ZERO, true)),
+                (0.3, moving(direction * 0.5, Vec3::ZERO, true)),
+            ]);
+            millis(0.0, 0.3)
+                .map(|t| pose_at(&buffer, t, EdgeMode::default()).velocity.length())
+                .collect::<Vec<_>>()
+        };
+        let along = speeds(Vec3::X);
+        let across = speeds(Vec3::new(1.0, 0.0, 1.0).normalize());
+        let worst = along
+            .iter()
+            .zip(&across)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst <= 1e-3, "{worst} m/s apart");
+    }
+
     #[test]
     fn a_hole_the_velocities_do_not_explain_is_crossed_without_a_loop() {
         // The stop and the restart were lost: five seconds, 4 m/s at both ends, 2 m apart.
@@ -1476,9 +1695,14 @@ mod tests {
                 .map(|t| pose_at(&buffer, t, edge).position.y)
                 .fold(f32::MIN, f32::max)
         };
-        let one_sided = peak(EdgeMode::OneSidedHermite);
+        for edge in [EdgeMode::SharedTangent, EdgeMode::OneSidedHermite] {
+            let one_sided = peak(edge);
+            assert!(
+                (one_sided - apex).abs() <= 1e-3,
+                "{edge:?}: {one_sided} vs {apex}"
+            );
+        }
         let linear = peak(EdgeMode::Linear);
-        assert!((one_sided - apex).abs() <= 1e-3, "{one_sided} vs {apex}");
         assert!(
             apex - linear >= 0.01,
             "linear peaks at {linear}, apex {apex}"
@@ -2290,8 +2514,9 @@ mod tests {
         };
         let (kept, ended) = (walk([2, 2]), walk([2, 0]));
         for t in millis(0.0, 0.099) {
-            let edge = EdgeMode::OneSidedHermite;
-            assert_eq!(pose_at(&ended, t, edge), pose_at(&kept, t, edge), "{t}");
+            for edge in [EdgeMode::SharedTangent, EdgeMode::OneSidedHermite] {
+                assert_eq!(pose_at(&ended, t, edge), pose_at(&kept, t, edge), "{t}");
+            }
         }
     }
 

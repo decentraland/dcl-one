@@ -7,7 +7,7 @@ use super::{new_sampler, RemoteTimeline};
 use crate::remote_timeline::{
     buffer::Point,
     curve::{evaluate, EdgeMode, PoseSampler, YawMode},
-    delay::{DelayController, DelayMode, NeedPrior, Tier},
+    delay::{DelayController, DelayMode, NeedPrior, Pacing, Tier},
 };
 
 /// One frame of a remote avatar's playback, as [`RemoteTimeline::probe`] reads it after the
@@ -98,11 +98,7 @@ impl RemoteTimeline {
     /// it when it does not extrapolate. `None` while nothing is kept.
     pub(crate) fn path_at(&self, t: f64) -> Option<Vec3> {
         let tuning = self.tuning.unwrap_or_default();
-        let edge = if tuning.linear {
-            EdgeMode::Straight
-        } else {
-            EdgeMode::default()
-        };
+        let edge = tuning.edge();
         let points = self.buffer.points();
         let t = match points.last() {
             Some(last) if !tuning.extrapolation => t.min(last.s),
@@ -135,6 +131,14 @@ impl RemoteTimeline {
         if self.delay.mode() != tuning.delay_mode {
             self.delay.set_mode(tuning.delay_mode);
         }
+        let pacing = if tuning.old_pacing {
+            Pacing::Frame
+        } else {
+            Pacing::Segment
+        };
+        if self.delay.pacing() != pacing {
+            self.delay.set_pacing(pacing);
+        }
         tune_sampler(&mut self.sampler, &tuning);
         self.tuning = Some(tuning);
     }
@@ -150,12 +154,7 @@ impl RemoteTimeline {
 }
 
 fn tune_sampler(sampler: &mut PoseSampler, tuning: &PlaybackTuning) {
-    let edge = if tuning.linear {
-        EdgeMode::Straight
-    } else {
-        EdgeMode::default()
-    };
-    sampler.tune(edge, tuning.spring, tuning.extrapolation);
+    sampler.tune(tuning.edge(), tuning.spring, tuning.extrapolation);
 }
 
 /// How the self replica's ghost plays, where it plays otherwise than every remote avatar: only the
@@ -175,6 +174,26 @@ pub(crate) struct PlaybackTuning {
     pub(crate) extrapolation: bool,
     /// Segments are straight lines between the states instead of curves through their velocities.
     pub(crate) linear: bool,
+    /// The curves start each segment on its sent velocity and step it at an edge
+    /// ([`EdgeMode::OneSidedHermite`]) instead of sharing one slope at each state.
+    pub(crate) old_edges: bool,
+    /// The playhead's rate follows its error every frame and the delay it aims at falls at once
+    /// ([`Pacing::Frame`]) instead of holding a rate from one received point to the next, 1 within
+    /// 30 ms of the goal, under a delay that falls slowly.
+    pub(crate) old_pacing: bool,
+}
+
+impl PlaybackTuning {
+    /// How the segments are drawn.
+    fn edge(&self) -> EdgeMode {
+        if self.linear {
+            EdgeMode::Straight
+        } else if self.old_edges {
+            EdgeMode::OneSidedHermite
+        } else {
+            EdgeMode::default()
+        }
+    }
 }
 
 impl Default for PlaybackTuning {
@@ -186,6 +205,8 @@ impl Default for PlaybackTuning {
             spring: true,
             extrapolation: true,
             linear: false,
+            old_edges: false,
+            old_pacing: false,
         }
     }
 }
