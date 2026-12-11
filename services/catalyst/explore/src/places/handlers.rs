@@ -261,11 +261,12 @@ pub async fn get_place_list(
     let mut hot = None;
     if most_active {
         // The places with players lead the 100-row cut, then the rest follow
-        // in like-score order; `hot` is how many places have players. The
-        // list shows Genesis places only, so Worlds are not counted.
+        // in like-score order; `hot` is how many listed rows have players. A
+        // list that shows places only does not count Worlds; `only_highlighted`
+        // and `names` list World scenes too.
         let ids: Vec<String> = state
             .live
-            .counts_by_id(&counts, true)
+            .counts_by_id(&counts, filters.only_places)
             .await
             .into_iter()
             .map(|(id, _)| id)
@@ -1587,6 +1588,21 @@ mod tests {
             assert_eq!(rows.len(), unseen_destinations.len(), "{phase}: {body}");
             assert!(
                 rows.iter().all(|row| row["user_count"].is_null()),
+                "{phase}: {body}"
+            );
+            // An unknown count carries no realms detail: an empty list would
+            // say the place is known to be empty.
+            let body = response(
+                state.clone(),
+                "/v1/destinations?order_by=most_active&with_realms_detail=true",
+            )
+            .await;
+            assert!(
+                body["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["realms_detail"].is_null()),
                 "{phase}: {body}"
             );
             // `/v1` answers a batch read with 200.

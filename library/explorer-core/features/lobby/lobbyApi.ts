@@ -40,10 +40,11 @@ async function placesData(url: string, init?: RequestInit): Promise<LobbyPlace[]
   return json.data
 }
 
-/** How many people a place shows: the larger of the wallets in its room and its presence count. They are
- *  read apart (the room from LiveKit, the count from the presence snapshot) and either can miss players
- *  the other has: players can be present with an empty room roster, so an empty room beside a count of
- *  three is three, never zero. The service raises `user_count` to the room's size, so this is its figure. */
+/** How many people a place shows: the larger of the wallets listed and `user_count`. Both come from the
+ *  server's one population reading, so the larger is the same figure; taking it keeps a roster that is
+ *  longer than a stale count honest. While the population is unknown a pinned `/api` answer reads
+ *  `user_count: 0` and `connected_addresses: null`: that 0 is unknown, not an empty place. Read the
+ *  `X-Population-State` header (`unavailable`) to tell them apart. */
 export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number | null }): number {
   return Math.max(p.connected_addresses?.length ?? 0, p.user_count ?? 0)
 }

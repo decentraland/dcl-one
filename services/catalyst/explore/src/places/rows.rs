@@ -183,12 +183,14 @@ impl PlaceRow {
     /// in the place. Upstream reads them off the hot scenes of every realm;
     /// this node knows one realm, its own, so the list is that realm with
     /// the row's headcount, or empty when nobody is there. Worlds carry none.
+    /// A row whose headcount is unknown (`user_count` is `None`) carries none
+    /// either: an empty list would say the place is known to be empty.
     pub fn apply_realms_detail(&mut self, realm: Option<&str>) {
         let Some(realm) = realm else { return };
         if self.world {
             return;
         }
-        let users = self.user_count.unwrap_or(0);
+        let Some(users) = self.user_count else { return };
         self.realms_detail = Some(if users > 0 {
             vec![serde_json::json!({ "serverName": realm, "usersCount": users })]
         } else {
