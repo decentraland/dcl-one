@@ -41,20 +41,28 @@ Pulse is the only source of online, presence and player-count information.
 
 **The rule.** A wallet is online when it has a live native Pulse session (ENet or
 WebTransport). The identity is the lower-cased wallet, and a wallet is one member
-however many sessions it holds; Pulse already evicts the older session. Scene
-listeners, the authoritative host, Cast streamers and watchers, voice-only
-participants and bot identities never count. Where a member is means the realm
-string its session stated and the parcel of its last accepted position.
+however many sessions it holds; Pulse already evicts the older session, also
+between a scene listener and a player session of one wallet. Scene listeners and
+the authoritative host do hold native sessions and can state a realm; they are
+excluded by their markers (`PeerState.scene_listener` and the authoritative-server
+address). Cast streamers and watchers, voice-only participants and bots never
+connect to Pulse, so no filter is needed for them. Where a member is means the
+realm string its session stated and the parcel of its last accepted position.
 
-**Which realm is which.** The realm string is compared lower-cased. It names
-Genesis when it equals this node's `REALM_NAME`, the one realm the gatekeeper
-treats as Genesis City. It names a World when it equals a World's name. Place counts
+**Which realm is which.** Both sides use one canonical form: the realm string
+lower-cased, with a trailing `.dcl.eth` removed (a World `swissverse.dcl.eth` and
+`swissverse` are the same realm). Pulse applies it to the realm a session states, and
+the World lookup applies it to the World's name, so a World whose `/about`
+`realmName` differs from its name is matched on the form it states. A session that
+states no realm is read as Genesis: clients state none exactly when `/about`
+carries no realm name, which is a node on the default Genesis realm. Genesis is
+this node's `REALM_NAME`, defaulting to `main` as the gatekeeper does. Place counts
 key on the pair (realm, parcel), so a member in a World realm never counts on a
 Genesis place even when its parcel coordinates coincide, and a World place is the
 members of that World's realm (a World scene place, the members on its parcels in
-that realm). A member whose realm names another catalyst's realm, any other string,
-or none (the realm is optional today) is a member and counts in the node total,
-on no place and no parcel.
+that realm). A member whose realm matches neither Genesis nor a known World, such
+as another catalyst's realm, is a member and counts in the node total, on no place
+and no parcel.
 
 **The carrier.** The statistics stream of
 [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md)
@@ -83,7 +91,7 @@ population in the statistics snapshot and its changes, and the
 `archipelago.statistics.observations.v2` and `archipelago.statistics.producer.v2`
 feeds, are deleted. The LiveKit occupancy check that serves admission and the
 rehoming of orphaned rooms
-([Rehome orphaned LiveKit rooms](2026-12-09-rehome-orphaned-livekit-rooms.md)) stays; it
+([Rehome orphaned LiveKit rooms](2026-12-09-rehome-orphaned-livekit-rooms.md), proposed) stays; it
 is not a count of who is online and is not retired with the World leg of social
 presence.
 
@@ -95,27 +103,30 @@ applied update, so clock skew between processes does not matter.
 | State | When | What every surface does |
 |---|---|---|
 | `Fresh` | an update was applied within 10 s and no gap is open | answers from the view |
-| `Stale` | a gap is open, or the last update is at most 30 s old | answers from the last state |
-| `Unavailable` | nothing applied for more than 30 s | answers as the table below says; never an invented zero |
+| `Stale` | a gap is open, or the last update is older than 10 s and at most 30 s | answers from the last state |
+| `Unavailable` | nothing applied for more than 30 s | answers as the table below says |
 
 The 10 s bound is two checkpoint intervals: the checkpoint comes every 5 s, so a
-healthy quiet stream always meets it. The 30 s bound is shorter than the 90 s after
-which `/about` reports `comms.healthy` false. The 15 s of silence that the reader
-requires before it accepts a replacement producer
+healthy quiet stream always meets it. The 15 s of silence that the reader requires
+before it accepts a replacement producer
 ([Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md))
-falls inside `Stale`, so a producer switch is never visible as `Unavailable`.
+falls inside `Stale` when the successor publishes within about 25 s of the
+predecessor's last update; that is a target, not a guarantee, because a held lease
+fails the successor's startup and upgrades stop the whole process.
 
-What an `Unavailable` view answers:
+What an `Unavailable` view answers. Where a shape has no way to say unknown, the
+row says so; those are the only places a zero or an empty list stands for unknown:
 
 | Surface | Answer |
 |---|---|
-| Places and Events `connected_addresses` | `null`; `user_count` 0 together with it, where the shape has no other form |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `core-status` (pinned shapes, no `null`) | HTTP 503, as these routes already answer before the first snapshot, instead of a zero-filled body |
-| `/about` `usersCount` | 0 with `comms.healthy` true until 90 s, false after it; `acceptingUsers` follows `healthy`. While the count is unknown, the capacity gate does not refuse (`acceptingUsers` keeps its other inputs) |
-| `/lambdas/explore/realms` `userParcels` | empty, together with `usersCount` 0 from the same view |
-| Social online status | the last state is kept while `Stale`; when `Unavailable` friends are shown with no online bit rather than all offline, and the stream resumes from the view when it recovers |
+| Places `connected_addresses` and `user_count` | `connected_addresses: null`, `user_count: null` where the shape allows it |
+| Events `connected_addresses` | `[]`, as today (the shape is always an array); `user_count` 0 |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (pinned shapes, no `null`) | status 200 with the shape's empty form, as they answer before the first snapshot today. This is the exception: the pinned shapes cannot carry unknown, and a status-code change on them would break pinned clients. `/core-status` reports `healthy` false |
+| `/about`, `/realms`, `/main/about`, `bff.userCount` | `usersCount` 0 (a required integer, the other exception). `comms.healthy` keeps the 90 s rule, now measured on the view's last update instead of the discovery beacon. `acceptingUsers` is false while the view is `Unavailable`, so a realm never advertises capacity it cannot count |
+| `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (the shape has no health field; the exception) |
+| Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. When the view recovers, ordinary transitions follow |
 | Presence archive sampler | skips the sample, so history has a gap, never a zero row |
-| HUD and Sites | show no number for `null` |
+| HUD and Sites | show no number for `null`; they do not take `max` of two sources |
 
 **Public shapes stay.** HTTP shapes, the `/ws` protocol and the Pulse client
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
@@ -128,14 +139,25 @@ parcels now.
 exceptions to the rule, because none of them answers who is online:
 
 - Credits room goals read `Presence::session_observed_at`, which says whether a
-  LiveKit session was observed in a room, fed by LiveKit webhooks. It is a media-room
-  fact, like `/scene-participants`.
+  LiveKit session was observed in a room; complete LiveKit roster reads own it and
+  webhooks only invalidate it. It is a media-room fact, like `/scene-participants`.
 - World admission and capacity, below.
 
 **Readers that move to the view**, so that no answer reads two sources:
 
 - The `/about` capacity gate (`under_capacity`) and `usersCount` read the view's
   total. The gate is advisory for the node; World admission is separate.
+- `/live-data` and `/wallet/{w}/connected-world` (the map, friend location and lobby
+  whereabouts read them), and the Sites place page's World totals, read World
+  members from the view instead of LiveKit.
+- Places `connected_addresses` and `user_count` come from the view alone: the rule
+  that raises `user_count` to the LiveKit roster size (`fill_connected`) and the lobby's
+  `max(connected_addresses.length, user_count)` are removed, so no answer takes two
+  sources.
+- The realm provider's `/main/about`, `/realms` and `bff.userCount` read the view's
+  total, like `/about`.
+- The `dcl_connector_peers` gauge reads the view's total (or is retired) in the pull
+  request that deletes `Snapshot.peers`, which it reads today.
 - `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
   instead of heartbeat peers, in the same response as `usersCount`.
 - The Explore parity contract's rule that the mirrored headcount stands in when no
@@ -170,10 +192,14 @@ throughout.
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
   producer feeds. From then on the atomic rule applies again, and no pair of old and
   new forms remains.
-- **Deploy order.** The statistics reader requires matching producer and reader
-  protocols and has no bypass for an older version, so readers that decode the new
-  change type are deployed before Pulse emits it, and Pulse emits members before any
-  surface reads them.
+- **Deploy order and gate.** The snapshot reader has no version check: it checks the
+  frame magic and decodes. An old reader that meets an unknown change type drops the
+  frame, sees a revision gap and waits for the next checkpoint, and it ignores an
+  unknown snapshot field. The new fields therefore carry `serde(default)`, so new
+  readers still accept an old Pulse's snapshots. Pulse and `serve` ship as one
+  binary and image, so a configuration switch, off by default, holds Pulse back from
+  publishing members until every `serve` replica runs a reader that decodes them;
+  surfaces read members only after Pulse publishes them.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients
@@ -220,6 +246,8 @@ throughout.
   membership") and the paragraphs of `AGENTS.md` on the statistics population
   ("without peer expiry") and on social online status.
 - The presence archive becomes a sampler of the view; its routes and shapes stay.
+  The collector's LiveKit roster fan-out and its world counts leave the count path
+  and are not sampled; only the view feeds history.
 - The size and rate of the checkpoint and change traffic are to be measured before
   the readers move; this ADR sets no figure.
 
