@@ -80,8 +80,13 @@ fn classification_table() {
         // A bare `.eth` names no World, here and in `Realm::world`.
         (".eth", "main", None),
         (".ETH", "main", None),
-        // Whitespace is never trimmed from a published name, so it makes it no World.
+        // Whitespace is never trimmed from a published name: a spelled name with any is
+        // a realm of its own, in every class.
         (" foo", "main", None),
+        (" foo.eth", "main", None),
+        ("foo.eth ", "main", None),
+        (" foo.dcl.eth", "main", None),
+        (" main", "main", None),
         ("foo ", "main", None),
         (" ", "main", None),
     ];
@@ -473,17 +478,37 @@ fn bench_rebuild_of_eight_thousand_members() {
             member(n, Some(realm), Some((n32 % 90 - 45, n32 / 90 - 45)))
         })
         .collect();
-    let snapshot = snapshot(members.clone(), 1);
     let view = View::new("main");
     let median = |mut samples: Vec<Duration>| {
         samples.sort_unstable();
         samples[samples.len() / 2]
     };
+    // Every parcel moves between the two snapshots, so each replay is a real rebuild.
+    let shifted: Vec<Member> = members
+        .iter()
+        .map(|m| Member {
+            parcel: m.parcel.map(|(x, y)| (x + 100, y)),
+            ..m.clone()
+        })
+        .collect();
+    let (here, there) = (snapshot(members.clone(), 1), snapshot(shifted, 2));
+    view.replace(&here);
     let rebuild = median(
+        (0..25)
+            .map(|step| {
+                let next = if step % 2 == 0 { &there } else { &here };
+                let started = Instant::now();
+                view.replace(next);
+                started.elapsed()
+            })
+            .collect(),
+    );
+    // The same placements every time (positions and times may differ): the fast path.
+    let fast = median(
         (0..25)
             .map(|_| {
                 let started = Instant::now();
-                view.replace(&snapshot);
+                view.replace(&here);
                 started.elapsed()
             })
             .collect(),
@@ -497,7 +522,9 @@ fn bench_rebuild_of_eight_thousand_members() {
             })
             .collect(),
     );
-    eprintln!("rebuild at 8000 members: {rebuild:?}; 200-member change: {change:?}");
+    eprintln!(
+        "8000 members: rebuild {rebuild:?}; unmoved checkpoint {fast:?}; 200-member change {change:?}"
+    );
     assert_eq!(view.total(), 8_000);
     assert!(
         rebuild < Duration::from_millis(10),
@@ -506,10 +533,25 @@ fn bench_rebuild_of_eight_thousand_members() {
 }
 
 /// A realm string `classify` accepts as a World is one `Realm::world` names the same way,
-/// and a name `Realm::world` refuses is no World to `classify`.
+/// and a name `Realm::world` refuses is no World to `classify`. (`Realm::world` also trims
+/// what a caller typed; `classify` never trims. `main` is left out: it is Genesis on a node
+/// named `main`, and a World label for `Realm::world`.)
 #[test]
 fn classify_and_realm_world_agree() {
-    for name in [".eth", ".ETH", "alice.eth", "Foo.dcl.eth", "foo", "a/b", ""] {
+    for name in [
+        ".eth",
+        ".ETH",
+        "alice.eth",
+        "Foo.dcl.eth",
+        "foo",
+        "FOO",
+        "a/b",
+        "",
+        "preview",
+        "localpreview",
+        "my-custom-realm",
+        "two words",
+    ] {
         assert_eq!(classify(name, "main"), Realm::world(name), "{name:?}");
     }
 }
@@ -657,4 +699,67 @@ fn publish_metrics_sets_state_age_and_member_classes() {
         out.contains("comms_population_members{realm_class=\"other\"} 2"),
         "{out}"
     );
+}
+
+/// Applies a long seeded sequence of member changes and checks, after each, that the
+/// incrementally maintained indexes equal a rebuild from the members that remain.
+#[test]
+fn incremental_indexes_match_a_rebuild_after_random_changes() {
+    let realms = [
+        Some("main"),
+        Some("MAIN"),
+        Some("foo"),
+        Some("foo.dcl.eth"),
+        Some("bar.dcl.eth"),
+        Some("alice.eth"),
+        Some("my-custom-realm"),
+        Some(".eth"),
+        Some(" foo"),
+        None,
+    ];
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move |bound: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % bound
+    };
+    let view = View::new("main");
+    view.replace(&snapshot(vec![], 0));
+    for step in 1..=400_i64 {
+        let upserts: Vec<Member> = (0..next(6))
+            .map(|_| {
+                let realm = realms[usize::try_from(next(10)).unwrap()];
+                let parcel = (next(3) > 0).then(|| (i32::try_from(next(3)).unwrap(), 0));
+                member(next(40), realm, parcel)
+            })
+            .collect();
+        // A wallet is in at most one list of a change.
+        let upserted: HashSet<String> = upserts.iter().map(|m| m.wallet.clone()).collect();
+        let removes: Vec<String> = (0..next(4))
+            .map(|_| wallet(next(40)))
+            .filter(|w| !upserted.contains(w))
+            .collect();
+        let mut upserts = upserts;
+        upserts.sort_by(|a, b| a.wallet.cmp(&b.wallet));
+        upserts.dedup_by(|a, b| a.wallet == b.wallet);
+        view.apply_members(step, &upserts, &removes);
+
+        let held = view.read();
+        let members: Vec<Member> = held.members().cloned().collect();
+        let rebuilt = Index::build(&members, "main");
+        assert_eq!(held.index.genesis, rebuilt.genesis, "genesis, step {step}");
+        assert_eq!(held.index.world, rebuilt.world, "world, step {step}");
+        assert_eq!(held.index.by_wallet, rebuilt.by_wallet, "step {step}");
+        assert_eq!(
+            held.index.realms.len(),
+            rebuilt.realms.len(),
+            "realm entries, step {step}"
+        );
+        for (realm, entry) in rebuilt.realms.iter() {
+            let held_entry = held.index.realms.get(realm).expect("realm entry");
+            assert_eq!(held_entry.count, entry.count, "{realm:?}, step {step}");
+            assert_eq!(held_entry.parcels, entry.parcels, "{realm:?}, step {step}");
+        }
+    }
 }

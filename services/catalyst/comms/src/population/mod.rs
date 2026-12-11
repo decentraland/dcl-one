@@ -13,7 +13,8 @@
 //!   label of a `.dcl.eth` World (`WORLDS_REALM_NAME_STRIP_ENS` advertises Worlds that
 //!   way). Its identity is the lower-cased World name with the `.dcl.eth` suffix, so
 //!   `Foo`, `foo.dcl.eth` and `FOO.DCL.ETH` are one World.
-//! - **Other** is everything else: a preview realm, a custom realm, a name that is no
+//! - **Other** is everything else, a name with surrounding whitespace included (Pulse keeps
+//!   one grid per exact realm string, so names are never trimmed): a preview realm, a custom realm, a name that is no
 //!   World name. Such a member counts in [`Population::total`] and in no place.
 //!
 //! Collision rule: Genesis wins. A World whose stripped name equals the Genesis realm
@@ -86,16 +87,32 @@ impl Realm {
     /// `.dcl.eth` spelling is that World. A caller turning user input into a place should
     /// decide first whether the name is the Genesis realm.
     pub fn world(name: &str) -> Option<Self> {
+        // This is for names typed or sent by a caller, so surrounding whitespace is
+        // dropped. The names members publish are never trimmed: see `classify`.
         let name = name.trim();
-        let parsed = if is_world_realm_name(name) {
-            WorldName::parse(name)
+        if name.is_empty() || name.eq_ignore_ascii_case(".eth") {
+            return None;
+        }
+        let world = if is_world_realm_name(name) {
+            WorldName::parse(name).ok()?
         } else {
-            WorldName::parse(&format!("{name}{}", crate::world_identity::DCL_ETH_SUFFIX))
+            // The same bare-label rules `classify` applies: not a preview realm, and the
+            // shape of a DCL NAME's label.
+            if ["preview", "localpreview"]
+                .iter()
+                .any(|shared| name.eq_ignore_ascii_case(shared))
+            {
+                return None;
+            }
+            let world =
+                WorldName::parse(&format!("{name}{}", crate::world_identity::DCL_ETH_SUFFIX))
+                    .ok()?;
+            if !world.is_dcl_world_name() {
+                return None;
+            }
+            world
         };
-        parsed
-            .ok()
-            .filter(|_| !name.is_empty() && !name.eq_ignore_ascii_case(".eth"))
-            .map(|world| Self::World(world.key().to_string()))
+        Some(Self::World(world.key().to_string()))
     }
 }
 
@@ -105,11 +122,16 @@ pub fn classify(raw: &str, genesis: &str) -> Option<Realm> {
     if raw == genesis {
         return Some(Realm::Genesis);
     }
+    // Pulse keeps one spatial grid per exact realm string, so a name is never trimmed:
+    // one with surrounding whitespace is a realm of its own, and "other".
+    if raw != raw.trim() {
+        return None;
+    }
     if is_world_realm_name(raw) {
         // A bare `.eth` names no World, as in `Realm::world`.
         return WorldName::parse(raw)
             .ok()
-            .filter(|_| !raw.trim().eq_ignore_ascii_case(".eth"))
+            .filter(|_| !raw.eq_ignore_ascii_case(".eth"))
             .map(|world| Realm::World(world.key().to_string()));
     }
     // `bare_world` refuses the shared realm names (`main`, previews, the node's realm,
