@@ -1,6 +1,8 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
+  Footer,
+  FooterChevron,
   GeneralAudio,
   GeneralExit,
   GeneralControls,
@@ -357,6 +359,55 @@ const routeItems = [
 ]
 
 export const navigationEntries: GalleryEntry[] = [
+  {
+    name: 'Footer',
+    group: 'Navigation',
+    summary:
+      'The web footer. Below 991px the link columns become an accordion with one section open at a time, so compare widths.',
+    components: ['Footer', 'FooterChevron'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Columns, social links, legal links and the slots',
+        render: () => (
+          <Footer
+            logo={<strong style={{ color: 'white', fontSize: 32 }}>Decentraland</strong>}
+            newsletter={<p style={{ color: 'white' }}>Newsletter slot</p>}
+            columns={[
+              {
+                id: 'start',
+                title: 'Getting started',
+                links: [
+                  { label: 'Download', href: '#download' },
+                  { label: 'Contact support', href: '#help' }
+                ]
+              },
+              {
+                id: 'resources',
+                title: 'Resources',
+                links: [
+                  { label: 'Blog', href: '#blog' },
+                  { label: 'Docs', href: 'https://docs.decentraland.org' }
+                ]
+              }
+            ]}
+            menuLabel="Menu"
+            connectLabel="Connect"
+            legal={[
+              { label: 'Privacy Policy', href: '#privacy' },
+              { label: 'Terms of Use', href: '#terms' }
+            ]}
+            language={
+              <span style={{ color: 'white' }}>
+                English <FooterChevron />
+              </span>
+            }
+            copyright="© 2026 Decentraland"
+          />
+        )
+      }
+    ]
+  },
   {
     name: 'NavBar',
     group: 'Navigation',

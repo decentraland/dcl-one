@@ -61,8 +61,7 @@ const CREATIONS_API = `${serviceUrl('marketplaceApi')}/v3/catalog/items`
 /** unity-explorer's passport asks for the first 100 of each category and stops there. */
 const CREATIONS_PER_CATEGORY = 100
 
-async function fetchCreationsOf(creator: string, category: ShopCategory, signal?: AbortSignal): Promise<CreationItem[]> {
-  const params = new URLSearchParams({ category, creator, includeSocialEmotes: 'false', first: String(CREATIONS_PER_CATEGORY) })
+async function fetchCatalogItems(params: URLSearchParams, signal?: AbortSignal): Promise<CreationItem[]> {
   const res = await fetch(`${CREATIONS_API}?${params}`, { signal })
   if (!res.ok) {
     // Release the unread error body rather than leave the connection holding it.
@@ -72,6 +71,18 @@ async function fetchCreationsOf(creator: string, category: ShopCategory, signal?
   const body = (await res.json()) as { data?: CreationItem[] }
   if (!Array.isArray(body.data)) throw new Error('Marketplace returned an unexpected response')
   return body.data
+}
+
+const fetchCreationsOf = (creator: string, category: ShopCategory, signal?: AbortSignal): Promise<CreationItem[]> =>
+  fetchCatalogItems(new URLSearchParams({ category, creator, includeSocialEmotes: 'false', first: String(CREATIONS_PER_CATEGORY) }), signal)
+
+/** The catalogue's rows for these item urns, in one request: what the passport reads to tell which equipped
+ *  items are on sale, and at what price. An urn the catalogue does not list has no row. */
+export async function fetchCatalogItemsByUrn(urns: string[], signal?: AbortSignal): Promise<CreationItem[]> {
+  if (urns.length === 0) return []
+  const params = new URLSearchParams({ first: String(urns.length) })
+  for (const urn of urns) params.append('urn', urn)
+  return fetchCatalogItems(params, signal)
 }
 
 /** The wearables and emotes a player created (unity-explorer's passport Creations section). */

@@ -479,6 +479,7 @@ fn main() -> AppExit {
     TIMEOUT.set(args.timeout).ok();
     if args.orchestrated {
         tune_for_server();
+        dcl_deno_ipc::RETURN_FREED_MEMORY.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
