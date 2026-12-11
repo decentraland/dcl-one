@@ -100,18 +100,21 @@
   padding: 0 10px;
   margin-top: calc(var(--rail-dots-gap, 12px) - var(--rail-gutter, 18px));
 }
+/* A suggested card's cell keeps room for the 33px its card grows by when hovered (ShopCard's note: its 17px line, 4px
+   under the creator, then the 14px the actions rise above the row they cover and 6px between them), so the rail does
+   not grow under the pointer: the hovered card takes that room. Where nothing hovers, the note always shows and the
+   card is already that tall. */
 .shop-suggested {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
-.shop-suggested__reason {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ui-muted);
-}
-.shop-suggested__reason a {
-  color: inherit;
+@media (hover: hover) and (min-width: 721px) {
+  .shop-suggested {
+    padding-bottom: calc(var(--dcl-space-4) + 17px + 6px + 6px);
+  }
+  .shop-suggested:has([data-note]:hover, [data-note] :focus-visible) {
+    padding-bottom: 0;
+  }
 }
 
 .shop-rail[data-variant="collection"] .shop-rail__head { margin-bottom: 20px; }

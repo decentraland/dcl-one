@@ -46,6 +46,11 @@ export type PagerProps = PagerCommonProps &
         arrowIcon?: never
         /** What a screen reader hears for the phone counter. "Page 3 of 12" by default. */
         counterLabel?: (page: number, count: number) => string
+        /**
+         * `counter` draws Figma's mobile counter whatever the width, for a phone layout that Figma collapses to arrows and
+         * the counter (the item page's activity). By default the pager fits its numbers to its width.
+         */
+        layout?: 'counter'
       }
   )
 
@@ -162,6 +167,7 @@ function CataloguePager({
   previousLabel = 'Previous page',
   nextLabel = 'Next page',
   counterLabel = pageOf,
+  layout: forced,
   className
 }: Extract<PagerProps, { variant: 'catalogue' }>) {
   const nav = useRef<HTMLElement>(null)
@@ -186,7 +192,7 @@ function CataloguePager({
     observer.observe(element)
     return () => observer.disconnect()
   }, [count])
-  const counter = layout === 'counter'
+  const counter = forced === 'counter' || layout === 'counter'
   const current = Math.min(Math.max(page, 0), count - 1)
   const viewport = counter ? 'mobile' : 'desktop'
   const previousArrow = useRef<HTMLButtonElement>(null)
@@ -241,7 +247,7 @@ function CataloguePager({
         disabled={current === 0}
         onClick={step('previous')}
       />
-      {layout === 'counter' ? (
+      {forced === 'counter' || layout === 'counter' ? (
         <span className={styles.counter}>
           <span aria-hidden="true">
             {(current + 1).toLocaleString()} / {count.toLocaleString()}

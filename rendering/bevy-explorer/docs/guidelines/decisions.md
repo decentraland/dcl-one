@@ -321,6 +321,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
     engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
     the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+  - A nearby voice fades on its own curve, not the scene-sound rolloff: full volume to 3 m, half
+    at 8 m, silent from 16 m (`Rolloff::NearbyVoice`). Its distance is the speaker's from the
+    listening player and its side is read in the camera's frame. Don't measure from the camera:
+    a third-person camera sits about 4.5 m behind the avatar, so a player beside you would be
+    quieter and less to that side than one further ahead. A voice inside half a metre fades to
+    the centre, and one nobody hears is centred, so neither flips ears on a few centimetres.
+    The panner stays at full strength, as the stereo panner's own law, and speakers beyond the
+    audible range are silent but still subscribed: neither is capped to the strength and decode
+    band another client uses.
   - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
     volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
   - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key
@@ -1483,6 +1492,61 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   shared menu header, the picture beside the name and wallet, and the passport header copies both.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
+- **The passport's badge categories come with the badges.** As in unity-explorer the Badges tab
+  has a pill for All and for each category the profile has badges in (none for a single
+  category), heads each category's cards under All, lists a category's cards in the badges
+  service's order with the earned ones first, and names a tiered card with the tier reached. Two
+  things differ. unity-explorer asks the service for its category list and drops a badge whose
+  category is not on it; here the five categories and their order are held in the HUD, so the tab
+  needs one request, and a badge of any other category is listed under its own heading after
+  them, and a badge that comes with no category among ones that do under Other, last. A source
+  that sends no category at all gets one grid with no pills.
+- **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
+  an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
+  its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
+  ribbon and the panel holds its Credits price, BUY and a square link to its page, else VIEW. The
+  equipped items ask the catalogue once which of them are on sale, and stay on VIEW when it does
+  not answer; a card with no listing does not lift. These differ. BUY opens the item in the
+  in-world Shop, where the purchase is made, on a host that has it, and VIEW does too;
+  unity-explorer opens a purchase dialog from BUY and the web page from VIEW. On a host without
+  the in-world Shop both are the web link, and BUY and the square then lead to the same page: the
+  pair stays, so a card on sale reads the same on every host. Keyboard focus lifts a card as the
+  pointer does. The rarity colours are the design tokens, and the ribbon is the darker Primary
+  Dark 2, on which its white words read at 5.3:1 (3.6:1 on the ruby). The price is the
+  catalogue's own (`priceCredits` of `/v3/catalog/items`), and the catalogue is all the passport
+  reads: a sale the creator is running on the listing comes from the listings feed, which the
+  in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
+  Creations keep the order the catalogue returns: the tab reads the first 100 of each kind, and
+  reversing that page, as unity-explorer does, orders a longer list neither way. Equipped Items
+  still lists a wearable that another equipped item hides, since the equipped set carries no
+  item's hides and replaces lists, and it has no placeholder cards, since a profile arrives with
+  its items.
+- **A profile field holding one of its list's values opens as that list.** unity-explorer shows
+  every stored value as typed text and offers the list only for an empty field. Here the list
+  stays a list showing the value, so a choice is changed with one pick, and only a value the list
+  does not have (another client's, or what follows picking Other) is typed.
+- **A refused profile save keeps its section open.** unity-explorer closes the editor whatever the
+  deploy answered. Here the section stays with its message and the edits, since a refused deploy
+  is common enough (a catalyst that is down) that losing what was typed would be the usual result.
+- **Unsaved profile edits are asked about before they are dropped.** CANCEL, another tab, the close
+  button and Escape ask first, the same question the popup layer asks before closing a passport
+  with work in progress, where unity-explorer's editor does not ask. With nothing changed none of
+  them asks.
+- **A birth date that is not a date holds SAVE back.** The field is marked once focus leaves it,
+  and SAVE waits for a real date or an empty field, which unity-explorer's editor does not do: the
+  profile then never takes text the read view cannot write as a date.
+- **SAVE with nothing changed deploys no profile.** It closes the section, as CANCEL would. The
+  engine deploys a new profile version per save, and a version that changes nothing costs a deploy
+  and a wait for no result.
+- **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
+  Dropdown control and the shared field in its size, so a field and a list in one row match and
+  neither is restyled for this form.
+- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+  passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
+  the focus trap from the popup layer rather than from code of its own.
+- **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
+  mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
+  user: a typed field's border turns ruby, and a list and a button draw a ring.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.
@@ -1586,7 +1650,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     pixel for pixel, with bevy's visibility ranges, both measured from the instance's origin rather
     than the group's reference point, so the two fades agree wherever the camera is. A model's
     range is taken at its impostor's scale step, so the renderer's table of ranges, which keeps
-    every range it has seen (bevy patch 0135), holds about two hundred. Each child is spawned a
+    every range it has seen (bevy patch 0136), holds about two hundred. Each child is spawned a
     little past its range, by the reference point's offset and how late its class may be worked
     out. The model casts its full shadow until its range ends, and the impostor none.
   - A model's sway fades out over the fifth of its range before its impostor starts to dither
@@ -2142,7 +2206,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   because a link can set it; a preview served from loopback passes anyway. The web page reads the
   server list only when the link leaves the session's catalyst where the gate does not ask about
   it: with an untrusted `baseDomain`, `gateway` or `catalyst` the lookup is skipped and the realm
-  is asked about, so no server a link chose is contacted before the player answers.
+  is asked about, so no server a link chose is contacted before the player answers. The gate can
+  also stop asking: behind Advanced the player may have it remember the exact values shown, on that
+  device, and take that back in Settings, where unity-explorer asks at every start. A remembered
+  value is one exact `name=value` pair, never a parameter as a whole, and never a `systemScene` or
+  a cleartext address off the machine: whoever answers there at a later launch is not who the
+  player allowed.
 - **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
   ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
   client here yet, and the permission prompt belongs to a scene, so the command that stands in

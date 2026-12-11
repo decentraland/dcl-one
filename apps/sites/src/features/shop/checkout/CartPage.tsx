@@ -72,7 +72,7 @@ function CartUpsell({ exclude }: { exclude: string[] }) {
     rowCount: personal.result?.data?.length ?? 0,
   });
   // Without the Marketplace (market/access.tsx) the upsell is creators' primary sales only, never a resale.
-  const marketplace = useMarketplace();
+  const marketplace = useMarketplace("mana");
   const generic = useShopQuery(
     personalHidden !== null ? ["upsell-listings", marketplace ? "all" : "primary"] : null,
     (signal) => fetchListings({ first: 40, listingType: listingTypeFor(marketplace) }, shopReads(signal)),

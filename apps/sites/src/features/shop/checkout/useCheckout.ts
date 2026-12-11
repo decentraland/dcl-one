@@ -31,7 +31,7 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
-import { needsMarketplace } from "@shop/market/access-rule";
+import { lineAudience, needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
@@ -229,9 +229,15 @@ export function useCheckout(
   // A resale or a rental saved before is the Marketplace's (market/access.tsx): until it is on for this visitor the
   // line is neither priced nor bought. Off, it blocks the checkout until removed; pending, the cart is still checking.
   // Everything below prices and pays `lines`.
-  const access = useMarketplaceAccess();
-  const heldBack = useMemo(() => (access === "on" ? [] : allLines.filter(needsMarketplace).map((l) => l.id)), [allLines, access]);
-  const offMarket = access === "off" ? heldBack : NONE;
+  // Each line by its own audience: a Polygon resale spends Polygon MANA, a rental or an Ethereum line needs web3.
+  const manaAccess = useMarketplaceAccess("mana");
+  const web3Access = useMarketplaceAccess("web3");
+  const lineAccess = useCallback((line: CartLine) => (lineAudience(line) === "web3" ? web3Access : manaAccess), [manaAccess, web3Access]);
+  const heldBack = useMemo(() => allLines.filter((l) => needsMarketplace(l) && lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
+  const offMarket = useMemo(() => {
+    const off = allLines.filter((l) => needsMarketplace(l) && lineAccess(l) === "off").map((l) => l.id);
+    return off.length ? off : NONE;
+  }, [allLines, lineAccess]);
   const lines = useMemo(() => (heldBack.length ? allLines.filter((l) => !heldBack.includes(l.id)) : allLines), [allLines, heldBack]);
 
   const balanceQuery = useBalance(account);

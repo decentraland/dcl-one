@@ -215,7 +215,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
-  const locale = selectedLocale ?? homeData?.locale ?? data?.locale ?? "en";
+  const downloadSuccess = useRouteLoaderData("routes/download_success") as { locale?: SitesLocale } | undefined;
+  const locale = downloadSuccess?.locale ?? selectedLocale ?? homeData?.locale ?? data?.locale ?? "en";
   const localized = useMatches().some(({ handle }) => (handle as SitesLocaleHandle | undefined)?.sitesLocalized === true);
   const publicEnv = JSON.stringify({
     thirdwebClientId: data?.thirdwebClientId ?? "",

@@ -34,8 +34,8 @@ type Outcome = { state: "done" } | { state: "failed"; message: string; unlisted:
 
 export function ImportListingsView({ creations, owned }: { creations: ImportItem[]; owned: ImportItem[] }) {
   // Resales (tokens the account owns) are the Marketplace's (market/access.tsx): their panel and its "Change price"
-  // only with it; a creator's own listings are the Shop's and always shown.
-  const marketplace = useMarketplace();
+  // only for a seller, a web3 wallet; a creator's own listings are the Shop's and always shown.
+  const marketplace = useMarketplace("web3");
   const qc = useQueryClient();
   const { account } = useShopWallet();
   const provider = useShopProvider();
