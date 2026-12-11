@@ -625,6 +625,8 @@ describe('the terrain session with model previews', () => {
       expect(dataLayer.importAsset.mock.calls.length).toBe(before + 1);
       const mud = session.getState().layers.findIndex(l => l.name === 'Mud');
       expect(mud).toBeGreaterThanOrEqual(0);
+      // Its texture is not a starter one: it must still be copied into the scene.
+      expect(files.has(session.getState().layers[mud].texture)).toBe(true);
       expect(session.getState().scatter.map(m => m.name)).toEqual(names);
       // Picking it again brings in nothing more.
       await session.perform({ type: 'prepareBiome', biome: 'swamp' });

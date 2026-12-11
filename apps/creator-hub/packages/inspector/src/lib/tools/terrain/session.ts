@@ -1294,7 +1294,7 @@ export async function startTerrainSession(
     return { name, texture: layerTexturePath(layerId, bytes, readImageInfo(bytes)!), bytes };
   };
 
-  /** Where each layer's texture loads from, and the starter textures the scene folder lacks. */
+  /** Where each layer's texture loads from, and the built-in textures the scene folder lacks. */
   const loadLayers = async () => {
     for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
     const urls: string[] = [];
@@ -1307,7 +1307,7 @@ export async function startTerrainSession(
     };
     for (const layer of settings.layers) {
       let bytes = await read(layer.texture);
-      const starter = [...STARTER_LAYERS, ...COVER_PRESETS].find(s => s.texture === layer.texture);
+      const starter = BUILTIN_TEXTURES.find(s => s.texture === layer.texture);
       if (!bytes && starter) {
         bytes = await starterTextureBytes(starter);
         pending[layer.texture] = bytes;
