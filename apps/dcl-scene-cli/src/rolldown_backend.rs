@@ -222,6 +222,34 @@ mod tests {
         assert!(bundle().contains("second"));
     }
 
+    /// A runtime evaluates the scene chunk as a script, so an `import()` left in it has nothing
+    /// to load from. A dynamic import of an external has to become the chunk's `require`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dynamic_import_of_an_external_becomes_a_require() {
+        let t = crate::scene::Tmp::new("rolldown-dynamic-external");
+        t.write("tsconfig.json", "{}");
+        t.write(
+            "src/index.ts",
+            "export async function main() {\n  const { Storage } = await import('@dcl/sdk/server')\n  return Storage\n}\n",
+        );
+        let project = Project {
+            root: t.0.clone(),
+            scene_json: serde_json::json!({}),
+        };
+        let opts = EsbuildOptions {
+            production: false,
+            entrypoint: t.0.join("src/index.ts"),
+            outfile: t.0.join("bin/index.js"),
+            tsconfig: t.0.join("tsconfig.json"),
+            aliases: Vec::new(),
+            externals: vec!["@dcl/sdk/*".to_string()],
+        };
+        run(&project, &opts).await.unwrap();
+        let bundle = std::fs::read_to_string(&opts.outfile).unwrap();
+        assert!(bundle.contains("require(\"@dcl/sdk/server\")"), "{bundle}");
+        assert!(!bundle.contains("import("), "{bundle}");
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn script_boundary_plugin_blocks_escaping_script_imports() {

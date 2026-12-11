@@ -94,6 +94,12 @@ let
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
     ABGEN_EMBED_CACHE = "${abgenCache}";
     LIVEKIT_EMBED_CACHE = "${livekitCache}";
+    # The published headless engine is a generic Linux executable, which does
+    # not start on NixOS as it is, so this package embeds none and `start` runs
+    # no server for a scene, and so refuses one that declares a server, unless
+    # DCL_SCENE_CLI_SERVER_BIN names an engine
+    # built for this system.
+    SERVER_ENGINE_EMBED_BIN = "none";
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
   cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });

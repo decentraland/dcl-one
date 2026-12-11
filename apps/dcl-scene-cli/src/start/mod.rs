@@ -286,6 +286,20 @@ pub(crate) struct AppState {
     no_host: bool,
     /// The first project's server isolate; [`host_slot`] keeps it on the flag.
     host: Mutex<Option<crate::host::Isolate>>,
+    /// The Explorer's headless engine this preview runs the scene's server
+    /// with: it joins the LiveKit scene room, where clients are. Holding
+    /// none: a scene that declares a server is refused. Empty until a scene needs a
+    /// server, when [`host_slot`] looks for the embedded engine.
+    server_engine: OnceLock<Option<PathBuf>>,
+    /// The engine said it cannot run here: it is not started again.
+    engine_refused: std::sync::atomic::AtomicBool,
+    /// What left this preview without a LiveKit server, when it was started
+    /// without one: `--no-livekit`, a tunnel. None where one is named or
+    /// the built-in one is started.
+    no_livekit: Option<&'static str>,
+    /// Set once the preview must end: its scene declares a server that
+    /// cannot run here. See [`host_slot::NoServer`].
+    stop: tokio::sync::watch::Sender<Option<host_slot::NoServer>>,
     port: u16,
     data_layer: Option<DataLayerState>,
     entity_cache: Mutex<HashMap<PathBuf, (Instant, Value)>>,
@@ -338,6 +352,10 @@ impl AppState {
             voice_starting: tokio::sync::watch::channel(false).1,
             no_host: false,
             host: Mutex::new(None),
+            server_engine: OnceLock::from(None),
+            engine_refused: std::sync::atomic::AtomicBool::new(false),
+            no_livekit: None,
+            stop: tokio::sync::watch::channel(None).0,
             port,
             data_layer: None,
             entity_cache: Mutex::new(HashMap::new()),
@@ -713,25 +731,68 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         );
     }
 
-    let hosts_scene = !opts.no_host && crate::entrypoint::authoritative_multiplayer(&first);
     let mut embed_livekit = false;
-    if opts.embedded_livekit && opts.livekit.is_none() && !opts.offline_comms {
+    // what leaves this preview without a LiveKit server, if anything does,
+    // and what is said of it where no scene's server needs one
+    let (mut no_livekit, mut voice_off) = (None, None);
+    if opts.livekit.is_some() {
+    } else if opts.offline_comms {
+        no_livekit = Some("--offline-comms");
+    } else if !opts.embedded_livekit {
+        no_livekit = Some("--no-livekit");
+    } else {
         crate::livekit::validate_room(&opts.livekit_room)?;
-        if hosts_scene {
-            host_slot::note_voice_off();
-        } else if trunk_url.is_some() {
-            ux::note(
+        if trunk_url.is_some() {
+            no_livekit = Some(
+                "--tunnel: the built-in livekit-server is reachable from this machine and its \
+                 LAN only",
+            );
+            voice_off = Some(
                 "voice off over a tunnel: the built-in livekit-server is reachable from this machine and its LAN only; \
                  pass --livekit-url with a LiveKit server the tunnel's peers can reach",
             );
         } else if public_url.as_ref().is_some_and(|public| public.https) {
-            ux::note(
+            no_livekit = Some(
+                "an https --public-url: a page served over https cannot open the built-in \
+                 livekit-server's ws:// port",
+            );
+            voice_off = Some(
                 "voice off behind an https --public-url: a page served over https cannot open the built-in livekit-server's ws:// port; \
                  pass --livekit-url with a wss:// LiveKit server to keep voice",
             );
         } else {
             embed_livekit = true;
         }
+    }
+    let hosts_scene = !opts.no_host && crate::entrypoint::authoritative_multiplayer(&first);
+    // A scene that declares a server is not previewed without it. A named
+    // engine is checked first, so a typo is an error; then the LiveKit
+    // server, before the embedded engine, which is unpacked and run only for
+    // a scene that has a server: now, or when its flag comes on under this
+    // preview.
+    let server_engine = if opts.no_host {
+        OnceLock::from(None)
+    } else {
+        let named = crate::host::named_engine()?;
+        if hosts_scene && let Some(left_out) = no_livekit {
+            return Err(host_slot::NoServer::NoLivekit(left_out).error().into());
+        }
+        match named {
+            Some(bin) => OnceLock::from(Some(bin)),
+            None if hosts_scene => {
+                match tokio::task::spawn_blocking(crate::host::embedded_engine).await? {
+                    Some(bin) => OnceLock::from(Some(bin)),
+                    None if crate::server_engine_embed::present() => {
+                        return Err(host_slot::NoServer::EngineBroken.error().into());
+                    }
+                    None => return Err(host_slot::NoServer::NoEngine.error().into()),
+                }
+            }
+            None => OnceLock::new(),
+        }
+    };
+    if let Some(voice_off) = voice_off {
+        ux::note(voice_off);
     }
 
     let data_layer = if opts.data_layer {
@@ -759,6 +820,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     let (voice_ready, voice_starting) = tokio::sync::watch::channel(embed_livekit);
     state.voice_starting = voice_starting;
     state.no_host = opts.no_host;
+    state.no_livekit = no_livekit;
+    state.server_engine = server_engine;
     state.data_layer = data_layer;
     state.local_ab = opts.local_ab;
     state.mcp = opts.mcp;
@@ -846,7 +909,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         Err(e) => ux::report_watch(&e.context("reading the storage target")),
     }
 
-    state.follow_host(None);
+    tokio::spawn(state.clone().attach_host());
+    let host_watch = tokio::spawn(state.clone().watch_host());
 
     let mut sidecar = if opts.ab_sidecar {
         crate::asset_bundles::spawn_sidecar(port, &first.root)
@@ -866,6 +930,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     let realm_override = opts.realm.clone();
     let (launch_desktop, launch_web) = (opts.launch_desktop, opts.launch_web);
     tokio::spawn(async move {
+        // the links below say which comms the scene's server is on
+        banner_state.voice_settled().await;
         let mut optimized_assets_url = None;
         if let Some(s) = sidecar.as_mut()
             && s.wait_ready().await
@@ -911,6 +977,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
             realm_override,
             native_hud: true,
             native_bin: joinblock::detect_native_bin(),
+            server_room: banner_state.serves_engine_room(),
         };
         if is_multi {
             ux::note(format!(
@@ -971,13 +1038,17 @@ pub async fn start(opts: StartOptions) -> Result<()> {
             app.into_make_service_with_connect_info::<SocketAddr>(),
         ) => r.context("serving"),
         _ = shutdown_signal() => Ok(()),
+        why = state.refused() => Err(why.error().into()),
     };
+    // The server first: an engine that loses its LiveKit server under it
+    // reconnects and reports errors instead of leaving.
+    host_watch.abort();
+    state.release_host();
     crate::asset_bundles::kill_sidecar_group();
     crate::livekit_server::kill_group();
     if let Some(task) = livekit_server {
         task.abort();
     }
-    state.release_host();
     result
 }
 
@@ -1389,7 +1460,12 @@ async fn play_hosted(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Res
     if let Some(blocked) = joinblock::web_blocked(&joinblock::web_explorer_base(), &realm) {
         return (axum::http::StatusCode::CONFLICT, format!("{blocked}\n")).into_response();
     }
-    let url = joinblock::web_join_url(&joinblock::web_explorer_base(), &realm, position);
+    let url = joinblock::web_join_url_for(
+        &joinblock::web_explorer_base(),
+        &realm,
+        position,
+        st.serves_engine_room(),
+    );
     if url.is_empty() {
         return (axum::http::StatusCode::NOT_FOUND, play_embed::NOT_EMBEDDED).into_response();
     }
