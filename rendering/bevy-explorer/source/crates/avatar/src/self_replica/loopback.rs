@@ -616,14 +616,21 @@ mod tests {
     }
 
     /// N9's observer hop is out for 2 s every 10 s: nothing reaches the observer inside an
-    /// outage, and what it held arrives right after it
+    /// outage, and the subject's state comes again within a resync of its end. The hop's jitter
+    /// reorders the deltas the outage released together, the sequenced channel drops the ones
+    /// overtaken, and the decoder asks for the full state across the gap
     #[test]
     fn a_handover_holds_the_observer_every_ten_seconds() {
-        let (_, arrivals) = run(&Net::N9, 15.0);
+        let net = Net::N9;
+        let (_, arrivals) = run(&net, 15.0);
         let at: Vec<f64> = arrivals.iter().map(|(at, _)| *at).collect();
+        let hop = net.pulse.one_way_ms + net.pulse.jitter_ms;
+        // the release, the request up at the next delivery, the server's next tick, the reply
+        // down
+        let resync = hop + 10.0 + hop + 50.0 + hop;
         for (start, end) in [(2000.0, 4000.0), (12_000.0, 14_000.0)] {
             assert!(!at.iter().any(|t| (start..end).contains(t)), "{at:?}");
-            assert!(at.iter().any(|t| (end..end + 100.0).contains(t)), "{at:?}");
+            assert!(at.iter().any(|t| (end..end + resync).contains(t)), "{at:?}");
         }
         assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
     }

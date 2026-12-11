@@ -1853,7 +1853,7 @@ fn send_to_loopback(
             run.loopback.teleport(now_ms, request);
         }
     }
-    let sent: Vec<SentFrame> = tap.0.drain(..).collect();
+    let sent: Vec<SentFrame> = std::mem::take(&mut tap.0);
     for frame in run.weak.pass(now_ms, sent) {
         run.io.sent += 1;
         run.io.sent_anims += u32::from(frame.scene_driven_animation.is_some());
