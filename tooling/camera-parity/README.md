@@ -17,7 +17,7 @@ write is [trace-format.md](trace-format.md).
 | `scenarios/fov/` | Running held and released, run to jog, and a glide while running |
 | `unity/run-suite.mjs`, `unity/mcp.sh` | Records a suite on a running unity-explorer through its MCP server |
 | `bevy/run-suite.mjs`, `bevy/session.mjs` | Records a suite on the web client through the repository's web driver; a long-lived session for probing |
-| `analyze/camera_parity.py` | Measures each trace, pairs the clients and judges the differences |
+| `analyze/camera_parity.py` | Measures each trace, pairs the clients and judges the differences; holds the Bevy camera model that replays and extrapolates Bevy traces |
 | `bars.json` | The accepted bars for the differences, and the noise rule's factor |
 
 ## Requirements
@@ -106,12 +106,136 @@ uv run tooling/camera-parity/analyze/camera_parity.py --unity <run> --unity-nois
 The report's header states each client's pointer sensitivity as its recorder writes it: one
 number for the Bevy Explorer (the camera's sensitivity), and for unity-explorer the debug panel's
 camera sensitivity slider, the settings' horizontal and vertical sliders and the max speed each
-level's axes took from them. Then it lists every setup check that failed (missing camera keys, a
-trace of another level, input mismatches, a frame rate under 75 % of its target, pointer motion
-the client did not take), the bars the noise widened, and one row per level, scenario and metric:
+level's axes took from them, then each client's measured frame rate per target. Then it lists
+every setup check that failed (missing camera keys, a trace of another level, input mismatches, a
+frame rate under 75 % of its target, pointer motion the client did not take, pointer motion the
+scenario did not feed), the bars the noise widened, and one row per level, scenario and metric:
 the medians over repeats for each client, the difference Bevy - Unity, the Unity noise, the bar
-and the verdict, at the frame rate whose difference is largest against its bar. The metrics are
-described at the top of `camera_parity.py`.
+and the verdict, at the frame rate whose difference is largest against its bar. Last comes the
+braking into the ends of the pitch range, read on the axis, as a table per frame rate (below).
+The metrics are described at the top of `camera_parity.py`.
+
+`--exclude '<level>/<client>/<file glob>'` (repeatable) leaves a trace out, for one spoiled by a
+hand on the mouse or a stalled frame rate; the report lists what it left out.
+
+### Pointer sensitivity
+
+Gains compare only at the same sensitivity setting: unity-explorer's horizontal and vertical
+sliders at 1.0 (its default; a saved profile can hold another value) and the Bevy Explorer's
+sensitivity at its default 5. The analyzer reads `cam_sensitivity` from every trace's header and
+turns it into a factor per level and axis against the default: unity-explorer's max speed of
+the axis over the level's default, the Bevy sensitivity over 5. When unity-explorer's sliders are
+not 1.0, or the two clients' factors differ, the report opens with a warning (also printed on
+stderr) and adds "Gains, raw and normalised": every gain, raw and divided by its trace's factor,
+judged on the normalised values. The Metrics table keeps the raw values.
+
+### End-of-range braking on the axis
+
+An orbit's rendered pitch is its ring geometry's, not linear in its axis, so `brake_zone` and
+`limit` on the rendered pitch mostly measure the rings. The `axis_up.*` and `axis_down.*` metrics
+read the axis itself as a 0..1 position (unity-explorer's `extra.cam.axis.y.value`, the Bevy
+Explorer's `extra.cam.aim.pitch`): the mean speed over the last tenth of the range as a share of
+the steady speed mid-range (`brake_ratio`, 1 is no braking) and the seconds to cross it
+(`brake_s`). The report tables them as `ratio / seconds` for every client and frame rate, with
+the seconds an unbraked crossing takes; `not reached` is a run that stopped short of the end.
+They carry no bar in `bars.json` and are reported, not judged.
+
+## 4. Frame rates the Bevy Explorer was not recorded at
+
+The web client reaches a frame rate only as far as the machine and the browser allow. For the
+others, the analyzer runs a model of this engine's player camera: the look axes' easing and
+end-of-range braking, the aim's integration and clamp, the orbit's rings and screen tilt
+(including third person's run widening the view), and the run's field of view.
+
+```sh
+uv run tooling/camera-parity/analyze/camera_parity.py --unity <unity run> --bevy <bevy run> \
+  --bars tooling/camera-parity/bars.json --extrapolate 30,144 --out <bevy run>/report.md
+```
+
+`--extrapolate 30,144` replaces Bevy at 30 and 144 fps with the model's traces at that fixed frame
+time, one per Bevy trace at `--extrapolate-from` (60 by default): each takes that trace's
+starting aim, and for the run scenarios its ground speed and the time its glider opens and
+closes (movement, not camera); the pointer motion and keys are the scenario's. The report marks
+those rows `(model)`; Bevy traces recorded at those rates stay in the braking table beside them.
+
+Check the model against the Bevy traces before reading an extrapolation:
+
+```sh
+uv run tooling/camera-parity/analyze/camera_parity.py --check-model <bevy run> \
+  --bars tooling/camera-parity/bars.json --strict
+```
+
+It checks two things:
+
+- Replay: each trace's own pointer motion and frame times (and for the run scenarios its ground
+  speed, run key and glider) through the model has to reproduce the recorded yaw, pitch and field
+  of view within 0.01 degrees (`--strict` exits 1 otherwise). This tests the model against the
+  build at whatever frame rates the run happened to have.
+- Fixed frame time: the model at each trace's mean frame rate, from the trace's starting aim,
+  against the trace's metrics and the bars. This tests what extrapolation adds: a steady frame
+  time instead of the recorded one.
+
+The model assumes a steady frame time and takes movement from its source trace; it does not
+re-simulate movement. A change to this engine's camera code needs the same change in the model
+(`CameraModel` with `PerSecondAxis`, `view_pitch` and `ORBIT`); `--check-model` on a new run
+shows whether it was made.
+
+## 5. Run 1
+
+The first recorded comparison: one Windows machine on the Balanced power plan. unity-explorer's
+measurement build at 30, 60 and 144 fps; the Bevy Explorer's CI web build of commit 65656dc1b0 at
+60 fps, and a run asked for 144 fps that reached about 87 (73 to 93). Three levels, eight
+scenarios, two repeats each. One Bevy trace has pointer motion the scenario did not feed (a hand
+on the mouse) and is left out; one stalled at 26 fps and stays in only as a replay point.
+
+```sh
+uv run tooling/camera-parity/analyze/camera_parity.py --check-model <bevy run 1> \
+  --bars tooling/camera-parity/bars.json --exclude 'drone/bevy/look-pitch-end__fps144__r2.jsonl' --strict
+uv run tooling/camera-parity/analyze/camera_parity.py --unity <unity run 1> --bevy <bevy run 1> \
+  --bars tooling/camera-parity/bars.json --exclude 'drone/bevy/look-pitch-end__fps144__r2.jsonl' \
+  --extrapolate 30,144 --out <bevy run 1>/report.md
+```
+
+Validation: the replay reproduces every Bevy trace within 0.0003 degrees of yaw and pitch and
+0.00002 degrees of field of view, at 60, about 87 and the stalled 26 fps. At a fixed frame time,
+3 of 118 judged rows at 60 fps and 4 of 120 at about 87 are over their bar, all `pitch2` of
+`look-pitch-step`: the return segment ends near the end of the range when the run started there,
+and a small difference in where it ends moves it between the analyzer's free-turn and
+end-of-range readings.
+
+The report opens with the sensitivity warning: unity-explorer's horizontal slider was 0.898
+(a saved profile), so its yaw gain reads 0.0898 degrees per unit against 0.0996 to 0.1000 here.
+Normalised, it is 0.1000 and every yaw gain passes its 5 % bar at every level and frame rate.
+
+The braking table it prints (ratio / seconds; 1.00 / 0.83 s is no braking on the orbit, 1.47 s in
+first person, at 120 units/s):
+
+| level, end | Unity 30 | Bevy 30 (model) | Unity 60 | Bevy 60 | Unity 144 | Bevy 144 (ran at ~87) | Bevy 144 (model) |
+|---|---|---|---|---|---|---|---|
+| first, top | 0.99 / 1.48 s | 0.99 / 1.49 s | - | 0.87 / 1.69 s | - | 0.64 / 2.30 s | 0.34 / 4.28 s |
+| first, bottom | 0.98 / 1.50 s | 0.98 / 1.50 s | 0.86 / 1.70 s | 0.86 / 1.70 s | 0.35 / 4.25 s | 0.64 / 2.31 s | 0.34 / 4.28 s |
+| third, top | 0.89 / 0.93 s | 0.89 / 0.92 s | 0.99 / 0.83 s | 0.68 / 1.21 s | 0.99 / 0.83 s | 0.56 / 1.48 s | 0.38 / 2.15 s |
+| third, bottom | 0.90 / 0.92 s | 0.89 / 0.93 s | 0.99 / 0.83 s | 0.70 / 1.19 s | 1.01 / 0.81 s | 0.55 / 1.50 s | 0.38 / 2.15 s |
+| drone, top | 0.74 / 1.12 s | 0.74 / 1.12 s | 0.98 / 0.84 s | 0.38 / 2.14 s | 0.99 / 0.83 s | 0.27 / 3.07 s | not reached |
+| drone, bottom | 0.74 / 1.12 s | 0.74 / 1.12 s | 0.99 / 0.83 s | 0.39 / 2.11 s | 0.99 / 0.83 s | 0.23 / 3.66 s | 0.09 / 8.82 s |
+
+First person brakes more as the frame rate rises in both clients, and they agree. On the orbit
+(third person, drone) they agree at 30 fps; above it unity-explorer's braking fades (its per-frame
+ease leaves a step under its 1e-4 epsilon whole, and the orbit's step is 1.3e-4 at 30 fps and
+3.3e-5 at 60), while here the per-second speed is cut by (1 - e^(-4.6 dt / decel)) every frame in
+the last tenth and more frames brake harder. Unity first person's `-` cells: the upward segment
+starts at -89 degrees and does not reach the top in its 11.5 s.
+
+### Next run
+
+1. unity-explorer's sensitivity sliders at 1.0; check the report has no sensitivity warning.
+2. Reset the pitch at the start of every scenario in both recorders: run 1 started scenarios at
+   different pitches, which distorts the pitch rows.
+3. First person `look-pitch-end`: an upward segment of at least 15 s, so it reaches the top from
+   -89 degrees.
+4. Read the braking on the axis table, not `brake_zone` on the rendered pitch.
+5. Record a second unity-explorer pass for the noise (`--unity-noise`).
+6. 144 fps in the web client needs the Best performance power plan.
 
 ### Bars and noise
 
@@ -151,8 +275,11 @@ The selftest writes traces of the scenarios in this directory from two models of
 checks that the analyzer reads back the numbers the models are built from (gains, ease times, pitch
 limits, the run's field of view), that the bars follow the table and widen with the noise, that
 the verdicts move as they should, and that the setup checks catch a trace without pointer motion,
-of another level or with input mismatches. One model updates each axis per frame, as
-unity-explorer's camera does, the other per second, as this engine's does. They agree on
-everything but the pitch of the orbiting levels (third person and drone) at high frame rates or a
-slow motion, where the per-frame model's easing stops short; the selftest expects the analyzer to
-report that difference. Recorded runs decide whether the clients show it.
+of another level, with input mismatches or with pointer motion the scenario did not feed. One
+model updates each axis per frame, as unity-explorer's camera does, the other per second, as this
+engine's does; both render an orbit's pitch through the same rings. They agree on everything but
+the pitch of the orbiting levels (third person and drone) above 30 fps, where the per-frame
+model's braking into the end of the range fades; the selftest expects the braking on the axis to
+show that, and the sensitivity guard to warn on a slider off 1.0 and on clients set apart. It also
+replays the Bevy model's own traces, rejects traces of another camera, and checks that the model
+extrapolated from 60 fps reads as traces written at 30 and 144.
