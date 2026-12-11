@@ -20,7 +20,10 @@ const request = vi.fn()
 beforeEach(() => {
   request.mockClear()
   setProfileRequester(request)
+  // The equipped items' sale lookup: nothing is on sale, and no request leaves the test.
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [] })))
 })
+afterEach(() => vi.unstubAllGlobals())
 
 async function renderWithSession(node: React.ReactNode, mutate?: (s: EngineSession) => void): Promise<EngineSession> {
   const s = fakeSession()
@@ -324,7 +327,7 @@ describe('closing a passport with unsaved edits', () => {
     expect(screen.getByLabelText('About me')).toBeTruthy()
   })
 
-  it('asks before SHOP throws the edits away, and opens the Shop on the item only on Discard', async () => {
+  it('asks before VIEW throws the edits away, and opens the Shop on the item only on Discard', async () => {
     const urn = 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:3'
     const tiara = { urn, name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xc0ffee/3' }
     const me = { ...RICH, address: '0xme', name: 'Me', equippedWearables: [tiara] } as Profile
@@ -340,13 +343,13 @@ describe('closing a passport with unsaved edits', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
     await userEvent.type(screen.getByLabelText('About me'), '!')
 
-    await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    await userEvent.click(screen.getByRole('button', { name: 'View' }))
     expect(await screen.findByText('Discard changes?')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
     expect(openItem).not.toHaveBeenCalled()
     expect(screen.getByLabelText('About me')).toBeTruthy()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    await userEvent.click(screen.getByRole('button', { name: 'View' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Discard' }))
     expect(openItem).toHaveBeenCalledWith(urn)
     expect(screen.queryByLabelText('About me')).toBeNull()
@@ -354,7 +357,7 @@ describe('closing a passport with unsaved edits', () => {
     expect(screen.queryByText('Discard changes?')).toBeNull()
   })
 
-  it('keeps the draft and the passport when the host withdraws SHOP while the player is asked', async () => {
+  it('keeps the draft and the passport when the host withdraws the Shop while the player is asked', async () => {
     const urn = 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:3'
     const tiara = { urn, name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xc0ffee/3' }
     const me = { ...RICH, address: '0xme', name: 'Me', equippedWearables: [tiara] } as Profile
@@ -369,7 +372,7 @@ describe('closing a passport with unsaved edits', () => {
     })
     await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
     await userEvent.type(screen.getByLabelText('About me'), '!')
-    await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    await userEvent.click(screen.getByRole('button', { name: 'View' }))
     expect(await screen.findByText('Discard changes?')).toBeTruthy()
     // the scene editor takes the HUD: the host offers no opener any more
     view.rerender(<SessionProvider value={{ ...s, shop: { ...s.shop, openItem: undefined } }}><PopupHost /></SessionProvider>)

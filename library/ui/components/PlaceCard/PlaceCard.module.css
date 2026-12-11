@@ -176,6 +176,15 @@
     min-block-size: 0;
   }
 
+  .loadingHeading {
+    align-items: center;
+    min-block-size: 1lh;
+  }
+
+  .loadingActions {
+    height: var(--dcl-space-48);
+  }
+
   .skeletonBody {
     display: grid;
     align-content: center;
@@ -722,6 +731,7 @@
     .liveCard:focus-within .liveBy:has(+ .liveJump) {
       position: static;
       opacity: 1;
+      pointer-events: auto;
     }
 
     .liveJump {
