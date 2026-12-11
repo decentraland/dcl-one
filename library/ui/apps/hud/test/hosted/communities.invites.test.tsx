@@ -404,7 +404,7 @@ describe('the session’s invites and requests', () => {
     expect(h.session().communities.cards.p1?.pendingRequestId).toBeUndefined()
   })
 
-  it('a failed request from a grid card is toasted; with its card open it shows on the card only', async () => {
+  it('a failed request is toasted, from a grid card and with its card open, and its card is told', async () => {
     render(<ToastHost />)
     const h = renderSession()
     await enterAsGuest(h)
@@ -412,8 +412,8 @@ describe('the session’s invites and requests', () => {
     expect(await screen.findByText('There was an error requesting to join community. Please try again.')).toBeInTheDocument()
     act(() => h.session().communities.cardOpen('p2'))
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'p2', action: 'requestToJoin', message: 'HTTP 500' }))
-    expect(screen.getAllByText('There was an error requesting to join community. Please try again.')).toHaveLength(1)
-    expect(h.session().communities.error).toEqual({ id: 'p2', message: 'There was an error requesting to join community. Please try again.' })
+    expect(screen.getAllByText('There was an error requesting to join community. Please try again.')).toHaveLength(2)
+    expect(h.session().communities.error).toEqual({ id: 'p2', action: 'requestToJoin', message: 'There was an error requesting to join community. Please try again.' })
   })
 
   it("keeps only the open card's sections", async () => {
