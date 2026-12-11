@@ -3725,6 +3725,8 @@ pub struct WorldPasswordPrompt {
     /// Why the previous answer was refused; `None` on the first ask
     pub error: Option<String>,
     pub answer: tokio::sync::oneshot::Sender<Option<String>>,
+    /// Closes when the engine finishes checking the submitted answer.
+    pub checked: tokio::sync::oneshot::Receiver<()>,
 }
 
 /// Where world password prompts go, installed by whatever shows them (the system bridge). Without

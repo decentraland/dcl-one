@@ -269,10 +269,9 @@ describe('welcome page', () => {
       const reply = driver.last('teleport')!
       expect(reply).toMatchObject({ realm, x: 3, y: 4 })
       driver.emit({ kind: 'travelResult', travelId: reply.travelId!, realm, ok: false, message: 'World entry refused' })
-      expect(h.session().travelError).toContain('World entry refused')
-      await waitFor(() => expect(h.session().phase).toBe('lobby'))
-      act(() => { h.session().pickDestination({ kind: 'parcel', x: 1, y: 2 }) })
-      expect(driver.last('teleport')).toMatchObject({ x: 1, y: 2 })
+      expect(h.session().worldPassword.denied?.reason).toBe('World entry refused')
+      act(() => { h.session().worldPassword.jump('genesis') })
+      expect(driver.last('teleport')).toMatchObject({ x: 0, y: 0 })
       expect(driver.hosts).toHaveLength(1)
     })
   })

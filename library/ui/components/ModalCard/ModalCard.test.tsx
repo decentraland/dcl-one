@@ -21,6 +21,18 @@ describe('ModalCard', () => {
     expect(onHostClick).not.toHaveBeenCalled()
   })
 
+  it('uses its illustrated appearance with a heading and description', () => {
+    render(
+      <ModalCard appearance="illustrated" role="alertdialog" aria-labelledby="title" aria-describedby="reason">
+        <h2 id="title">World entry refused</h2>
+        <p id="reason">Choose another destination.</p>
+      </ModalCard>
+    )
+    const card = screen.getByRole('alertdialog', { name: 'World entry refused' })
+    expect(card).toHaveAttribute('data-appearance', 'illustrated')
+    expect(card).toHaveAccessibleDescription('Choose another destination.')
+  })
+
   it('should default to 420px and take another role and a non-modal state', () => {
     render(
       <ModalCard ariaLabel="Crash" role="alertdialog" modal={false}>
