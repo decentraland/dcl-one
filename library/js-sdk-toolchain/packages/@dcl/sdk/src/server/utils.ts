@@ -64,13 +64,36 @@ export async function wrapSignedFetch<T = unknown>(signedFetchBody: SignedFetchR
     return ['signedFetch returned no response', null, undefined]
   }
 
+  return handleFetchResponse<T>(signedFetchBody.url, response)
+}
+
+/**
+ * The response fields the storage code reads, from signedFetch or from `~system/SceneStorage`.
+ * @internal
+ */
+export type StorageFetchResponse = {
+  ok: boolean
+  status: number
+  statusText: string
+  body: string
+}
+
+/**
+ * Turns a storage response into a FetchResult: a non-2xx status is an error
+ * carrying the status, a 2xx body is parsed as JSON. Never throws.
+ *
+ * @param label - What was requested, for log lines
+ * @param response - The response to read
+ * @internal
+ */
+export function handleFetchResponse<T = unknown>(label: string, response: StorageFetchResponse): FetchResult<T> {
   if (!response.ok) {
-    const errorMessage = `${response.status} ${response.statusText}`
+    const errorMessage = `${response.status} ${response.statusText}`.trim()
     // 404 is a first-class outcome for storage/env lookups (key not created yet),
     // not a failure: every caller branches on the status and treats it as absent.
     // Logging it as ERROR printed one line per new visitor per missing key.
     if (response.status !== 404) {
-      console.error(`Error in ${signedFetchBody.url} endpoint`, { response })
+      console.error(`Error in ${label} endpoint`, { response })
     }
     return [errorMessage, null, response.status]
   }
@@ -81,7 +104,7 @@ export async function wrapSignedFetch<T = unknown>(signedFetchBody: SignedFetchR
     // throw would happen while evaluating the argument, rejecting this promise).
     body = JSON.parse(response.body || '{}')
   } catch {
-    console.error(`Failed to parse response from ${signedFetchBody.url}`)
+    console.error(`Failed to parse response from ${label}`)
     return ['Failed to parse response', null, response.status]
   }
 
