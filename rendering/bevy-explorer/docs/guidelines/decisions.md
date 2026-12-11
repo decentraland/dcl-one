@@ -325,7 +325,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     at 8 m, silent from 16 m (`Rolloff::NearbyVoice`). Its distance is the speaker's from the
     listening player and its side is read in the camera's frame. Don't measure from the camera:
     a third-person camera sits about 4.5 m behind the avatar, so a player beside you would be
-    quieter and less to that side than one further ahead.
+    quieter and less to that side than one further ahead. A voice inside half a metre fades to
+    the centre, and one nobody hears is centred, so neither flips ears on a few centimetres.
+    The panner stays at full strength, as the stereo panner's own law, and speakers beyond the
+    audible range are silent but still subscribed: neither is capped to the strength and decode
+    band another client uses.
   - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
     volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
   - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key

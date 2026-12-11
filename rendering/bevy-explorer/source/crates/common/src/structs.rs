@@ -3046,11 +3046,13 @@ impl Rolloff {
             if distance <= to.distance {
                 let span = to.distance - from.distance;
                 let s = (distance - from.distance) / span;
-                let (s2, s3) = (s * s, s * s * s);
-                let gain = (2. * s3 - 3. * s2 + 1.) * from.gain
-                    + (s3 - 2. * s2 + s) * span * from.slope_out
-                    + (-2. * s3 + 3. * s2) * to.gain
-                    + (s3 - s2) * span * to.slope_in;
+                let gain = Self::hermite(
+                    from.gain,
+                    span * from.slope_out,
+                    to.gain,
+                    span * to.slope_in,
+                    s,
+                );
                 return gain.clamp(0.0, 1.0);
             }
         }
@@ -3069,10 +3071,23 @@ impl Rolloff {
         let span = Self::MAX_DISTANCE - Self::FADE_DISTANCE;
         let tangent_scale = span / Self::MAX_DISTANCE;
         let s = (distance - Self::FADE_DISTANCE) / span;
+        Self::hermite(
+            Self::MIN_DISTANCE / Self::FADE_DISTANCE,
+            tangent_scale * START_SLOPE,
+            0.0,
+            tangent_scale * END_SLOPE,
+            s,
+        )
+    }
+
+    /// The cubic Hermite curve at `s`, 0 to 1 along it, from `start` leaving at `start_tangent` to
+    /// `end` arriving at `end_tangent`; the tangents are per unit of `s`.
+    fn hermite(start: f32, start_tangent: f32, end: f32, end_tangent: f32, s: f32) -> f32 {
         let (s2, s3) = (s * s, s * s * s);
-        (2. * s3 - 3. * s2 + 1.) * (Self::MIN_DISTANCE / Self::FADE_DISTANCE)
-            + (s3 - 2. * s2 + s) * tangent_scale * START_SLOPE
-            + (s3 - s2) * tangent_scale * END_SLOPE
+        (2. * s3 - 3. * s2 + 1.) * start
+            + (s3 - 2. * s2 + s) * start_tangent
+            + (-2. * s3 + 3. * s2) * end
+            + (s3 - s2) * end_tangent
     }
 }
 

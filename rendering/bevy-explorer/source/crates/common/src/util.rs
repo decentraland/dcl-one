@@ -439,11 +439,14 @@ pub struct AudioReceiver {
     pub layers: RenderLayers,
 }
 
+/// Metres within which a positioned sound fades to the centre of the stereo field.
+const CENTRED_WITHIN: f32 = 0.5;
+
 #[derive(SystemParam)]
 pub struct VolumePanning<'w, 's> {
     receivers: Query<'w, 's, (Entity, &'static GlobalTransform, &'static AudioReceiver)>,
     player: Query<'w, 's, &'static GlobalTransform, With<PrimaryUser>>,
-    primary_camera: Option<Res<'w, PrimaryCameraRes>>,
+    primary_camera: Res<'w, PrimaryCameraRes>,
 }
 
 impl VolumePanning<'_, '_> {
@@ -475,14 +478,14 @@ impl VolumePanning<'_, '_> {
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
         let player = self.player.single().ok().map(|player| player.translation());
-        let primary_camera = self.primary_camera.as_ref().map(|camera| camera.0);
+        let primary_camera = self.primary_camera.0;
         let listeners = self
             .receivers
             .iter()
             .filter(|(_, _, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
             .map(|(entity, transform, _)| {
                 let origin = match player {
-                    Some(player) if Some(entity) == primary_camera => player,
+                    Some(player) if entity == primary_camera => player,
                     _ => transform.translation(),
                 };
                 (transform, origin)
@@ -517,18 +520,26 @@ impl VolumePanning<'_, '_> {
             let sound_path = translation - origin;
             let distance = sound_path.length();
             let volume = rolloff.gain(distance);
-            let panning = if distance > f32::EPSILON {
-                (transform.right().dot(sound_path / distance) + 1.) / 2.
+            // inside half a metre a sound has no side to speak of: its direction is a few
+            // centimetres of movement, so it fades to the centre rather than flipping ears
+            let side = if distance > f32::EPSILON {
+                transform.right().dot(sound_path / distance) * (distance / CENTRED_WITHIN).min(1.0)
             } else {
-                0.5
+                0.0
             };
+            let panning = (side + 1.) / 2.;
 
             left += volume * (1.0 - panning);
             right += volume * panning;
         }
 
         let volume = left + right;
-        let panning = right / (left + right).max(f32::EPSILON);
+        // a sound nobody hears has no side: centred, not hard left
+        let panning = if volume > f32::EPSILON {
+            right / volume
+        } else {
+            0.5
+        };
 
         (volume, panning)
     }
@@ -1049,7 +1060,10 @@ mod tests {
         use bevy::ecs::system::SystemState;
 
         let mut world = World::new();
-        world.spawn((GlobalTransform::IDENTITY, AudioReceiver::default()));
+        let camera = world
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()))
+            .id();
+        world.insert_resource(PrimaryCameraRes(camera));
         let mut state = SystemState::<VolumePanning>::new(&mut world);
         let pan = state.get(&world);
         let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -5.27));
@@ -1154,6 +1168,22 @@ mod tests {
             (panning - 1.0).abs() < 1e-5,
             "ahead of the player is to the camera's right"
         );
+    }
+
+    /// A voice nobody hears is centred, and one inside half a metre fades to the centre instead
+    /// of taking the side a few centimetres put it on.
+    #[test]
+    fn a_silent_or_overlapping_voice_is_centred() {
+        let (mut world, _) = voice_world();
+        let (volume, panning) = voice(&mut world, Vec3::new(30.0, 0.0, 0.0));
+        assert_eq!((volume, panning), (0.0, 0.5));
+        for (at, side) in [(0.0, 0.5), (0.25, 0.75), (0.5, 1.0), (2.0, 1.0)] {
+            let (_, panning) = voice(&mut world, Vec3::new(at, 0.0, 0.0));
+            assert!(
+                (panning - side).abs() < 1e-5,
+                "{at} m: panning {panning}, expected {side}"
+            );
+        }
     }
 
     /// A listener that is not the primary camera, such as a scene's camera, hears from where it
