@@ -354,6 +354,8 @@ export type TerrainState = {
   holeWall: number;
   grass: GrassSettings;
   stamps: TerrainStampView[];
+  /** B held over the viewport: moving the pointer sets the brush's size, Shift+B its strength. */
+  adjusting: 'size' | 'strength' | null;
 };
 
 export type TerrainAction =
@@ -574,6 +576,7 @@ export async function startTerrainSession(
     catalogModels: null,
     water: [],
     waterHover: null,
+    adjusting: null,
     edges: { lock: true, falloff: 2 },
     meshDetail: 'balanced',
     cellSize: 0.25,
@@ -856,6 +859,9 @@ export async function startTerrainSession(
   // Stroke state
   let stroking = false;
   let hit: { x: number; y: number; z: number } | null = null;
+  /** Where B went down, and whether the pointer sets the brush's size or strength. */
+  let adjust: { kind: 'size' | 'strength'; center: { x: number; y: number; z: number } } | null =
+    null;
   let lastFrame = 0;
   let frame = 0;
   const strokeDirty = new Map<string, Coords>();
@@ -2171,6 +2177,15 @@ export async function startTerrainSession(
     if (state.mode !== 'water') showHover(null);
     const { radius, falloff } = state.brush;
     const shapes: ToolOverlayShape[] = [];
+    if (adjust) {
+      // The ring stays where B went down: size follows the pointer, strength fills it in.
+      const s = state.brush.strength;
+      const glow: [number, number, number] = [0.35 + 0.65 * s, 0.35 + 0.65 * s, 0.35 + 0.65 * s];
+      shapes.push(ring(adjust.center, radius, adjust.kind === 'size' ? CURSOR_COLOR : glow));
+      if (adjust.kind === 'strength') shapes.push(ring(adjust.center, radius * s, glow));
+      ctx.surface.setOverlay('terrain:cursor', shapes);
+      return;
+    }
     if (state.mode !== 'water' && state.brush.axis !== 'free') shapes.push(...axisGuide());
     if (state.brush.lockPaint && state.mode !== 'water') {
       shapes.push(ring(hit, radius, modifiers.shift ? COPY_COLOR : LOCK_COLOR));
@@ -2646,6 +2661,10 @@ export async function startTerrainSession(
     if (!field || state.status !== 'ready') return;
     modifiers = event.modifiers;
     const point = raycastTerrain(field, event.ray);
+    if (adjust) {
+      if (point && event.phase === 'move') adjustTo(point);
+      return;
+    }
     if (event.phase === 'leave') {
       hit = null;
       endStroke();
@@ -2726,9 +2745,42 @@ export async function startTerrainSession(
   const clampStrength = (v: number) =>
     Math.round(Math.min(1, Math.max(MIN_BRUSH_STRENGTH, v)) * 100) / 100;
 
-  /** Keys over the viewport: `[` `]` size, Shift+`[` `]` strength, 1–9 pick, Esc cancels. */
+  const adjustTo = (point: { x: number; z: number }) => {
+    if (!adjust) return;
+    const distance = Math.hypot(point.x - adjust.center.x, point.z - adjust.center.z);
+    const next =
+      adjust.kind === 'size'
+        ? { radius: clampRadius(distance) }
+        : { strength: clampStrength(distance / Math.max(state.brush.radius, MIN_BRUSH_RADIUS)) };
+    setState({ brush: { ...state.brush, ...next } });
+    drawCursor();
+  };
+
+  const endAdjust = () => {
+    if (!adjust) return false;
+    adjust = null;
+    setState({ adjusting: null });
+    drawCursor();
+    return true;
+  };
+
+  /**
+   * Keys over the viewport: `[` `]` size, Shift+`[` `]` strength, B held size and Shift+B
+   * held strength, 1–9 pick, Esc cancels.
+   */
   const onKey = (event: ToolKeyEvent) => {
     if (state.status !== 'ready') return false;
+    const brushKey = event.key === 'b' || event.key === 'B';
+    if (event.phase === 'up') return brushKey ? endAdjust() : false;
+    if (brushKey && !event.modifiers.ctrl && !event.modifiers.alt) {
+      const brushes = state.mode === 'sculpt' || state.mode === 'paint' || state.mode === 'scatter';
+      if (!brushes || stroking || !hit || adjust) return false;
+      const kind = event.modifiers.shift ? 'strength' : 'size';
+      adjust = { kind, center: hit };
+      setState({ adjusting: kind });
+      drawCursor();
+      return true;
+    }
     const { brush } = state;
     const strengthKey = event.key === '{' || event.key === '}' || event.modifiers.shift;
     switch (event.key) {
@@ -3107,7 +3159,8 @@ export async function startTerrainSession(
     setMode(mode: TerrainMode) {
       if (mode === state.mode) return;
       endStroke();
-      setState({ mode, rampStart: null, hint: null });
+      adjust = null;
+      setState({ mode, rampStart: null, hint: null, adjusting: null });
       drawCursor();
     },
     async previewGenerate(recipe: GenerateRecipe) {

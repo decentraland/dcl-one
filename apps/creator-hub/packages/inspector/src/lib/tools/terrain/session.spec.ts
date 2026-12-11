@@ -768,6 +768,37 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  it('should size the brush by holding B and moving the pointer, and strength with Shift+B', async () => {
+    const session = await start();
+    const key = (k: string, phase: 'down' | 'up', shift = false) =>
+      keyListener?.({ key: k, phase, modifiers: { shift, ctrl: false, alt: false } });
+    const strokes = dataLayer.importAsset.mock.calls.length;
+    pointer('move', 8, 8);
+    expect(key('b', 'down')).toBe(true);
+    expect(session.getState().adjusting).toBe('size');
+    pointer('move', 11, 8);
+    expect(session.getState().brush.radius).toBeCloseTo(3);
+    pointer('down', 11, 8);
+    pointer('up', 11, 8);
+    expect(key('b', 'up')).toBe(true);
+    expect(session.getState().adjusting).toBeNull();
+    expect(dataLayer.importAsset.mock.calls.length).toBe(strokes);
+
+    pointer('move', 8, 8);
+    key('B', 'down', true);
+    expect(session.getState().adjusting).toBe('strength');
+    pointer('move', 9.5, 8);
+    expect(session.getState().brush.strength).toBeCloseTo(0.5);
+    key('B', 'up', true);
+    // Releasing `]` is not a second press.
+    const { radius } = session.getState().brush;
+    key(']', 'down');
+    key(']', 'up');
+    expect(session.getState().brush.radius).toBeGreaterThan(radius);
+    expect(key(']', 'up')).toBe(false);
+    session.dispose();
+  });
+
   describe('when editing paint layers', () => {
     const settings = () => decodeSettings(files.get(SETTINGS_PATH) ?? null);
     const committed = () =>

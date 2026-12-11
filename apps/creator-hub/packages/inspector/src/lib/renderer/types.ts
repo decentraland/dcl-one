@@ -485,6 +485,8 @@ export type ToolPointerEvent = {
 export type ToolKeyEvent = {
   /** `KeyboardEvent.key`, e.g. `[`, `1`, `Escape`. */
   key: string;
+  /** `up` when the key is let go; a listener that only acts on presses ignores those. */
+  phase?: 'down' | 'up';
   modifiers: { shift: boolean; ctrl: boolean; alt: boolean };
 };
 

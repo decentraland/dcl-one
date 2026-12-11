@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   TbBrush,
   TbDots,
@@ -24,6 +24,7 @@ import { GenerateMore } from './GenerateTab';
 import { PaintMore } from './PaintTab';
 import { ScatterMore } from './ScatterTab';
 import { SculptMore } from './SculptTab';
+import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './onCanvas';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
@@ -196,6 +197,11 @@ type Popover = 'more' | 'view' | 'settings' | 'budget' | null;
 
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const [popover, setPopover] = useState<Popover>(null);
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const hostRef = useCallback((root: HTMLDivElement | null) => {
+    if (root) setHost(root.parentElement);
+  }, []);
+  const shortcuts = useHeldQuestionMark(host);
   const busy = state.saving || state.status === 'loading';
   const toggle = (which: Popover) => setPopover(popover === which ? null : which);
   // A new tool starts with its card alone.
@@ -254,7 +260,15 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const tool = TOOLS.find(t => t.mode === state.mode) ?? TOOLS[0];
 
   return (
-    <div className={styles.root}>
+    <div
+      className={styles.root}
+      ref={hostRef}
+    >
+      <CursorLabel
+        state={state}
+        host={host}
+      />
+      {shortcuts && <Shortcuts />}
       <div className={styles.column}>
         <div
           className={styles.strip}
@@ -452,6 +466,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
             onToggle={() => toggle('budget')}
           />
           <Readout state={state} />
+          <ShortcutsChip />
         </div>
       </div>
     </div>

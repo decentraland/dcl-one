@@ -103,7 +103,12 @@ export function createBabylonToolSurface(
   const onKeyDown = (event: KeyboardEvent) => {
     if (hovered && keyListeners.size > 0) dispatchToolKey(keyListeners, event);
   };
+  // A release always reaches the tool, so a key held over the viewport can't stay held.
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (keyListeners.size > 0) dispatchToolKey(keyListeners, event);
+  };
   keyWindow?.addEventListener('keydown', onKeyDown, true);
+  keyWindow?.addEventListener('keyup', onKeyUp, true);
 
   const clearOverlay = (id: string) => {
     for (const mesh of overlays.get(id) ?? []) mesh.dispose();
@@ -312,6 +317,7 @@ export function createBabylonToolSurface(
       canvas?.removeEventListener('pointerleave', onLeave);
       canvas?.removeEventListener('pointerenter', onEnter);
       keyWindow?.removeEventListener('keydown', onKeyDown, true);
+      keyWindow?.removeEventListener('keyup', onKeyUp, true);
       keyListeners.clear();
       for (const id of [...overlays.keys()]) clearOverlay(id);
       for (const id of [...previews.keys()]) removePreview(id);

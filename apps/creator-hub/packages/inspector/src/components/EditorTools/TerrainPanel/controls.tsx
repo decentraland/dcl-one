@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 import { RangeField } from '../../ui';
-import { dismissHint, isHintDismissed } from '../../../lib/logic/hints';
 import type { ToolPanelProps } from '../../../lib/tools/types';
 import { FALLOFF_KINDS } from '../../../lib/tools/terrain/brush';
 import type { FalloffKind } from '../../../lib/tools/terrain/brush';
@@ -222,41 +221,6 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
           m limit.
         </span>
       )}
-    </div>
-  );
-};
-
-const HINT_ID = 'terrain.first-run';
-
-/** A one-time card with the brush's main gestures; once closed it stays closed for this user. */
-export const FirstRunHint: React.FC = () => {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    let live = true;
-    void isHintDismissed(HINT_ID).then(dismissed => {
-      if (live) setShown(!dismissed);
-    });
-    return () => {
-      live = false;
-    };
-  }, []);
-  if (!shown) return null;
-  return (
-    <div className={styles.notice}>
-      <p>
-        Drag to raise · Shift lowers · Ctrl smooths · <kbd>[</kbd> <kbd>]</kbd> size · Alt+click
-        picks a height or layer
-      </p>
-      <button
-        type="button"
-        className={styles.linkButton}
-        onClick={() => {
-          setShown(false);
-          void dismissHint(HINT_ID);
-        }}
-      >
-        Got it
-      </button>
     </div>
   );
 };

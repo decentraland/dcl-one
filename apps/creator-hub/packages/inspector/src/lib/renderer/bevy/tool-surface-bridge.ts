@@ -419,7 +419,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const listenEngine = (on: boolean) => {
     const method = on ? 'addEventListener' : 'removeEventListener';
     engineWindow?.[method]('keydown', onKey, true);
-    engineWindow?.[method]('keyup', noteHeld, true);
+    engineWindow?.[method]('keyup', onKey, true);
     engineWindow?.[method]('pointermove', noteHeld, true);
     engineWindow?.[method]('pointerdown', onDown, true);
     engineWindow?.[method]('pointerup', onUp, true);

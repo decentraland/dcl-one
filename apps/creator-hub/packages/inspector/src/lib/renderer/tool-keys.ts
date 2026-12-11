@@ -17,10 +17,12 @@ export function dispatchToolKey(
   listeners: Iterable<(event: ToolKeyEvent) => boolean | void>,
   event: KeyboardEvent,
 ): boolean {
-  if (event.repeat && event.key !== '[' && event.key !== ']') return false;
+  const up = event.type === 'keyup';
+  if (!up && event.repeat && event.key !== '[' && event.key !== ']') return false;
   if (isTyping(event)) return false;
   const toolEvent: ToolKeyEvent = {
     key: event.key,
+    phase: up ? 'up' : 'down',
     modifiers: { shift: event.shiftKey, ctrl: event.ctrlKey || event.metaKey, alt: event.altKey },
   };
   let used = false;

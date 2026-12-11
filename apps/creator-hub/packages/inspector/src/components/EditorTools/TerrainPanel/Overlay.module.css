@@ -663,3 +663,74 @@
   height: 56px;
   object-fit: contain;
 }
+
+.cursorLabel {
+  position: absolute;
+  z-index: 3;
+  padding: 3px 8px;
+  border-radius: var(--shape-borderRadiusMedium, 6px);
+  background: var(--glass);
+  color: var(--ui-designer-text, #fff);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: var(--float-shadow);
+  pointer-events: none !important;
+}
+
+.hintChip {
+  align-self: flex-end;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--glass);
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.hintChip kbd,
+.shortcuts kbd {
+  padding: 0 5px;
+  border: 1px solid var(--white-10);
+  border-radius: 4px;
+  font-family: inherit;
+  color: var(--ui-designer-text, #fff);
+}
+
+.shortcuts {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  width: 380px;
+  padding: 16px 20px;
+  border-radius: var(--shape-borderRadiusLarge, 12px);
+  background: var(--panel);
+  box-shadow: var(--float-shadow);
+  color: var(--ui-designer-text, #fff);
+  pointer-events: none !important;
+}
+
+.shortcutsTitle {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.shortcuts dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.shortcuts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.shortcuts dd {
+  margin: 0;
+  color: var(--ui-muted);
+}
