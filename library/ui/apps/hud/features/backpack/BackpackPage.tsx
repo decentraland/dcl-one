@@ -183,8 +183,9 @@ function CategoryTile({
   )
 }
 
-// The grid's empty state: the search art when a search or a filter finds nothing, the category's otherwise, and the
-// Marketplace to find one.
+// The grid's empty state, with the Marketplace to find one: the search art when `search` is set (a wearable search
+// term that finds nothing, or no emote shown while the player owns some), the category's otherwise, so a wearable
+// filter that finds nothing without a search term shows the category's.
 function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: boolean }): React.JSX.Element {
   return (
     <EmptyState
