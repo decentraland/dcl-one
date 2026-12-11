@@ -20898,11 +20898,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.module.css",
-      "sha256": "5fa747bb567c4a83b463da25dfdd00cc6a6271e0d5a0695ff35111e3763d8b08"
+      "sha256": "f6e461858e0c142c05ba94a51076c8c112fd5d7fd19e356de8bc6599dcdc9b18"
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "a1aa6073030fd5b104cc2216e00ca184f510cd8a29f2dbb3fe8fea50ca495f84"
+      "sha256": "989da4a79cf016ad23271a3e17b785c39836c290f328aa51b04d00acb56cc031"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -21190,7 +21190,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "83981b5b7f45f77a3314eda6d02e403689dda82a6db485db1c25e7c17e9ba722"
+      "sha256": "eadea391452c10c26bef4f2dcba9660fcab25529ba16862e8e3362a2ecd1c2b1"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
