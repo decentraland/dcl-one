@@ -16795,7 +16795,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "759252a78d7d0f9029e0a4f9ab5c94d86372ecfdb6e0c3213f022a2cecb1b67a"
+      "sha256": "9e66827e53fad623341b4b6a6e1f934d290554161bd3d5aa65e2bbd951bac800"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18415,7 +18415,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "6089e952c9afa6db3aabbb0db2efa49db402a8ef8474e7e56c82e4dab24838fc"
+      "sha256": "b53ad7e911618a76c25a587ac112adc207d4fa687e3bf1c1c67872dce06c5030"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -22323,7 +22323,7 @@
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.tsx",
-      "sha256": "5a01acc1331cb8abfa02cf0bdbcc4c2a160331152ecfcaa833aa594ae761485d"
+      "sha256": "2ad836c455bfee2b1498f58bb8140c0f97b31c62e274394672d462a164c58b2f"
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
@@ -55718,6 +55718,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
       "kind": "test:runtime"
     },
     {
