@@ -480,7 +480,8 @@ struct Settings {
 }
 
 #[derive(Resource)]
-struct Inbox(Mutex<Receiver<String>>);
+/// Job lines, or why a line could not be read as one.
+struct Inbox(Mutex<Receiver<Result<String, String>>>);
 
 /// The exit of a `--job` run, set by its result; `--serve` exits 0.
 #[derive(Resource, Default)]
@@ -651,16 +652,21 @@ fn main() -> AppExit {
     match &job_path {
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => {
-                let _ = sender.send(text);
+                let _ = sender.send(Ok(text));
                 drop(sender);
             }
             Err(e) => return usage(&format!("{}: {e}", path.display())),
         },
         None => {
             std::thread::spawn(move || {
-                for line in std::io::stdin().lock().lines() {
+                for line in std::io::stdin().lock().split(b'\n') {
                     let Ok(line) = line else { break };
-                    if !line.trim().is_empty() && sender.send(line).is_err() {
+                    let line =
+                        String::from_utf8(line).map_err(|_| "the job is not UTF-8".to_owned());
+                    if line.as_ref().is_ok_and(|line| line.trim().is_empty()) {
+                        continue;
+                    }
+                    if sender.send(line).is_err() {
                         break;
                     }
                 }
@@ -751,7 +757,10 @@ fn take_job(
         }
     };
     let started = Instant::now();
-    let job = match parse_job(&line, &settings.out, settings.default_deadline) {
+    let job = match line
+        .map_err(|error| (Value::Null, error))
+        .and_then(|line| parse_job(&line, &settings.out, settings.default_deadline))
+    {
         Ok(job) => job,
         Err((id, error)) => {
             eprintln!("item_render: bad job: {error}");
