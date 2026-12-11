@@ -122,7 +122,7 @@ pub struct EngineTickDt(pub f64);
 // Scenes aren't driven on a fixed timestep, so a slow frame (asset load, GC, a stalled renderer
 // round-trip) yields a huge dt. Cap it so dt-scaled scene logic (timers, animations) is never
 // handed a multi-second step.
-pub const MAX_SCENE_DT: f64 = 1.0;
+pub use dcl_types::MAX_SCENE_DT;
 
 /// Tick boundary for the scene loop: takes the stashed engine dt (0 when no response arrived
 /// last tick, e.g. the first tick), caps it, advances `SceneElapsedTime` by it so the scene's

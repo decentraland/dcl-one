@@ -77,6 +77,7 @@ use dcl_component::ComponentNameRegistry;
 
 pub mod asset_preload;
 pub mod automatic_testing;
+mod late_movement;
 mod loop_pacing;
 pub mod visible_content_bytes;
 mod voice_block;
@@ -127,9 +128,21 @@ pub struct SceneUpdates {
     /// movement controller). These scenes bypass the `scene_threads` limit
     /// but still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
+    last_controller_request: Option<(Entity, Vec3)>,
 }
 
 impl SceneUpdates {
+    /// Keep the selected owner and its request, including when its last request was idle.
+    pub fn set_movement_controller(&mut self, selected: Option<(Entity, Vec3)>) {
+        let name = late_movement::MOVEMENT_OWNER;
+        self.last_controller_request = selected;
+        if let Some((scene, _)) = selected {
+            self.priority_scenes.insert(name, scene);
+        } else {
+            self.priority_scenes.remove(name);
+        }
+    }
+
     pub fn receiver(&mut self) -> &mut SceneResponseReceiver {
         self.receiver.get()
     }
@@ -424,11 +437,13 @@ impl Plugin for SceneRunnerPlugin {
             loop_end_time: Instant::now(),
             frame_target: None,
             priority_scenes: Default::default(),
+            last_controller_request: None,
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
         });
 
+        app.init_resource::<late_movement::LateMovement>();
         app.add_event::<LoadSceneEvent>();
         app.add_event::<AppError>();
         app.add_event::<CrdtSnapshotEvent>();
@@ -481,7 +496,11 @@ impl Plugin for SceneRunnerPlugin {
                 .chain(),
         );
 
-        scene_schedule.add_systems(send_scene_updates.in_set(SceneLoopSets::SendToScene));
+        scene_schedule.add_systems(
+            send_scene_updates
+                .in_set(SceneLoopSets::SendToScene)
+                .run_if(late_movement::normal_scene_pass),
+        );
         scene_schedule.add_systems(receive_scene_updates.in_set(SceneLoopSets::ReceiveFromScene));
         scene_schedule.add_systems(process_scene_entity_lifecycle.in_set(SceneLoopSets::Lifecycle));
 
@@ -589,6 +608,7 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
+    late_movement::run(world, &mut schedule);
     let loop_end_time = Instant::now();
     let eligible_scene_jobs_left_count = world.resource::<SceneUpdates>().eligible_jobs as u32;
 
@@ -1308,6 +1328,7 @@ mod player_scenes_tests {
             loop_end_time: Instant::now(),
             frame_target: None,
             priority_scenes: Default::default(),
+            last_controller_request: None,
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
@@ -1824,6 +1845,7 @@ fn send_scene_updates(
     preview_mode: Res<PreviewMode>,
     mut buf: Local<Vec<u8>>,
     mut realm_info_cache: Local<RealmInfoCache>,
+    mut late_movement: ResMut<late_movement::LateMovement>,
 ) {
     let updates = &mut *updates;
     let buf = &mut *buf;
@@ -2090,6 +2112,9 @@ fn send_scene_updates(
         context.last_sent = now;
         dcl_assert!(!updates.jobs_in_flight.contains(&ent));
         updates.jobs_in_flight.insert(ent);
+        if cfg!(target_arch = "wasm32") {
+            late_movement.track_dispatch(ent, &context, updates, dt);
+        }
     }
 
     updates.eligible_jobs -= 1;
@@ -2108,9 +2133,13 @@ fn receive_scene_updates(
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
     mut profile_events: EventWriter<SceneProfileEvent>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
+    mut late_movement: ResMut<late_movement::LateMovement>,
 ) {
     loop {
-        let maybe_completed_job = match updates.receiver().try_recv() {
+        let reply = late_movement
+            .take_front()
+            .map_or_else(|| updates.receiver().try_recv(), Ok);
+        let maybe_completed_job = match reply {
             Ok((scene_id, response)) => match response {
                 SceneResponse::CrdtSnapshot(crdt) => {
                     // scene ids are the scene root entity
@@ -2292,9 +2321,10 @@ fn receive_scene_updates(
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
+            late_movement.settle(completed_job);
         }
 
-        if Instant::now() > updates.loop_end_time {
+        if late_movement.applying().is_some() || Instant::now() > updates.loop_end_time {
             return;
         }
     }
@@ -2314,8 +2344,13 @@ fn process_scene_entity_lifecycle(
     children: Query<&Children>,
     scene_entities: Query<(), With<SceneEntity>>,
     primaries: PrimaryEntities,
+    late_movement: Option<Res<late_movement::LateMovement>>,
 ) {
+    let late_owner = late_movement.and_then(|late_movement| late_movement.applying());
     for (root, mut context, mut deleted_entities) in scenes.iter_mut() {
+        if late_owner.is_some_and(|owner| owner != root) {
+            continue;
+        }
         if !context.nascent.is_empty() {
             debug!("{:?}: nascent: {:?}", root, context.nascent);
         }
