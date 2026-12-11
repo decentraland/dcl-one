@@ -16576,7 +16576,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
-      "sha256": "f1a10e057f1124e616b9a0e9b5db02ffa929236c74ebe65970fc2617c0165b79"
+      "sha256": "660b6887371f8f48904ea2c2f19dd907b12130ee8d4441dd00a1672e0bd59d24"
     },
     {
       "path": "library/ui/apps/hud/design/HeaderButton.tsx",
@@ -17552,11 +17552,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/menu/ProfileChip.module.css",
-      "sha256": "2ad46a9c9da1d6cb25a9d44e79c39a079fb9dd8024a1f09c9d89ab6a7308a762"
+      "sha256": "7dbeaf514f05c071abeb7e4d074c6aa7046781eea7e9c6f98cf88b7f6082febf"
     },
     {
       "path": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
-      "sha256": "9087391084928aaaffc5a8b7e106aeb5a1c53655f62b7d696d1292576ef87f45"
+      "sha256": "d7ba57deb36e00c48f3ca88a67951093634e3cce9730b381e25c95c0c40d7eee"
     },
     {
       "path": "library/ui/apps/hud/features/menu/menuPageRoute.ts",
