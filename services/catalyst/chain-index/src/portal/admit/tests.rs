@@ -1366,11 +1366,16 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
                 let request: Value = serde_json::from_slice(&buf[head_end..]).unwrap_or_default();
                 let next = script.lock().unwrap().pop_front();
                 if next.as_ref().is_some_and(|a| a["hold"] == json!(true)) {
-                    // Received, never answered.
-                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    // Stay open until the client abandons the request.
+                    let _ = sock.read(&mut tmp).await;
                     return;
                 }
                 let reply = match next {
+                    Some(answer) if answer["html"] == true => http(
+                        answer["status"].as_u64().unwrap().try_into().unwrap(),
+                        "content-type: text/html\r\n",
+                        "<html>Gateway timeout</html>",
+                    ),
                     Some(mut answer) => {
                         answer["jsonrpc"] = json!("2.0");
                         answer["id"] = request["id"].clone();
@@ -1440,7 +1445,8 @@ async fn log_range_hints_do_not_hold_a_provider() {
             "Log response size exceeded. Based on your parameters and the response size limit, this block range should work: [0x64, 0x88]",
             136,
         ),
-        ("range 101 exceeds limit of 20 (rate limit by plan)", 119),
+        ("Range 101 Exceeds Limit Of 20 (rate limit by plan)", 119),
+        ("Try [0X64, 0X88] (rate limit by plan)", 136),
     ] {
         let holds = crate::rpc::Cooldowns::default();
         let (url, seen) = scripted_rpc(vec![
@@ -1464,6 +1470,88 @@ async fn log_range_hints_do_not_hold_a_provider() {
         assert!(holds.until(&url).is_some(), "{message}");
         assert_eq!(seen.load(Ordering::SeqCst), 3);
     }
+}
+
+#[tokio::test]
+async fn gateway_timeouts_narrow_logs_without_holding_other_walks() {
+    let http = crate::http::Outbound::for_tests();
+    for status in [504, 524] {
+        for html in [true, false] {
+            let timeout =
+                json!({"status":status,"html":html,"error":{"message":"gateway timeout"}});
+            let (url, seen) = scripted_rpc(vec![
+                timeout.clone(),
+                json!({"result":[]}),
+                timeout.clone(),
+                timeout,
+            ])
+            .await;
+            let holds = crate::rpc::Cooldowns::default();
+            let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+            let (_, upper, sent) = rpc
+                .get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+                .await
+                .unwrap();
+            assert_eq!((upper, sent), (150, 2));
+            let read = rpc
+                .get_logs_bounded(100, 200, &json!([A]), &json!([T0]), 1)
+                .await;
+            assert!(matches!(
+                read,
+                Err(crate::rpc::RpcError::Budget {
+                    upper: 150,
+                    requests: 1
+                })
+            ));
+            assert!(
+                rpc.get_logs_matching(100, 100, &json!([A]), &json!([T0]))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(seen.load(Ordering::SeqCst), 4);
+            assert!(holds.until(&url).is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_persistent_gateway_timeout_stops_at_the_single_block_probe() {
+    let (url, seen) = scripted_rpc(vec![json!({"status":504,"html":true}); 5]).await;
+    let http = crate::http::Outbound::for_tests();
+    let rpc = crate::rpc::Rpc::at(&http, &url);
+    let read = rpc
+        .get_logs_matching(100, 10_099, &json!([A]), &json!([T0]))
+        .await;
+    assert!(matches!(
+        read,
+        Err(crate::rpc::RpcError::Provider(
+            crate::http::jsonrpc::RpcError::Status(504)
+        ))
+    ));
+    assert_eq!(seen.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_stalled_log_read_narrows_after_the_client_deadline() {
+    let (url, seen) = scripted_rpc(vec![json!({"hold":true}), json!({"result":[]})]).await;
+    let http = crate::http::Outbound::for_tests();
+    let holds = crate::rpc::Cooldowns::default();
+    let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+    let advance = async {
+        while seen.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+    };
+    let address = json!([A]);
+    let topics = json!([T0]);
+    let (read, ()) = tokio::join!(rpc.get_logs_matching(100, 200, &address, &topics), advance);
+    let (_, upper, sent) = read.unwrap();
+    assert_eq!((upper, sent), (150, 2));
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert!(holds.until(&url).is_none());
 }
 
 #[tokio::test]

@@ -91,7 +91,9 @@ fn endpoint_failure(method: &str, status: u16, answer: &Value) -> Option<Endpoin
         Some(EndpointFailure::Credentials)
     } else if status == 429 || code == Some(429) {
         Some(EndpointFailure::RateLimit)
-    } else if matches!(status, 502..=504) {
+    } else if method == "eth_getLogs" && matches!(status, 504 | 524) {
+        None
+    } else if matches!(status, 502..=504 | 524) {
         Some(EndpointFailure::Unavailable)
     } else if method == "eth_getLogs"
         && (message.contains("[0x") && suggested_upper_bound(&message).is_some()
@@ -312,9 +314,9 @@ impl<'a> Rpc<'a> {
     fn transport_failure(&self, method: &str, error: &crate::http::jsonrpc::RpcError) {
         use crate::http::jsonrpc::RpcError as HttpError;
         match error {
-            // A wide range can time out or hit the body cap. Transport
-            // errors carry no typed cause, so leave other walks runnable.
-            HttpError::Transport(_) if method == "eth_getLogs" => {
+            // A wide log range can time out at the gateway or hit the
+            // client timeout or body cap. Leave other walks runnable.
+            HttpError::Transport(_) | HttpError::Status(504 | 524) if method == "eth_getLogs" => {
                 REFUSALS.handle(["log_transport"]).increment(1);
             }
             HttpError::Status(500..=599) | HttpError::Transport(_) => {
@@ -343,7 +345,13 @@ impl<'a> Rpc<'a> {
             rpc.envelope_with_status(method, params)
                 .await
                 .inspect_err(|e| self.transport_failure(method, e))
-                .map_err(|e| RpcError::Transport(format!("{method}: {e}")))?
+                .map_err(|e| {
+                    if method == "eth_getLogs" {
+                        RpcError::Provider(e)
+                    } else {
+                        RpcError::Transport(format!("{method}: {e}"))
+                    }
+                })?
         };
         if answer.get("result").is_none_or(Value::is_null)
             && let Some(reason) = endpoint_failure(method, status, &answer)
@@ -355,6 +363,11 @@ impl<'a> Rpc<'a> {
                 // only pass the classified reason to that caller.
                 return Err(RpcError::Rpc(reason.message().into()));
             }
+        }
+        if method == "eth_getLogs" && matches!(status, 504 | 524) {
+            let error = crate::http::jsonrpc::RpcError::Status(status);
+            self.transport_failure(method, &error);
+            return Err(error.into());
         }
         Ok(answer)
     }
@@ -516,7 +529,8 @@ impl<'a> Rpc<'a> {
     /// `eth_getLogs` fields as given. A refusal naming a block
     /// (`[from, hi]`) or a window width ("exceeds limit of N") narrows to
     /// it. An address refusal asks the caller to split. An opaque refusal
-    /// gets two halvings and a single-block probe. A successful probe
+    /// or log transport failure gets two halvings and a single-block
+    /// probe within the caller's budget. A successful probe
     /// establishes a size limit and lets the reader continue narrowing.
     pub async fn get_logs_matching(
         &self,
@@ -553,8 +567,11 @@ impl<'a> Rpc<'a> {
                 "address": address,
                 "topics": topics,
             }]);
-            let v = self.call("eth_getLogs", params).await?;
-            if let Some(result) = v.get("result").filter(|r| !r.is_null()) {
+            use crate::http::jsonrpc::RpcError as HttpError;
+            let answer = self.call("eth_getLogs", params).await;
+            if let Ok(v) = &answer
+                && let Some(result) = v.get("result").filter(|r| !r.is_null())
+            {
                 let logs: Vec<RpcLog> = serde_json::from_value(result.clone())
                     .map_err(|e| RpcError::Rpc(format!("cannot read logs: {e}")))?;
                 if let Some(next) = resume.take() {
@@ -567,36 +584,52 @@ impl<'a> Rpc<'a> {
                 }
                 return Ok((logs, upper, requests));
             }
-            let message = v
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("no result and no error")
-                .to_string();
-            if is_address_limit(&message) {
-                REFUSALS.handle(["address"]).increment(1);
-                return Err(RpcError::Rpc(message));
-            }
-            let width = suggested_range_limit(&message).and_then(|n| from.checked_add(n - 1));
-            let hint = suggested_upper_bound(&message)
-                .or(width)
-                .filter(|&hi| hi >= from && hi < upper);
-            let lower = message.to_ascii_lowercase();
-            let range = single.is_some()
-                || hint.is_some()
-                || lower.contains("block range")
-                || lower.contains("blocks range")
-                || lower.contains("too many results")
-                || lower.contains("query returned more")
-                || lower.contains("response size");
-            REFUSALS
-                .handle([if range { "range" } else { "unknown" }])
-                .increment(1);
-            if upper <= from {
-                return Err(RpcError::Rpc(message));
-            }
-            if !range {
-                opaque += 1;
-            }
+            let hint = match answer {
+                // Treat timeouts and body cap errors like opaque refusals.
+                // The transport has already counted this request's failure.
+                Err(RpcError::Provider(HttpError::Transport(_) | HttpError::Status(504 | 524)))
+                    if upper > from =>
+                {
+                    if single.is_none() {
+                        opaque += 1;
+                    }
+                    None
+                }
+                Err(error) => return Err(error),
+                Ok(v) => {
+                    let message = v
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("no result and no error")
+                        .to_string();
+                    if is_address_limit(&message) {
+                        REFUSALS.handle(["address"]).increment(1);
+                        return Err(RpcError::Rpc(message));
+                    }
+                    let lower = message.to_ascii_lowercase();
+                    let width = suggested_range_limit(&lower).and_then(|n| from.checked_add(n - 1));
+                    let hint = suggested_upper_bound(&lower)
+                        .or(width)
+                        .filter(|&hi| hi >= from && hi < upper);
+                    let range = single.is_some()
+                        || hint.is_some()
+                        || lower.contains("block range")
+                        || lower.contains("blocks range")
+                        || lower.contains("too many results")
+                        || lower.contains("query returned more")
+                        || lower.contains("response size");
+                    REFUSALS
+                        .handle([if range { "range" } else { "unknown" }])
+                        .increment(1);
+                    if upper <= from {
+                        return Err(RpcError::Rpc(message));
+                    }
+                    if !range {
+                        opaque += 1;
+                    }
+                    hint
+                }
+            };
             // Bound even a series of hints that shrink by only one block
             // each time. The caller's tighter budget still wins.
             let next = hint.unwrap_or_else(|| from + (upper - from) / 2);
@@ -647,19 +680,35 @@ mod tests {
         let holds = Cooldowns::default();
         let url = "https://example.invalid/";
         let rpc = Rpc::at(&http, url).with_cooldowns(&holds);
-        for cause in ["request timed out", "response body exceeds the byte cap"] {
-            let error = crate::http::jsonrpc::RpcError::Transport(cause.into());
+        use crate::http::jsonrpc::RpcError as HttpError;
+        for error in [
+            HttpError::Transport("request timed out".into()),
+            HttpError::Transport("response body exceeds the byte cap".into()),
+            HttpError::Status(504),
+            HttpError::Status(524),
+        ] {
             rpc.transport_failure("eth_getLogs", &error);
             assert!(holds.until(url).is_none());
         }
         let scrape = handle.render();
         assert!(
-            scrape.contains(r#"catalyst_chain_rpc_refusals_total{reason="log_transport"} 2"#),
+            scrape.contains(r#"catalyst_chain_rpc_refusals_total{reason="log_transport"} 4"#),
             "{scrape}"
         );
-        assert!(!scrape.contains("unavailable"));
-        rpc.transport_failure("eth_getLogs", &crate::http::jsonrpc::RpcError::Status(503));
-        assert!(holds.until(url).is_some());
+        assert!(!scrape.lines().any(|line| {
+            line.starts_with(r#"catalyst_chain_rpc_refusals_total{reason="unavailable"} "#)
+        }));
+        for (method, status) in [
+            ("eth_getLogs", 503),
+            ("eth_blockNumber", 504),
+            ("eth_blockNumber", 524),
+        ] {
+            let holds = Cooldowns::default();
+            Rpc::at(&http, url)
+                .with_cooldowns(&holds)
+                .transport_failure(method, &HttpError::Status(status));
+            assert!(holds.until(url).is_some());
+        }
     }
 
     #[test]
