@@ -48,6 +48,24 @@
   display: none;
 }
 
+.Tree .item.dimmed .selectable-area {
+  opacity: 0.45;
+}
+
+.Tree .tree-children.guided {
+  position: relative;
+}
+
+.Tree .tree-children.guided::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--guide-left);
+  border-left: 1px solid var(--border-gray);
+  pointer-events: none;
+}
+
 .Tree .item > div:not(.contexify) {
   width: 100%;
   display: flex;
@@ -93,11 +111,6 @@
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.Tree .contexify svg {
-  color: var(--contexify-item-color);
-  margin-right: 4px;
 }
 
 .Tree .contexify_item {

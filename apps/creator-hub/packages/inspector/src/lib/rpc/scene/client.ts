@@ -5,6 +5,9 @@ import type { RecordedEvent } from '../../recorder/types';
 
 enum Method {
   OPEN_FILE = 'open_file',
+  OPEN_PROJECT_FILE = 'open_project_file',
+  RUN_AI_QUICK_ACTION = 'run_ai_quick_action',
+  SAVE_PUBLISH_RULES = 'save_publish_rules',
   OPEN_DIRECTORY = 'open_directory',
   PUSH_NOTIFICATION = 'push_notification',
   BROADCAST_MOBILE_DEBUG_COMMAND = 'broadcast_mobile_debug_command',
@@ -25,6 +28,9 @@ enum Method {
 
 type Params = {
   [Method.OPEN_FILE]: { path: string };
+  [Method.OPEN_PROJECT_FILE]: { path: string };
+  [Method.RUN_AI_QUICK_ACTION]: { id: AiQuickAction };
+  [Method.SAVE_PUBLISH_RULES]: { content: string };
   [Method.OPEN_DIRECTORY]: { path: string; createIfNotExists?: boolean };
   [Method.PUSH_NOTIFICATION]: { notification: NotificationRequest };
   [Method.BROADCAST_MOBILE_DEBUG_COMMAND]: { cmd: string; args: Record<string, unknown> };
@@ -43,6 +49,9 @@ type Params = {
   [Method.RECORD_EVENTS]: { events: RecordedEvent[] };
 };
 
+// The AI assistant's quick actions: write the game design document, or social media posts.
+export type AiQuickAction = 'plan_game' | 'social_posts';
+
 // A scene file (scene-relative path) or a built-in avatar animation, which has no file.
 export type AssetMention = { path: string } | { builtInEmote: string };
 
@@ -53,6 +62,9 @@ export type SceneMetadataNotice = {
 
 type Result = {
   [Method.OPEN_FILE]: void;
+  [Method.OPEN_PROJECT_FILE]: void;
+  [Method.RUN_AI_QUICK_ACTION]: void;
+  [Method.SAVE_PUBLISH_RULES]: void;
   [Method.OPEN_DIRECTORY]: void;
   [Method.PUSH_NOTIFICATION]: void;
   [Method.BROADCAST_MOBILE_DEBUG_COMMAND]: {
@@ -81,6 +93,22 @@ export class SceneClient extends RPC<Method, Params, Result> {
 
   openFile = (path: string) => {
     return this.request('open_file', { path });
+  };
+
+  // Opens a file of the scene (scene-relative path) the way the host opens it: a web page in the
+  // browser, anything else in the creator's code editor.
+  openProjectFile = (path: string) => {
+    return this.request('open_project_file', { path });
+  };
+
+  // Opens the AI assistant with a quick action's prompt in its composer, not sent.
+  runAiQuickAction = (id: AiQuickAction) => {
+    return this.request('run_ai_quick_action', { id });
+  };
+
+  // Replaces the scene's `.dclignore`, the list of what a publish leaves out.
+  savePublishRules = (content: string) => {
+    return this.request('save_publish_rules', { content });
   };
 
   openDirectory = (path: string, createIfNotExists = false) => {

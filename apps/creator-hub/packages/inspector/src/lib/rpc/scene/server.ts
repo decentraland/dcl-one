@@ -404,8 +404,8 @@ export class SceneServer extends RPC<Method, Params, Result> {
       }
     });
 
-    // A file landed in the project's assets/ tree from outside the editor. Re-list the
-    // catalog; the saga is takeLatest, so a burst collapses to one fetch. Renderer-agnostic
+    // A file landed in the project from outside the editor. Re-list the catalog and the
+    // project files; the saga is takeLatest, so a burst collapses to one fetch. Renderer-agnostic
     // (pure redux dispatch), so it runs under Babylon and Bevy alike.
     this.handle('notify_assets_changed', async ({ paths }) => {
       // What was read from those files is stale too; a host that names no files drops it all.

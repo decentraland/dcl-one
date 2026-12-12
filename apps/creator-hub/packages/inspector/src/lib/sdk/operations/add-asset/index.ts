@@ -444,7 +444,7 @@ export function addAsset(engine: IEngine) {
       Transform.createOrReplace(mainEntity, { parent, position: normalizedPosition });
 
       GltfContainer.create(mainEntity, {
-        src: `${base}/${src}`,
+        src: base ? `${base}/${src}` : src,
         visibleMeshesCollisionMask: 0,
         invisibleMeshesCollisionMask: 3,
       });

@@ -8,12 +8,15 @@ import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import type { AiMessage } from '/@/modules/store/ai/types';
 
 import { TestProviders } from '../../../tests/utils/TestProviders';
+import { ai as aiPreload } from '#preload';
+
 import { ChatView, type ChatViewProps } from './ChatView';
 
 vi.mock('#preload', () => ({
   ai: {
     getPathForFile: vi.fn(),
     getMcpServerInfo: vi.fn(async () => ({ url: '', token: '' })),
+    openProjectFile: vi.fn(async () => undefined),
   },
 }));
 
@@ -206,7 +209,7 @@ describe('ChatView chat history menu', () => {
         ],
         onDeleteSession,
       });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
       const door = screen.getByRole('menuitem', { name: /Door/ });
       const window = screen.getByRole('menuitem', { name: /Window/ });
 
@@ -225,14 +228,14 @@ describe('ChatView chat history menu', () => {
 
     it('should say that deleting a chat keeps what was shared', () => {
       renderChat({ sessions, sharing: { status: 'on', conversationExcluded: false } });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
       expect(screen.getByText(note)).toBeTruthy();
     });
 
     it('should not mention sharing to a creator who does not share', () => {
       renderChat({ sessions, sharing: { status: 'hidden', conversationExcluded: false } });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
       expect(screen.queryByText(note)).toBeNull();
     });
@@ -706,6 +709,125 @@ describe('ChatView retry after a failed send', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('something else');
+    });
+  });
+});
+
+describe('ChatView quick actions', () => {
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  afterEach(cleanup);
+
+  const quickActions = en.editor.ai.quick_actions;
+
+  describe('when the creator presses a quick action', () => {
+    it('should write its prompt in the composer without sending it', () => {
+      const onSend = vi.fn();
+      renderChat({ onSend });
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.plan_game.label }));
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        quickActions.plan_game.prompt,
+      );
+      expect(onSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the creator had already typed something', () => {
+    it('should keep it after the prompt', () => {
+      renderChat({});
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a heist on a train' } });
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.social_posts.label }));
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        `${quickActions.social_posts.prompt}\na heist on a train`,
+      );
+    });
+  });
+
+  describe('when the Local Assets panel asks for a quick action', () => {
+    it('should write its prompt as the button does, keeping what was typed', () => {
+      const onDraftConsumed = vi.fn();
+      const { update } = renderChat({ onDraftConsumed });
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a heist on a train' } });
+
+      update({
+        draftPrompt: { text: quickActions.plan_game.prompt, nonce: 1, mode: 'quick_action' },
+        onDraftConsumed,
+      });
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        `${quickActions.plan_game.prompt}\na heist on a train`,
+      );
+      expect(onDraftConsumed).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the conversation already has messages', () => {
+    it('should not offer the quick actions', () => {
+      renderChat({ messages: [userMessage] });
+
+      expect(screen.queryByRole('group', { name: quickActions.title })).toBeNull();
+    });
+  });
+
+  describe('when the assistant is working', () => {
+    it('should not offer the quick actions', () => {
+      renderChat({ busy: true });
+
+      expect(screen.queryByRole('group', { name: quickActions.title })).toBeNull();
+    });
+  });
+
+  describe('when the assistant is not set up', () => {
+    it('should not offer the quick actions', () => {
+      renderChat({
+        providers: [{ id: 'claude', label: 'Claude', available: false, managedSignIn: true }],
+      });
+
+      expect(screen.queryByRole('group', { name: quickActions.title })).toBeNull();
+    });
+  });
+});
+
+describe('ChatView reply links', () => {
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.mocked(aiPreload.openProjectFile).mockClear();
+  });
+
+  const reply = (text: string): AiMessage[] => [
+    userMessage,
+    { id: 't1', role: 'assistant', parts: [{ kind: 'text', text }], done: true },
+  ];
+
+  describe('when a reply links a file of the scene', () => {
+    it('should ask main to open it', () => {
+      renderChat({ messages: reply('Saved to [design/gdd.md](design/gdd.md).') });
+
+      fireEvent.click(screen.getByRole('link', { name: 'design/gdd.md' }));
+
+      expect(aiPreload.openProjectFile).toHaveBeenCalledExactlyOnceWith('design/gdd.md');
+    });
+  });
+
+  describe('when a reply links a web page', () => {
+    it('should leave it to the browser', () => {
+      renderChat({ messages: reply('See [the docs](https://docs.decentraland.org/creator).') });
+
+      const link = screen.getByRole('link', { name: 'the docs' });
+      fireEvent.click(link);
+
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(aiPreload.openProjectFile).not.toHaveBeenCalled();
     });
   });
 });

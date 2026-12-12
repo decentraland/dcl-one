@@ -54,6 +54,7 @@ import { RenameAsset } from '../RenameAsset';
 import { CreateCustomAsset } from '../CreateCustomAsset';
 import { CleanAssets } from '../CleanAssets';
 import { AssetSelectionProvider, PreviewPane, useAssetSelection } from '../AssetBrowserPreview';
+import { UnpublishedAssetModal } from '../UnpublishedAssetModal';
 import { ErrorBoundary } from '../ErrorBoundary';
 import type { InputRef } from '../FileInput/FileInput';
 import { Button } from '../Button';
@@ -81,7 +82,8 @@ type Props = {
 
 function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
   const dispatch = useAppDispatch();
-  const { select } = useAssetSelection();
+  const { select, selection } = useAssetSelection();
+  const selectionHasPreview = !(selection?.source === 'local' && selection.previewless);
   const [tileSize, setTileSize] = useState(DEFAULT_TILE_SIZE);
   const [showPreview, setShowPreview] = useState(true);
   const tab = useAppSelector(getSelectedAssetsTab);
@@ -557,11 +559,14 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             </div>
             {/* Collapsing only hides the body, so a mounted pane would keep its render loop and
                 avatar frame running out of sight. The selection lives above, so it comes back. */}
-            {isBrowsing && showPreview && !isAssetsPanelCollapsed && <PreviewPane />}
+            {isBrowsing && showPreview && selectionHasPreview && !isAssetsPanelCollapsed && (
+              <PreviewPane />
+            )}
           </div>
         </ImportAsset>
       )}
       <CatalogAssetContextMenu />
+      <UnpublishedAssetModal />
       <CleanAssets
         isOpen={showCleanAssetsModal}
         assets={cleanAssets}

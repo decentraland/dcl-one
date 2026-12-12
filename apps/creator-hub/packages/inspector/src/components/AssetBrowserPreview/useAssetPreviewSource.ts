@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getContentsUrl } from '../../lib/logic/catalog';
 import { getDataLayerInterface } from '../../redux/data-layer';
-import { withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import { determineAssetType, extractFileExtension } from '../ImportAsset/utils';
 import { fetchBaseEmoteFile, getBuiltInPreviewEmote } from './baseEmotes';
 import {
@@ -187,7 +186,7 @@ export function useAssetPreviewSource(selection?: AssetSelection): PreviewSource
       return;
     }
     dataLayer
-      .getAssetData({ path: withAssetDir(selection.path) })
+      .getAssetData({ path: selection.path })
       .then(({ data }) => {
         if (cancelled) return;
         const file = new File([data as BlobPart], selection.name);

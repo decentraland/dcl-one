@@ -2,9 +2,8 @@ import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import { Tooltip } from '@dcl/one-ui';
 
-import microphoneIcon from '/assets/images/recording/microphone.svg';
-
 import { t } from '/@/modules/store/translation/utils';
+import { MicrophoneOnIcon } from '../Icons';
 import styles from './ComposerRecorder.module.css';
 
 type Props = {
@@ -35,19 +34,13 @@ export function MicButton({ starting, disabled, onClick }: Props) {
         {starting ? (
           <Spinner
             ring="wide"
-            size={16}
+            size={14}
             color="inherit"
             role="progressbar"
             label={t('editor.recording.starting')}
           />
         ) : (
-          <img
-            className={styles.icon}
-            src={microphoneIcon}
-            alt=""
-            width={16}
-            height={16}
-          />
+          <MicrophoneOnIcon className={styles.micIcon} />
         )}
       </IconButton>
     </Tooltip>

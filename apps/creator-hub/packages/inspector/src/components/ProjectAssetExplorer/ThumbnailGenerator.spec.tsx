@@ -92,20 +92,20 @@ describe('ThumbnailGenerator', () => {
     });
 
     it('should read it through the data layer and resolve its textures from its own folder', async () => {
-      renderQueue(['Models/tree.glb']);
+      renderQueue(['assets/Models/tree.glb']);
       await waitFor(() => expect(onProcessed).toHaveBeenCalled());
       expect(mocks.getAssetData).toHaveBeenCalledWith({ path: 'assets/Models/tree.glb' });
       expect(mocks.loadModelContainer).toHaveBeenCalledWith(
         expect.anything(),
         expect.any(Blob),
         'glb',
-        'resolver for Models/tree.glb',
+        'resolver for assets/Models/tree.glb',
       );
     });
 
     it('should save the rendered thumbnail and report success', async () => {
-      renderQueue(['Models/tree.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/tree.glb', true));
+      renderQueue(['assets/Models/tree.glb']);
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', true));
       expect(mocks.dispatch).toHaveBeenCalledWith({
         type: 'saveThumbnail',
         payload: { path: 'Models/tree.glb', content: expect.any(Uint8Array) },
@@ -115,7 +115,7 @@ describe('ThumbnailGenerator', () => {
     it('should release the model once it has been drawn', async () => {
       const container = fakeContainer();
       mocks.loadModelContainer.mockResolvedValue(container);
-      renderQueue(['Models/tree.glb']);
+      renderQueue(['assets/Models/tree.glb']);
       await waitFor(() => expect(onProcessed).toHaveBeenCalled());
       expect(container.removeAllFromScene).toHaveBeenCalled();
       expect(container.dispose).toHaveBeenCalled();
@@ -128,8 +128,10 @@ describe('ThumbnailGenerator', () => {
     });
 
     it('should report it as processed without a thumbnail', async () => {
-      renderQueue(['Models/broken.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/broken.glb', false));
+      renderQueue(['assets/Models/broken.glb']);
+      await waitFor(() =>
+        expect(onProcessed).toHaveBeenCalledWith('assets/Models/broken.glb', false),
+      );
       expect(mocks.dispatch).not.toHaveBeenCalled();
       expect(console.warn).toHaveBeenCalled();
     });
@@ -142,8 +144,10 @@ describe('ThumbnailGenerator', () => {
     });
 
     it('should report it as processed without a thumbnail', async () => {
-      renderQueue(['Models/dance.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/dance.glb', false));
+      renderQueue(['assets/Models/dance.glb']);
+      await waitFor(() =>
+        expect(onProcessed).toHaveBeenCalledWith('assets/Models/dance.glb', false),
+      );
       expect(mocks.dispatch).not.toHaveBeenCalled();
     });
   });
@@ -158,8 +162,10 @@ describe('ThumbnailGenerator', () => {
     });
 
     it('should report it as processed without a thumbnail', async () => {
-      renderQueue(['Models/invisible.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/invisible.glb', false));
+      renderQueue(['assets/Models/invisible.glb']);
+      await waitFor(() =>
+        expect(onProcessed).toHaveBeenCalledWith('assets/Models/invisible.glb', false),
+      );
       expect(mocks.dispatch).not.toHaveBeenCalled();
     });
   });
@@ -170,12 +176,12 @@ describe('ThumbnailGenerator', () => {
       mocks.loadModelContainer
         .mockImplementationOnce(() => new Promise(resolve => (finishFirst = resolve)))
         .mockResolvedValue(fakeContainer());
-      const { rerender } = renderQueue(['Models/first.glb', 'Models/second.glb']);
+      const { rerender } = renderQueue(['assets/Models/first.glb', 'assets/Models/second.glb']);
       await waitFor(() => expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1));
 
       rerender(
         <ThumbnailGenerator
-          queue={['Models/second.glb']}
+          queue={['assets/Models/second.glb']}
           onProcessed={onProcessed}
         />,
       );
@@ -183,8 +189,10 @@ describe('ThumbnailGenerator', () => {
       expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1);
 
       finishFirst(fakeContainer());
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/second.glb', true));
-      expect(onProcessed).not.toHaveBeenCalledWith('Models/first.glb', expect.anything());
+      await waitFor(() =>
+        expect(onProcessed).toHaveBeenCalledWith('assets/Models/second.glb', true),
+      );
+      expect(onProcessed).not.toHaveBeenCalledWith('assets/Models/first.glb', expect.anything());
     });
 
     it('should still save the thumbnail it rendered', async () => {
@@ -192,17 +200,19 @@ describe('ThumbnailGenerator', () => {
       mocks.loadModelContainer
         .mockImplementationOnce(() => new Promise(resolve => (finishFirst = resolve)))
         .mockResolvedValue(fakeContainer());
-      const { rerender } = renderQueue(['Models/first.glb', 'Models/second.glb']);
+      const { rerender } = renderQueue(['assets/Models/first.glb', 'assets/Models/second.glb']);
       await waitFor(() => expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1));
       rerender(
         <ThumbnailGenerator
-          queue={['Models/second.glb']}
+          queue={['assets/Models/second.glb']}
           onProcessed={onProcessed}
         />,
       );
 
       finishFirst(fakeContainer());
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/second.glb', true));
+      await waitFor(() =>
+        expect(onProcessed).toHaveBeenCalledWith('assets/Models/second.glb', true),
+      );
       expect(mocks.dispatch).toHaveBeenCalledWith({
         type: 'saveThumbnail',
         payload: { path: 'Models/first.glb', content: expect.any(Uint8Array) },
@@ -227,18 +237,18 @@ describe('ThumbnailGenerator', () => {
       mocks.loadModelContainer
         .mockImplementationOnce(() => new Promise(resolve => (finishFirst = resolve)))
         .mockResolvedValue(fakeContainer());
-      const { rerender } = renderQueue(['Models/slow.glb', 'Models/next.glb']);
+      const { rerender } = renderQueue(['assets/Models/slow.glb', 'assets/Models/next.glb']);
 
       await act(() => vi.advanceTimersByTimeAsync(20_000));
-      expect(onProcessed).toHaveBeenCalledWith('Models/slow.glb', false);
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/slow.glb', false);
       rerender(
         <ThumbnailGenerator
-          queue={['Models/next.glb']}
+          queue={['assets/Models/next.glb']}
           onProcessed={onProcessed}
         />,
       );
       await flush();
-      expect(onProcessed).toHaveBeenCalledWith('Models/next.glb', true);
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/next.glb', true);
 
       finishFirst(late);
       await flush();
@@ -255,7 +265,7 @@ describe('ThumbnailGenerator', () => {
       mocks.scene.whenReadyAsync.mockImplementationOnce(
         () => new Promise<void>(resolve => (texturesReady = resolve)),
       );
-      const { rerender } = renderQueue(['Models/stuck.glb', 'Models/next.glb']);
+      const { rerender } = renderQueue(['assets/Models/stuck.glb', 'assets/Models/next.glb']);
       await flush();
       expect(stuck.addAllToScene).toHaveBeenCalled();
 
@@ -263,12 +273,12 @@ describe('ThumbnailGenerator', () => {
       expect(stuck.removeAllFromScene).toHaveBeenCalledTimes(1);
       rerender(
         <ThumbnailGenerator
-          queue={['Models/next.glb']}
+          queue={['assets/Models/next.glb']}
           onProcessed={onProcessed}
         />,
       );
       await flush();
-      expect(onProcessed).toHaveBeenCalledWith('Models/next.glb', true);
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/next.glb', true);
 
       texturesReady();
       await flush();
@@ -285,7 +295,7 @@ describe('ThumbnailGenerator', () => {
       mocks.loadModelContainer.mockImplementationOnce(
         () => new Promise(resolve => (finish = resolve)),
       );
-      const { unmount } = renderQueue(['Models/tree.glb']);
+      const { unmount } = renderQueue(['assets/Models/tree.glb']);
       await waitFor(() => expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1));
 
       unmount();
@@ -309,29 +319,29 @@ describe('ThumbnailGenerator', () => {
     });
 
     it('should report every queued model as processed without loading any of them', async () => {
-      const { rerender } = renderQueue(['Models/a.glb', 'Models/b.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/a.glb', false));
+      const { rerender } = renderQueue(['assets/Models/a.glb', 'assets/Models/b.glb']);
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/a.glb', false));
       rerender(
         <ThumbnailGenerator
-          queue={['Models/b.glb']}
+          queue={['assets/Models/b.glb']}
           onProcessed={onProcessed}
         />,
       );
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/b.glb', false));
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/b.glb', false));
       expect(mocks.getAssetData).not.toHaveBeenCalled();
       expect(mocks.loadModelContainer).not.toHaveBeenCalled();
     });
 
     it('should log the problem once rather than once per model', async () => {
-      const { rerender } = renderQueue(['Models/a.glb', 'Models/b.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/a.glb', false));
+      const { rerender } = renderQueue(['assets/Models/a.glb', 'assets/Models/b.glb']);
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/a.glb', false));
       rerender(
         <ThumbnailGenerator
-          queue={['Models/b.glb']}
+          queue={['assets/Models/b.glb']}
           onProcessed={onProcessed}
         />,
       );
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/b.glb', false));
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/b.glb', false));
       expect(console.error).toHaveBeenCalledTimes(1);
     });
   });
