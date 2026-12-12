@@ -11578,7 +11578,7 @@ mod supervisor {
         let closing = format!("header {}", s + 1_498);
         let one = format!("logs {}..{} x1", s + 499, s + 1_498);
         let two = format!("logs {}..{} x2", s + 499, s + 1_498);
-        let fees = format!("logs {}..{} x5", s + 499, s + 1_498);
+        let fees = format!("logs {}..{} x7", s + 499, s + 1_498);
         assert_eq!(
             alone_calls,
             [
