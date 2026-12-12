@@ -2457,7 +2457,7 @@ pub(super) struct VerifiedWindow {
 /// Logs at the window end can use the opening header's timestamp when
 /// they name its hash. The closing check still has to confirm that header.
 /// Keep the original logs intact for routing and shadow comparisons.
-async fn window_times(
+pub(super) async fn window_times(
     source: &dyn LogSource,
     logs: &[RpcLog],
     opening: &BlockHeader,
