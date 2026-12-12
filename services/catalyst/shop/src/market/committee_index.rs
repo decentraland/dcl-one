@@ -6,182 +6,109 @@
 //! The walk runs on the node's Polygon chain, mainnet ([`POLYGON`]) or Amoy
 //! ([`AMOY`]).
 
-use std::collections::HashMap;
-
 use anyhow::{Context, ensure};
-use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COMMITTEE, LogGroup, topic_address};
-use crate::chain_index::rpc::{RpcLog, hex_to_i64};
+use super::chain_walk::{ChainIndex, ChainNet, INDEXER_COMMITTEE, event_column, topic_address};
+use super::event_index::{EventIndex, EventRow, StoredEvent};
 
 /// `keccak256("MemberSet(address,bool)")`.
 pub const MEMBER_SET: &str = "0x4efc5168d98ad88d2d4784344a20876aea2fa3e8aa503b5fb3164a09019ca3d6";
 
-/// One Polygon chain's Committee contracts and the block a full history
-/// starts at.
-#[derive(Clone, Copy)]
-pub struct CommitteeIndex {
-    chain: i64,
-    /// The contracts in deployment order, lowercased.
-    pub contracts: &'static [&'static str],
-    pub start_block: u64,
-}
+pub type CommitteeIndex = EventIndex<MemberSet>;
 
 /// Polygon mainnet's `OldCommittee` and `Committee` (`matic` in
 /// `evm/addresses.json`), from the collections subgraph's
 /// `config/matic.json` `startBlock_old_committee`
 /// (`decentraland/collections-graph` at ab6c586).
-pub const POLYGON: CommitteeIndex = CommitteeIndex {
-    chain: 137,
-    contracts: crate::chain_index::committee_index::POLYGON_CONTRACTS,
-    start_block: 15_202_000,
-};
+pub const POLYGON: CommitteeIndex = CommitteeIndex::new(
+    137,
+    crate::chain_index::committee_index::POLYGON_CONTRACTS,
+    15_202_000,
+);
 
 /// Amoy's single `Committee` (`amoy` in `evm/addresses.json`), from the same
 /// subgraph's `config/amoy.json` `address_committee` and
 /// `startBlock_committee` (`decentraland/collections-graph` at ab6c586).
-pub const AMOY: CommitteeIndex = CommitteeIndex {
-    chain: 80_002,
-    contracts: crate::chain_index::committee_index::AMOY_CONTRACTS,
-    start_block: 5_706_678,
-};
+pub const AMOY: CommitteeIndex = CommitteeIndex::new(
+    80_002,
+    crate::chain_index::committee_index::AMOY_CONTRACTS,
+    5_706_678,
+);
 
 impl CommitteeIndex {
     /// The index of the Polygon chain `chain_id`, or `None` for a chain with
     /// no committee.
     pub fn for_chain(chain_id: i64) -> Option<Self> {
-        [POLYGON, AMOY].into_iter().find(|i| i.chain == chain_id)
-    }
-
-    fn decode(&self, log: &RpcLog) -> anyhow::Result<MemberSet> {
-        let contract = log.address.to_ascii_lowercase();
-        ensure!(
-            self.contracts.contains(&contract.as_str()),
-            "MemberSet from an unknown emitter"
-        );
-        ensure!(
-            log.topics.len() == 2 && log.topics[0].eq_ignore_ascii_case(MEMBER_SET),
-            "invalid MemberSet topics"
-        );
-        let member = topic_address(&log.topics[1]).context("invalid member topic")?;
-        let data = hex::decode(log.data.strip_prefix("0x").context("data prefix")?)?;
-        ensure!(
-            data.len() == 32 && data[..31].iter().all(|b| *b == 0) && data[31] <= 1,
-            "invalid MemberSet value"
-        );
-        let block = hex_to_i64(&log.block_number)
-            .filter(|n| *n >= 0)
-            .context("invalid block")?;
-        let index = hex_to_i64(&log.log_index)
-            .and_then(|n| i32::try_from(n).ok())
-            .filter(|n| *n >= 0)
-            .context("invalid log index")?;
-        Ok(MemberSet {
-            block,
-            index,
-            contract,
-            member,
-            is_member: data[31] == 1,
-        })
+        [POLYGON, AMOY]
+            .into_iter()
+            .find(|i| i.chain_id() == chain_id)
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct MemberSet {
-    block: i64,
-    index: i32,
-    contract: String,
+pub struct MemberSet {
     member: String,
     is_member: bool,
 }
 
-#[async_trait::async_trait]
-impl ChainIndex for CommitteeIndex {
-    fn indexer(&self) -> &'static str {
-        INDEXER_COMMITTEE
-    }
-    fn net(&self) -> ChainNet {
-        ChainNet::Matic
-    }
-    fn chain_id(&self) -> i64 {
-        self.chain
-    }
-    fn start_block(&self) -> u64 {
-        self.start_block
-    }
-    async fn groups(
-        &self,
-        _: &PgPool,
-        _: u64,
-        _: u64,
-        _: (u64, i64),
-    ) -> anyhow::Result<Vec<LogGroup>> {
-        Ok(vec![LogGroup {
-            addresses: self.contracts.iter().map(|a| (*a).to_string()).collect(),
-            topics: json!([MEMBER_SET]),
-        }])
-    }
-    async fn write(
-        &self,
-        conn: &mut PgConnection,
-        logs: &[RpcLog],
-        times: &HashMap<i64, i64>,
-    ) -> anyhow::Result<usize> {
-        let rows = logs
-            .iter()
-            .map(|log| self.decode(log))
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        let time = |block: i64| {
-            times
-                .get(&block)
-                .copied()
-                .context("missing block timestamp")
+impl StoredEvent for MemberSet {
+    const INDEXER: &'static str = INDEXER_COMMITTEE;
+    const NETWORK: ChainNet = ChainNet::Matic;
+    const TOPIC: &'static str = MEMBER_SET;
+
+    fn decode(indexed: &[String], data: &str) -> anyhow::Result<Self> {
+        let [member] = indexed else {
+            anyhow::bail!("invalid MemberSet topics");
         };
-        let block_times = rows
-            .iter()
-            .map(|r| time(r.block))
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let member = topic_address(member).context("invalid member topic")?;
+        let data = hex::decode(data.strip_prefix("0x").context("data prefix")?)?;
+        ensure!(
+            data.len() == 32 && data[..31].iter().all(|b| *b == 0) && data[31] <= 1,
+            "invalid MemberSet value"
+        );
+        Ok(Self {
+            member,
+            is_member: data[31] == 1,
+        })
+    }
+
+    async fn insert(conn: &mut PgConnection, rows: &[EventRow<Self>]) -> anyhow::Result<usize> {
         let written = sqlx::query(
             "INSERT INTO shop.committee_event (network, block_number, log_index, block_time, contract_address, member, is_member) \
              SELECT $1, b, i, t, c, m, v FROM UNNEST($2::bigint[], $3::int[], $4::bigint[], $5::text[], $6::text[], $7::bool[]) AS u(b, i, t, c, m, v) \
              ON CONFLICT (network, block_number, log_index) DO NOTHING",
         )
-        .bind(ChainNet::Matic.db_name())
-        .bind(chain_walk::event_column(&rows, |r| r.block))
-        .bind(chain_walk::event_column(&rows, |r| r.index))
-        .bind(block_times)
-        .bind(chain_walk::event_column(&rows, |r| r.contract.as_str()))
-        .bind(chain_walk::event_column(&rows, |r| r.member.as_str()))
-        .bind(chain_walk::event_column(&rows, |r| r.is_member))
+        .bind(Self::NETWORK.db_name())
+        .bind(event_column(rows, |r| r.block))
+        .bind(event_column(rows, |r| r.index))
+        .bind(event_column(rows, |r| r.time))
+        .bind(event_column(rows, |r| r.contract.as_str()))
+        .bind(event_column(rows, |r| r.event.member.as_str()))
+        .bind(event_column(rows, |r| r.event.is_member))
         .execute(conn)
         .await?
         .rows_affected();
         Ok(super::casts::to_usize(written))
     }
-    async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
+
+    async fn rewind(conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
         sqlx::query("DELETE FROM shop.committee_event WHERE network = $1 AND block_number > $2")
-            .bind(ChainNet::Matic.db_name())
+            .bind(Self::NETWORK.db_name())
             .bind(to)
             .execute(conn)
             .await?;
         Ok(())
     }
-    async fn fold(
-        &self,
-        _: &PgPool,
-        _: Option<i64>,
-        _: i64,
-        _: &super::chain_walk::Owner,
-    ) -> anyhow::Result<bool> {
-        Ok(true)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::chain_index::committee_index::members;
+    use crate::chain_index::rpc::RpcLog;
     use crate::market::tests::support::OwnDb;
 
     #[test]
@@ -241,40 +168,73 @@ mod tests {
     #[test]
     fn each_chain_decodes_its_own_contracts_and_rejects_other_emitters() {
         let member = "0x00000000000000000000000000000000000000aa";
+        let times = HashMap::from([(16, 321)]);
         for index in [POLYGON, AMOY] {
             for contract in index.contracts {
-                let set = index
-                    .decode(&log(
-                        &contract.to_ascii_uppercase().replace("0X", "0x"),
-                        member,
-                        1,
-                    ))
-                    .unwrap();
+                let upper = contract.to_ascii_uppercase().replace("0X", "0x");
+                let set = index.decode(&log(&upper, member, 1), &times).unwrap();
                 assert_eq!(
                     set,
-                    MemberSet {
+                    EventRow {
                         block: 16,
                         index: 2,
+                        time: 321,
                         contract: (*contract).into(),
-                        member: member.into(),
-                        is_member: true,
+                        event: MemberSet {
+                            member: member.into(),
+                            is_member: true
+                        },
                     }
                 );
-                assert!(!index.decode(&log(contract, member, 0)).unwrap().is_member);
-                assert!(index.decode(&log(contract, member, 2)).is_err());
+                assert!(
+                    !index
+                        .decode(&log(contract, member, 0), &times)
+                        .unwrap()
+                        .event
+                        .is_member
+                );
+                assert!(index.decode(&log(contract, member, 2), &times).is_err());
             }
-            assert!(
-                index
-                    .decode(&log(
-                        "0x00000000000000000000000000000000000000bb",
-                        member,
-                        1
-                    ))
-                    .is_err()
-            );
+            let unknown = log("0x00000000000000000000000000000000000000bb", member, 1);
+            assert!(index.decode(&unknown, &times).is_err());
         }
-        assert!(AMOY.decode(&log(POLYGON.contracts[0], member, 1)).is_err());
-        assert!(POLYGON.decode(&log(AMOY.contracts[0], member, 1)).is_err());
+        assert!(
+            AMOY.decode(&log(POLYGON.contracts[0], member, 1), &times)
+                .is_err()
+        );
+        assert!(
+            POLYGON
+                .decode(&log(AMOY.contracts[0], member, 1), &times)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_row_requires_the_signature_position_and_verified_block_time() {
+        let member = "0x00000000000000000000000000000000000000aa";
+        let event = log(POLYGON.contracts[0], member, 1);
+        let times = HashMap::from([(16, 321)]);
+        assert!(POLYGON.decode(&event, &HashMap::new()).is_err());
+        for topics in [
+            vec![],
+            vec![MEMBER_SET.to_owned()],
+            vec!["0x0000".to_owned(), event.topics[1].clone()],
+            vec![
+                MEMBER_SET.to_owned(),
+                event.topics[1].clone(),
+                "0x1".to_owned(),
+            ],
+        ] {
+            let mut invalid = event.clone();
+            invalid.topics = topics;
+            assert!(POLYGON.decode(&invalid, &times).is_err());
+        }
+        let mut invalid = event.clone();
+        invalid.log_index = "0x80000000".to_owned();
+        assert!(POLYGON.decode(&invalid, &times).is_err());
+        invalid = event;
+        invalid.block_number = "0x8000000000000000".to_owned();
+        assert!(POLYGON.decode(&invalid, &times).is_err());
     }
 
     /// The shared reader folds what the walk wrote, at the published block
