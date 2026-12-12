@@ -8686,9 +8686,10 @@ cap evicts by the MANA index's newest block only while that cursor is bound
 and out of quarantine.
 
 An incremental NFT fold counts the touched keys under the cursor lock.
-When that count is zero it also probes for any later event in the same
-statement. An order or LAND update alone can require a fold. Only an empty
-range with no contract awaiting refold skips the NFT, order and LAND
+When that count is zero the same statement compares the network's maximum
+block number with the fold boundary using the primary key. An order or
+LAND update alone can require a fold. Only an empty range with no
+contract awaiting refold skips the NFT, order and LAND
 statements. The legacy order book still checks its own marker and queue,
 and the backfill and publication checks still run. Rebuilds always fold.
 

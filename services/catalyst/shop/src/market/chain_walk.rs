@@ -1450,18 +1450,15 @@ pub fn target_block(safe: u64, stop: Option<u64>) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FoldPlan {
     Rebuild,
-    Repair,
     Incremental,
     Idle,
 }
 
 impl FoldPlan {
-    pub(crate) fn classify(since: i64, repair: bool, events: bool) -> Self {
+    pub(crate) fn classify(since: i64, work_due: bool) -> Self {
         if since < 0 {
             Self::Rebuild
-        } else if repair {
-            Self::Repair
-        } else if events {
+        } else if work_due {
             Self::Incremental
         } else {
             Self::Idle
@@ -2976,15 +2973,11 @@ mod tests {
     #[test]
     fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
         use super::FoldPlan;
-        for events in [false, true] {
-            for repair in [false, true] {
-                assert_eq!(FoldPlan::classify(-1, repair, events), FoldPlan::Rebuild);
-                let plan = FoldPlan::classify(0, repair, events);
-                assert_eq!(plan == FoldPlan::Idle, !repair && !events);
-                assert_eq!(plan == FoldPlan::Repair, repair);
-                assert_eq!(plan == FoldPlan::Incremental, events && !repair);
-            }
+        for work_due in [false, true] {
+            assert_eq!(FoldPlan::classify(-1, work_due), FoldPlan::Rebuild);
         }
+        assert_eq!(FoldPlan::classify(0, false), FoldPlan::Idle);
+        assert_eq!(FoldPlan::classify(0, true), FoldPlan::Incremental);
     }
 
     #[test]

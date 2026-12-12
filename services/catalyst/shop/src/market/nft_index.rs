@@ -449,11 +449,13 @@ const LEGACY_BOOK_REBUILD_PER_PASS: std::time::Duration = std::time::Duration::f
 
 /// The keys a fold past `$2` touches, counted before the fold decides its
 /// join strategy (`NESTED_LOOP_TOUCHED_MAX`). The same two arms as the
-/// fold's `touched`. A zero count can still have order-only or LAND events.
+/// fold's `touched`. With no ownership keys, check the network's last
+/// primary key instead of estimating the cost of finding a later event
+/// from the two networks' shared block histogram.
 const COUNT_TOUCHED_SQL: &str = "
-SELECT count(*), CASE WHEN count(*) > 0 THEN true ELSE EXISTS (
-    SELECT FROM shop.nft_event WHERE network = $1 AND block_number > $2
-) END FROM (
+SELECT count(*), CASE WHEN count(*) > 0 THEN true ELSE COALESCE((
+    SELECT max(block_number) FROM shop.nft_event WHERE network = $1
+) > $2, false) END FROM (
     SELECT contract_address, token_id FROM shop.nft_event
     WHERE network = $1 AND block_number > $2
       AND kind IN ('transfer', 'issue_v1', 'name_registered', 'order_successful')
@@ -671,7 +673,7 @@ pub async fn fold(
                 .execute(&mut *tx)
                 .await?;
         }
-        chain_walk::FoldPlan::classify(since, !contracts.is_empty(), events)
+        chain_walk::FoldPlan::classify(since, events || !contracts.is_empty())
     } else {
         chain_walk::FoldPlan::Rebuild
     };
@@ -1596,6 +1598,44 @@ pub(crate) mod tests {
             assert_eq!(format!("{:#x}", keccak256(sig)), topic, "{sig}");
         }
         assert_eq!(U256::from(1u8) << 216, U256::from_str(TWO_POW_216).unwrap());
+    }
+
+    #[tokio::test]
+    async fn order_and_land_events_each_wake_a_fold_without_ownership_keys() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Ethereum;
+        let owner = chain_walk::test_owner(&pool, &NftIndex::new(net), &Default::default()).await;
+        for (block, kind, detail, expected) in [
+            (1_i64, "order_created", "order-1", (0, 1, 0)),
+            (2, "land_data", "0,Parcel,Description", (0, 0, 1)),
+        ] {
+            sqlx::query(
+                "INSERT INTO shop.nft_event
+                   (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, detail)
+                 VALUES ('ethereum', $1, 0, 100, $2, $3, $3, 1, $4)",
+            )
+            .bind(block)
+            .bind(kind)
+            .bind(LAND_REGISTRY_MAINNET)
+            .bind(detail)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let counts = fold(&pool, net, Some(block - 1), &owner).await.unwrap();
+            assert_eq!(
+                (counts.nfts, counts.orders, counts.land_data),
+                expected,
+                "{kind}"
+            );
+        }
+        chain_walk::assert_idle_without_output(
+            &pool,
+            "LOCK TABLE shop.nft, shop.nft_order, shop.land_data IN ACCESS EXCLUSIVE MODE",
+            fold(&pool, net, Some(2), &owner),
+        )
+        .await;
     }
 
     #[tokio::test]

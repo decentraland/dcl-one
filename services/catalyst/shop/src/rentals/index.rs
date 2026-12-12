@@ -686,7 +686,7 @@ pub(super) async fn fold(
         .await?;
     chain_walk::analyze_if_stale(&mut tx, "shop", "rental_event", since < 0).await?;
     let events = since >= 0 && has_events_since(&mut tx, chain, venue, since).await?;
-    let plan = chain_walk::FoldPlan::classify(since, new_generation, events);
+    let plan = chain_walk::FoldPlan::classify(since, events);
     let written = if plan != chain_walk::FoldPlan::Idle {
         let verdicts = changed_verdicts(&mut tx, chain, venue, since, None).await?;
         apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
