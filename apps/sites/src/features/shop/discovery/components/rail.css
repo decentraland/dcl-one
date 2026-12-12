@@ -101,15 +101,16 @@
   margin-top: calc(var(--rail-dots-gap, 12px) - var(--rail-gutter, 18px));
 }
 /* A suggested card's cell keeps room for what its card grows by when hovered (ShopCard's note, the library's
-   --dcl-shop-card-note-growth), so the rail does not grow under the pointer: the hovered card takes that room. Where
-   nothing hovers, the note always shows and the card is already that tall. */
+   --shop-card-note-growth, with its value as the fallback where the card's stylesheet has not loaded), so the rail does
+   not grow under the pointer: the hovered card takes that room. Where nothing hovers, the note always shows and the
+   card is already that tall. */
 .shop-suggested {
   display: flex;
   flex-direction: column;
 }
 @media (hover: hover) and (min-width: 721px) {
   .shop-suggested {
-    padding-bottom: var(--dcl-shop-card-note-growth);
+    padding-bottom: var(--shop-card-note-growth, 33.16px);
   }
   .shop-suggested:has([data-note]:hover, [data-note] :focus-visible) {
     padding-bottom: 0;
