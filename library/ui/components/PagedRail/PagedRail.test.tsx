@@ -91,11 +91,13 @@ describe('PagedRail', () => {
 
     /** Focuses a card as the keyboard does (`keyboard`) or as a pointer does. */
     const matches = Element.prototype.matches
-    function focusCard(name: string, keyboard: boolean) {
+    async function focusCard(name: string, keyboard: boolean) {
       vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
         return selector === ':focus-visible' ? keyboard : matches.call(this, selector)
       })
       act(() => button(name)!.focus())
+      // The rail scrolls on the next frame, after the browser's own focus scroll.
+      await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
     }
 
     async function renderNine() {
@@ -112,14 +114,14 @@ describe('PagedRail', () => {
 
     it('should bring in the whole page of a card past the one shown', async () => {
       const calls = await renderNine()
-      focusCard('Card 4', true)
+      await focusCard('Card 4', true)
       expect(calls.at(-1)).toMatchObject({ left: 300 })
       expect(current()).toEqual(['Page 2'])
     })
 
     it('should bring in the last page, at the end of the cards, for a card on it', async () => {
       const calls = await renderNine()
-      focusCard('Card 9', true)
+      await focusCard('Card 9', true)
       expect(calls.at(-1)).toMatchObject({ left: 600 })
       expect(current()).toEqual(['Page 3'])
       expect(button('Next')).toBeNull()
@@ -127,15 +129,30 @@ describe('PagedRail', () => {
 
     it('should bring the first page back for a card on it, from the last', async () => {
       const calls = await renderNine()
-      focusCard('Card 9', true)
-      focusCard('Card 1', true)
+      await focusCard('Card 9', true)
+      await focusCard('Card 1', true)
       expect(calls.at(-1)).toMatchObject({ left: 0 })
       expect(current()).toEqual(['Page 1'])
     })
 
+    it('should keep the pinned last page when the keyboard moves back to a card it already shows whole', async () => {
+      // Ten 100px cards, three a page, in a 300px viewport: the last page is pinned at 700, over page 3 (600).
+      layout(100, 300, 1000)
+      const calls = scrolling(700)
+      await renderSettled(
+        <PagedRail perPage={3} gap={0}>
+          {focusables(10)}
+        </PagedRail>
+      )
+      await focusCard('Card 10', true)
+      const before = calls.length
+      await focusCard('Card 9', true)
+      expect(calls.slice(before)).toEqual([])
+    })
+
     it('should not scroll for a card on the page already shown', async () => {
       const calls = await renderNine()
-      focusCard('Card 3', true)
+      await focusCard('Card 3', true)
       expect(calls).toEqual([])
     })
 
@@ -149,20 +166,20 @@ describe('PagedRail', () => {
           {focusables(9)}
         </PagedRail>
       )
-      focusCard('Card 6', true)
+      await focusCard('Card 6', true)
       expect(calls).toEqual([])
     })
 
     it('should leave the scroll where it is when a pointer focuses the card', async () => {
       const calls = await renderNine()
-      focusCard('Card 4', false)
+      await focusCard('Card 4', false)
       expect(calls).toEqual([])
     })
 
     it('should not scroll when the focus lands on an arrow or a dot', async () => {
       const calls = await renderNine()
-      focusCard('Page 3', true)
-      focusCard('Next', true)
+      await focusCard('Page 3', true)
+      await focusCard('Next', true)
       expect(calls).toEqual([])
     })
   })

@@ -336,17 +336,24 @@ export function PagedRail({
         child.contains(target)
       )
       if (card < 0) return
+      const width = cardWidth(el)
+      const start = bleed + card * (width + gap)
       const total = measuredPages(el, cardsPerPage, gap, bleed, countPages)
+      // A row resting on a page keeps it for a card that page already shows whole: the pinned last page overlaps
+      // the one before it, so its first cards also belong to that earlier page.
+      const onPage = Array.from({ length: total }, (_, index) => index).some(
+        (index) => Math.abs(el.scrollLeft - pageOffset(el, index, total, cardsPerPage, gap, bleed)) <= 1
+      )
+      if (onPage && start >= el.scrollLeft - 1 && start + width <= el.scrollLeft + el.clientWidth + 1) return
       const perShownPage = cardsPerPage === 'fit' ? fittingCards(el, gap, bleed) : cardsPerPage
       const cardPage = Math.min(total - 1, Math.floor(card / perShownPage))
       const left = pageOffset(el, cardPage, total, cardsPerPage, gap, bleed)
       if (Math.abs(el.scrollLeft - left) <= 1) return
       // A fixed number of cards a page can hold more than the viewport shows: leave the browser's scroll then.
-      const width = cardWidth(el)
-      const start = bleed + card * (width + gap)
       if (start < left - 1 || start + width > left + el.clientWidth + 1) return
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      el.scrollTo({ left, behavior: reduce ? 'auto' : 'smooth' })
+      // `focusin` comes before the browser's own focus scroll, which would cancel a smooth scroll started now.
+      requestAnimationFrame(() => el.scrollTo({ left, behavior: reduce ? 'auto' : 'smooth' }))
     }
     el.addEventListener('focusin', onFocusIn)
     return () => el.removeEventListener('focusin', onFocusIn)

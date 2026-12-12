@@ -37,7 +37,19 @@ type Focus = { name: string | null; tag: string; whole: boolean; page: string | 
 
 /** The focused element's name, whether it shows whole inside the grid's clip, and the page marked current. */
 const focus = () =>
-  browser.evaluate<Focus>(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+  browser.evaluate<Focus>(`new Promise((resolve) => {
+    // Measures once the rows stop scrolling: the rail scrolls a frame after the browser's focus scroll.
+    const frame = () => new Promise((done) => requestAnimationFrame(done))
+    const scrolls = () => [...document.querySelectorAll('ul, section div')].map((el) => el.scrollLeft).join()
+    ;(async () => {
+      let last = null
+      for (let n = 0; n < 60; n++) {
+        await frame()
+        const now = scrolls()
+        if (n >= 2 && now === last) break
+        last = now
+      }
+    })().then(() => {
     const active = document.activeElement
     const box = active.getBoundingClientRect(), edge = document.querySelector('ul').getBoundingClientRect()
     resolve({
@@ -46,7 +58,8 @@ const focus = () =>
       whole: box.left >= edge.left - 1 && box.right <= edge.right + 1,
       page: document.querySelector('[aria-current="true"]')?.getAttribute('aria-label') ?? null
     })
-  })))`)
+  })
+  })`)
 
 beforeEach(async () => {
   await browser.session.send('Emulation.setDeviceMetricsOverride', {

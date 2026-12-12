@@ -76,7 +76,19 @@ type Focus = {
 
 /** The focused element's name, whether it shows whole inside the rail's clip, and the page and arrows shown. */
 const focus = () =>
-  browser.evaluate<Focus>(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+  browser.evaluate<Focus>(`new Promise((resolve) => {
+    // Measures once the rows stop scrolling: the rail scrolls a frame after the browser's focus scroll.
+    const frame = () => new Promise((done) => requestAnimationFrame(done))
+    const scrolls = () => [...document.querySelectorAll('ul, section div')].map((el) => el.scrollLeft).join()
+    ;(async () => {
+      let last = null
+      for (let n = 0; n < 60; n++) {
+        await frame()
+        const now = scrolls()
+        if (n >= 2 && now === last) break
+        last = now
+      }
+    })().then(() => {
     const active = document.activeElement
     const clip = [...document.querySelectorAll('section div')].find((el) => getComputedStyle(el).overflowX === 'auto')
     const box = active.getBoundingClientRect(), edge = clip.getBoundingClientRect()
@@ -90,7 +102,8 @@ const focus = () =>
       next: usable('Show next live events'),
       bothDrawn: drawn('Show previous live events') && drawn('Show next live events')
     })
-  })))`)
+  })
+  })`)
 
 describe('when the keyboard tabs through the Live Now rail', () => {
   it('should reach every card whole, turn the page with the focus, and then reach the arrow and the dots', async () => {
@@ -161,4 +174,27 @@ describe.each([390, 1440])('when Live Now initially loads at %i pixels', (width)
     expect(result.count).toBe(fallback ? 1 : 8)
     expect(Math.abs(result.y - initial)).toBeLessThan(1)
   })
+})
+
+describe('when the keyboard tabs into the second page with normal motion', () => {
+  it('should finish the smooth scroll with the focused card whole', async () => {
+    await browser.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
+    })
+    await browser.session.navigate(browser.origin)
+    for (let n = 0; n < 40 && (await focus()).name !== 'Live event 5'; n++) await tab()
+    // Waits until the row stops moving, so a smooth scroll the browser cut short shows as a cut card.
+    const settled = await browser.evaluate<boolean>(`(async () => {
+      const clip = [...document.querySelectorAll('section div')].find((el) => getComputedStyle(el).overflowX === 'auto')
+      let last = -1
+      for (let n = 0; n < 100; n++) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        if (clip.scrollLeft === last) return true
+        last = clip.scrollLeft
+      }
+      return false
+    })()`)
+    expect(settled).toBe(true)
+    expect(await focus()).toMatchObject({ name: 'Live event 5', whole: true, page: 'Page 2 of 2' })
+  }, 30_000)
 })
