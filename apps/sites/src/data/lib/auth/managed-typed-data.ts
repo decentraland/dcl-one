@@ -33,16 +33,21 @@ const DOMAIN_FIELDS: ReadonlyMap<string, string> = new Map([
 // Polygon, and Amoy, its test network.
 const SIGNING_CHAINS: ReadonlySet<bigint> = new Set([137n, 80002n]);
 
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
 // Every ERC721CollectionV2 shares this domain; only a factory lookup tells one of Decentraland's from a copy.
 const COLLECTION_DOMAIN = { name: "Decentraland Collection", version: "2" } as const;
 
-// The calls that hand over an asset or move one. `approve` is ERC20's and ERC721's alike (same selector).
+// The calls that hand over an asset or move one. `approve` is ERC20's and ERC721's alike (same selector); the batch
+// transfers are ERC721CollectionV2's.
 const OPERATIONS = parseAbi([
   "function approve(address spender, uint256 amount)",
   "function setApprovalForAll(address operator, bool approved)",
   "function transferFrom(address from, address to, uint256 tokenId)",
   "function safeTransferFrom(address from, address to, uint256 tokenId)",
   "function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)",
+  "function batchTransferFrom(address from, address to, uint256[] tokenIds)",
+  "function safeBatchTransferFrom(address from, address to, uint256[] tokenIds, bytes data)",
 ]);
 const SELECTORS: ReadonlySet<string> = new Set(OPERATIONS.map((item) => toFunctionSelector(item)));
 
@@ -140,7 +145,9 @@ function isMana(chainId: number, address: string): boolean {
 /**
  * Whether `address` is a contract the account may approve on `chainId`: one that spends MANA, or moves an NFT, only for
  * a purchase, a bid, a listing or a fee the account signs for. The Shop's current CreditsManager, never the one it
- * replaced (listed only so an old approval can be revoked).
+ * replaced. Revoking needs no spender here: a zero MANA allowance, an NFT's approval cleared to the zero address, or
+ * `setApprovalForAll(operator, false)` grants nothing, so `checkOperation` signs it for any address, the replaced
+ * CreditsManager included.
  */
 function isSpender(chainId: number, address: string): boolean {
   const wanted = address.toLowerCase();
@@ -201,6 +208,9 @@ function checkOperation(typedData: Record<string, unknown>, chainId: number, con
     case "approve": {
       // ERC721's approve(to, tokenId) shares the selector: the same spenders, and the bound only for MANA.
       const [spender, amount] = decoded.args;
+      // A revocation grants nothing: MANA's allowance set to zero, or an NFT's approval cleared to the zero address. (On
+      // an NFT the second argument is a token id, so a zero there is token #0, not a revocation.)
+      if (mana ? amount === 0n : spender.toLowerCase() === ZERO_ADDRESS) return;
       if (!isSpender(chainId, spender)) refuse("The in-app wallet approves only Decentraland's contracts.");
       if (mana && amount > MANA_ALLOWANCE_CEILING) refuse("The in-app wallet approves only what one purchase or fee needs.");
       return;
@@ -211,7 +221,8 @@ function checkOperation(typedData: Record<string, unknown>, chainId: number, con
       return;
     }
     default: {
-      // transferFrom and safeTransferFrom: only the account's own NFTs, wherever the account sends them.
+      // The transfers, single and batch: only the account's own NFTs, wherever the account sends them. (The in-app
+      // wallet signs a transfer only for a recipient and an item the account confirmed: shop-wallet.ts.)
       if (mana || decoded.args[0].toLowerCase() !== call.from) refuse("The in-app wallet moves only the account's own items.");
     }
   }

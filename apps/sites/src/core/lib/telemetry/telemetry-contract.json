@@ -3714,6 +3714,53 @@
           "optional": false
         }
       }
+    },
+    "signing_intent_mismatch": {
+      "loose": false,
+      "props": {
+        "intent_kind": {
+          "kind": "enum-string",
+          "values": [
+            "bid",
+            "listing",
+            "transfer",
+            "unknown"
+          ],
+          "optional": false
+        },
+        "reason": {
+          "kind": "enum-string",
+          "values": [
+            "account",
+            "allowedRoot",
+            "call",
+            "checks",
+            "contract",
+            "domain",
+            "expiration",
+            "externalChecks",
+            "from",
+            "kind",
+            "message",
+            "received",
+            "sent",
+            "spent",
+            "types",
+            "unconfirmed",
+            "uses"
+          ],
+          "optional": false
+        },
+        "typed_kind": {
+          "kind": "enum-string",
+          "values": [
+            "legacy",
+            "trade",
+            "transfer"
+          ],
+          "optional": false
+        }
+      }
     }
   }
 }
