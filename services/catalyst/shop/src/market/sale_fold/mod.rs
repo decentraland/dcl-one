@@ -38,10 +38,10 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// takes two requests. After updating creator_attempted_at, the fold also
 /// reads headers and the first creator batch before its next statement.
 /// With two reads in flight, each next result adds at most its own requests
-/// to the wait. Five minutes budgets five 60 s timeouts, leaving room for
+/// to the wait. The five-minute budget covers five 60 s requests, allowing
 /// three individual reads of omitted headers after a two-request gap.
 ///
-////// A read without a write extends the same idle gap. This includes failed
+/// A read without a write extends the same idle gap. This includes failed
 /// receipts and creator groups without usable answers. All receipt batches
 /// precede their single-call retries. If the provider refuses every batch,
 /// one gap can span all the batches and all their retries, even with two
