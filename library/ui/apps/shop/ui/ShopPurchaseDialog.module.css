@@ -482,9 +482,9 @@
 
 /* The design system's payment-option, desktop: 66px, 12px padding and gaps, 12px corners, Transparencies/White 10
    (White 20 picked or hovered), a picked one ringed by a 2px Gradients/Button Primary that doesn't move its content. */
-/* Under the Preview's panel, the payment options sit 16px below it (as Unity's do), not the dialog's 32. */
+/* Under the Preview's panel, the payment options sit 16px below it (as Unity's do), not the dialog's 24. */
 .preview + .options {
-  margin-top: -16px;
+  margin-top: -8px;
 }
 .options {
   display: flex;
@@ -505,6 +505,11 @@
   background: var(--shop-option);
   cursor: pointer;
   transition: background-color var(--dur-fast) ease;
+}
+/* The compact Preview dialog's options: 54px, 6px above and below. */
+[data-size='preview'] .option {
+  height: 54px;
+  padding-block: 6px;
 }
 .option[data-checked],
 .option:hover:not([data-disabled]) {

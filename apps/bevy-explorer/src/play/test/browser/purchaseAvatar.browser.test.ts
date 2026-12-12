@@ -101,3 +101,35 @@ describe("the purchase dialog's avatar window", () => {
     expect(await evaluate("window.wheelKept")).toBe(true);
   });
 });
+
+// The compact Preview dialog, so it stands clear of a 1080px window's edges: 40px above and below, the panel 24px under
+// the header, the payment options 16px under the panel and 54px each, the CTAs 24px under them. Measured between boxes,
+// so no font's metrics move it.
+describe("the purchase dialog with its payment options", () => {
+  it("is laid out compact", async () => {
+    await evaluate("window.showMethod()");
+    await until("document.querySelector('[role=dialog] [aria-label=\"Payment method\"]') != null");
+    const at = await evaluate<{ pad: [number, number]; underHeader: number; underPanel: number; underOptions: number; options: number[] }>(`(() => {
+      const dialog = document.querySelector('[role=dialog]');
+      const scroll = dialog.querySelector(':scope > div');
+      const header = dialog.querySelector('h2').parentElement;
+      const panel = header.nextElementSibling;
+      const options = dialog.querySelector('[aria-label="Payment method"]');
+      const actions = dialog.querySelector('[data-dialog-actions]');
+      const r = (el) => el.getBoundingClientRect();
+      const cs = getComputedStyle(scroll);
+      return {
+        pad: [parseFloat(cs.paddingTop), parseFloat(cs.paddingBottom)],
+        underHeader: r(panel).top - r(header).bottom,
+        underPanel: r(options).top - r(panel).bottom,
+        underOptions: r(actions).top - r(options).bottom,
+        options: [...options.querySelectorAll('label')].map((l) => r(l).height),
+      };
+    })()`);
+    expect(at.pad).toEqual([40, 40]);
+    expect(at.underHeader).toBe(24);
+    expect(at.underPanel).toBe(16);
+    expect(at.underOptions).toBe(24);
+    expect(at.options).toEqual([54, 54]);
+  });
+});

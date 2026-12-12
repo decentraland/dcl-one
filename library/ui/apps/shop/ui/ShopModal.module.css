@@ -51,10 +51,12 @@
 .modal[data-size='preview'] {
   width: 769px;
 }
+/* Compact, so it stands clear of a 1080px window's edges: 40px above and below, its parts 24px apart (not 48 and 32). */
 .modal[data-size='preview'] .scroll {
-  padding-inline: 60px;
+  padding: 40px 60px;
 }
 .modal[data-size='preview'] .content {
+  gap: 24px;
   width: 649px;
 }
 /* The Preview's CTAs keep the design's 190px each, 16px apart, centred under the panel. */
