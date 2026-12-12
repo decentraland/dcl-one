@@ -7373,8 +7373,8 @@ Invariants:
   its block (`EXISTS` on `shop.rental_event`'s primary key range,
   `network, block_number > since`, the venue as a filter). Every listing the
   verdict query revisits needs such a row, so without one the fold reads and
-  writes no listing; it still records the Sepolia owner generation and checks
-  its ownership before it commits. A rebuild, including a Sepolia owner
+  writes no listing. It records the Sepolia owner generation only when
+  missing or changed and always checks ownership before commit. A rebuild, including a Sepolia owner
   generation's first fold, always runs the verdict query.
 - Every statement in the fold's transaction, and in the refresh route's
   one-listing fold, is planned for its own values

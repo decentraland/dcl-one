@@ -664,7 +664,7 @@ pub(super) async fn fold(
     // A previous writer could have advanced the Sepolia event log without
     // folding listings. Reconcile its stored history on the first fold
     // of each new owner generation, including after a rollback/re-upgrade.
-    let since = if chain == RentalsChain::Sepolia {
+    let new_generation = if chain == RentalsChain::Sepolia {
         let previous: Option<i64> = sqlx::query_scalar(
             "SELECT position FROM shop.worker_progress
             WHERE worker='rental_listing_generation' AND scope=$1",
@@ -672,15 +672,15 @@ pub(super) async fn fold(
         .bind(chain.id())
         .fetch_optional(&mut *tx)
         .await?;
-        if previous == Some(owner.generation) {
-            since
-        } else {
-            None
-        }
+        previous != Some(owner.generation)
     } else {
-        since
-    }
-    .unwrap_or(-1);
+        false
+    };
+    let since = if new_generation {
+        -1
+    } else {
+        since.unwrap_or(-1)
+    };
     sqlx::query("SET LOCAL statement_timeout = '600s'")
         .execute(&mut *tx)
         .await?;
@@ -691,7 +691,7 @@ pub(super) async fn fold(
     } else {
         0
     };
-    if chain == RentalsChain::Sepolia {
+    if new_generation {
         sqlx::query("INSERT INTO shop.worker_progress(worker,scope,position,ceiling)
             VALUES ('rental_listing_generation',$1,$2,$2) ON CONFLICT(worker,scope) DO UPDATE SET
             position=EXCLUDED.position,ceiling=EXCLUDED.ceiling WHERE shop.worker_progress.position<>EXCLUDED.position")
@@ -2306,6 +2306,49 @@ pub(crate) mod tests {
     /// another venue past `since` does not wake it. A new event of the venue
     /// still takes its verdict, and a rebuild (`since` < 0) still revisits
     /// every listing with no new event.
+    #[tokio::test]
+    async fn sepolia_records_progress_once_per_owner_and_still_fences_idle_folds() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let index = RentalsIndex::sepolia(true);
+        let settings = chain_walk::IndexSettings::default();
+        let chain = RentalsChain::Sepolia;
+        let first = chain_walk::test_owner(&pool, &index, &settings).await;
+        let run = |owner| fold(&pool, chain, &index.venue, Some(0), Utc::now(), owner);
+        assert_eq!(run(&first).await.unwrap(), 0);
+
+        let mut lock = pool.begin().await.unwrap();
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT position FROM shop.worker_progress
+             WHERE worker='rental_listing_generation' AND scope=$1 FOR UPDATE",
+        )
+        .bind(chain.id())
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+        assert_eq!(recorded, first.generation);
+        let idle = tokio::time::timeout(std::time::Duration::from_secs(5), run(&first)).await;
+        lock.rollback().await.unwrap();
+        assert!(
+            matches!(idle, Ok(Ok(0))),
+            "idle pass waited on progress: {idle:?}"
+        );
+
+        let next = chain_walk::test_owner(&pool, &index, &settings).await;
+        assert!(run(&first).await.is_err());
+        assert_eq!(run(&next).await.unwrap(), 0);
+        let updated: i64 = sqlx::query_scalar(
+            "SELECT position FROM shop.worker_progress
+             WHERE worker='rental_listing_generation' AND scope=$1",
+        )
+        .bind(chain.id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updated, next.generation);
+    }
+
     #[tokio::test]
     async fn an_idle_fold_reads_no_listing_and_a_rebuild_still_does() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
