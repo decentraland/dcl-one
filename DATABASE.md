@@ -14872,8 +14872,10 @@ The NFT fold commits before the head RPCs and a separate publication
 transaction. A read that sees one of its required projections pending
 returns `503 nft-index` until the publication acknowledges those rows. A
 failed head RPC can extend this gap to the next successful publication.
+On Polygon the two head RPCs (latest and finalized) run together.
 In a local PostgreSQL test with two simulated Polygon RPCs at 25, 100 or
-250 ms each, the p95 gap was 57, 207 or 508 ms. With a row-changing fold
+250 ms each, measured while they ran one after the other, the p95 gap
+was 57, 207 or 508 ms. With a row-changing fold
 every five seconds and uniform arrivals, those windows cover about
 1.1%, 4.1% or 10.2% of single-network checks. The `nfts` counters above
 measure the rate by network. See the [NFT listing measurements](METRICS.md#nft-listing-publication-and-page-reads).

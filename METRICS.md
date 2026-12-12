@@ -392,7 +392,8 @@ A warm PostgreSQL 17.6 pool measured 20 Polygon folds at each latency.
 Each fold committed a change to one ownership row, recorded the fold, waited
 for two simulated successful head RPCs, and committed its publication.
 The timing starts when the fold commit returns and ends when publication
-returns.
+returns. The two RPCs ran one after the other, as the walk sent them when
+this was measured; the walk sends Polygon's two head reads together.
 
 | Delay per RPC | Median gap | p95 gap | p95 gap / 5 s |
 | ---: | ---: | ---: | ---: |
