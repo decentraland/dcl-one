@@ -22,9 +22,8 @@
 //! a NULL in a required field or an unrecognized type. A resumed collection
 //! with a matching stamp writes only changed rows. A stamp change, replay
 //! or rebuild writes all folded rows. A rewind clears `projected_through`,
-//! and the next publication rebuilds every row of the
-//! network from the whole log, in one transaction, so a reader sees the old
-//! rows or the new ones.
+//! and the next publication rebuilds the network from the full log in one
+//! transaction. Readers see either the previous rows or the rebuilt rows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
