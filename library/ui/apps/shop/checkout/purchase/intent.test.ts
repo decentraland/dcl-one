@@ -30,6 +30,12 @@ describe("the units a reviewed group confirms", () => {
     expect(units[0]).toMatchObject({ venue: "store", contract: BOOK.store.contract.toLowerCase(), asset: { kind: "item", itemId: 7n }, method: "credits", quote: { method: "credits" }, named: false, manaFromWallet: 0n });
   });
 
+  it("are one for a token line, whatever its quantity says: a token settles once", () => {
+    const resale = wearableResale(session);
+    const priced = [{ line: lineFor(resale, "r", { tradeId: "trade-resale-1", method: "mana", quantity: 3 }), offer: resale }];
+    expect(purchaseUnits({ key: keyOf(resale, "mana"), priced })).toHaveLength(1);
+  });
+
   it("carry a listing's token, its Credits quote for a USD price, its coupon, and whether the line named it", () => {
     const resale = wearableResale(session);
     const [unit] = purchaseUnits({ key: keyOf(resale, "mana"), priced: [{ line: lineFor(resale, "r", { tradeId: "trade-resale-1", method: "mana" }), offer: resale }] });

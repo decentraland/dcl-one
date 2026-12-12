@@ -1,3 +1,4 @@
+// from: shop@94584a5c:app/src/lib/api.ts (usdWeiToCents).
 // The terms a purchase settles at, held to the ones the buyer confirmed. One rule, read in two places: the checkout's
 // settlement (`resolveLine`, which holds a live trade or store price to the reviewed offer before anything is asked of
 // the wallet) and the check of the call a wallet is asked to sign for that purchase (`@shop/market/lib/purchaseIntent`).

@@ -2,6 +2,7 @@
 // Built at the confirmation, from the lines and offers the buyer reviewed there, never from what settlement reads after
 // it: a call is signed only for those items, at those terms.
 
+import { lineUnits } from "@shop/cart/partition";
 import type { ChainId } from "@shop/model/chain";
 import { offerQuote, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
 import type { SettlementGroupKey } from "@shop/model/settlement";
@@ -42,7 +43,8 @@ export function purchaseUnits(group: ReviewedGroup, split?: ReviewedSplit): Purc
       bundle: offer.bundle,
       manaFromWallet: both ? split.manaWei : 0n,
     };
-    return Array.from({ length: Math.max(1, line.quantity) }, () => unit);
+    // As many units as the line settles: its quantity for an item, one for a token.
+    return Array.from({ length: lineUnits(line) }, () => unit);
   });
 }
 

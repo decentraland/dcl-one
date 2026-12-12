@@ -29,7 +29,7 @@ import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type Approva
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
-import type { PurchaseIntent } from "@shop/market/lib/signingIntent";
+import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
