@@ -1,0 +1,79 @@
+use crate::{
+    process_scene_entity_lifecycle, receive_scene_updates, ComponentNameRegistry, CrdtExtractors,
+    CrdtSnapshotEvent, EntityAllocatedEvent, ExecutorKind, Instant, RendererSceneContext,
+    RpcCallEvent, SceneLoopSchedule, SceneLoopSets, SceneProfileEvent, SceneState, SceneThreadHandle,
+    SceneUpdates, SyncCell, SystemTime, Toasts,
+};
+use bevy::prelude::*;
+use dcl_types::scene_response_channel;
+
+pub const ARM: &str = "@ARM@";
+
+@PLATFORM_RESOURCE@
+
+pub fn install(app: &mut App) {
+    let (sender, receiver) = scene_response_channel();
+    app.init_resource::<CrdtExtractors>()
+        .init_resource::<ComponentNameRegistry>()
+        .init_resource::<Toasts>()
+        .init_resource::<SceneLoopSchedule>()
+        .add_event::<RpcCallEvent>()
+        .add_event::<CrdtSnapshotEvent>()
+        .add_event::<EntityAllocatedEvent>()
+        .add_event::<SceneProfileEvent>()
+        .insert_resource(SceneUpdates {
+            sender,
+            receiver: SyncCell::new(receiver),
+            jobs_in_flight: Default::default(),
+            update_deadline: SystemTime::now(),
+            eligible_jobs: 0,
+            loop_end_time: Instant::now(),
+            frame_target: None,
+            scene_queue: Default::default(),
+            frames: 0,
+            skipped_in_flight: 0,
+            skipped_already_sent: 0,
+            priority_scenes: Default::default(),
+            @REQUEST_FIELD@
+        });
+    @INIT_LATE@
+
+    let mut scene_loop = app.world_mut().resource_mut::<SceneLoopSchedule>();
+    let schedule = &mut scene_loop.schedule;
+    schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+    schedule.configure_sets(
+        (
+            SceneLoopSets::ReceiveFromScene,
+            SceneLoopSets::Lifecycle,
+            SceneLoopSets::UpdateWorld,
+        )
+            .chain(),
+    );
+    schedule.add_systems(receive_scene_updates.in_set(SceneLoopSets::ReceiveFromScene));
+    schedule.add_systems(process_scene_entity_lifecycle.in_set(SceneLoopSets::Lifecycle));
+}
+
+pub fn mark_dispatched(world: &mut World, owner: Entity, dt: f64) {
+    let (sender, _unused_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut context = world.get_mut::<RendererSceneContext>(owner).unwrap();
+    context.state = SceneState::Live {
+        handle: SceneThreadHandle {
+            sender,
+            kill_guard: None,
+            wake: Default::default(),
+        },
+        in_flight: true,
+    };
+    assert!(world.resource_mut::<SceneUpdates>().jobs_in_flight.insert(owner));
+    @TRACK_DISPATCH@
+}
+
+pub fn receive_ordinary(world: &mut World) {
+    world.resource_scope(|world, mut scene_loop: Mut<SceneLoopSchedule>| {
+        scene_loop.schedule.run(world);
+    });
+}
+
+pub fn receive_before_picker(world: &mut World) {
+    @LATE_PASS@
+}
