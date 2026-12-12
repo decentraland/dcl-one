@@ -3188,7 +3188,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         resolve(granted)
       }
       const manager = svc.manager(part.group.key.chainId)!
-      // What the buyer confirmed (the item, at the offer shown, its MANA the gap): the approval signs nothing more.
+      // The guard holds the approval (`phase: 'approve'` signs no sale). The intent binds no approval; it holds any purchase
+      // call through this provider to what the buyer confirmed (the item, at the offer shown, its MANA the gap).
       const confirmed = confirmIntent(purchaseIntent(quote.buyer, part.group.key.chainId, [{ key: part.group.key, priced: part.priced }], { lineId: part.priced[0]!.line.id, manaWei: gap }))
       const intent: PurchaseIntent = {
         buyer: quote.buyer,
