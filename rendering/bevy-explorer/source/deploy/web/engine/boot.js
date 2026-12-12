@@ -44,6 +44,10 @@
 //     __engineTextFocus — true while anything claims the keyboard: an engine-rendered text field,
 //       press-a-key capture, or the HUD's own declared `text` focus (the wasm keeps it current via
 //       __setEngineTextFocus); HUD hotkeys must not fire while set
+//     __bevyExitFullscreen — the engine's Cancel with the cursor free: leaves fullscreen, through the
+//       web shell (bevy-shell:exit-fullscreen) when the page is its frame
+//     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
+//       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
@@ -467,6 +471,10 @@ window.set_url_params = (optionsJson) => {
 // ---- F11 fullscreen -----------------------------------------------------------------------------
 // The page goes fullscreen, not the canvas: the HUD is DOM beside the canvas (EngineHost), and a
 // fullscreen element shows only itself and what it holds, so a fullscreen canvas hid every panel.
+// It is element fullscreen, not the browser window's. There the browser keeps only its fullscreen
+// keys, so Ctrl+W and the other chords it keeps in a window reach the engine, and inside the web
+// shell the shell locks the bound keys and Escape (navigator.keyboard.lock, top-level only), so
+// Escape reaches the engine too.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
@@ -476,6 +484,20 @@ window.addEventListener('keydown', (event) => {
     else document.exitFullscreen?.()?.catch(() => {})
   }
 })
+
+// CALLED BY THE WASM (src/web.rs page_exit_fullscreen): the player's Cancel found the cursor free and
+// nothing to close. With the keys locked the browser no longer leaves fullscreen on Escape, so the
+// engine asks; inside the web shell the shell leaves it, since it holds the lock. The engine sees only
+// the HUD surfaces that hold input: one that holds none (the debug panel) says through
+// __hudTakesCancel that this Cancel closes it.
+window.__bevyExitFullscreen = () => {
+  if (!document.fullscreenElement || window.__hudTakesCancel?.()) return
+  if (window.parent !== window && !window.credentialless) {
+    window.parent.postMessage({ type: 'bevy-shell:exit-fullscreen' }, window.location.origin)
+  } else {
+    document.exitFullscreen?.()
+  }
+}
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
 initEngine()

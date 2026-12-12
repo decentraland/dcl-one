@@ -368,6 +368,7 @@ fn move_photo_camera(
             SystemAction::PhotoTiltLeft,
         ),
         running: input_manager.is_down(CommonInputAction::IaModifier, p),
+        // the walk key held: walking toggled on outside photo mode leaves the camera's pace alone
         walking: input_manager.is_down(CommonInputAction::IaWalk, p),
         aim: input_manager.get_analog(POINTER_SET, p),
         mouse_dragging: !cursor_locked && input_manager.is_down(CommonInputAction::IaPointer, p),
