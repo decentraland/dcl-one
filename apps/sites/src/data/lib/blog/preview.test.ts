@@ -52,8 +52,14 @@ describe("parsePreviewParams", () => {
     ["an id with a slash", { contentful_id: "a/b" }],
     ["no environment", { contentful_env: "" }],
     ["an environment that climbs the path", { contentful_env: "../../spaces/other" }],
+    ["an environment that is a parent step", { contentful_env: ".." }],
+    ["an environment that is a current step", { contentful_env: "." }],
   ])("should refuse %s", (_name, extra) => {
     expect(parsePreviewParams(new URL(valid(extra).url).searchParams)).toBeNull();
+  });
+
+  it("should keep an environment name that only contains dots", () => {
+    expect(parsePreviewParams(new URL(valid({ contentful_env: "release.2026" }).url).searchParams)?.env).toBe("release.2026");
   });
 });
 

@@ -28,7 +28,8 @@ export const PREVIEW_HEADERS: Readonly<Record<string, string>> = {
 // The ids are path segments and query values of the upstream URL: only the characters Contentful
 // uses for them, so nothing in the link can change which host or path is asked.
 const SLUG = /^[A-Za-z0-9_-]{1,200}$/;
-const ENVIRONMENT = /^[A-Za-z0-9_.-]{1,64}$/;
+// `.` and `..` alone are path steps, not names: they would move the request off the environment.
+const ENVIRONMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,64}$/;
 const TOKEN = /^[A-Za-z0-9_-]{16,256}$/;
 
 export type BlogPreviewParams = { id: string; env: string; token: string };
@@ -62,7 +63,7 @@ class PreviewDenied extends Error {}
 
 /** The draft entry with that slug, null when the preview API has none; PreviewDenied when the token is refused. */
 async function readDraft({ id, env, token }: BlogPreviewParams, signal: AbortSignal) {
-  const url = new URL(`${CONTENTFUL_PREVIEW_URL}/spaces/${CONTENTFUL_SPACE_ID}/environments/${env}/entries`);
+  const url = new URL(`${CONTENTFUL_PREVIEW_URL}/spaces/${CONTENTFUL_SPACE_ID}/environments/${encodeURIComponent(env)}/entries`);
   url.searchParams.set("content_type", "blog_post");
   url.searchParams.set("fields.id", id);
   url.searchParams.set("limit", "1");
