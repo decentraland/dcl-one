@@ -514,8 +514,9 @@ async fn advance(
     }
     // A complete projection owns every creation through its height. Newly
     // created contracts arrive in fresh. If they have no row, the load
-    // below falls back to replay. A pending projection can also complete
-    // on a late seed with no new event, so always reconcile it.
+    // below falls back to replay. The walk rolls back a waiting pass, but
+    // a direct projection can persist a pending count. Reconcile it because
+    // a late seed can complete the projection without a new event.
     let unprojected: BTreeSet<String> = if reconcile {
         sqlx::query_scalar(
             "SELECT e.contract_address FROM shop.collection_event e \
