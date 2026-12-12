@@ -16295,19 +16295,19 @@ mod compare_sources_tests {
         let portal = serve_portal(
             chain,
             Quirks {
-                page_blocks: Some(30),
+                page_blocks: Some(10),
                 ..Default::default()
             },
         )
         .await;
         let r = compare(&db, &rpc, &portal, 101, 400).await;
         assert_eq!(r.outcome, "equal", "{r:#?}");
-        let mut next = 101;
-        for (a, b) in &r.compared {
-            assert_eq!(*a, next, "contiguous");
-            next = b + 1;
-        }
-        assert_eq!(next, 401, "the whole range");
+        // Nine pages cover only 90 blocks. The first three windows
+        // require a second RPC read to agree with the portal's end.
+        assert_eq!(r.compared, [(101, 190), (191, 280), (281, 370), (371, 400)]);
+        assert_eq!(r.totals.rpc_reads.calls, 7);
+        assert_eq!(r.totals.portal_reads.calls, 4);
+        assert_eq!(r.sends.portal.pages, 30);
         db.drop().await;
     }
 
