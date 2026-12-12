@@ -7350,15 +7350,26 @@ mod tests {
         drop(conn);
         // Install the failure before the attempt. DDL inside the RPC
         // handler competes with the save for connections and its deadline.
-        sqlx::query("ALTER TABLE shop.collection_event_tx ADD CONSTRAINT refuse CHECK (NOT resolved) NOT VALID")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let (url, _) =
+        // A sequence records a save attempt even when the constraint rolls it back.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE shop.save_attempt;
+             ALTER TABLE shop.collection_event_tx ADD CONSTRAINT refuse
+             CHECK (NOT resolved OR nextval('shop.save_attempt') < 0) NOT VALID",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 0);
+        assert!(!chain.tx_asked.lock().unwrap().is_empty());
+        let attempted: bool = sqlx::query_scalar("SELECT is_called FROM shop.save_attempt")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(attempted, "the resolved rows reached the failing save");
         let deferred = tx_rows(&pool).await;
         assert_eq!(deferred.len(), 5);
         assert!(
