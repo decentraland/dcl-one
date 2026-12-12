@@ -76,7 +76,7 @@ impl EndpointFailure {
 
 /// Only evidence about the endpoint can delay another projection.
 /// In particular -32005 can be a filter limit or throttling.
-fn endpoint_failure(status: u16, answer: &Value) -> Option<EndpointFailure> {
+fn endpoint_failure(method: &str, status: u16, answer: &Value) -> Option<EndpointFailure> {
     let code = answer.pointer("/error/code").and_then(Value::as_i64);
     let message = answer
         .pointer("/error/message")
@@ -87,18 +87,29 @@ fn endpoint_failure(status: u16, answer: &Value) -> Option<EndpointFailure> {
         || matches!(code, Some(401 | 403))
         || message.contains("invalid api key")
         || message.contains("invalid credentials")
-        || message.contains("unauthorized")
     {
         Some(EndpointFailure::Credentials)
-    } else if status == 429
-        || code == Some(429)
-        || message.contains("rate limit")
+    } else if status == 429 || code == Some(429) {
+        Some(EndpointFailure::RateLimit)
+    } else if matches!(status, 502..=504) {
+        Some(EndpointFailure::Unavailable)
+    } else if method == "eth_getLogs"
+        && (message.contains("[0x") && suggested_upper_bound(&message).is_some()
+            || message.contains("range") && suggested_range_limit(&message).is_some()
+            || message.contains("limited to a")
+                && (message.contains("block range") || message.contains("blocks range")))
+    {
+        // A filter hint can mention plan rate limits. Explicit endpoint
+        // statuses above still take priority over a suggested range.
+        None
+    } else if message.contains("unauthorized") {
+        Some(EndpointFailure::Credentials)
+    } else if message.contains("rate limit")
         || message.contains("rate-limit")
         || message.contains("too many requests")
     {
         Some(EndpointFailure::RateLimit)
-    } else if matches!(status, 502..=504)
-        || message.contains("upstream unavailable")
+    } else if message.contains("upstream unavailable")
         || message.contains("service unavailable")
         || message.contains("server busy")
         || message.contains("server overloaded")
@@ -295,17 +306,22 @@ impl<'a> Rpc<'a> {
         self.jsonrpc("batch")
             .batch(requests)
             .await
-            .inspect_err(|e| self.transport_failure(e))
+            .inspect_err(|e| self.transport_failure("batch", e))
     }
 
-    fn transport_failure(&self, error: &crate::http::jsonrpc::RpcError) {
+    fn transport_failure(&self, method: &str, error: &crate::http::jsonrpc::RpcError) {
         use crate::http::jsonrpc::RpcError as HttpError;
         match error {
+            // A wide range can time out or hit the body cap. Transport
+            // errors carry no typed cause, so leave other walks runnable.
+            HttpError::Transport(_) if method == "eth_getLogs" => {
+                REFUSALS.handle(["log_transport"]).increment(1);
+            }
             HttpError::Status(500..=599) | HttpError::Transport(_) => {
                 self.refuse(EndpointFailure::Unavailable)
             }
             HttpError::Status(status) => {
-                if let Some(reason) = endpoint_failure(*status, &Value::Null) {
+                if let Some(reason) = endpoint_failure(method, *status, &Value::Null) {
                     self.refuse(reason);
                 }
             }
@@ -321,16 +337,16 @@ impl<'a> Rpc<'a> {
             let answer = rpc
                 .envelope_strict_status(method, params)
                 .await
-                .inspect_err(|e| self.transport_failure(e))?;
+                .inspect_err(|e| self.transport_failure(method, e))?;
             (200, answer)
         } else {
             rpc.envelope_with_status(method, params)
                 .await
-                .inspect_err(|e| self.transport_failure(e))
+                .inspect_err(|e| self.transport_failure(method, e))
                 .map_err(|e| RpcError::Transport(format!("{method}: {e}")))?
         };
         if answer.get("result").is_none_or(Value::is_null)
-            && let Some(reason) = endpoint_failure(status, &answer)
+            && let Some(reason) = endpoint_failure(method, status, &answer)
         {
             self.refuse(reason);
             if method == "eth_getLogs" {
@@ -568,6 +584,7 @@ impl<'a> Rpc<'a> {
             let range = single.is_some()
                 || hint.is_some()
                 || lower.contains("block range")
+                || lower.contains("blocks range")
                 || lower.contains("too many results")
                 || lower.contains("query returned more")
                 || lower.contains("response size");
@@ -616,6 +633,34 @@ fn batch_header(block: &Value) -> Option<BlockHeader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn log_transport_failures_do_not_hold_other_walks() {
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let http = crate::http::Outbound::for_tests();
+        let holds = Cooldowns::default();
+        let url = "https://example.invalid/";
+        let rpc = Rpc::at(&http, url).with_cooldowns(&holds);
+        for cause in ["request timed out", "response body exceeds the byte cap"] {
+            let error = crate::http::jsonrpc::RpcError::Transport(cause.into());
+            rpc.transport_failure("eth_getLogs", &error);
+            assert!(holds.until(url).is_none());
+        }
+        let scrape = handle.render();
+        assert!(
+            scrape.contains(r#"catalyst_chain_rpc_refusals_total{reason="log_transport"} 2"#),
+            "{scrape}"
+        );
+        assert!(!scrape.contains("unavailable"));
+        rpc.transport_failure("eth_getLogs", &crate::http::jsonrpc::RpcError::Status(503));
+        assert!(holds.until(url).is_some());
+    }
 
     #[test]
     fn a_batched_header_with_a_negative_number_is_dropped() {

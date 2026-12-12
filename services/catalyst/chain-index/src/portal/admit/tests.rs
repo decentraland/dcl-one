@@ -1397,6 +1397,7 @@ async fn log_range_request_costs() {
     for (message, expected) in [
         ("upstream unavailable", 1),
         ("rate limit exceeded", 1),
+        ("rate limit 200 exceeds limit of 100 requests per second", 1),
         ("invalid API key", 1),
         ("undocumented failure", 4),
         ("range 10000 exceeds limit of 1000", 2),
@@ -1422,6 +1423,46 @@ async fn log_range_request_costs() {
         let count = seen.load(Ordering::SeqCst);
         assert_eq!(count, expected, "{message}");
         assert_eq!(count, sent.load(Ordering::SeqCst));
+    }
+}
+
+/// Representative QuickNode, Alchemy and Ankr range refusal shapes.
+/// Include plan wording that also occurs in endpoint failures.
+#[tokio::test]
+async fn log_range_hints_do_not_hold_a_provider() {
+    let http = crate::http::Outbound::for_tests();
+    for (message, expected) in [
+        (
+            "eth_getLogs is limited to a 10,000 block range. See plan rate limits.",
+            150,
+        ),
+        (
+            "Log response size exceeded. Based on your parameters and the response size limit, this block range should work: [0x64, 0x88]",
+            136,
+        ),
+        ("range 101 exceeds limit of 20 (rate limit by plan)", 119),
+    ] {
+        let holds = crate::rpc::Cooldowns::default();
+        let (url, seen) = scripted_rpc(vec![
+            json!({"status":400,"error":{"code":-32602,"message":message}}),
+            json!({"result":[]}),
+            json!({"status":429,"error":{"message":message}}),
+        ])
+        .await;
+        let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+        let (_, upper, sent) = rpc
+            .get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+            .await
+            .unwrap();
+        assert_eq!((upper, sent), (expected, 2), "{message}");
+        assert!(holds.until(&url).is_none(), "{message}");
+        assert!(
+            rpc.get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+                .await
+                .is_err()
+        );
+        assert!(holds.until(&url).is_some(), "{message}");
+        assert_eq!(seen.load(Ordering::SeqCst), 3);
     }
 }
 
