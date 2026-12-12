@@ -1286,7 +1286,13 @@ A mint no longer rewrites the collection row. Before, 84 % of the rewritten item
 
 ### Incremental collection discovery and bounded JSON batches (2026-12-12)
 
-The full check for walked collections missing from the catalogue read about 6,250 buffers at 6,200 collections and 5.6 million logged events. It took 4.5 to 5.5 ms warm and 72 to 152 ms with cold shared buffers. A complete Polygon projection runs that check every 64 committed generations. A pending projection still runs it each time. A touched collection without a row is always replayed.
+**Before**
+
+The full check for walked collections missing from the catalogue read about 6,250 buffers at 6,200 collections and 5.6 million logged events. It took 4.5 to 5.5 ms warm and 72 to 152 ms with cold shared buffers.
+
+**After**
+
+The Polygon walk checks all creations every 64 committed generations. It rolls back a waiting publication and retries the same window. A direct projection that persists a positive pending count also triggers the full check. A touched collection without a usable row is always replayed.
 
 The table compares scanning every publication and copying each JSON chunk with incremental discovery and serializing only the current chunk. Local PostgreSQL 18.7, warm database, debug test builds. The fixture used the Polygon collection log, a proven seed, and 6,200 additional matched creation and collection rows. The single mint changed the supply of item 0 in the two-item fixture. The large write used 2,500 distinct items copied from that collection. Each trial rolled back to the same input. Projection timings cover `project_in` in an open transaction, including the catalogue lock and the marker update. The write timing covers `write` alone. All exclude commit.
 
@@ -1297,7 +1303,11 @@ The table compares scanning every publication and copying each JSON chunk with i
 | Full 2,500-item write | 184.3 ms | 192.1 ms |
 | Peak test process RSS | 55.0 MiB | 43.6 MiB |
 
-Each run used 21 timed quiet and mint trials after three warmups and seven large writes after three warmups. The times are medians of those run medians. Runs alternated in pairs on a dedicated cluster, with other builds on the host. Peak RSS from macOS `/usr/bin/time -l` covers the entire test process. The full write traded lower memory for a slightly higher observed median, with overlapping run ranges (165–212 and 188–197 ms). Under concurrent database tests the full-write medians were 225 and 250 ms and peak RSS was 55.0 and 44.8 MiB. No write latency improvement is claimed. The quiet and mint measurements cover ordinary generations between audits. Include reconciliation passes when comparing production p95 and p99 publication times, and check the anti-join call count against committed generations in `pg_stat_statements`.
+Each run used 21 timed quiet and mint trials after three warmups and seven large writes after three warmups. The times are medians of those run medians. Runs alternated in pairs on a dedicated cluster, with other builds on the host. Peak RSS from macOS `/usr/bin/time -l` covers the entire test process. The full write traded lower memory for a slightly higher observed median, with overlapping run ranges (165–212 and 188–197 ms). Under concurrent database tests the full-write medians were 225 and 250 ms and peak RSS was 55.0 and 44.8 MiB. No write latency improvement is claimed. The quiet and mint measurements cover ordinary generations between audits.
+
+**To measure after the deploy**
+
+Include reconciliation passes when comparing production p95 and p99 publication times, and check the anti-join call count against committed generations in `pg_stat_statements`.
 
 ## Sales coverage of collections without an NFT watch (2026-12-06)
 

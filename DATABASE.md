@@ -10265,17 +10265,18 @@ past `projected_through` by primary key. Under the exclusive catalogue lock
 the projection reads the height, pending count and generation from the
 same row. A complete publication accounts for every creation through that
 height. The next window therefore names every new contract. A touched
-contract without a row is replayed immediately. A pending projection
-rechecks all walked creations on every pass so a late seed can complete
-it without a new event. The publishing walk rolls back a pending pass,
-leaving its new creations in the next window.
+contract without a usable row is replayed immediately. When a seed is
+missing, the publishing walk rolls back the transaction, including the
+pending count. The next pass reads the same new creations again.
+A direct projection can persist a positive pending count. In that case
+the next pass checks all walked creations even without a new event.
 
-Every 64 committed generations, the projection also checks all walked
-creations for a missing catalogue row. This bounds the delay for a
+During normal incremental publication the walk checks all walked
+creations for a missing catalogue row every 64 committed generations. This bounds the delay for a
 collection removed outside the owning writer and never touched again
 to 64 publications. A failed reconciliation retries on the same generation.
 The bound applies to publications, with no wall-clock deadline during
-downtime. A rewind or hand-back still clears the height.
+downtime. A rewind or hand-back clears the height, so the next fold rebuilds.
 
 A resumed collection selects changed items by contract and item ID.
 The prune keeps every output key, including unchanged items. Each upsert

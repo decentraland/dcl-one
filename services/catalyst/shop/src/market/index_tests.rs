@@ -3282,6 +3282,11 @@ async fn legacy_default_mirrors_require_an_explicit_testnet_rebind() {
             .await
             .is_err()
     );
+    // A hand-back keeps the projection row but releases catalogue ownership.
+    sqlx::query("INSERT INTO shop.collection_projection(network, owned_at, projected_through, generation) VALUES ('matic', NULL, NULL, 2)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     sqlx::raw_sql(REBIND).execute(&mut *conn).await.unwrap();
     test.check_catalogue_db(&db.pool, true, [None, None])
         .await

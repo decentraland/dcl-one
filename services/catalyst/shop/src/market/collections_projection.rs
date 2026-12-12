@@ -202,6 +202,8 @@ pub async fn project_in(
             super::collections_v1::project_in(&mut *conn, through, upto).await?
         }
         (_, Some(through)) if through <= upto => {
+            // The walk rolls back a waiting publication. A direct projection
+            // can persist pending work that needs a seed even on an empty window.
             let reconcile = pending != 0 || generation % RECONCILE_EVERY == 0;
             advance(&mut *conn, net, chain, through, upto, reconcile).await?
         }
@@ -549,8 +551,8 @@ async fn advance(
             stamped,
         }) = stored.remove(&contract)
         else {
-            // Events of a collection the fold never created: a rewind
-            // would have rebuilt it; replay it from what the log holds.
+            // The window discovers new creations here between audits.
+            // Replay them and any touched contract with unusable rows.
             again.push(contract);
             continue;
         };
