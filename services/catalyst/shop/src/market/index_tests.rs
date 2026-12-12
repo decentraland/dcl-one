@@ -171,6 +171,8 @@ struct FakeChain {
     /// (counted in `heads_waiting`): a head read held in flight.
     head_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     heads_waiting: AtomicUsize,
+    /// Hold finalized reads independently of head failures.
+    finalized_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Every request in arrival order, as [`call_tag`] names it.
     calls: Mutex<Vec<String>>,
     /// What `eth_chainId` answers (137 unless a test moves it).
@@ -277,6 +279,7 @@ impl FakeChain {
             finalized_reads_left: std::sync::atomic::AtomicI64::new(i64::MAX),
             head_gate: Mutex::new(None),
             heads_waiting: AtomicUsize::new(0),
+            finalized_gate: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             chain_id: std::sync::atomic::AtomicU64::new(137),
             fail_headers: std::sync::atomic::AtomicBool::new(false),
@@ -416,6 +419,13 @@ async fn rpc(
         one => call_tag(one),
     };
     chain.calls.lock().push(tag);
+    let finalized_gate = chain.finalized_gate.lock().clone();
+    if let Some(gate) = finalized_gate
+        && body["method"] == "eth_getBlockByNumber"
+        && body["params"][0] == "finalized"
+    {
+        gate.acquire().await.unwrap().forget();
+    }
     let head_gate = chain.head_gate.lock().clone();
     if let Some(gate) = head_gate
         && body["method"] == "eth_blockNumber"
@@ -5399,6 +5409,39 @@ async fn a_failed_polygon_head_read_after_the_fold_publishes_nothing() {
         chain.head_reads_left.store(i64::MAX, Ordering::SeqCst);
         chain.finalized_reads_left.store(i64::MAX, Ordering::SeqCst);
     }
+    db.drop().await;
+}
+
+/// A failed head still waits for a finalized read already in flight. The
+/// pass must not advance the cursor or renew the standing publication.
+#[tokio::test]
+async fn polygon_head_failure_with_stalled_finalized_preserves_the_cursor() {
+    let Some((db, chain, url, st)) = published_polygon_walk().await else {
+        return;
+    };
+    let before = nft_cursor(&db.pool, ChainNet::Matic).await;
+    *chain.head.lock() += 100;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *chain.finalized_gate.lock() = Some(gate.clone());
+    chain.head_reads_left.store(0, Ordering::SeqCst);
+    let mark = chain.calls.lock().len();
+    let ix = NftIndex::new(ChainNet::Matic);
+    let mut pass = std::pin::pin!(try_pass(&st, &url, &ix));
+    tokio::select! {
+        result = &mut pass => panic!("pass finished before finalized answered: {result:?}"),
+        arrived = within(10, || {
+            chain.head_reads_left.load(Ordering::SeqCst) < 0
+                && chain.calls.lock()[mark..].iter().any(|tag| tag == "finalized")
+        }) => assert!(arrived, "both head and finalized requests arrived"),
+    }
+    gate.add_permits(1);
+    let err = pass.await.unwrap_err();
+    assert!(format!("{err:#}").contains("eth_blockNumber"), "{err:#}");
+    let after = nft_cursor(&db.pool, ChainNet::Matic).await;
+    assert_eq!(
+        (after.last_block, after.folded_block, after.folded_at),
+        (before.last_block, before.folded_block, before.folded_at),
+    );
     db.drop().await;
 }
 
