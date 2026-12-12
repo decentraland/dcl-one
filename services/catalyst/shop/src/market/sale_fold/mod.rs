@@ -33,26 +33,18 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// so it ends with the transaction (the pool's is 30 s, and its acquire hook
 /// resets only the statement bound and `application_name`).
 ///
-/// The transaction is idle while RPC reads answer between two of its
-/// statements, each request bounded by the 60 s RPC timeout. With every
-/// request answered, a gap is at most two requests: a receipt batch, then
-/// the batch of its blocks' headers; the creator header batch, then the
-/// first creator batch (for up to 100 mint blocks); or the end witness
-/// followed by the head. With two reads in flight, the next read to apply
-/// started before the previous one was applied, so it adds no more than its
-/// own requests. 5 minutes covers five requests each at the full timeout:
-/// such a gap plus a few headers a batch omits, each then read alone.
+/// Between SQL statements the server sees the transaction as idle while
+/// the fold waits for RPC. Each request has a 60 s deadline. A receipt
+/// batch and its headers, or the end witness and the head, typically need
+/// at most two round trips. Omitted headers can add individual reads.
 ///
-/// Longer gaps remain possible and end the session, which fails the pass for
-/// a later one to retry:
-/// - each further omitted header (a single call each) or further 100 mint
-///   blocks (one more header batch) adds one request;
-/// - a read that ends in no statement extends the gap into the next one: a
-///   refused or failed receipt read, a receipt that did not succeed, a
-///   creator group without usable answers. A refused receipt batch is read
-///   again as 24 single calls, two at a time, so an endpoint that times out
-///   every call keeps the transaction idle for 60 s plus 12 times 60 s per
-///   batch.
+/// A read without a write extends the same idle gap. This includes failed
+/// receipts and creator groups without usable answers. All receipt batches
+/// precede their single-call retries. If the provider refuses every batch,
+/// one gap can span all the batches and all their retries, even with two
+/// reads in flight. Crossing the bound ends the session and a later pass
+/// retries the fold.
+///
 ///
 /// The bound applies to each gap, not to the transaction: a fold whose gaps
 /// each stay under it keeps its transaction id until it commits, however
