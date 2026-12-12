@@ -318,7 +318,7 @@ fn failed(member: &Member, end: MemberEnd) -> MemberEnd {
     end
 }
 
-/// The shared walk of `members` from `at`, read from `url`, counting in
+/// The shared walk of `members` from `at`, read from `rpc`, counting in
 /// `sent` every request it attempts (as it is sent, whatever its outcome),
 /// so a caller reads the walk's cost even when it is cut short. Returns how
 /// each member's part ended.
@@ -328,8 +328,7 @@ fn failed(member: &Member, end: MemberEnd) -> MemberEnd {
 )]
 pub async fn walk_together(
     pool: &PgPool,
-    http: &crate::http::Outbound,
-    url: &str,
+    rpc: Rpc<'_>,
     settings: &IndexSettings,
     members: Vec<Member>,
     at: &Checkpoint,
@@ -339,7 +338,7 @@ pub async fn walk_together(
     portal: Option<&Admission>,
 ) -> Vec<(usize, MemberEnd)> {
     let source = Shadowed::new(
-        AdmittedPortal::new(RpcSource::new(Rpc::at(http, url).counting(sent)), portal),
+        AdmittedPortal::new(RpcSource::new(rpc.counting(sent)), portal),
         shadow,
     );
     let mut ends = Vec::new();

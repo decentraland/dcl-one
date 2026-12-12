@@ -10898,6 +10898,7 @@ mod supervisor {
             name: chain_jobs::job_name(net),
             pool: st.pool.clone(),
             http: st.http.clone(),
+            cooldowns: Default::default(),
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),
@@ -11494,8 +11495,7 @@ mod supervisor {
         let counted = AtomicUsize::new(0);
         let ends = chain_group::walk_together(
             &together.pool,
-            &st_together.http,
-            &url,
+            Rpc::at(&st_together.http, &url),
             &settings,
             members,
             &at,
@@ -11658,8 +11658,7 @@ mod supervisor {
             Duration::from_secs(5),
             chain_group::walk_together(
                 &db.pool,
-                &st.http,
-                &url,
+                Rpc::at(&st.http, &url),
                 &settings,
                 members,
                 &at,
@@ -12411,8 +12410,7 @@ mod supervisor {
                     .collect();
                 let ends = chain_group::walk_together(
                     &pool,
-                    &http,
-                    &url,
+                    Rpc::at(&http, &url),
                     &settings,
                     members,
                     &at,
@@ -12560,8 +12558,7 @@ mod supervisor {
                 .collect();
             chain_group::walk_together(
                 &db.pool,
-                &st.http,
-                &url,
+                Rpc::at(&st.http, &url),
                 &settings,
                 members,
                 &at,
@@ -12712,8 +12709,7 @@ mod supervisor {
                 .collect();
             chain_group::walk_together(
                 &db.pool,
-                &st.http,
-                &url,
+                Rpc::at(&st.http, &url),
                 &settings,
                 members,
                 &at,
@@ -13083,8 +13079,7 @@ mod supervisor {
         let counted = AtomicUsize::new(0);
         let ends = chain_group::walk_together(
             &db.pool,
-            &st.http,
-            &url,
+            Rpc::at(&st.http, &url),
             &settings,
             members,
             &at,

@@ -1374,8 +1374,9 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
                     Some(mut answer) => {
                         answer["jsonrpc"] = json!("2.0");
                         answer["id"] = request["id"].clone();
+                        let status = answer.get("status").and_then(Value::as_u64).unwrap_or(200);
                         http(
-                            200,
+                            u16::try_from(status).unwrap(),
                             "content-type: application/json\r\n",
                             &answer.to_string(),
                         )
@@ -1388,6 +1389,135 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
         }
     });
     (format!("http://127.0.0.1:{}", addr.port()), seen)
+}
+
+/// Count actual HTTP requests for an ordinary catch-up window and a failed one.
+#[tokio::test]
+async fn log_range_request_costs() {
+    for (message, expected) in [
+        ("upstream unavailable", 1),
+        ("rate limit exceeded", 1),
+        ("invalid API key", 1),
+        ("undocumented failure", 4),
+        ("range 10000 exceeds limit of 1000", 2),
+        ("exceed max addresses or topics per search position", 1),
+    ] {
+        let mut script = vec![json!({"error": {"code": -32000, "message": message}}); 15];
+        let width = message.starts_with("range");
+        if width {
+            script[1] = json!({"result": []});
+        }
+        let (url, seen) = scripted_rpc(script).await;
+        let sent = AtomicUsize::new(0);
+        let http = crate::http::Outbound::for_tests();
+        let rpc = crate::rpc::Rpc::at(&http, &url).counting(&sent);
+        let result = rpc
+            .get_logs_matching(100, 10_099, &json!([A]), &json!([T0]))
+            .await;
+        if width {
+            assert_eq!(result.unwrap().1, 1099);
+        } else {
+            assert!(result.is_err());
+        }
+        let count = seen.load(Ordering::SeqCst);
+        assert_eq!(count, expected, "{message}");
+        assert_eq!(count, sent.load(Ordering::SeqCst));
+    }
+}
+
+#[tokio::test]
+async fn an_opaque_range_can_still_make_progress_and_respects_a_smaller_budget() {
+    let http = crate::http::Outbound::for_tests();
+    let mut script = vec![json!({"error":{"message":"unrecognized"}}); 3];
+    script.push(json!({"result":[]}));
+    for budget in [0, 1, 3, 4] {
+        let (url, seen) = scripted_rpc(script.clone()).await;
+        let rpc = crate::rpc::Rpc::at(&http, &url);
+        let read = rpc
+            .get_logs_bounded(100, 10_099, &json!([A]), &json!([T0]), budget)
+            .await;
+        if budget == 4 {
+            assert_eq!(read.unwrap().1, 100);
+        } else {
+            assert!(
+                matches!(read, Err(crate::rpc::RpcError::Budget {requests, ..}) if requests == budget)
+            );
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), budget);
+    }
+}
+
+#[tokio::test]
+async fn a_successful_probe_resumes_narrowing_an_opaque_size_limit() {
+    let error = json!({"error":{"message":"unrecognized"}});
+    let ok = json!({"result":[]});
+    let (url, seen) = scripted_rpc(vec![
+        error.clone(),
+        error.clone(),
+        error.clone(),
+        ok.clone(),
+        error,
+        ok,
+    ])
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let rpc = crate::rpc::Rpc::at(&http, &url);
+    let (_, upper, requests) = rpc
+        .get_logs_matching(100, 10_099, &json!([A]), &json!([T0]))
+        .await
+        .unwrap();
+    assert_eq!((upper, requests, seen.load(Ordering::SeqCst)), (724, 6, 6));
+}
+
+#[tokio::test]
+async fn only_an_endpoint_error_holds_other_walks() {
+    let recorder = dcl_metrics::Registry::new(&[crate::rpc::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let http = crate::http::Outbound::for_tests();
+    let holds = crate::rpc::Cooldowns::default();
+    let mut range = narrowing();
+    range["status"] = json!(400);
+    let (url, seen) = scripted_rpc(vec![
+        range,
+        json!({"result":[]}),
+        json!({"status":429, "error":{"message":"over quota"}}),
+    ])
+    .await;
+    let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+    assert_eq!(
+        rpc.get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+            .await
+            .unwrap()
+            .1,
+        150
+    );
+    assert!(holds.until(&url).is_none());
+    assert!(
+        rpc.get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+            .await
+            .is_err()
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+    assert!(holds.until(&url).is_some());
+    assert!(holds.until("https://other.invalid/").is_none());
+    let rendered = handle.render();
+    assert!(
+        rendered.contains("catalyst_chain_rpc_sends_total{method=\"eth_getLogs\"} 3"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("catalyst_chain_rpc_refusals_total{reason=\"rate_limit\"} 1"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains(&url));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert!(holds.until(&url).is_none());
 }
 
 fn narrowing() -> Value {
@@ -1526,6 +1656,18 @@ fn a_failed_rpc_read_counts_the_requests_it_sent() {
         .get("chain_logs_source_rpc_sends_total{kind=fallback,net=matic}")
         .map(|c| c.load(Ordering::SeqCst));
     assert_eq!(fallback, Some(2));
+    assert_eq!(
+        values["catalyst_chain_rpc_sends_total{method=eth_getLogs}"].load(Ordering::SeqCst),
+        2
+    );
+    assert_eq!(
+        values["catalyst_chain_rpc_refusals_total{reason=range}"].load(Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        values["catalyst_chain_rpc_refusals_total{reason=unavailable}"].load(Ordering::SeqCst),
+        1
+    );
 }
 
 /// A window read whole from the RPC (its walk read no chain id) is dropped
@@ -1575,6 +1717,10 @@ fn a_dropped_rpc_read_counts_the_request_it_sent() {
         .get("chain_logs_source_rpc_sends_total{kind=fallback,net=matic}")
         .map(|c| c.load(Ordering::SeqCst));
     assert_eq!(fallback, Some(1));
+    assert_eq!(
+        values["catalyst_chain_rpc_sends_total{method=eth_getLogs}"].load(Ordering::SeqCst),
+        1
+    );
 }
 
 /// A hold set while a probe is in flight outlives that probe: its success

@@ -117,6 +117,28 @@ On PostgreSQL 17.6 with 128 MiB of shared buffers and 16 MiB of session work mem
 
 The partial receipt index occupied 872 KiB for 10,000 receipts. A separate single insert of 10,000 synthetic events (90% transfers, 5% Issues, 5% NAME registrations) into two initially empty copies with the normal event indexes wrote 8,263,191 WAL bytes without the extra index and 8,434,443 bytes with it. These are local single-writer measurements.
 
+## Chain RPC attempts and refusals
+
+The index and serve processes expose two counters for `catalyst-chain-index` RPC reads.
+
+- `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
+- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`) and rejected log filters (`range`, `address`, `unknown`). Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+
+Shop's chain-walk supervisor defers new attempts using a failed URL, including solo fallback after a grouped read. The hold lasts 2 seconds for availability failures, 5 for throttling and 30 for credentials. Each delayed attempt adds up to one second of jitter. A later failure can extend a hold. Existing work, other supervisors and independent RPC users continue. The carried budget and checkpoint survive the wait.
+
+**Loopback measurements (2026-12-12).** The `log_range_request_costs` test counts requests received by a local HTTP server on a 10,000-block `eth_getLogs` call. The control used the original reader on the same scripted replies. No provider cost or production failure frequency is inferred.
+
+| Reply | Control attempts | Attempts with classification |
+| --- | ---: | ---: |
+| Upstream unavailable | 15 | 1 |
+| Rate limit exceeded | 15 | 1 |
+| Invalid API key | 15 | 1 |
+| Persistent unknown refusal | 15 | 4 |
+| Width hint of 1,000 blocks then success | 2 | 2 |
+| Address count refused, before splitting | 1 | 1 |
+
+After three opaque refusals the reader probes a single block. If that succeeds, the reader can resume narrowing to avoid processing the entire history one block at a time. Explicit range hints retain priority. The caller's hard send budget always applies.
+
 ## Marketplace sales indexing
 
 The first-purchase repair was measured on PostgreSQL 17.6 with 400,000 synthetic Polygon sales over 365 UTC days, including 80,000 trade bids. One buyer made 240,000 purchases and held 59,400 of the 219,400 distinct first-purchase relationships. On the full set of bid days, the per-relationship public-seller lookup exceeded a 15-second statement timeout. Grouping the raw-seller and payment-beneficiary candidates before resolving their sellers took 4.451 seconds for the same repair, and 0.828 seconds for one day. These are `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` execution times for the first-purchase statement alone. The fixture used the existing indexes and rolled each repair back to the same starting data.
