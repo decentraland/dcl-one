@@ -20,7 +20,9 @@
 //! the events past it onto the rows ([`collections_fold::resume`]); a
 //! collection with no row yet (created since, or waiting for its creation
 //! read) or an event that names an item without a row (its metadata took no
-//! type) is folded again from its creation instead. A rewind clears
+//! type) is folded again from its creation instead. A resumed collection
+//! upserts only the rows whose values its events change; one folded again,
+//! and a rebuild, upsert every row they fold. A rewind clears
 //! `projected_through`, and the next publication rebuilds every row of the
 //! network from the whole log, in one transaction, so a reader sees the old
 //! rows or the new ones.
@@ -520,19 +522,42 @@ async fn advance(
         .filter(|c| !unprojected.contains(*c))
         .cloned()
         .collect();
-    let mut stored = load(conn, net, &touched).await?;
+    let stamp = Stamp::of(net, chain)?;
+    let mut stored = load(conn, net, &touched, stamp).await?;
     let mut written = Vec::new();
+    // What each resumed collection of `written` upserts, at its index (`None`:
+    // every row). The collections folded again from their creation, appended
+    // to `written` past these, upsert every row too.
+    let mut changes = Vec::new();
     let mut again: Vec<String> = unprojected.into_iter().collect();
     for contract in touched {
-        let Some((collection, items)) = stored.remove(&contract) else {
+        let Some(Stored {
+            collection,
+            items,
+            stamped,
+        }) = stored.remove(&contract)
+        else {
             // Events of a collection the fold never created: a rewind
             // would have rebuilt it; replay it from what the log holds.
             again.push(contract);
             continue;
         };
-        match collections_fold::resume(collection, items, &fresh[&contract]) {
-            Ok(rows) => written.push(rows),
-            Err(collections_fold::NeedsReplay) => again.push(contract),
+        // The stored rows as the fold writes them: `load` reads back neither
+        // what the fold derives (availability, image) nor NULL text, and a
+        // resume with no event gives the rows in the form the fold's own
+        // write gave them, the form the resumed rows are compared in.
+        let before = collections_fold::resume(collection.clone(), items.clone(), &[]);
+        match (
+            before,
+            collections_fold::resume(collection, items, &fresh[&contract]),
+        ) {
+            (Ok(before), Ok(rows)) => {
+                // Rows dated by another chain or testnet proof than this
+                // write's are written whole, so the stamp is this write's.
+                changes.push(stamped.then(|| changed(&before, &rows)));
+                written.push(rows);
+            }
+            _ => again.push(contract),
         }
     }
     let mut out = Projected {
@@ -550,8 +575,84 @@ async fn advance(
         .iter()
         .map(|(c, _)| c.contract_address.as_str())
         .collect();
-    write(conn, net, chain, &written, Some(&contracts)).await?;
+    // The prune keeps every row of `written`; only what changed is upserted.
+    let mut upserts = Upserts::default();
+    for (i, (collection, items)) in written.iter().enumerate() {
+        let change = changes.get(i).and_then(Option::as_ref);
+        if change.is_none_or(|(changed, _)| *changed) {
+            upserts.collections.push(collection);
+        }
+        for (j, item) in items.iter().enumerate() {
+            if change.is_none_or(|(_, changed)| changed[j]) {
+                upserts.items.push((&collection.contract_address, item));
+            }
+        }
+    }
+    write_upserting(conn, net, chain, &written, &upserts, Some(&contracts)).await?;
     Ok(out)
+}
+
+/// Whether a resumed collection writes its row, and each of its items (in
+/// the resumed rows' order): the ones whose values differ from `before`'s,
+/// or that `before` lacks.
+fn changed(
+    before: &(CollectionRow, Vec<ItemRow>),
+    after: &(CollectionRow, Vec<ItemRow>),
+) -> (bool, Vec<bool>) {
+    let was: HashMap<U256, &ItemRow> = before.1.iter().map(|i| (i.item_id, i)).collect();
+    (
+        before.0 != after.0,
+        after
+            .1
+            .iter()
+            .map(|i| was.get(&i.item_id) != Some(&i))
+            .collect(),
+    )
+}
+
+/// The chain a write dates its rows with ([`write`]): the walked chain, and
+/// whether it is a testnet proof.
+#[derive(Clone, Copy)]
+struct Stamp {
+    chain_id: i32,
+    verified: bool,
+}
+
+impl Stamp {
+    fn of(net: ChainNet, chain: i64) -> anyhow::Result<Self> {
+        Ok(Self {
+            chain_id: crate::market::casts::to_i32(chain)?,
+            verified: chain != net.chain_id(),
+        })
+    }
+}
+
+/// A collection's stored rows, as the fold reads them back.
+struct Stored {
+    collection: CollectionRow,
+    items: Vec<ItemRow>,
+    /// Every row carries the chain and testnet proof of this write.
+    stamped: bool,
+}
+
+/// What a write upserts. The rows it keeps are another list: an unchanged
+/// row is kept and not upserted.
+#[derive(Default)]
+struct Upserts<'a> {
+    collections: Vec<&'a CollectionRow>,
+    items: Vec<(&'a str, &'a ItemRow)>,
+}
+
+impl<'a> Upserts<'a> {
+    fn all(rows: &'a [(CollectionRow, Vec<ItemRow>)]) -> Self {
+        Self {
+            collections: rows.iter().map(|(c, _)| c).collect(),
+            items: rows
+                .iter()
+                .flat_map(|(c, items)| items.iter().map(|i| (c.contract_address.as_str(), i)))
+                .collect(),
+        }
+    }
 }
 
 /// The stored rows of `contracts`, as the fold reads them back.
@@ -559,15 +660,20 @@ async fn load(
     conn: &mut PgConnection,
     net: ChainNet,
     contracts: &[String],
-) -> anyhow::Result<HashMap<String, (CollectionRow, Vec<ItemRow>)>> {
+    stamp: Stamp,
+) -> anyhow::Result<HashMap<String, Stored>> {
     if contracts.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut out: HashMap<String, (CollectionRow, Vec<ItemRow>)> = HashMap::new();
+    let stamped = |r: &sqlx::postgres::PgRow| {
+        r.get::<i32, _>("chain_id") == stamp.chain_id
+            && r.get::<bool, _>("testnet_verified") == stamp.verified
+    };
+    let mut out: HashMap<String, Stored> = HashMap::new();
     for r in sqlx::query(
         "SELECT contract_address, name, symbol, creator, owner, urn, is_completed, is_approved, is_editable, \
                 items_count, minters, managers, search_is_store_minter, search_text, created_at, updated_at, \
-                reviewed_at, first_listed_at \
+                reviewed_at, first_listed_at, chain_id, testnet_verified \
          FROM shop.collections WHERE network = $1 AND contract_address = ANY($2)",
     )
     .bind(net.db_name())
@@ -595,7 +701,14 @@ async fn load(
             reviewed_at: r.get("reviewed_at"),
             first_listed_at: r.get("first_listed_at"),
         };
-        out.insert(c.contract_address.clone(), (c, Vec::new()));
+        out.insert(
+            c.contract_address.clone(),
+            Stored {
+                collection: c,
+                items: Vec::new(),
+                stamped: stamped(&r),
+            },
+        );
     }
     for r in sqlx::query(
         "SELECT contract_address, item_id::text AS item_id, item_type, urn, creator, beneficiary, rarity, \
@@ -603,7 +716,7 @@ async fn load(
                 description, category, body_shapes, emote_loop, emote_has_sound, emote_has_geometry, \
                 emote_outcome_type, minters, minter_allowances::text[] AS minter_allowances, \
                 search_is_store_minter, search_is_collection_approved, search_text, created_at, updated_at, \
-                reviewed_at, sold_at, first_listed_at, content_hash \
+                reviewed_at, sold_at, first_listed_at, content_hash, chain_id, testnet_verified \
          FROM shop.items WHERE network = $1 AND contract_address = ANY($2) ORDER BY contract_address, item_id",
     )
     .bind(net.db_name())
@@ -612,13 +725,14 @@ async fn load(
     .await?
     {
         let contract: String = r.get("contract_address");
-        let Some((_, items)) = out.get_mut(&contract) else {
+        let Some(stored) = out.get_mut(&contract) else {
             continue;
         };
+        stored.stamped &= stamped(&r);
         let item_type: String = r.get("item_type");
         let outcome: Option<String> = r.get("emote_outcome_type");
         let allowances: Vec<String> = r.get("minter_allowances");
-        items.push(ItemRow {
+        stored.items.push(ItemRow {
             item_id: u256(&r.get::<String, _>("item_id")),
             item_type: [WEARABLE_V2, SMART_WEARABLE_V1, EMOTE_V1]
                 .into_iter()
@@ -687,7 +801,10 @@ fn item_record(contract: &str, i: &ItemRow) -> Value {
     })
 }
 
-/// Replace the items of the given contracts, or the whole network on rebuild.
+/// Replace the items of the given contracts, or the whole network on rebuild,
+/// upserting every row of `rows` and stamping each with the write's
+/// `mirrored_at`: a rebuild, and the Ethereum fold, whose v1 royalty
+/// catalogue keeps only the rows stamped inside its write.
 /// Retained keys use UPDATE so readers tracking item type see only real changes.
 /// Rows carry the walked chain: off the network's mainnet chain the walk is the
 /// testnet proof the readers ask for, as a pinned mirror pass is
@@ -699,13 +816,31 @@ pub(super) async fn write(
     rows: &[(CollectionRow, Vec<ItemRow>)],
     contracts: Option<&[&str]>,
 ) -> anyhow::Result<()> {
+    write_upserting(conn, net, chain, rows, &Upserts::all(rows), contracts).await
+}
+
+/// [`write`], upserting only `upserts`. `rows` stays the whole list of the
+/// rows to keep: the items of the given contracts it lacks are deleted, and
+/// a row it holds that `upserts` does not is kept as it stands, `mirrored_at`
+/// included. A resume ([`advance`]) upserts only the rows its events change.
+async fn write_upserting(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    chain: i64,
+    rows: &[(CollectionRow, Vec<ItemRow>)],
+    upserts: &Upserts<'_>,
+    contracts: Option<&[&str]>,
+) -> anyhow::Result<()> {
     if rows.is_empty() && contracts.is_some() {
         return Ok(());
     }
-    let chain_id = crate::market::casts::to_i32(chain)?;
-    let verified = chain != net.chain_id();
+    let Stamp { chain_id, verified } = Stamp::of(net, chain)?;
     let mirrored_at = now_utc();
-    let collections: Vec<Value> = rows.iter().map(|(c, _)| collection_record(c)).collect();
+    let collections: Vec<Value> = upserts
+        .collections
+        .iter()
+        .map(|c| collection_record(c))
+        .collect();
     for chunk in collections.chunks(ROWS_PER_STATEMENT) {
         sqlx::query(
             "INSERT INTO shop.collections \
@@ -770,9 +905,10 @@ pub(super) async fn write(
         None => prune,
     };
     prune.execute(&mut *conn).await?;
-    let items: Vec<Value> = rows
+    let items: Vec<Value> = upserts
+        .items
         .iter()
-        .flat_map(|(c, items)| items.iter().map(|i| item_record(&c.contract_address, i)))
+        .map(|(contract, i)| item_record(contract, i))
         .collect();
     for chunk in items.chunks(ROWS_PER_STATEMENT) {
         sqlx::query(include_str!("collections_projection_upsert_items.sql"))
@@ -1201,6 +1337,341 @@ mod tests {
             .unwrap();
         assert!(rebuilt.rebuilt);
         assert_eq!(catalogue(&pool).await, resumed);
+    }
+
+    /// The row versions (`xmin`) of the matic collection and of its items.
+    async fn versions(pool: &PgPool) -> (String, Vec<(String, String)>) {
+        let collection: String = sqlx::query_scalar(
+            "SELECT xmin::text FROM shop.collections WHERE network = 'matic' AND contract_address = $1",
+        )
+        .bind(CREATED)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let items: Vec<(String, String)> = sqlx::query_as(
+            "SELECT item_id::text, xmin::text FROM shop.items WHERE network = 'matic' ORDER BY item_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        (collection, items)
+    }
+
+    /// `e` moved past the fixture's log, to `block`.
+    fn past_the_log(e: &CollectionEvent, block: i64, item: &str) -> CollectionEvent {
+        CollectionEvent {
+            block_number: block,
+            log_index: 0,
+            block_time: 1_600_000_000 + block,
+            item_id: Some(item.into()),
+            tx_hash: None,
+            ..e.clone()
+        }
+    }
+
+    /// A resume upserts only the rows its events change: one mint in a
+    /// collection of three items rewrites that item, and leaves the other
+    /// two items and the collection row as they were (the same row
+    /// versions), still there with the same values. The rows equal a
+    /// rebuild's.
+    #[tokio::test]
+    async fn a_resume_rewrites_only_the_rows_its_events_change() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        let log = logged();
+        let add = log
+            .iter()
+            .rfind(|e| e.kind == KIND_ADD_ITEM && e.contract_address == CREATED)
+            .unwrap();
+        let issue = log
+            .iter()
+            .find(|e| e.kind == KIND_ISSUE && e.contract_address == CREATED)
+            .unwrap();
+        // A third item, added past the log.
+        let mut conn = pool.acquire().await.unwrap();
+        collections_index::insert_events(&mut conn, NET, &[past_the_log(add, 98_000_000, "2")])
+            .await
+            .unwrap();
+        drop(conn);
+        project(&pool, &owner, NET, NET.chain_id(), 98_000_000)
+            .await
+            .unwrap();
+        let (_, items) = catalogue(&pool).await;
+        assert_eq!(items.len(), 3);
+        let before = versions(&pool).await;
+        // One mint of item 0.
+        let mint = CollectionEvent {
+            amount: Some("50".into()),
+            ..past_the_log(issue, 98_000_100, "0")
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        collections_index::insert_events(&mut conn, NET, &[mint])
+            .await
+            .unwrap();
+        drop(conn);
+        let out = project(&pool, &owner, NET, NET.chain_id(), 98_000_100)
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            Projected {
+                rebuilt: false,
+                collections: 1,
+                replayed: 0,
+                waiting: 0,
+                unrepresented: 0,
+            }
+        );
+        let after = versions(&pool).await;
+        assert_eq!(after.1.len(), 3);
+        assert_eq!(
+            after.1[1..],
+            before.1[1..],
+            "the other items are not rewritten"
+        );
+        assert_ne!(after.1[0], before.1[0], "the minted item is rewritten");
+        assert_eq!(after.0, before.0, "the collection row is not rewritten");
+        let (_, resumed) = catalogue(&pool).await;
+        assert_eq!(
+            resumed[1..],
+            items[1..],
+            "the other items keep their values"
+        );
+        let supply: String = sqlx::query_scalar(
+            "SELECT total_supply::text FROM shop.items WHERE network = 'matic' AND item_id = 0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(supply, "50");
+        let resumed = catalogue(&pool).await;
+        let mut conn = pool.acquire().await.unwrap();
+        invalidate(&mut conn, NET).await.unwrap();
+        drop(conn);
+        assert!(
+            project(&pool, &owner, NET, NET.chain_id(), 98_000_100)
+                .await
+                .unwrap()
+                .rebuilt
+        );
+        assert_eq!(catalogue(&pool).await, resumed);
+    }
+
+    /// The matic collection's row version and the values its items carry:
+    /// (xmin, creator, is_approved, search_is_store_minter, is_editable).
+    type Held = (String, String, bool, bool, bool);
+
+    /// Each item's row version and the values it takes from its collection:
+    /// (item_id, xmin, creator, search_is_collection_approved,
+    /// search_is_store_minter, minters).
+    type Carried = Vec<(String, String, String, bool, bool, Vec<String>)>;
+
+    async fn held(pool: &PgPool) -> (Held, Carried) {
+        let collection: Held = sqlx::query_as(
+            "SELECT xmin::text, creator, is_approved, search_is_store_minter, is_editable \
+             FROM shop.collections WHERE network = 'matic' AND contract_address = $1",
+        )
+        .bind(CREATED)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let items: Carried = sqlx::query_as(
+            "SELECT item_id::text, xmin::text, creator, search_is_collection_approved, search_is_store_minter, \
+                    minters \
+             FROM shop.items WHERE network = 'matic' ORDER BY item_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        (collection, items)
+    }
+
+    /// Resumes the projection over `event`, at its block, and checks the
+    /// resumed catalogue equals a rebuild at that block. The rows as the
+    /// resume left them, before and after.
+    async fn resumed_over(
+        pool: &PgPool,
+        owner: &Owner,
+        event: CollectionEvent,
+    ) -> ((Held, Carried), (Held, Carried)) {
+        let block = event.block_number;
+        let before = held(pool).await;
+        let mut conn = pool.acquire().await.unwrap();
+        collections_index::insert_events(&mut conn, NET, &[event])
+            .await
+            .unwrap();
+        drop(conn);
+        let out = project(pool, owner, NET, NET.chain_id(), block)
+            .await
+            .unwrap();
+        assert_eq!(
+            (out.rebuilt, out.collections, out.replayed),
+            (false, 1, 0),
+            "resumed, not folded again"
+        );
+        let after = held(pool).await;
+        let resumed = catalogue(pool).await;
+        let mut conn = pool.acquire().await.unwrap();
+        invalidate(&mut conn, NET).await.unwrap();
+        drop(conn);
+        assert!(
+            project(pool, owner, NET, NET.chain_id(), block)
+                .await
+                .unwrap()
+                .rebuilt
+        );
+        assert_eq!(catalogue(pool).await, resumed, "a rebuild at {block}");
+        (before, after)
+    }
+
+    /// A collection-level event changes the rows of every item through the
+    /// collection: a resume rewrites each item whose carried value changed,
+    /// with the new value, and the catalogue equals a rebuild's. Over a
+    /// collection of three items: an approval change
+    /// (`search_is_collection_approved`), a creatorship transfer (`creator`),
+    /// the store's global minter turned over and back
+    /// (`search_is_store_minter`; turning it off moves no item date), and an
+    /// editability change, which no item carries.
+    #[tokio::test]
+    async fn a_resume_rewrites_every_item_a_collection_event_changes() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        let add = logged()
+            .into_iter()
+            .rfind(|e| e.kind == KIND_ADD_ITEM && e.contract_address == CREATED)
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        collections_index::insert_events(&mut conn, NET, &[past_the_log(&add, 98_000_000, "2")])
+            .await
+            .unwrap();
+        drop(conn);
+        project(&pool, &owner, NET, NET.chain_id(), 98_000_000)
+            .await
+            .unwrap();
+        let at = |block: i64, kind: &'static str| CollectionEvent {
+            block_number: block,
+            log_index: 0,
+            block_time: 1_600_000_000 + block,
+            kind,
+            contract_address: CREATED.into(),
+            ..Default::default()
+        };
+        let rewritten = |before: &Carried, after: &Carried| -> Vec<String> {
+            assert_eq!(before.len(), 3);
+            assert_eq!(
+                before.iter().map(|i| &i.0).collect::<Vec<_>>(),
+                after.iter().map(|i| &i.0).collect::<Vec<_>>()
+            );
+            before
+                .iter()
+                .zip(after)
+                .filter(|(b, a)| b.1 != a.1)
+                .map(|(_, a)| a.0.clone())
+                .collect()
+        };
+        let all: Vec<String> = vec!["0".into(), "1".into(), "2".into()];
+
+        // (1) The approval turned over: every item carries it, rewritten.
+        let ((c0, i0), (c1, i1)) = {
+            let was = held(&pool).await.0.2;
+            resumed_over(
+                &pool,
+                &owner,
+                CollectionEvent {
+                    flag: Some(!was),
+                    ..at(98_100_000, KIND_SET_APPROVED)
+                },
+            )
+            .await
+        };
+        assert_eq!(c1.2, !c0.2);
+        assert_ne!(c1.0, c0.0, "the collection row is rewritten");
+        assert!(i1.iter().all(|i| i.3 == c1.2), "{i1:?}");
+        assert_eq!(rewritten(&i0, &i1), all, "every item is rewritten");
+
+        // (2) The creatorship transferred: every item carries the creator.
+        let next = "0x00000000000000000000000000000000000c0ffe";
+        let ((c0, i0), (c1, i1)) = {
+            let was = held(&pool).await.0.1;
+            resumed_over(
+                &pool,
+                &owner,
+                CollectionEvent {
+                    account: Some(next.into()),
+                    previous_account: Some(was),
+                    ..at(98_100_100, KIND_CREATORSHIP_TRANSFERRED)
+                },
+            )
+            .await
+        };
+        assert_ne!(c0.1, next);
+        assert_eq!(c1.1, next);
+        assert!(i1.iter().all(|i| i.2 == next), "{i1:?}");
+        assert_eq!(rewritten(&i0, &i1), all, "every item is rewritten");
+
+        // (3) The store's global minter turned over, then back: each item
+        // carries it unless the store is an item minter of its own.
+        let store_global = held(&pool).await.0.3;
+        for (block, on) in [(98_100_200, !store_global), (98_100_300, store_global)] {
+            let ((c0, i0), (c1, i1)) = resumed_over(
+                &pool,
+                &owner,
+                CollectionEvent {
+                    account: Some(STORE_MATIC.into()),
+                    flag: Some(on),
+                    ..at(block, KIND_SET_GLOBAL_MINTER)
+                },
+            )
+            .await;
+            assert_eq!((c0.3, c1.3), (!on, on));
+            assert_ne!(c1.0, c0.0, "the collection row is rewritten");
+            let carry = |i: &(String, String, String, bool, bool, Vec<String>)| {
+                on || i.5.iter().any(|m| m == STORE_MATIC)
+            };
+            assert!(i1.iter().all(|i| i.4 == carry(i)), "{i1:?}");
+            let flipped: Vec<String> = i0
+                .iter()
+                .zip(&i1)
+                .filter(|(b, a)| b.4 != a.4)
+                .map(|(_, a)| a.0.clone())
+                .collect();
+            // Item 2, added past the log, has no item minter of its own.
+            assert!(
+                flipped.contains(&"2".to_string()),
+                "the store minter changes item 2 ({on}): {flipped:?}"
+            );
+            let rewritten = rewritten(&i0, &i1);
+            assert!(
+                flipped.iter().all(|id| rewritten.contains(id)),
+                "every item whose search_is_store_minter changed is rewritten ({on}): \
+                 {flipped:?} not all in {rewritten:?}"
+            );
+        }
+
+        // (4) The editability turned over: the collection row only.
+        let ((c0, i0), (c1, i1)) = {
+            let was = held(&pool).await.0.4;
+            resumed_over(
+                &pool,
+                &owner,
+                CollectionEvent {
+                    flag: Some(!was),
+                    ..at(98_100_400, KIND_SET_EDITABLE)
+                },
+            )
+            .await
+        };
+        assert_eq!(c1.4, !c0.4);
+        assert_ne!(c1.0, c0.0, "the collection row is rewritten");
+        assert!(rewritten(&i0, &i1).is_empty(), "no item carries it");
     }
 
     /// A walked collection without its creation read waits, without
