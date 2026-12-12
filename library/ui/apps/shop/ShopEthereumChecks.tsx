@@ -55,7 +55,8 @@ function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
     <li className={styles.check} data-check={state}>
       <span className={styles.checkInfo}>
         {icon}
-        <span className={styles.checkText}>
+        {/* Read out whole when the detail changes, so the result names its row: "MANA on Ethereum, 120 needed · you have 50". */}
+        <span className={styles.checkText} aria-live="polite" aria-atomic="true">
           <span className={styles.checkLabel}>{label}</span>
           <span className={styles.checkDetail} data-state={state}>
             {state === 'short' || state === 'unknown' ? <GeneralWarning size={14} aria-hidden="true" focusable="false" /> : null}

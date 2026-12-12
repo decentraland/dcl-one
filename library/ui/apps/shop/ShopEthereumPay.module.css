@@ -69,6 +69,7 @@
     flex-direction: column;
     gap: 2px;
     align-items: flex-end;
+    margin: 0;
   }
 
   .valueNote {
@@ -93,15 +94,6 @@
     display: flex;
     gap: var(--dcl-space-16);
     align-items: center;
-  }
-
-  .itemPicture {
-    flex: none;
-    width: 72px;
-    height: 72px;
-    border-radius: var(--dcl-radius-md);
-    background: var(--dcl-transparencies-black-20);
-    object-fit: cover;
   }
 
   .itemText {

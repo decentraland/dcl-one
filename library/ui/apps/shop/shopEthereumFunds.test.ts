@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatEth, formatUsdAbout, shopEthereumChecks, type ShopEthereumFunds } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, shopEthereumChecks, type ShopEthereumFunds } from './shopEthereumFunds'
 
 const MANA = 10n ** 18n
 const ETH = 10n ** 18n
@@ -22,6 +22,48 @@ describe('formatEth', () => {
     expect(formatEth(1250n * ETH + ETH / 2n, 'down')).toBe('1,250.5')
     expect(formatEth(3n * ETH, 'down')).toBe('3')
   })
+
+  it('should carry a fee rounded up into the whole', () => {
+    expect(formatEth(milli(0.99995), 'up')).toBe('1')
+    expect(formatEth(ETH - 1n, 'up')).toBe('1')
+    expect(formatEth(ETH - 1n, 'down')).toBe('0.9999')
+  })
+
+  it('should show more decimals when asked', () => {
+    expect(formatEth(milli(0.00101), 'up', 5)).toBe('0.00101')
+    expect(formatEth(milli(0.001059), 'down', 5)).toBe('0.00105')
+    expect(formatEth(1n, 'down', 5)).toBe('< 0.00001')
+  })
+})
+
+describe('formatEthFee', () => {
+  it('should keep four decimals when they already read right', () => {
+    expect(formatEthFee({ likely: milli(0.0012), max: milli(0.0038) }, milli(0.021))).toEqual({
+      likely: '0.0012',
+      max: '0.0038',
+      held: '0.021',
+      decimals: 4
+    })
+  })
+
+  it('should add decimals until a balance that covers the most reads as covering it', () => {
+    expect(formatEthFee({ likely: milli(0.0009), max: milli(0.00101) }, milli(0.00105))).toEqual({
+      likely: '0.0009',
+      max: '0.00101',
+      held: '0.00105',
+      decimals: 5
+    })
+    // Covering by one wei: every decimal it takes.
+    expect(formatEthFee({ likely: 1n, max: ETH / 3n }, ETH / 3n)).toMatchObject({ max: '0.333333333333333333', held: '0.333333333333333333' })
+  })
+
+  it('should not read the about figure above the most', () => {
+    expect(formatEthFee({ likely: milli(0.00101), max: milli(0.00101) }, milli(0.00105))).toMatchObject({ likely: '0.00101', max: '0.00101' })
+  })
+
+  it('should keep four decimals for a balance below the most, which reads below it there', () => {
+    expect(formatEthFee({ likely: milli(0.0009), max: milli(0.00101) }, milli(0.00100))).toMatchObject({ max: '0.0011', held: '0.001', decimals: 4 })
+  })
 })
 
 describe('formatUsdAbout', () => {
@@ -39,6 +81,15 @@ describe('formatUsdAbout', () => {
     expect(formatUsdAbout(120n * MANA, null)).toBeNull()
     expect(formatUsdAbout(120n * MANA, undefined)).toBeNull()
     expect(formatUsdAbout(0n, mana)).toBeNull()
+  })
+
+  it('should show no USD for a rate of zero or below, never "$0.00"', () => {
+    expect(formatUsdAbout(ETH, { rate: 0n, decimals: 8 })).toBeNull()
+    expect(formatUsdAbout(ETH, { rate: -1n, decimals: 8 })).toBeNull()
+  })
+
+  it('should round a single wei up to a cent', () => {
+    expect(formatUsdAbout(1n, eth)).toBe('≈ $0.01')
   })
 })
 
@@ -89,6 +140,30 @@ describe('shopEthereumChecks', () => {
     const checks = shopEthereumChecks(funds({ eth: null }))
     expect(checks.eth).toEqual({ state: 'unknown', detail: "We couldn't work out the network fee" })
     expect(checks.ready).toBe(false)
+  })
+
+  it('should read a ready row as ready where the figures would round past each other', () => {
+    const checks = shopEthereumChecks(
+      funds({
+        mana: { needed: milli(1.001), balance: milli(1.005) },
+        eth: { likelyFee: milli(0.0009), maxFee: milli(0.00101), balance: milli(0.00105) }
+      })
+    )
+    expect(checks.mana).toEqual({ state: 'ready', detail: '1.001 needed · you have 1.005' })
+    expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.0009 ETH (up to 0.00101) · you have 0.00105' })
+    expect(checks.ready).toBe(true)
+  })
+
+  it('should keep a short row short at its usual decimals', () => {
+    const checks = shopEthereumChecks(funds({ mana: { needed: milli(1.005), balance: milli(1.001) } }))
+    expect(checks.mana).toEqual({ state: 'short', detail: '1.01 needed · you have 1' })
+  })
+
+  it('should be not ready with one row ready and the other not checked', () => {
+    const manaUnknown = shopEthereumChecks(funds({ mana: { needed: 120n * MANA, balance: null } }))
+    expect([manaUnknown.mana.state, manaUnknown.eth.state, manaUnknown.ready]).toEqual(['unknown', 'ready', false])
+    const feeUnknown = shopEthereumChecks(funds({ eth: null }))
+    expect([feeUnknown.mana.state, feeUnknown.eth.state, feeUnknown.ready]).toEqual(['ready', 'unknown', false])
   })
 
   it('should round a price up and cut a balance', () => {

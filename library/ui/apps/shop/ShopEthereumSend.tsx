@@ -7,7 +7,7 @@ import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralExternalLink, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
-import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import type { ShopEthereumStep } from './ShopEthereumReview'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
@@ -48,6 +48,8 @@ export type ShopEthereumSendProps = {
   txUrl?: string | null
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
+  /** `fee-moved` only, while the new fee is being confirmed: the button shows it, and nothing is confirmed twice. */
+  busy?: boolean
   /** ETH/USD: the new fee shows about what it is in USD. */
   usd?: ShopEthereumUsd
   onClose(): void
@@ -107,13 +109,15 @@ function Explorer({ txUrl }: { txUrl?: string | null }) {
   )
 }
 
-function failedLead(reason: 'reverted' | 'rejected' | 'dropped'): string {
+/** `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
+function failedLead(reason: 'reverted' | 'rejected' | 'dropped', charged: boolean): string {
   if (reason === 'reverted') return "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
+  // "for it": the transaction that was dropped. A step before it may have cost its fee.
   if (reason === 'dropped') return 'Another transaction from your account took its place. Nothing was charged for it.'
-  return 'It was stopped before anything was sent. Nothing was charged.'
+  return charged ? 'The rest of your purchase was stopped before it was sent.' : 'It was stopped before anything was sent. Nothing was charged.'
 }
 
-function Body({ state, txUrl, onConfirmFee, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
+function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
   const close = (
     <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
       Close
@@ -125,7 +129,7 @@ function Body({ state, txUrl, onConfirmFee, usd, onClose }: Omit<ShopEthereumSen
       <>
         <div className={dialog.group}>
           <Spinner variant="thick" size={40} label="Sending to Ethereum" />
-          <p className={dialog.lead}>
+          <p className={dialog.lead} role="status">
             {allSent
               ? "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
               : 'Sending to Ethereum. It can take a few minutes; keep this open until the purchase is sent.'}
@@ -142,37 +146,42 @@ function Body({ state, txUrl, onConfirmFee, usd, onClose }: Omit<ShopEthereumSen
     const done = state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
+    const shown = formatEthFee(state.fee, state.ethBalance)
+    const short = state.ethBalance < state.fee.max
     return (
       <>
-        <p className={dialog.lead}>
+        <p className={dialog.lead} role="status">
           {done
             ? 'Ethereum got busier before we sent the rest of your purchase, and its fee rose past what you confirmed. Nothing else was sent.'
             : 'Ethereum got busier before we sent your purchase, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.'}
         </p>
         {done ? <Steps steps={state.steps} /> : null}
-        <div className={dialog.box}>
+        <dl className={dialog.box}>
           <div className={dialog.row}>
-            <span className={dialog.rowLabel}>You confirmed</span>
-            <span className={`${dialog.figure} ${styles.struck}`}>up to {formatEth(state.confirmedMax, 'up')} ETH</span>
+            <dt className={dialog.rowLabel}>You confirmed</dt>
+            {/* At the new most's decimals, so the struck figure never reads above it. */}
+            <dd className={`${dialog.rowValue} ${dialog.figure} ${styles.struck}`}>
+              up to {formatEth(state.confirmedMax, 'up', shown.decimals)} ETH
+            </dd>
           </div>
           <div className={dialog.row}>
-            <span className={dialog.rowLabel}>Network fee now</span>
-            <span className={styles.value}>
+            <dt className={dialog.rowLabel}>Network fee now</dt>
+            <dd className={styles.value}>
               <span className={dialog.figure}>
-                about {formatEth(state.fee.likely, 'up')} ETH
+                about {shown.likely} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
-                up to {formatEth(state.fee.max, 'up')} · you have {formatEth(state.ethBalance, 'down')}
+                up to {shown.max} · you have {shown.held}
               </span>
-            </span>
+            </dd>
           </div>
-        </div>
+        </dl>
         <div className={dialog.action}>
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} disabled={!onConfirmFee || state.ethBalance < state.fee.max}>
+          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={busy || !onConfirmFee || short}>
             Confirm the new fee
           </Button>
-          {state.ethBalance < state.fee.max ? <p className={dialog.footnote}>You need more ETH for the new fee.</p> : null}
+          {short ? <p className={dialog.footnote}>You need more ETH for the new fee.</p> : null}
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
             Cancel
           </Button>
@@ -183,17 +192,19 @@ function Body({ state, txUrl, onConfirmFee, usd, onClose }: Omit<ShopEthereumSen
   }
   if (state.kind === 'failed') {
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed')
+    const turnedDown = state.steps.some((step) => step.state === 'failed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
+    const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
+      .filter(Boolean)
+      .join(' ')
     return (
       <>
-        <p className={dialog.lead}>{failedLead(state.reason)}</p>
+        <p className={dialog.lead} role="status">
+          {failedLead(state.reason, charged)}
+        </p>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
-          {charged ? (
-            <p className={dialog.footnote}>
-              On Ethereum the fee is paid even when a step fails.{approved ? ' The approval stays: a new try skips it.' : null}
-            </p>
-          ) : null}
+          {note ? <p className={dialog.footnote}>{note}</p> : null}
           <Explorer txUrl={txUrl} />
           {close}
         </div>
@@ -204,7 +215,7 @@ function Body({ state, txUrl, onConfirmFee, usd, onClose }: Omit<ShopEthereumSen
     <>
       <div className={dialog.group}>
         <GeneralTime size={40} aria-hidden="true" focusable="false" />
-        <p className={dialog.lead}>
+        <p className={dialog.lead} role="status">
           Ethereum hasn&apos;t confirmed your purchase yet. It can still go through: check Etherscan before trying again.
         </p>
       </div>
@@ -217,11 +228,11 @@ function Body({ state, txUrl, onConfirmFee, usd, onClose }: Omit<ShopEthereumSen
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, txUrl, onConfirmFee, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
   return (
     <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
-        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} usd={usd} onClose={onClose} />
+        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} usd={usd} onClose={onClose} />
       </div>
     </Modal>
   )

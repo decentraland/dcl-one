@@ -21,22 +21,66 @@ export type ShopEthereumCheck = { state: ShopEthereumCheckState; detail: string 
 export type ShopEthereumCheckRows = { mana: ShopEthereumCheck; eth: ShopEthereumCheck; ready: boolean }
 
 const WEI_PER_ETH = 10n ** 18n
-/** Four decimals: 0.0001 ETH. */
-const ETH_STEP = 10n ** 14n
 const WEI_PER_CENT_MANA = 10n ** 16n
+/** ETH is shown at four decimals (0.0001 ETH), MANA at two. */
+const ETH_DECIMALS = 4
+const MANA_DECIMALS = 2
+
+/** The wei in one unit of the last of `decimals` decimals (0 to 18). */
+function unitAt(decimals: number): bigint {
+  return 10n ** BigInt(18 - decimals)
+}
+
+function floorAt(wei: bigint, decimals: number): bigint {
+  return (wei / unitAt(decimals)) * unitAt(decimals)
+}
+
+function ceilAt(wei: bigint, decimals: number): bigint {
+  const unit = unitAt(decimals)
+  return ((wei + unit - 1n) / unit) * unit
+}
 
 /**
- * ETH at four decimals, grouped, trailing zeros dropped ("0.0012", "1,250.5"). `down` for a balance, `up` for a fee. A
- * balance under 0.0001 is not zero, so it reads "< 0.0001".
+ * The fewest decimals, from `from` up to 18, at which `held` cut down still reads at least `need` rounded up. Called
+ * only when `held >= need`, so there always is one: at 18 both are exact.
  */
-export function formatEth(wei: bigint, round: 'down' | 'up'): string {
+function coveringDecimals(need: bigint, held: bigint, from: number): number {
+  for (let decimals = from; decimals < 18; decimals++) if (floorAt(held, decimals) >= ceilAt(need, decimals)) return decimals
+  return 18
+}
+
+/**
+ * ETH at four decimals (or `decimals`, up to 18), grouped, trailing zeros dropped ("0.0012", "1,250.5"). `down` for a
+ * balance, `up` for a fee. A balance under the last decimal is not zero, so it reads "< 0.0001".
+ */
+export function formatEth(wei: bigint, round: 'down' | 'up', decimals = ETH_DECIMALS): string {
   if (wei <= 0n) return '0'
-  const steps = round === 'up' ? (wei + ETH_STEP - 1n) / ETH_STEP : wei / ETH_STEP
-  if (steps === 0n) return '< 0.0001'
-  const shown = steps * ETH_STEP
+  const shown = round === 'up' ? ceilAt(wei, decimals) : floorAt(wei, decimals)
+  if (shown === 0n) return `< ${formatEth(unitAt(decimals), 'down', decimals)}`
   const whole = (shown / WEI_PER_ETH).toLocaleString('en-US')
-  const fraction = (shown % WEI_PER_ETH).toString().padStart(18, '0').slice(0, 4).replace(/0+$/, '')
+  const fraction = (shown % WEI_PER_ETH).toString().padStart(18, '0').slice(0, decimals).replace(/0+$/, '')
   return fraction ? `${whole}.${fraction}` : whole
+}
+
+/**
+ * A network fee, about and at most, beside the ETH held, as a row shows them: at four decimals, or at the few more it
+ * takes for a balance that covers the most to read as covering it ("up to 0.00101 · you have 0.00105", not "up to
+ * 0.0011 · you have 0.001"). The about figure keeps four decimals unless it would then read above the most. A balance
+ * below the most already reads below it at four: a cut figure under a rounded-up one. `decimals` is the most's and the
+ * balance's.
+ */
+export function formatEthFee(
+  fee: { likely: bigint; max: bigint },
+  held: bigint
+): { likely: string; max: string; held: string; decimals: number } {
+  const decimals = held >= fee.max ? coveringDecimals(fee.max, held, ETH_DECIMALS) : ETH_DECIMALS
+  const likelyDecimals = ceilAt(fee.likely, ETH_DECIMALS) > ceilAt(fee.max, decimals) ? decimals : ETH_DECIMALS
+  return {
+    likely: formatEth(fee.likely, 'up', likelyDecimals),
+    max: formatEth(fee.max, 'up', decimals),
+    held: formatEth(held, 'down', decimals),
+    decimals
+  }
 }
 
 /**
@@ -53,7 +97,7 @@ export type ShopEthereumUsd = { mana?: ShopUsdRate | null; eth?: ShopUsdRate | n
  * rate, for nothing, or when it can't be priced: no USD figure is shown that wasn't worked out from a rate.
  */
 export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined): string | null {
-  if (!rate || wei <= 0n) return null
+  if (!rate || rate.rate <= 0n || wei <= 0n) return null
   const cents = manaUsdCentsCeil(wei as ManaWei, rate)
   return cents === null ? null : `≈ ${formatUsd(cents)}`
 }
@@ -66,20 +110,21 @@ function manaBalance(wei: bigint): string {
 
 function manaCheck({ needed, balance }: ShopEthereumFunds['mana']): ShopEthereumCheck {
   if (balance === null) return { state: 'unknown', detail: "We couldn't check your MANA on Ethereum" }
-  return {
-    state: balance >= needed ? 'ready' : 'short',
-    detail: `${formatManaPrice(needed as ManaWei)} needed · you have ${manaBalance(balance)}`
-  }
+  // Ready reads ready: past two decimals, as many as it takes ("1.001 needed · you have 1.005", not "1.01 · 1").
+  const decimals = balance >= needed ? coveringDecimals(needed, balance, MANA_DECIMALS) : MANA_DECIMALS
+  const need = decimals === MANA_DECIMALS ? formatManaPrice(needed as ManaWei) : formatMana(ceilAt(needed, decimals) as ManaWei, { group: true })
+  const held = decimals === MANA_DECIMALS ? manaBalance(balance) : formatMana(balance as ManaWei, { group: true, decimals })
+  return { state: balance >= needed ? 'ready' : 'short', detail: `${need} needed · you have ${held}` }
 }
 
 function ethCheck(eth: ShopEthereumFunds['eth']): ShopEthereumCheck {
   if (eth === null) return { state: 'unknown', detail: "We couldn't work out the network fee" }
   if (eth.balance === null) return { state: 'unknown', detail: "We couldn't check your ETH balance" }
-  const fee = `About ${formatEth(eth.likelyFee, 'up')} ETH (up to ${formatEth(eth.maxFee, 'up')})`
+  const shown = formatEthFee({ likely: eth.likelyFee, max: eth.maxFee }, eth.balance)
   return {
     // A node takes a transaction only when the balance covers its most, so that is the figure checked.
     state: eth.balance >= eth.maxFee ? 'ready' : 'short',
-    detail: `${fee} · you have ${formatEth(eth.balance, 'down')}`
+    detail: `About ${shown.likely} ETH (up to ${shown.max}) · you have ${shown.held}`
   }
 }
 

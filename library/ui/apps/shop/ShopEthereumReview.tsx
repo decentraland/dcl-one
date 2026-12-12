@@ -4,9 +4,11 @@
 // them: there is no wallet pop-up after it. On the web modal with its title bar, in the Buy MANA dialog's look.
 import type { RefObject } from 'react'
 import { Button } from '../../components/Button/Button'
+import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
+import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import { Modal } from '../../components/Modal/Modal'
+import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
-import { ShopManaMark } from './ShopManaMark'
 import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
@@ -15,7 +17,15 @@ import styles from './ShopEthereumPay.module.css'
 export type ShopEthereumStep = 'approve' | 'buy' | 'register'
 
 export type ShopEthereumReviewProps = {
-  item: { name: string; /** What it is, as the line under the name says: "LAND", "Wearable", "NAME". */ kind: string; image?: string | null }
+  item: {
+    name: string
+    /** What it is, as the line under the name says: "LAND", "Wearable", "NAME". */
+    kind: string
+    /** Missing or failing, the picture shows the shared image icon. */
+    image?: string | null
+    /** A wearable's or emote's rarity: the picture's glow. None is the base gray. */
+    rarity?: RarityTagRarity
+  }
   /** Who takes the MANA once it is allowed, as the approve step names it: "the Marketplace". */
   spender: string
   /** MANA wei. */
@@ -61,23 +71,23 @@ export function ShopEthereumReview({ item, spender, price, fee, balance, steps, 
     <Modal layout="titled" title="Confirm your purchase" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-review">
         <div className={styles.item}>
-          {item.image ? <img className={styles.itemPicture} src={item.image} alt="" /> : <span className={styles.itemPicture} />}
+          <ItemThumb image={item.image} rarity={item.rarity} size={72} />
           <span className={styles.itemText}>
-            <p className={styles.itemName}>{item.name}</p>
+            <span className={styles.itemName}>{item.name}</span>
             <span className={styles.itemKind}>{item.kind} · sold on Ethereum</span>
           </span>
         </div>
-        <div className={dialog.box}>
+        <dl className={dialog.box}>
           <div className={dialog.row}>
-            <span className={dialog.rowLabel}>Price</span>
-            <span className={dialog.figure}>
-              <ShopManaMark network="ethereum" size={16} /> {shownPrice}
+            <dt className={dialog.rowLabel}>Price</dt>
+            <dd className={`${dialog.rowValue} ${dialog.figure}`}>
+              <ManaAmount amount={shownPrice} network="ethereum" iconSize={16} />
               {priceUsd ? <span className={styles.usd}>{priceUsd}</span> : null}
-            </span>
+            </dd>
           </div>
           <div className={dialog.row}>
-            <span className={dialog.rowLabel}>Network fee</span>
-            <span className={styles.value}>
+            <dt className={dialog.rowLabel}>Network fee</dt>
+            <dd className={styles.value}>
               <span className={dialog.figure}>
                 about {formatEth(fee.likely, 'up')} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
@@ -86,16 +96,16 @@ export function ShopEthereumReview({ item, spender, price, fee, balance, steps, 
                 up to {formatEth(fee.max, 'up')}
                 {several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}
               </span>
-            </span>
+            </dd>
           </div>
           <div className={dialog.row}>
-            <span className={dialog.rowLabel}>After this purchase</span>
-            <span className={dialog.figure}>
-              <ShopManaMark network="ethereum" size={16} /> {cut(balance.mana - price)} · about{' '}
+            <dt className={dialog.rowLabel}>After this purchase</dt>
+            <dd className={`${dialog.rowValue} ${dialog.figure}`}>
+              <ManaAmount amount={cut(balance.mana - price)} network="ethereum" iconSize={16} /> · about{' '}
               {formatEth(balance.eth > fee.likely ? balance.eth - fee.likely : 0n, 'down')} ETH
-            </span>
+            </dd>
           </div>
-        </div>
+        </dl>
         {several ? (
           <ol className={styles.steps}>
             {steps.map((step) => (

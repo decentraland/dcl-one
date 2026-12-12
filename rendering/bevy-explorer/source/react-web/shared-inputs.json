@@ -19416,19 +19416,19 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumChecks.tsx",
-      "sha256": "514a2018c02ace3c84c5f9a7712fca1c6f788dafa6d94548559f7f04f69b2519"
+      "sha256": "14d1c7199596516693df76b70d2d1be7f4513aafb0f3a302d05995573eacfa44"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
-      "sha256": "b7ac926efc24d63a597636b9a782f5bb96bcdb1b6ac913a57324a2ca50ed2897"
+      "sha256": "84dd6854315105c5a2b91e72f4a234a1fa626b2dac0349289076dc7f92e77b72"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "1bbc7e1c1f6f22cd5c56cae4e898e4322a8df17f8f493ad39428dd17bd2ed5a4"
+      "sha256": "4192216175c1a865dd5cf932ad8e58f5fe8158b4fd4a8691a5978fc1d27294ca"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "d233253524370baba33f35ee7524cacab6bf253ab6c29a481abb81059f00789d"
+      "sha256": "8dc377ce3826993c55f0a7b85ae7bd1a2581b81675f0d067755878586b738917"
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.module.css",
@@ -19920,7 +19920,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "862c60bb0707cc4a9d60cd833e23a71099a873d3c8dc5d1ee4ec611fef8a17bc"
+      "sha256": "e360669f082a4bf8affe956f65946039c6594c90f477e32aacd6a374cc16e5cb"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.module.css",
@@ -67117,21 +67117,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
       "to": "library/ui/apps/shop/shopEthereumFunds.ts",
       "kind": "native:runtime"
     },
@@ -67158,6 +67143,36 @@
     {
       "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumReview.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "test:runtime"
     },
     {
