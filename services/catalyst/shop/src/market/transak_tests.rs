@@ -602,6 +602,54 @@ async fn the_widget_sells_eth_on_ethereum_only_to_a_plain_buy_that_asks_for_it()
     db.drop().await;
 }
 
+#[test]
+fn only_a_plain_buy_asking_for_eth_gets_the_eth_widget() {
+    let sells = |body: &Value| {
+        Sells::asked(&serde_json::from_value::<WidgetOptions>(body.clone()).unwrap())
+    };
+    for asked in [
+        json!({ "cryptoCurrencyCode": "ETH" }),
+        json!({ "cryptoCurrencyCode": "ETH", "isNFT": false }),
+        json!({ "cryptoCurrencyCode": "ETH", "isNFT": null, "nftData": null, "calldata": null, "contractAddress": null, "contractId": null }),
+    ] {
+        assert_eq!(sells(&asked), Sells::Eth, "{asked}");
+    }
+    // An empty value is still a checkout or a contract call asking for ETH.
+    for asked in [
+        json!({}),
+        json!({ "cryptoCurrencyCode": "MANA" }),
+        json!({ "cryptoCurrencyCode": "eth" }),
+        json!({ "cryptoCurrencyCode": "USDC" }),
+        json!({ "cryptoCurrencyCode": "ETH", "isNFT": true }),
+        json!({ "cryptoCurrencyCode": "ETH", "nftData": [] }),
+        json!({ "cryptoCurrencyCode": "ETH", "calldata": "" }),
+        json!({ "cryptoCurrencyCode": "ETH", "contractAddress": "" }),
+        json!({ "cryptoCurrencyCode": "ETH", "contractId": "" }),
+    ] {
+        assert_eq!(sells(&asked), Sells::Mana, "{asked}");
+    }
+    assert_eq!(
+        Sells::Mana.options(),
+        &[
+            ("networks", "ethereum,polygon"),
+            ("cryptoCurrencyCode", "MANA"),
+            ("defaultCryptoCurrency", "MANA"),
+            ("cyptoCurrencyList", "MANA"),
+        ]
+    );
+    assert_eq!(
+        Sells::Eth.options(),
+        &[
+            ("networks", "ethereum"),
+            ("defaultNetwork", "ethereum"),
+            ("productsAvailed", "BUY"),
+            ("cryptoCurrencyCode", "ETH"),
+            ("defaultCryptoCurrency", "ETH"),
+            ("cyptoCurrencyList", "ETH"),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn an_unconfigured_node_names_the_six_settings_on_every_route() {
     let app = market_router(state_without_db_settings(settings(None)));

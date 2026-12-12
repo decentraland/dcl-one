@@ -741,8 +741,10 @@ pub async fn widget_url(
     ) else {
         return ApiError::bad_request("Invalid JSON body").into_response();
     };
-    // Last, so the server's values win over the caller's (`cyptoCurrencyList`
-    // is upstream's spelling, sent as is).
+    // Last, so the server's values win over the caller's. `cyptoCurrencyList`
+    // is upstream's spelling, sent as is for parity. Transak reads no key
+    // spelled that way, so it pins nothing: `cryptoCurrencyCode` and
+    // `networks` do.
     for (key, value) in [
         ("apiKey", transak.api_key.as_str()),
         ("referrerDomain", transak.referrer_domain.as_str()),
