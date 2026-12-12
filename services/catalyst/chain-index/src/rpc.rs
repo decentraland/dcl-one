@@ -9,6 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+// Allow one full timeout and a narrower retry, even with an unlimited
+// caller budget. The probe and any retries after it share this deadline.
+const LOG_READ_TIMEOUT: Duration = Duration::from_secs(2 * RPC_TIMEOUT.as_secs());
 const RPC_BODY_CAP: usize = 64 * 1024 * 1024;
 pub const HEADER_BATCH: usize = 100;
 
@@ -74,6 +77,13 @@ impl EndpointFailure {
     }
 }
 
+fn log_range_hint(message: &str) -> bool {
+    message.contains("[0x") && suggested_upper_bound(message).is_some()
+        || message.contains("range") && suggested_range_limit(message).is_some()
+        || message.contains("limited to a")
+            && (message.contains("block range") || message.contains("blocks range"))
+}
+
 /// Only evidence about the endpoint can delay another projection.
 /// In particular -32005 can be a filter limit or throttling.
 fn endpoint_failure(method: &str, status: u16, answer: &Value) -> Option<EndpointFailure> {
@@ -91,16 +101,10 @@ fn endpoint_failure(method: &str, status: u16, answer: &Value) -> Option<Endpoin
         Some(EndpointFailure::Credentials)
     } else if status == 429 || code == Some(429) {
         Some(EndpointFailure::RateLimit)
-    } else if method == "eth_getLogs" && matches!(status, 504 | 524) {
-        None
-    } else if matches!(status, 502..=504 | 524) {
-        Some(EndpointFailure::Unavailable)
-    } else if method == "eth_getLogs"
-        && (message.contains("[0x") && suggested_upper_bound(&message).is_some()
-            || message.contains("range") && suggested_range_limit(&message).is_some()
-            || message.contains("limited to a")
-                && (message.contains("block range") || message.contains("blocks range")))
+    } else if matches!(status, 502 | 503) || method != "eth_getLogs" && matches!(status, 504 | 524)
     {
+        Some(EndpointFailure::Unavailable)
+    } else if method == "eth_getLogs" && log_range_hint(&message) {
         // A filter hint can mention plan rate limits. Explicit endpoint
         // statuses above still take priority over a suggested range.
         None
@@ -365,6 +369,19 @@ impl<'a> Rpc<'a> {
             }
         }
         if method == "eth_getLogs" && matches!(status, 504 | 524) {
+            // Preserve explicit filter errors for the range reader. Only
+            // an unclassified gateway timeout counts as log_transport.
+            if answer.get("result").is_none_or(Value::is_null)
+                && let Some(message) = answer.pointer("/error/message").and_then(Value::as_str)
+                && {
+                    let lower = message.to_ascii_lowercase();
+                    log_range_hint(&lower)
+                        || suggested_range_limit(&lower).is_some()
+                        || is_address_limit(message)
+                }
+            {
+                return Ok(answer);
+            }
             let error = crate::http::jsonrpc::RpcError::Status(status);
             self.transport_failure(method, &error);
             return Err(error.into());
@@ -551,6 +568,7 @@ impl<'a> Rpc<'a> {
         topics: &Value,
         budget: usize,
     ) -> Result<(Vec<RpcLog>, u64, usize), RpcError> {
+        let deadline = Instant::now() + LOG_READ_TIMEOUT;
         let mut upper = to;
         let mut opaque = 0;
         let mut resume = None;
@@ -560,6 +578,9 @@ impl<'a> Rpc<'a> {
             if requests >= budget {
                 return Err(RpcError::Budget { upper, requests });
             }
+            if Instant::now() >= deadline {
+                break;
+            }
             requests += 1;
             let params = json!([{
                 "fromBlock": format!("0x{from:x}"),
@@ -568,7 +589,12 @@ impl<'a> Rpc<'a> {
                 "topics": topics,
             }]);
             use crate::http::jsonrpc::RpcError as HttpError;
-            let mut answer = self.call("eth_getLogs", params).await;
+            let Ok(mut answer) =
+                tokio::time::timeout_at(deadline, self.call("eth_getLogs", params)).await
+            else {
+                REFUSALS.handle(["log_transport"]).increment(1);
+                break;
+            };
             // The body is owned: move the result out instead of copying it (a body may
             // reach `RPC_BODY_CAP`). A null result is dropped and read as no result.
             if let Ok(v) = &mut answer
@@ -651,6 +677,13 @@ impl<'a> Rpc<'a> {
             } else {
                 upper = next;
             }
+        }
+        // A successful probe is still complete for its one block.
+        match single {
+            Some(logs) => Ok((logs, from, requests)),
+            None => Err(RpcError::Transport(
+                "eth_getLogs read deadline exceeded".into(),
+            )),
         }
     }
 }

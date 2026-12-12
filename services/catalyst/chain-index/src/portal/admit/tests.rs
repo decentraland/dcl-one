@@ -1474,6 +1474,14 @@ async fn log_range_hints_do_not_hold_a_provider() {
 
 #[tokio::test]
 async fn gateway_timeouts_narrow_logs_without_holding_other_walks() {
+    let recorder = dcl_metrics::Registry::new(&[crate::rpc::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let mut refused = 0;
     let http = crate::http::Outbound::for_tests();
     for status in [504, 524] {
         for html in [true, false] {
@@ -1510,6 +1518,56 @@ async fn gateway_timeouts_narrow_logs_without_holding_other_walks() {
             );
             assert_eq!(seen.load(Ordering::SeqCst), 4);
             assert!(holds.until(&url).is_none());
+            refused += 3;
+            let scrape = handle.render();
+            let expected =
+                format!(r#"catalyst_chain_rpc_refusals_total{{reason="log_transport"}} {refused}"#);
+            assert!(scrape.lines().any(|line| line == expected), "{scrape}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn gateway_error_envelopes_preserve_endpoint_failures_and_range_hints() {
+    let http = crate::http::Outbound::for_tests();
+    for status in [504, 524] {
+        for message in [
+            "rate limit exceeded",
+            "unauthorized",
+            "upstream unavailable",
+        ] {
+            let (url, seen) = scripted_rpc(vec![
+                json!({"status":status,"error":{"message":message}}),
+                json!({"result":[]}),
+            ])
+            .await;
+            let holds = crate::rpc::Cooldowns::default();
+            let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+            assert!(
+                rpc.get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+                    .await
+                    .is_err()
+            );
+            assert!(holds.until(&url).is_some(), "{message}");
+            assert_eq!(seen.load(Ordering::SeqCst), 1);
+        }
+        for (message, expected) in [
+            ("Exceeds Limit Of 20", 119),
+            ("Try [0X64, 0X88] (rate limit by plan)", 136),
+        ] {
+            let (url, _) = scripted_rpc(vec![
+                json!({"status":status,"error":{"message":message}}),
+                json!({"result":[]}),
+            ])
+            .await;
+            let holds = crate::rpc::Cooldowns::default();
+            let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+            let (_, upper, sent) = rpc
+                .get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+                .await
+                .unwrap();
+            assert_eq!((upper, sent), (expected, 2));
+            assert!(holds.until(&url).is_none());
         }
     }
 }
@@ -1529,6 +1587,49 @@ async fn a_persistent_gateway_timeout_stops_at_the_single_block_probe() {
         ))
     ));
     assert_eq!(seen.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn stalled_retries_share_a_deadline_even_after_a_successful_probe() {
+    let http = crate::http::Outbound::for_tests();
+    for probe in [false, true] {
+        let mut script = Vec::new();
+        if probe {
+            script.extend(vec![json!({"status":504,"html":true}); 3]);
+            script.push(json!({"result":[]}));
+        }
+        let first_stall = script.len() + 1;
+        script.extend(vec![json!({"hold":true}); 2]);
+        script.push(json!({"result":[]}));
+        let (url, seen) = scripted_rpc(script).await;
+        let rpc = crate::rpc::Rpc::at(&http, &url);
+        let address = json!([A]);
+        let topics = json!([T0]);
+        let read = rpc.get_logs_matching(100, 10_099, &address, &topics);
+        tokio::pin!(read);
+        tokio::time::pause();
+        for attempt in first_stall..=first_stall + 1 {
+            tokio::select! {
+                result = &mut read => panic!("read ended before stall {attempt}: {result:?}"),
+                () = async {
+                    while seen.load(Ordering::SeqCst) < attempt {
+                        tokio::task::yield_now().await;
+                    }
+                } => {}
+            }
+            tokio::time::advance(Duration::from_secs(61)).await;
+        }
+        tokio::time::resume();
+        let read = read.await;
+        if probe {
+            let (logs, upper, sent) = read.unwrap();
+            assert!(logs.is_empty());
+            assert_eq!((upper, sent), (100, 6));
+        } else {
+            assert!(read.is_err());
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), first_stall + 1);
+    }
 }
 
 #[tokio::test]
