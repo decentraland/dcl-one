@@ -6151,9 +6151,9 @@ async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
             .await
             .unwrap();
             ix.begin_pass();
-            ix.lanes(pool, source, (0, 0), 100, &mut 1, owner, None)
-                .await
-                .unwrap();
+            let mut chunk = 1;
+            let mut reader = chain_walk::Backfill::new(source, 100, &mut chunk, None, None);
+            ix.lanes(pool, owner, &mut reader).await.unwrap();
             let done: Option<i64> = sqlx::query_scalar(
                 "SELECT backfilled_to_block FROM shop.nft_contract WHERE contract_address = $1",
             )
@@ -8879,6 +8879,45 @@ async fn mana_sync_migration_preserves_existing_cursors() {
     )
     .await;
     db.drop().await;
+}
+
+/// The provider only serves two blocks at a time. A subsequent pass
+/// must start at the first uncovered height and open its own bracket.
+#[tokio::test]
+async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
+    use chain_walk::{Backfill, LogGroup, RpcSource};
+
+    let chain = FakeChain::new(50, vec![], 2, 100);
+    let url = serve(chain.clone()).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = RpcSource::new(Rpc::at(&http, &url));
+    let groups = [LogGroup {
+        addresses: vec![ALICE.into()],
+        topics: json!([]),
+    }];
+    let hash = chain.hash_of(10);
+    let cursor = Some((10, hash.as_str()));
+    let mut chunk = 100;
+    let token = tokio_util::sync::CancellationToken::new();
+    let mut reader = Backfill::new(&source, 100, &mut chunk, cursor, Some(&token));
+    let (window, _) = reader.read(5, 8, &groups).await.unwrap().unwrap();
+    assert_eq!(window.reached, 6);
+    token.cancel();
+    let next = window.reached + 1;
+    assert!(reader.read(next, 8, &groups).await.unwrap().is_none());
+    assert_eq!(
+        *chain.calls.lock(),
+        ["header 10", "logs 5..8 x1", "logs 5..6 x1", "header 10"]
+    );
+
+    let mut resumed = Backfill::new(&source, 3, &mut chunk, cursor, None);
+    let (window, _) = resumed.read(next, 8, &groups).await.unwrap().unwrap();
+    assert_eq!(window.reached, 8);
+    assert!(resumed.read(9, 9, &groups).await.unwrap().is_none());
+    assert_eq!(
+        chain.calls.lock()[4..],
+        ["header 10", "logs 7..8 x1", "header 10"]
+    );
 }
 
 /// A source recording every window the walk accepts.

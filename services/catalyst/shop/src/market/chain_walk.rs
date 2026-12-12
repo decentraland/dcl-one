@@ -659,6 +659,107 @@ impl Spent {
         self.charge += w.charge.max(w.requests);
         self.requests += w.requests;
     }
+
+    /// Close a read below the durable cursor. If the header moved, discard
+    /// this attempt. Only a stable header on a different branch warrants
+    /// withdrawal and cursor recovery.
+    pub(super) async fn close_bracket(
+        &mut self,
+        source: &dyn LogSource,
+        (block, stored): (u64, &str),
+        before: BlockHeader,
+        operation: &str,
+    ) -> anyhow::Result<BlockHeader> {
+        let after = source.header(block).await?;
+        self.read(after.requests);
+        anyhow::ensure!(before == after.value, "chain changed {operation}");
+        if after.value.hash != stored {
+            return Err(Diverged {
+                block,
+                stored: stored.to_string(),
+                chain: after.value.hash,
+                requests: self.requests,
+            }
+            .into());
+        }
+        Ok(after.value)
+    }
+}
+
+/// Reads historical windows for one pass. The domain chooses the ranges
+/// and commits each verified prefix with its own progress and fence.
+/// All lanes share the pass's chunk size, budget and cursor witness.
+pub struct Backfill<'a> {
+    source: &'a dyn LogSource,
+    budget: usize,
+    chunk: &'a mut usize,
+    cursor: Option<(u64, &'a str)>,
+    opening: Option<BlockHeader>,
+    spent: Spent,
+    cancel: Option<&'a tokio_util::sync::CancellationToken>,
+}
+
+impl<'a> Backfill<'a> {
+    pub(super) fn new(
+        source: &'a dyn LogSource,
+        budget: usize,
+        chunk: &'a mut usize,
+        cursor: Option<(u64, &'a str)>,
+        cancel: Option<&'a tokio_util::sync::CancellationToken>,
+    ) -> Self {
+        Self {
+            source,
+            budget,
+            chunk,
+            cursor,
+            opening: None,
+            spent: Spent::default(),
+            cancel,
+        }
+    }
+
+    /// Stop between windows when cancelled or out of budget. A window can
+    /// finish short of `to`. Resume from the block after `window.reached`.
+    pub async fn read(
+        &mut self,
+        from: u64,
+        to: u64,
+        groups: &[LogGroup],
+    ) -> anyhow::Result<Option<(Window, HashMap<i64, i64>)>> {
+        if self.spent.charge >= self.budget || self.cancel.is_some_and(|c| c.is_cancelled()) {
+            return Ok(None);
+        }
+        // A closing header is also the next opening, even across contracts.
+        let bracket = if let Some(cursor) = self.cursor {
+            let before = if let Some(header) = self.opening.take() {
+                header
+            } else {
+                let header = self.source.header(cursor.0).await?;
+                self.spent.read(header.requests);
+                header.value
+            };
+            Some((cursor, before))
+        } else {
+            None
+        };
+        let window = self.source.window(from, to, groups, self.chunk).await?;
+        self.spent.window(&window);
+        self.source.lane_read();
+        anyhow::ensure!(
+            (from..=to).contains(&window.reached),
+            "backfill ended outside its requested range"
+        );
+        let times = self.source.block_times(&window.logs).await?;
+        self.spent.read(times.requests);
+        if let Some((cursor, before)) = bracket {
+            self.opening = Some(
+                self.spent
+                    .close_bracket(self.source, cursor, before, "while backfilling")
+                    .await?,
+            );
+        }
+        Ok(Some((window, times.value)))
+    }
 }
 
 impl Owner {
@@ -1528,29 +1629,17 @@ pub trait ChainIndex: Send + Sync {
     ) -> anyhow::Result<Option<String>> {
         Ok(None)
     }
-    /// Work walked before the main range under the same budget (the nft
-    /// backfill lane), read from the pass's source: what it charged the
-    /// budget and the requests it sent ([`Spent`]).
-    /// Fence each transaction with `owner.check` after any notification
-    /// cursor locks and before writing the backfill rows. With the
-    /// cursor's block and stored hash (`cursor`), each read is bracketed by
-    /// that block's header, which must stay that hash: a stable bracket on
-    /// another branch fails it with [`Diverged`], writing nothing.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the pass's source, anchor, budget, chunk, owner and cursor"
-    )]
+    /// Walk the backfills before the main range. Use `reader` for each
+    /// window and fence its writes with `owner.check` after locking any
+    /// notification cursors. Propagate errors so a [`Diverged`] read can
+    /// trigger recovery before any of its rows are committed.
     async fn lanes(
         &self,
         _pool: &PgPool,
-        _source: &dyn LogSource,
-        _anchor: (u64, i64),
-        _budget: usize,
-        _chunk: &mut usize,
         _owner: &Owner,
-        _cursor: Option<(u64, &str)>,
-    ) -> anyhow::Result<Spent> {
-        Ok(Spent::default())
+        _reader: &mut Backfill<'_>,
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
     /// After the publication at `upto` committed: what the index reports of
     /// the committed state (a gauge), read on `pool`. It never fails the
@@ -2514,11 +2603,9 @@ async fn walk(
         .map(|h| casts::to_u64(cur.last_block).map(|b| (b, h)))
         .transpose()?;
     ix.begin_pass();
-    let spent = match ix
-        .lanes(pool, source, anchor, total, &mut chunk, owner, durable)
-        .await
-    {
-        Ok(spent) => spent,
+    let mut reader = Backfill::new(source, total, &mut chunk, durable, cancel);
+    let spent = match ix.lanes(pool, owner, &mut reader).await {
+        Ok(()) => reader.spent,
         Err(e) if e.downcast_ref::<Diverged>().is_some() => {
             out.requests += e.downcast_ref::<Diverged>().map_or(0, |d| d.requests);
             // Lanes bracket only a cursor with a hash (`durable`).
