@@ -16,16 +16,19 @@ import styles from './ShopEthereumPay.module.css'
 /** A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. */
 export type ShopEthereumStep = 'approve' | 'buy' | 'register'
 
+/** What is being bought, as the confirmation and the purchase complete show it. */
+export type ShopEthereumItem = {
+  name: string
+  /** What it is, as the line under the name says: "LAND", "Wearable", "NAME". */
+  kind: string
+  /** Missing or failing, the picture shows the shared image icon. */
+  image?: string | null
+  /** A wearable's or emote's rarity: the picture's glow. None is the base gray. */
+  rarity?: RarityTagRarity
+}
+
 export type ShopEthereumReviewProps = {
-  item: {
-    name: string
-    /** What it is, as the line under the name says: "LAND", "Wearable", "NAME". */
-    kind: string
-    /** Missing or failing, the picture shows the shared image icon. */
-    image?: string | null
-    /** A wearable's or emote's rarity: the picture's glow. None is the base gray. */
-    rarity?: RarityTagRarity
-  }
+  item: ShopEthereumItem
   /** Who takes the MANA once it is allowed, as the approve step names it: "the Marketplace". */
   spender: string
   /** MANA wei. */

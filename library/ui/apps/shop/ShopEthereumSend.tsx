@@ -5,13 +5,16 @@
 import type { ReactNode, RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
+import { CartItem } from '../../components/CartItem/CartItem'
+import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralExternalLink, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
+import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
-import type { ShopEthereumStep } from './ShopEthereumReview'
+import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
+import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import illustrationError from './assets/modal/illustration-error.png'
-import illustrationSuccess from './assets/modal/illustration-success.png'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -23,6 +26,14 @@ export type ShopEthereumSentStep = { step: ShopEthereumStep; state: 'waiting' | 
 
 /** A step when the fee moved: it went through (and cost its fee), or it wasn't sent. None is on its way. */
 export type ShopEthereumFeeMovedStep = { step: ShopEthereumStep; state: 'confirmed' | 'waiting'; fee?: bigint }
+
+/** A step that went through, with its fee when it is known. */
+export type ShopEthereumDoneStep<S extends ShopEthereumStep = ShopEthereumStep> = { step: S; state: 'confirmed'; fee?: bigint }
+
+/** A complete purchase's steps: the purchase or the registration, after the MANA's authorization when it took one. */
+export type ShopEthereumCompleteSteps =
+  | readonly [ShopEthereumDoneStep<'buy' | 'register'>]
+  | readonly [ShopEthereumDoneStep<'approve'>, ShopEthereumDoneStep<'buy' | 'register'>]
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -44,8 +55,8 @@ export type ShopEthereumSendState =
   | { kind: 'failed'; reason: 'reverted' | 'rejected' | 'dropped'; steps: readonly ShopEthereumSentStep[] }
   /** Ethereum hasn't confirmed it yet, and it can still go through. */
   | { kind: 'unconfirmed' }
-  /** Every step went through: `name` is the account's now. The steps say what each cost. */
-  | { kind: 'complete'; name: string; steps: readonly ShopEthereumSentStep[] }
+  /** Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost. */
+  | { kind: 'complete'; item: ShopEthereumItem; price: bigint; steps: ShopEthereumCompleteSteps }
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -57,6 +68,8 @@ export type ShopEthereumSendProps = {
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
+  /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
+  onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
   usd?: ShopEthereumUsd
   onClose(): void
@@ -68,7 +81,7 @@ const TITLE = {
   'fee-moved': 'The network fee went up',
   failed: "The purchase didn't go through",
   unconfirmed: 'Not confirmed yet',
-  complete: 'Purchase complete'
+  complete: 'Purchase complete!'
 } as const
 
 const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered' } as const
@@ -126,13 +139,14 @@ function failedLead(reason: 'reverted' | 'rejected' | 'dropped', charged: boolea
 }
 
 /**
- * Where the purchase stands, first in every state and the same node in each (its icon above it, if any), so a screen
- * reader announces the new text when the state changes: the fee went up, it didn't go through.
+ * Where the purchase stands, first in every state and the same node in each (the spinner, an icon, an illustration or
+ * the item above it, if any), so a screen reader announces the new text when the state changes: the fee went up, it
+ * didn't go through, it's complete.
  */
-function Status({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+function Status({ art, children }: { art?: ReactNode; children: ReactNode }) {
   return (
     <div className={dialog.group}>
-      {icon ?? null}
+      {art ?? null}
       <p className={dialog.lead} role="status">
         {children}
       </p>
@@ -147,8 +161,8 @@ function Illustration({ src }: { src: string }) {
 
 function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
-  const done = (variant: 'primary' | 'secondary') => (
-    <Button size="lg" variant={variant} className={dialog.wide} onClick={onClose}>
+  const done = (
+    <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
       Done
     </Button>
   )
@@ -156,7 +170,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
     const allSent = state.steps.every((step) => step.state !== 'waiting')
     return (
       <>
-        <Status icon={<Spinner variant="thick" size={40} label="Sending to Ethereum" />}>
+        <Status art={<Spinner variant="thick" size={40} label="Sending to Ethereum" />}>
           {allSent
             ? "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
             : 'Sending to Ethereum. It can take a few minutes; keep this open until the purchase is sent.'}
@@ -206,7 +220,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
         {short ? (
           <Alert
             tone="warning"
-            action={
+            control={
               onBuyEth ? (
                 <Button size="sm" variant="secondary" onClick={onBuyEth}>
                   Buy ETH
@@ -238,12 +252,12 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
       .join(' ')
     return (
       <>
-        <Status icon={<Illustration src={illustrationError} />}>{failedLead(state.reason, charged)}</Status>
+        <Status art={<Illustration src={illustrationError} />}>{failedLead(state.reason, charged)}</Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <Explorer txUrl={txUrl} />
-          {done('secondary')}
+          {done}
         </div>
       </>
     )
@@ -251,32 +265,60 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
   if (state.kind === 'complete') {
     return (
       <>
-        <Status icon={<Illustration src={illustrationSuccess} />}>{state.name} is now in your account.</Status>
-        {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
-        <div className={dialog.action}>
-          <Explorer txUrl={txUrl} />
-          {done('primary')}
-        </div>
+        {/* As the other purchases end (Figma's purchase complete): the item, as the cart draws it, over the line. */}
+        <Status
+          art={
+            <CartItem
+              data-testid="ethereum-complete-item"
+              art={<ItemThumb image={state.item.image} rarity={state.item.rarity} size={137} />}
+              title={state.item.name}
+              creator={{ name: state.item.kind }}
+              price={<ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" />}
+            />
+          }
+        >
+          Your purchase was successful! You can find it in the My Items tab.
+        </Status>
+        <Steps steps={state.steps} />
+        {txUrl ? (
+          <div className={dialog.action}>
+            <Explorer txUrl={txUrl} />
+          </div>
+        ) : null}
       </>
     )
   }
   return (
     <>
-      <Status icon={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
+      <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         Ethereum hasn&apos;t confirmed your purchase yet. It can still go through: check Etherscan before trying again.
       </Status>
       <div className={dialog.action}>
         <Explorer txUrl={txUrl} />
-        {done('secondary')}
+        {done}
       </div>
     </>
   )
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
+  // The purchase complete ends as the others do, its two buttons side by side under the rest.
+  const actions =
+    state.kind === 'complete' ? (
+      <>
+        {onMyItems ? (
+          <Button size="lg" variant="secondary" onClick={onMyItems}>
+            My items
+          </Button>
+        ) : null}
+        <Button size="lg" onClick={onClose}>
+          Continue shopping
+        </Button>
+      </>
+    ) : undefined
   return (
-    <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef}>
+    <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
         <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} onBuyEth={onBuyEth} usd={usd} onClose={onClose} />
       </div>

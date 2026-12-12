@@ -349,6 +349,9 @@ describe('ShopEthereumSend', () => {
     const { rerender } = render(<ShopEthereumSend state={short} onConfirmFee={noop} onBuyEth={onBuyEth} onClose={noop} />)
     const warning = screen.getByText('You need more ETH for the new fee.').closest('[data-tone]') as HTMLElement
     expect(warning).toHaveAttribute('data-tone', 'warning')
+    // At the alert's end, beside the message rather than inside it.
+    expect(warning).toHaveAttribute('data-control')
+    expect(screen.getByText('You need more ETH for the new fee.')).not.toContainElement(screen.getByRole('button', { name: 'Buy ETH' }))
     fireEvent.click(within(warning).getByRole('button', { name: 'Buy ETH' }))
     expect(onBuyEth).toHaveBeenCalledOnce()
     expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
@@ -358,30 +361,47 @@ describe('ShopEthereumSend', () => {
     expect(screen.queryByText('You need more ETH for the new fee.')).toBeNull()
   })
 
-  it('should end on the purchase complete, with what each step cost', () => {
+  it('should end on the purchase complete as the other purchases do: the item, what each step cost, My items and Continue shopping', () => {
     const onClose = vi.fn()
-    render(
-      <ShopEthereumSend
-        state={{
-          kind: 'complete',
-          name: 'Cyberpunk Estate North',
-          steps: [
-            { step: 'approve', state: 'confirmed', fee: micro(800) },
-            { step: 'buy', state: 'confirmed', fee: micro(1100) }
-          ]
-        }}
-        txUrl="https://etherscan.io/tx/0x4"
-        onClose={onClose}
-      />
+    const onMyItems = vi.fn()
+    const complete = {
+      kind: 'complete',
+      item: { name: 'Cyberpunk Estate North', kind: 'Estate', image: 'https://example.com/estate.png', rarity: 'epic' },
+      price: 13_500n * MANA,
+      steps: [
+        { step: 'approve', state: 'confirmed', fee: micro(800) },
+        { step: 'buy', state: 'confirmed', fee: micro(1100) }
+      ]
+    } as const
+    const { rerender } = render(
+      <ShopEthereumSend state={complete} txUrl="https://etherscan.io/tx/0x4" onMyItems={onMyItems} onClose={onClose} />
     )
-    expect(screen.getByRole('dialog', { name: 'Purchase complete' })).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('Cyberpunk Estate North is now in your account.')
+    const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
+    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! You can find it in the My Items tab.')
+    // The item as the cart draws it (the NAME purchase ends the same way): its picture with its rarity, its name, what
+    // it is and its price, above the line.
+    const card = screen.getByTestId('ethereum-complete-item')
+    expect(card).toHaveTextContent('Cyberpunk Estate NorthEstate')
+    expect(card).toHaveTextContent('13,500')
+    expect(card.querySelector('img')).toHaveAttribute('src', 'https://example.com/estate.png')
+    expect(card.compareDocumentPosition(screen.getByRole('status')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const send = screen.getByTestId('ethereum-send')
     expect(send).toHaveTextContent('MANA authorizedfee paid · 0.0008 ETH')
     expect(send).toHaveTextContent('Boughtfee paid · 0.0011 ETH')
     expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0x4')
-    fireEvent.click(within(send).getByRole('button', { name: 'Done' }))
+    expect(within(send).queryByRole('button')).toBeNull()
+    const buttons = within(dialog)
+      .getAllByRole('button')
+      .filter((button) => button.textContent !== '')
+    expect(buttons.map((button) => button.textContent)).toEqual(['My items', 'Continue shopping'])
+    fireEvent.click(buttons[0])
+    expect(onMyItems).toHaveBeenCalledOnce()
+    fireEvent.click(buttons[1])
     expect(onClose).toHaveBeenCalledOnce()
+    rerender(<ShopEthereumSend state={complete} onClose={onClose} />)
+    expect(screen.queryByRole('button', { name: 'My items' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'View on Etherscan' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Continue shopping' })).toBeInTheDocument()
   })
 
   it('should read a balance that covers the new fee as covering it', () => {
@@ -471,9 +491,19 @@ describe('ShopEthereumSend', () => {
     rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onClose={noop} />)
     expect(screen.getByRole('status')).toBe(status)
     expect(status).toHaveTextContent("Ethereum hasn't confirmed your purchase yet.")
-    rerender(<ShopEthereumSend state={{ kind: 'complete', name: 'Pixel Cap', steps: [] }} onClose={noop} />)
+    rerender(
+      <ShopEthereumSend
+        state={{
+          kind: 'complete',
+          item: { name: 'Pixel Cap', kind: 'Wearable' },
+          price: 120n * MANA,
+          steps: [{ step: 'buy', state: 'confirmed', fee: micro(1100) }]
+        }}
+        onClose={noop}
+      />
+    )
     expect(screen.getByRole('status')).toBe(status)
-    expect(status).toHaveTextContent('Pixel Cap is now in your account.')
+    expect(status).toHaveTextContent('Your purchase was successful!')
   })
 
   it('should offer no new try while Ethereum has not confirmed it', () => {
