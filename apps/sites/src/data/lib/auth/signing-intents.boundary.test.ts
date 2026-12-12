@@ -1,7 +1,7 @@
-// Who may confirm a signing intent, and who may sign a trade or an NFT transfer (`@shop/market/lib/intentProvider`).
-// The in-app wallet refuses those on a plain request, so a signer left off its confirmation would fail at runtime for
-// email accounts; this test catches it first. A new call site fails here until it is added on purpose, with the
-// confirmation it signs under.
+// Who may confirm a signing intent, and who may sign a trade, an NFT transfer or a purchase
+// (`@shop/market/lib/intentProvider`). The in-app wallet refuses those on a plain request, so a signer left off its
+// confirmation would fail at runtime for email accounts; this test catches it first. A new call site fails here until it
+// is added on purpose, with the confirmation it signs under.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -31,14 +31,17 @@ function sources(): Map<string, string> {
 
 const FILES = sources();
 
-/** The modules that use `name`, its own module (where it is defined) left out. */
-function users(name: string, definedIn: string): string[] {
+/** The modules that use `name`, its own modules (where it is defined: two may share a name) left out. */
+function users(name: string, definedIn: string | readonly string[]): string[] {
+  const own = typeof definedIn === "string" ? [definedIn] : definedIn;
   const word = new RegExp(`\\b${name}\\b`);
-  return [...FILES].filter(([path, code]) => path !== definedIn && word.test(code)).map(([path]) => path).sort();
+  return [...FILES].filter(([path, code]) => !own.includes(path) && word.test(code)).map(([path]) => path).sort();
 }
 
 const SITES = "apps/sites/src";
 const SHOP = `${SITES}/features/shop`;
+const PLAY_SHOP = "apps/bevy-explorer/src/play/shell/shop";
+const RAILS = "library/ui/apps/shop/checkout/purchase";
 
 // Where the account confirms: each turns what its screen showed into a confirmed intent. The creators' orders are
 // confirmed where they are built (sales.ts) and bound by the hook that signs them. Until the creators' pages build the
@@ -52,11 +55,19 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/market/pages/TokenTransfer.tsx`]: { binds: `${SHOP}/market/pages/TokenTransfer.tsx` },
   [`${SITES}/data/lib/creators/sales.ts`]: { binds: `${SITES}/features/creators/hooks/useSales.ts` },
   ["apps/bevy-explorer/src/play/shell/gift/guard.ts"]: { binds: "apps/bevy-explorer/src/play/shell/gift/guard.ts" },
+  // The purchases: the cart and Buy now (Confirm, Resume), Credits and MANA together on the item page, a NAME, and the
+  // in-world Shop's Credits and MANA purchases. Each builds its intent from the lines and offers its review showed.
+  [`${SHOP}/checkout/useCheckout.ts`]: { binds: `${SHOP}/checkout/useCheckout.ts` },
+  [`${SHOP}/detail/components/CombinedBuy.tsx`]: { binds: `${SHOP}/detail/components/CombinedBuy.tsx` },
+  [`${SHOP}/names/NameBuyModal.tsx`]: { binds: `${SHOP}/names/NameBuyModal.tsx` },
+  [`${PLAY_SHOP}/purchase.ts`]: { binds: `${PLAY_SHOP}/purchase.ts` },
+  [`${PLAY_SHOP}/manaFlow.ts`]: { binds: `${PLAY_SHOP}/manaFlow.ts` },
 };
 
-// Every way a trade or an NFT transfer gets signed, with the only modules that may use it: a confirmation point, or a
-// step between one and the builder that passes on the wallet it was given.
-const SIGNERS: { name: string; definedIn: string; users: string[] }[] = [
+// Every way a trade, an NFT transfer or a purchase gets signed, with the only modules that may use it: a confirmation
+// point, or a step between one and the builder that passes on the wallet it was given (the purchase rails sign with the
+// `RailContext` provider their confirmation bound).
+const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[] = [
   { name: "tradeTypedData", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`] },
   { name: "createUsdPeggedListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
@@ -73,6 +84,22 @@ const SIGNERS: { name: string; definedIn: string; users: string[] }[] = [
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "updatePrice", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
+  // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's
+  // (names.ts); the checkout's fakes decode what the demo relays.
+  { name: "wrapInUseCredits", definedIn: `${RAILS}/encoding.ts`, users: [] },
+  { name: "encodeUseCredits", definedIn: [`${RAILS}/encoding.ts`, `${SHOP}/names/names.ts`], users: [`${RAILS}/credits.ts`, `${RAILS}/gasless.ts`, "library/ui/apps/shop/checkout/fakes.ts"] },
+  { name: "encodeStoreBuy", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/mana.ts`] },
+  { name: "encodeMarketplaceCall", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/mana.ts`, `${PLAY_SHOP}/manaPurchase.ts`] },
+  { name: "buildAcceptCalldata", definedIn: `${RAILS}/encoding.ts`, users: [`${PLAY_SHOP}/purchase.ts`] },
+  { name: "buildAcceptWithCouponCalldata", definedIn: `${RAILS}/encoding.ts`, users: [`${PLAY_SHOP}/purchase.ts`] },
+  { name: "buildStoreBuyCalldata", definedIn: `${RAILS}/encoding.ts`, users: [`${PLAY_SHOP}/purchase.ts`] },
+  { name: "buildUseCreditsArgs", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/credits.ts`] },
+  { name: "buildStoreUseCreditsArgs", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/credits.ts`] },
+  { name: "buildGroupUseCreditsArgs", definedIn: `${RAILS}/credits.ts`, users: [`${RAILS}/gasless.ts`, `${RAILS}/mana.ts`] },
+  { name: "buildNameUseCreditsArgs", definedIn: `${SHOP}/names/names.ts`, users: [] },
+  { name: "relayedUseCreditsSubmitter", definedIn: `${SHOP}/names/names.ts`, users: [`${SHOP}/names/NameBuyModal.tsx`] },
+  // Unbound until the creators' pages confirm an intent: a publication paid with a credit (`isCreditedPublication`).
+  { name: "buildUseCreditsCall", definedIn: `${SITES}/data/lib/creators/publishCollection.ts`, users: [] },
 ];
 
 describe("signing intents", () => {
@@ -90,8 +117,19 @@ describe("signing intents", () => {
   });
 
   it.each(SIGNERS)("leave $name to its listed users", ({ name, definedIn, users: expected }) => {
-    expect(FILES.get(definedIn), definedIn).toMatch(new RegExp(`\\b${name}\\b`));
+    for (const own of typeof definedIn === "string" ? [definedIn] : definedIn) expect(FILES.get(own), own).toMatch(new RegExp(`\\b${name}\\b`));
     expect(users(name, definedIn)).toEqual([...expected].sort());
+  });
+
+  it("build each purchase intent only at a purchase's confirmation point", () => {
+    expect(users("purchaseIntent", `${RAILS}/intent.ts`)).toEqual([
+      `${PLAY_SHOP}/manaFlow.ts`,
+      `${PLAY_SHOP}/purchase.ts`,
+      `${SHOP}/checkout/useCheckout.ts`,
+      `${SHOP}/detail/components/CombinedBuy.tsx`,
+    ]);
+    // A publication's useCredits stays unbound only by its exact shape, read where the bound kinds are named.
+    expect(users("isCreditedPublication", "library/shop/market/lib/purchaseIntent.ts")).toEqual(["library/shop/market/lib/signingIntent.ts"]);
   });
 
   it("register a bound entry only for the in-app wallet", () => {
