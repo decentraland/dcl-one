@@ -2969,31 +2969,27 @@ fn the_token_right_guard_compares_every_column_the_rows_read() {
     );
 }
 
-/// The guard's step replaces the capture function with exactly the
-/// definition a fresh database is bootstrapped with: its language,
-/// volatility, security, settings and body.
-#[test]
-fn the_token_right_guard_step_carries_the_bootstrap_definition() {
-    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
-    const STEP: &str = include_str!(concat!(
-        "../../../../../schemas/migrations/",
-        guard_step!(),
-        ".sql"
+/// A capture migration replaces exactly one function with the full fresh
+/// definition, including its language, volatility and security settings.
+fn assert_capture_definition(function: &str, name: &str, step: &str) {
+    const SCHEMA: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/35_shop_account_listing.sql"
     ));
-    let head = "CREATE FUNCTION shop.account_listing_capture_token_right()";
-    let start = SCHEMA.find(head).expect("the bootstrap creates it");
+    let head = format!("CREATE FUNCTION {function}");
+    let start = SCHEMA.find(&head).expect("the bootstrap creates it");
     let len = SCHEMA[start..].find("\n$$;").expect("it ends") + "\n$$;".len();
     let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len];
     assert!(
-        STEP.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
+        step.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
         "{} must replace the function with the bootstrap's definition exactly:\n\n{definition}\n",
-        guard_step!()
+        name
     );
-    assert_eq!(STEP.matches("CREATE OR REPLACE FUNCTION").count(), 1);
+    assert_eq!(step.matches("CREATE OR REPLACE FUNCTION").count(), 1);
     assert!(
-        !STEP.contains("CREATE FUNCTION "),
+        !step.contains("CREATE FUNCTION "),
         "{} creates nothing",
-        guard_step!()
+        name
     );
 }
 
@@ -3001,19 +2997,17 @@ fn the_token_right_guard_step_carries_the_bootstrap_definition() {
 /// guard's step unrecorded, ends with the definition a fresh one has, as
 /// PostgreSQL prints it whole (language, volatility, security, settings and
 /// body).
-#[tokio::test]
-async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap() {
-    let Some(db) = OwnDb::create("account_token_right_step").await else {
+async fn assert_capture_upgrade(label: &'static str, function: &str, step: &str) {
+    let Some(db) = OwnDb::create(label).await else {
         return;
     };
     let pool = &db.pool;
     let definition = || async {
-        sqlx::query_scalar::<_, String>(
-            "SELECT pg_get_functiondef('shop.account_listing_capture_token_right()'::regprocedure)",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, String>("SELECT pg_get_functiondef($1::text::regprocedure)")
+            .bind(function)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     };
     let fresh = definition().await;
     let guard = fresh
@@ -3025,7 +3019,7 @@ async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap(
     let older = format!("{}{}", &fresh[..guard], &fresh[after..]);
     exec(pool, &older).await;
     sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
-        .bind(guard_step!())
+        .bind(step)
         .execute(pool)
         .await
         .unwrap();
@@ -3034,9 +3028,33 @@ async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap(
         crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
             .await
             .unwrap();
-    assert_eq!(done.steps, [guard_step!()]);
+    assert_eq!(done.steps, [step]);
     assert_eq!(definition().await, fresh);
     db.drop().await;
+}
+
+#[test]
+fn the_token_right_guard_step_carries_the_bootstrap_definition() {
+    assert_capture_definition(
+        "shop.account_listing_capture_token_right()",
+        guard_step!(),
+        include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/",
+            guard_step!(),
+            ".sql"
+        )),
+    );
+}
+
+#[tokio::test]
+async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    assert_capture_upgrade(
+        "account_token_right_step",
+        "shop.account_listing_capture_token_right()",
+        guard_step!(),
+    )
+    .await;
 }
 
 /// Transfers of RIGHTS tokens 1..=5,000 in land_authz.authz_event at blocks
@@ -3288,72 +3306,26 @@ macro_rules! authz_event_guard_step {
     };
 }
 
-/// The authz_event guard's step replaces the capture function with exactly
-/// the definition a fresh database is bootstrapped with: its language,
-/// volatility, security, settings and body.
 #[test]
 fn the_authz_event_guard_step_carries_the_bootstrap_definition() {
-    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
-    const STEP: &str = include_str!(concat!(
-        "../../../../../schemas/migrations/",
+    assert_capture_definition(
+        "shop.account_listing_capture_authz_event()",
         authz_event_guard_step!(),
-        ".sql"
-    ));
-    let head = "CREATE FUNCTION shop.account_listing_capture_authz_event()";
-    let start = SCHEMA.find(head).expect("the bootstrap creates it");
-    let len = SCHEMA[start..].find("\n$$;").expect("it ends") + "\n$$;".len();
-    let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len];
-    assert!(
-        STEP.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
-        "{} must replace the function with the bootstrap's definition exactly:\n\n{definition}\n",
-        authz_event_guard_step!()
-    );
-    assert_eq!(STEP.matches("CREATE OR REPLACE FUNCTION").count(), 1);
-    assert!(
-        !STEP.contains("CREATE FUNCTION "),
-        "{} creates nothing",
-        authz_event_guard_step!()
+        include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/",
+            authz_event_guard_step!(),
+            ".sql"
+        )),
     );
 }
 
-/// A database migrated from the authz_event capture function without its
-/// guard, the guard's step unrecorded, ends with the definition a fresh one
-/// has, as PostgreSQL prints it whole (language, volatility, security,
-/// settings and body).
 #[tokio::test]
 async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap() {
-    let Some(db) = OwnDb::create("account_authz_event_step").await else {
-        return;
-    };
-    let pool = &db.pool;
-    let definition = || async {
-        sqlx::query_scalar::<_, String>(
-            "SELECT pg_get_functiondef('shop.account_listing_capture_authz_event()'::regprocedure)",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    };
-    let fresh = definition().await;
-    let guard = fresh
-        .find("    -- The rows read only")
-        .expect("the guard's comment");
-    let after = fresh
-        .find("    IF shop.account_listing_overflowed('ethereum')")
-        .expect("the body after the guard");
-    let older = format!("{}{}", &fresh[..guard], &fresh[after..]);
-    exec(pool, &older).await;
-    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
-        .bind(authz_event_guard_step!())
-        .execute(pool)
-        .await
-        .unwrap();
-    assert_ne!(definition().await, fresh);
-    let done =
-        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
-            .await
-            .unwrap();
-    assert_eq!(done.steps, [authz_event_guard_step!()]);
-    assert_eq!(definition().await, fresh);
-    db.drop().await;
+    assert_capture_upgrade(
+        "account_authz_event_step",
+        "shop.account_listing_capture_authz_event()",
+        authz_event_guard_step!(),
+    )
+    .await;
 }
