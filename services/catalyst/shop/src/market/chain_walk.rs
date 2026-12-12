@@ -1445,25 +1445,71 @@ pub fn target_block(safe: u64, stop: Option<u64>) -> u64 {
     stop.map_or(safe, |s| s.min(safe))
 }
 
-/// Classify only the event-driven part of a projection. Its owner fence,
-/// independent repair queues and publication checks still run on idle passes.
+/// Event logs whose projections plan their work in a write transaction.
+/// Keep the set of ANALYZE targets independent of runtime inputs.
+pub(crate) enum EventLog {
+    Rentals,
+    Sales,
+    Nfts,
+}
+
+impl EventLog {
+    /// Prepare statistics and the exclusive SQL lower bound together.
+    /// Call after applying the transaction's settings and at the projection's
+    /// usual point in its lock order.
+    pub(crate) async fn prepare(
+        self,
+        conn: &mut PgConnection,
+        since: Option<i64>,
+    ) -> sqlx::Result<FoldRange> {
+        let table = match self {
+            Self::Rentals => "rental_event",
+            Self::Sales => "sale_event",
+            Self::Nfts => "nft_event",
+        };
+        let range = FoldRange(since.unwrap_or(-1));
+        analyze_if_stale(conn, "shop", table, range.rebuild()).await?;
+        Ok(range)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FoldRange(i64);
+
+impl FoldRange {
+    fn rebuild(self) -> bool {
+        self.0 < 0
+    }
+
+    /// For work that must also run on idle passes, such as bid repairs.
+    pub(crate) fn since(self) -> i64 {
+        self.0
+    }
+
+    /// Probe only incremental ranges. Rebuilds must visit the complete
+    /// history even when no new event has arrived. Propagate a failed
+    /// probe so the cursor cannot advance on an unknown result.
+    pub(crate) async fn plan(
+        self,
+        due: impl AsyncFnOnce(i64) -> sqlx::Result<bool>,
+    ) -> sqlx::Result<FoldPlan> {
+        if self.rebuild() {
+            Ok(FoldPlan::Rebuild)
+        } else if due(self.0).await? {
+            Ok(FoldPlan::Incremental)
+        } else {
+            Ok(FoldPlan::Idle)
+        }
+    }
+}
+
+/// Only event-driven output can be idle. Fences, independent repairs
+/// and publication checks still run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FoldPlan {
     Rebuild,
     Incremental,
     Idle,
-}
-
-impl FoldPlan {
-    pub(crate) fn classify(since: i64, work_due: bool) -> Self {
-        if since < 0 {
-            Self::Rebuild
-        } else if work_due {
-            Self::Incremental
-        } else {
-            Self::Idle
-        }
-    }
 }
 
 /// Whether a fold at `indexed` may be published against a head read after it.
@@ -2970,14 +3016,28 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
-        use super::FoldPlan;
-        for work_due in [false, true] {
-            assert_eq!(FoldPlan::classify(-1, work_due), FoldPlan::Rebuild);
+    #[tokio::test]
+    async fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
+        use super::{FoldPlan, FoldRange};
+        let full = FoldRange(-1)
+            .plan(async |_| panic!("rebuild probed for work"))
+            .await
+            .unwrap();
+        assert_eq!(full, FoldPlan::Rebuild);
+        for (due, expected) in [(true, FoldPlan::Incremental), (false, FoldPlan::Idle)] {
+            let actual = FoldRange(0)
+                .plan(async |since| {
+                    assert_eq!(since, 0);
+                    Ok(due)
+                })
+                .await
+                .unwrap();
+            assert_eq!(actual, expected);
         }
-        assert_eq!(FoldPlan::classify(0, false), FoldPlan::Idle);
-        assert_eq!(FoldPlan::classify(0, true), FoldPlan::Incremental);
+        let failed = FoldRange(42)
+            .plan(async |_| Err(sqlx::Error::RowNotFound))
+            .await;
+        assert!(matches!(failed, Err(sqlx::Error::RowNotFound)));
     }
 
     #[test]
