@@ -248,6 +248,9 @@ impl MaterialExtension for TreeSway {
     fn fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
     }
+    fn prepass_fragment_shader() -> ShaderRef {
+        super::tree_prepass_fragment()
+    }
 }
 
 /// A surface's material: a tree's or bush's, or a stone's.
@@ -278,6 +281,9 @@ impl MaterialExtension for StoneBlend {
 
     fn fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        super::tree_prepass_fragment()
     }
 
     fn specialize(
@@ -367,7 +373,9 @@ fn lit_material(
         base_color: spec.base_color,
         base_color_texture: Some(texture),
         normal_map_texture: normal_map,
-        alpha_mode: spec.cutoff.map_or(AlphaMode::Opaque, AlphaMode::Mask),
+        // a cutoff of 0 discards nothing, but lets the depth prepass run the fragment stage, where
+        // the camera-to-player dither discards
+        alpha_mode: AlphaMode::Mask(spec.cutoff.unwrap_or(0.0)),
         // the leaf cards keep their normals on both faces
         cull_mode: if spec.cutoff.is_some() {
             None

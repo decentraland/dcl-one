@@ -1635,6 +1635,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     on bevy's lit material as in Unity, with a roughness of one minus their smoothness.
   - The wind moves the leaves in the depth and shadow passes too. Unity's moves the colour pass
     only; here the depth prepass has to match it.
+  - What stands between the camera and the player is dithered out, as scene meshes are, so a
+    trunk, a bush or a stone does not hide the avatar. Unity draws them whole. The trunks and stones
+    are alpha-tested at a cut-off of 0 (which cuts nothing) so the depth prepass discards the same
+    pixels; their shadows stay whole.
   - The textures are 512x512 (1024x1024 in Unity), uncompressed RGBA8 with their mips built when
     they load.
   - Their colliders are built over the ground collider's 64 m patch around the player, like the

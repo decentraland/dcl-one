@@ -106,6 +106,7 @@ pub(crate) fn wind_padding(wind: Option<&material::Wind>) -> f32 {
 fn embed_shaders(app: &mut App) {
     embedded_asset!(app, "landscape_tree.wgsl");
     embedded_asset!(app, "soft_shadows.wgsl");
+    embedded_asset!(app, "landscape_tree_prepass.wgsl");
 }
 
 pub(crate) fn tree_vertex_shader() -> ShaderRef {
@@ -123,6 +124,16 @@ pub(crate) fn soft_shadows_fragment() -> ShaderRef {
         format!(
             "embedded://{}",
             embedded_path!("soft_shadows.wgsl").display()
+        )
+        .into(),
+    )
+}
+
+pub(crate) fn tree_prepass_fragment() -> ShaderRef {
+    ShaderRef::Path(
+        format!(
+            "embedded://{}",
+            embedded_path!("landscape_tree_prepass.wgsl").display()
         )
         .into(),
     )
