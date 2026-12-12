@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { decodeFunctionData, type Hex } from "viem";
-import { reviewAttempt } from "@shop/model/review";
+import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -587,6 +587,17 @@ describe("running a credits group through the state machine", () => {
     const result = await runGroup(h.deps, h.group, h.resolved);
     expect(result).toMatchObject({ status: "failed", failure: { kind: "rejected" } });
     expect(statusOf(h).status).toBe("failed");
+    expect(h.shop.log.find((r) => r.name === "cancelCreditAuthorizations")?.body).toEqual({ salts: [`0x${"a1".repeat(32)}`] });
+    expect(h.relay.posts).toHaveLength(0);
+  });
+
+  it("a review that ends while the wallet signs: the group stops as refused, nothing is sent, and its credit is released", async () => {
+    const h = await harness();
+    const wallet = h.deps.ctx.provider;
+    // The wallet's signer finds the review over (as `intentProvider` does): it signs nothing.
+    const provider = { request: async (args: { method: string; params?: unknown }) => (args.method === "eth_signTypedData_v4" ? Promise.reject(new ReviewEndedError()) : wallet.request(args as never)) };
+    const result = await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, provider } }, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: new ReviewEndedError().message } });
     expect(h.shop.log.find((r) => r.name === "cancelCreditAuthorizations")?.body).toEqual({ salts: [`0x${"a1".repeat(32)}`] });
     expect(h.relay.posts).toHaveLength(0);
   });
