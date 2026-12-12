@@ -5,6 +5,13 @@ name: Creator Hub / Promote
 # current Latest back into a pre-release so the previous release is Latest again. Apps already on
 # the rolled-back version stay on it (the updater never downgrades); the fix is a new release.
 #
+# `minimum-version` writes a top-level `minimumVersion` into the release's update feeds, which makes
+# every installed app below that version take the update instead of being offered it: the prompt on
+# its Home page has no close button. Set it to the version being promoted to force every older app
+# to update. Every promote rewrites the key, so an empty value clears a minimum the feeds already
+# carry and the update becomes an ordinary, dismissible one. The force lasts only while this release
+# is Latest: a rollback, or a later release promoted without a minimum, ends it.
+#
 # The `creator-hub-promote` environment holds the release App key and requires a reviewer, so
 # every run waits for an approval.
 on:
@@ -19,6 +26,10 @@ on:
         required: true
         type: choice
         options: [promote, rollback]
+      minimum-version:
+        description: "Forces the update on apps below this version, for example 0.54.0. Empty: clears any previous one"
+        required: false
+        type: string
 
 # Reads this repository's tags only; the release repository is reached with the App token.
 permissions:
@@ -43,48 +54,107 @@ jobs:
           owner: decentraland
           repositories: creator-hub
 
-      - name: ${{ inputs.action }}
+      - name: Check ${{ inputs.version }}
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
           DCL_ONE_TOKEN: ${{ github.token }}
           REPO: decentraland/creator-hub
           VERSION: ${{ inputs.version }}
           ACTION: ${{ inputs.action }}
+          MINIMUM: ${{ inputs.minimum-version }}
+          FEEDS: ${{ runner.temp }}/feeds
         run: |
           set -euo pipefail
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::'$VERSION' is not a version like 0.54.0"; exit 1
+          fi
+          if [ -n "$MINIMUM" ]; then
+            if [ "$ACTION" != promote ]; then
+              echo "::error::minimum-version applies to promote only"; exit 1
+            fi
+            if ! [[ "$MINIMUM" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::'$MINIMUM' is not a version like 0.54.0"; exit 1
+            fi
+            if [ "$(printf '%s\n%s\n' "$MINIMUM" "$VERSION" | sort -V | head -1)" != "$MINIMUM" ]; then
+              echo "::error::minimum-version $MINIMUM is above the promoted version $VERSION"; exit 1
+            fi
           fi
           release=$(gh api "repos/$REPO/releases/tags/$VERSION") || {
             echo "::error::$REPO has no release $VERSION"; exit 1
           }
-          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          echo "LATEST=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)" >> "$GITHUB_ENV"
+          if [ "$ACTION" != promote ]; then
+            exit 0
+          fi
+          if [ "$(jq -r .prerelease <<<"$release")" != true ]; then
+            echo "::error::$VERSION is not a pre-release"; exit 1
+          fi
+          # creator-hub-desktop.yml tags creator-hub@X.Y.Z here only after every platform built,
+          # signed and passed the Windows signature check. Installers upload before those checks
+          # finish, so a pre-release without the tag may be half-built or wrongly signed.
+          if ! GH_TOKEN="$DCL_ONE_TOKEN" gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/creator-hub@$VERSION" >/dev/null 2>&1; then
+            echo "::error::$GITHUB_REPOSITORY has no tag creator-hub@$VERSION: its release run didn't finish cleanly"; exit 1
+          fi
+          # The update feeds the installed apps read; without them the release is invisible.
+          # A release from before the Linux build has no Linux installer and no Linux feed.
+          feeds='latest.yml latest-mac.yml'
+          if jq -e 'any(.assets[]; .name | test("\\.(AppImage|deb)$"))' <<<"$release" >/dev/null; then
+            feeds="$feeds latest-linux.yml"
+          fi
+          for feed in $feeds; do
+            if ! jq -e --arg f "$feed" 'any(.assets[]; .name == $f)' <<<"$release" >/dev/null; then
+              echo "::error::$VERSION has no $feed"; exit 1
+            fi
+          done
+          # Every promote rewrites `minimumVersion`, so an empty input clears a stale one. The
+          # patched feeds are uploaded by a later step, once the originals are safely an artifact.
+          mkdir -p "$FEEDS/before" "$FEEDS/after"
+          for feed in $feeds; do
+            gh release download "$VERSION" --repo "$REPO" --pattern "$feed" --dir "$FEEDS/before"
+            if [ -z "$MINIMUM" ] && ! grep -q '^minimumVersion:' "$FEEDS/before/$feed"; then
+              continue
+            fi
+            { [ -z "$MINIMUM" ] || echo "minimumVersion: $MINIMUM"
+              sed '/^minimumVersion:/d' "$FEEDS/before/$feed"
+            } > "$FEEDS/after/$feed"
+          done
 
+      # `gh release upload --clobber` deletes the asset before it uploads the new one, so a failed
+      # upload would leave the release without a feed and the patched copy dies with the runner.
+      - name: Keep the feeds this run replaces
+        if: ${{ inputs.action == 'promote' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feeds-before-${{ inputs.version }}
+          path: ${{ runner.temp }}/feeds/before
+          if-no-files-found: error
+
+      - name: ${{ inputs.action }}
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+          REPO: decentraland/creator-hub
+          VERSION: ${{ inputs.version }}
+          ACTION: ${{ inputs.action }}
+          MINIMUM: ${{ inputs.minimum-version }}
+          FEEDS: ${{ runner.temp }}/feeds
+        run: |
+          set -euo pipefail
           if [ "$ACTION" = promote ]; then
-            if [ "$(jq -r .prerelease <<<"$release")" != true ]; then
-              echo "::error::$VERSION is not a pre-release"; exit 1
-            fi
-            # creator-hub-desktop.yml tags creator-hub@X.Y.Z here only after every platform built,
-            # signed and passed the Windows signature check. Installers upload before those checks
-            # finish, so a pre-release without the tag may be half-built or wrongly signed.
-            if ! GH_TOKEN="$DCL_ONE_TOKEN" gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/creator-hub@$VERSION" >/dev/null 2>&1; then
-              echo "::error::$GITHUB_REPOSITORY has no tag creator-hub@$VERSION: its release run didn't finish cleanly"; exit 1
-            fi
-            # The update feeds the installed apps read; without them the release is invisible.
-            # A release from before the Linux build has no Linux installer and no Linux feed.
-            feeds='latest.yml latest-mac.yml'
-            if jq -e 'any(.assets[]; .name | test("\\.(AppImage|deb)$"))' <<<"$release" >/dev/null; then
-              feeds="$feeds latest-linux.yml"
-            fi
-            for feed in $feeds; do
-              if ! jq -e --arg f "$feed" 'any(.assets[]; .name == $f)' <<<"$release" >/dev/null; then
-                echo "::error::$VERSION has no $feed"; exit 1
-              fi
+            patched=$(find "$FEEDS/after" -maxdepth 1 -type f | sort)
+            for file in $patched; do
+              gh release upload "$VERSION" --repo "$REPO" --clobber "$file"
             done
+            if [ -n "$patched" ]; then
+              if [ -n "$MINIMUM" ]; then
+                echo "Feeds now force the update on apps below $MINIMUM" | tee -a "$GITHUB_STEP_SUMMARY"
+              else
+                echo "Feeds no longer force the update" | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
             gh release edit "$VERSION" --repo "$REPO" --prerelease=false --latest --title "$VERSION"
           else
-            if [ "$latest" != "$VERSION" ]; then
-              echo "::error::$VERSION is not the Latest release (Latest is ${latest:-none})"; exit 1
+            if [ "$LATEST" != "$VERSION" ]; then
+              echo "::error::$VERSION is not the Latest release (Latest is ${LATEST:-none})"; exit 1
             fi
             # The title marks it, so creator-hub-drop.yml leaves it alone instead of deleting it
             # with the ordinary pre-releases.
@@ -92,4 +162,4 @@ jobs:
           fi
 
           now=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || echo none)
-          echo "Latest was ${latest:-none}, now $now" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Latest was ${LATEST:-none}, now $now" | tee -a "$GITHUB_STEP_SUMMARY"

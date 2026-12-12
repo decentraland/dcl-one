@@ -101,4 +101,34 @@ describe('UpdateSettings', () => {
       );
     });
   });
+
+  describe('when an update downloaded in the background', () => {
+    const downloadFinished = (emit: (progress: Partial<DownloadProgress>) => void) =>
+      emit({ percent: 100, finished: true, isDownloading: false, version: '1.2.3' });
+
+    it('should offer to install it without checking again first', async () => {
+      const { emit } = await renderWithUpdater();
+
+      downloadFinished(emit);
+
+      expect(screen.getByRole('button', { name: 'Install now' })).toHaveProperty('disabled', false);
+    });
+
+    it('should tell the user the app will restart', async () => {
+      const { emit } = await renderWithUpdater();
+
+      downloadFinished(emit);
+
+      expect(screen.getByText(en.modal.app_settings.update.auto_restart)).toBeDefined();
+    });
+
+    it('should install it when clicked', async () => {
+      const { emit } = await renderWithUpdater();
+      downloadFinished(emit);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Install now' }));
+
+      expect(settingsPreload.quitAndInstall).toHaveBeenCalledWith('1.2.3');
+    });
+  });
 });

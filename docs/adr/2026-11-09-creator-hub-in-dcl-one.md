@@ -67,7 +67,10 @@ What else changes:
   `release` set publishes one too. Every other run on `main` builds the unsigned test installers
   and publishes nothing. A person makes a pre-release Latest with `creator-hub-promote.yml` (`promote`), and `rollback` turns the current Latest
   back into a pre-release. Both run in the `creator-hub-promote` environment, which requires a
-  reviewer. Promotion needs the `creator-hub@X.Y.Z` tag here, which the desktop workflow creates
+  reviewer. A promotion may also carry `minimum-version`, which writes a top-level `minimumVersion`
+  into the release's update feeds: every installed app below that version must take the update, and
+  the prompt on its Home page has no close button. The force lives in those feeds, so it lasts only
+  while that release is Latest, and an empty `minimum-version` on a later promote clears it. Promotion needs the `creator-hub@X.Y.Z` tag here, which the desktop workflow creates
   only after all installers built and passed the signature check: the installers upload before
   those checks end, so a pre-release alone may be half-built. A newer merge never cancels a
   release in progress on `main`, but GitHub keeps only one *queued* run per concurrency group: when
