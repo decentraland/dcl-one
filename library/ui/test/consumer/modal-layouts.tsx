@@ -16,6 +16,7 @@ createRoot(document.getElementById('root')!).render(
     <p>Page</p>
     <Modal
       layout={layout}
+      mobileBackLabel={query.has('back') ? 'Back' : undefined}
       pageContent={kind === 'page'}
       title="Genesis Plaza"
       description={layout === 'message' ? 'You will return to Genesis Plaza.' : undefined}

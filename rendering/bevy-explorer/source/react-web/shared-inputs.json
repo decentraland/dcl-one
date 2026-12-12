@@ -22045,11 +22045,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "7969de48a32fbe3975d5d1d19c1f270470660c9225e28856ed2dd1acc4d995ea"
+      "sha256": "e5330d71cf907835037adfcd532015617fed06c4d725d15646086b951a0833b4"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "d35a3eed9623c9f5169714544ab1f8c2351b93741e8c168c7376f09a8db1679a"
+      "sha256": "beb1bacf51c940d0dfa406233be7be3bb7b56fd559c555250dfef76f70a3c08a"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
