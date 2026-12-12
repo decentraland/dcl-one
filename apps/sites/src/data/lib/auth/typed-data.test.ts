@@ -53,7 +53,7 @@ const META_TX = {
     ],
   },
   primaryType: "MetaTransaction",
-  message: { nonce: "0", from: "0x1", functionSignature: "0x00" },
+  message: { nonce: "0", from: "0x1111111111111111111111111111111111111111", functionSignature: "0x00" },
 };
 
 beforeEach(() => {

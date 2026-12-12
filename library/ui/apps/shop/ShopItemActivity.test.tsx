@@ -115,6 +115,34 @@ describe('ShopActivityListings', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
+  it('should draw placeholder rows and no summary while its reads have not answered, never "Showing 0-0 of 0"', () => {
+    listings({ rows: [], total: 0, loaded: false })
+    expect(screen.getAllByTestId('activity-placeholder')).toHaveLength(5)
+    expect(screen.queryByText(/Showing/)).toBeNull()
+    expect(screen.getByRole('table', { name: 'Listings' })).toHaveAttribute('aria-busy', 'true')
+  })
+
+  it('should read as a table: the column titles, and each value as a cell of its row', () => {
+    listings()
+    const table = screen.getByRole('table', { name: 'Listings' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'Seller',
+      'Issue number',
+      'Price',
+      'Expires'
+    ])
+    const row = within(table).getAllByRole('row')[1]
+    expect(within(row).getAllByRole('cell')[1]).toHaveTextContent('# 7')
+    expect(table).not.toHaveAttribute('aria-busy')
+  })
+
+  it("should put the caller's notice over the table, not inside it", () => {
+    listings({ failed: { onRetry: () => undefined, message: 'Some issue numbers could not be loaded.' } })
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Some issue numbers could not be loaded.')
+    expect(alert.closest('[role="table"]')).toBeNull()
+  })
+
   it('should say a failed read failed, with a retry, instead of saying no copies are on sale', () => {
     const onRetry = vi.fn()
     listings({ rows: [], total: 0, loaded: false, failed: { onRetry } })
@@ -165,6 +193,16 @@ describe('ShopActivityOwners', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
+  it('should draw placeholder rows while the owners have not answered, and read as a table once they have', () => {
+    const view = owners({ loaded: false })
+    expect(screen.getAllByTestId('activity-placeholder')).toHaveLength(5)
+    view.unmount()
+    owners({ rows: [{ key: '1000', owner: SELLER, issuedId: '3', href: '/shop/token/0xc0/1000' }], total: 1 })
+    const table = screen.getByRole('table', { name: 'Owners' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Owner', 'Issue number'])
+    expect(within(within(table).getAllByRole('row')[1]).getAllByRole('cell')[1]).toHaveTextContent('# 3')
+  })
+
   it("should link each copy from its owner's row", () => {
     owners({ rows: [{ key: '1000', owner: SELLER, issuedId: '3', href: '/shop/token/0xc0/1000' }], total: 1 })
     const row = screen.getByTestId('activity-owner')
@@ -192,6 +230,27 @@ describe('ShopActivityOffers', () => {
     )
     expect(screen.getByText('There are no offers yet')).toBeInTheDocument()
     expect(screen.getByTestId('activity-make-offer')).toHaveAttribute('href', '/shop/item/0xc0/1/bid')
+  })
+
+  it('should draw placeholder rows under the column titles while the offers have not answered', () => {
+    render(
+      <ShopActivityOffers
+        rows={[]}
+        loaded={false}
+        sort="highest"
+        onSort={() => undefined}
+        total={0}
+        network="polygon"
+        bidHref="/shop/item/0xc0/1/bid"
+        {...paging}
+        {...routing}
+      />
+    )
+    const table = screen.getByRole('table', { name: 'Offers' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Bidder', 'Price', 'Expires'])
+    expect(screen.getAllByTestId('activity-placeholder')).toHaveLength(5)
+    expect(screen.queryByText('There are no offers yet')).toBeNull()
+    expect(screen.queryByText(/Showing/)).toBeNull()
   })
 
   it('should say a refresh failed over the offers it already shows, with a retry', () => {
@@ -283,6 +342,16 @@ describe('ShopLatestSales', () => {
 })
 
 describe('ShopItemActivity', () => {
+  it('should draw only the tabs it is given', () => {
+    render(
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+        <p>owners</p>
+      </ShopItemActivity>
+    )
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Owners'])
+  })
+
+
   it('should give each block its own tab and panel ids, so two blocks never point at each other', () => {
     render(
       <>

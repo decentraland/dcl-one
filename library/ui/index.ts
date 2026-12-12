@@ -15,6 +15,13 @@ export type {
   NavBarSection,
   NavBarSignIn
 } from './components/NavBar/NavBar'
+export { DECENTRALAND_SOCIALS, Footer, FooterChevron } from './components/Footer/Footer'
+export type {
+  FooterColumn,
+  FooterLink,
+  FooterProps,
+  FooterSocial
+} from './components/Footer/Footer'
 export {
   decentralandNavigation,
   decentralandNavigationSection,
@@ -183,6 +190,8 @@ export { pressedWith } from './components/ContextMenu/pressedWith'
 export type { PressedWith } from './components/ContextMenu/pressedWith'
 export { CountBadge } from './components/CountBadge/CountBadge'
 export type { CountBadgeProps } from './components/CountBadge/CountBadge'
+export { Table } from './components/Table/Table'
+export type { TableColumn, TableProps } from './components/Table/Table'
 export { DateField } from './components/DateField/DateField'
 export type { DateFieldProps } from './components/DateField/DateField'
 export { DclLogo } from './components/DclLogo/DclLogo'
@@ -304,6 +313,11 @@ export { CreditsPack } from './components/CreditsPack/CreditsPack'
 export type { CreditsPackProps } from './components/CreditsPack/CreditsPack'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,
@@ -335,6 +349,7 @@ export {
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
 export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
+export { useScrolledMark } from './hooks/useScrolledMark'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'
 export type { NotificationsPanelProps } from './components/NotificationsPanel/NotificationsPanel'
@@ -347,10 +362,13 @@ export {
   DateRangeDropdown,
   DateRangePicker,
   DateRangePickerMobile,
-  DateRangeTrigger
+  DateRangeTrigger,
+  formatDateRange
 } from './components/DateRangePicker/DateRangePicker'
 export type {
   DateRange,
   DateRangeLabels,
   DateRangePreset
 } from './components/DateRangePicker/DateRangePicker'
+export { ManaAmount } from './components/ManaAmount/ManaAmount'
+export type { ManaAmountProps, ManaNetwork } from './components/ManaAmount/ManaAmount'

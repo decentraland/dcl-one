@@ -1,4 +1,4 @@
-import { DateRangeDropdown, useEventsCopy, type DateRangePreset } from "@dcl/one-ui";
+import { DateRangeDropdown, formatDateRange, useEventsCopy, type DateRangePreset } from "@dcl/one-ui";
 
 import { addDays, fullRange, type DateRange } from "./date-range";
 
@@ -21,11 +21,8 @@ export function EventsDateRange({ today, range, onChange }: EventsDateRangeProps
     { id: "next-7", label: text("Next 7 days"), range: { start: today, end: addDays(today, 6) } },
     { id: "next-30", label: text("Next 30 days"), range: { start: today, end: addDays(today, 29) } },
   ];
-  // The picker formats in UTC, so a date-only value names the same day in every zone.
-  const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" });
-  const label = range
-    ? format.formatRange(new Date(`${range.start}T00:00:00Z`), new Date(`${range.end}T00:00:00Z`))
-    : text("Any date");
+  // The server renders this label: the shared formatter writes it the same in Node and in every browser.
+  const label = range ? formatDateRange(range, locale) : text("Any date");
   return (
     <div role="group" aria-label={text("Event dates")}>
       <DateRangeDropdown

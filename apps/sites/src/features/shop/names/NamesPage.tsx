@@ -63,7 +63,8 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
   const wallet = useLandWallet();
   const location = useLocation();
   const navigate = useNavigate();
-  const marketplace = useMarketplace();
+  // The resale link only for a visitor who can buy one: NAME resales settle on Ethereum, web3 only.
+  const marketplace = useMarketplace("web3");
   const navResume = (location.state as NamesNavState | null)?.resumeName;
   const navAdded = (location.state as NamesNavState | null)?.creditsAdded;
   const navAddedFor = (location.state as NamesNavState | null)?.creditsFor;
