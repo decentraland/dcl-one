@@ -610,7 +610,7 @@ fn only_a_plain_buy_asking_for_eth_gets_the_eth_widget() {
     for asked in [
         json!({ "cryptoCurrencyCode": "ETH" }),
         json!({ "cryptoCurrencyCode": "ETH", "isNFT": false }),
-        json!({ "cryptoCurrencyCode": "ETH", "isNFT": null, "nftData": null, "calldata": null, "contractAddress": null, "contractId": null }),
+        json!({ "cryptoCurrencyCode": "ETH", "isNFT": null, "nftData": null, "calldata": null, "contractAddress": null, "contractId": null, "tradeType": null, "estimatedGasLimit": null }),
     ] {
         assert_eq!(sells(&asked), Sells::Eth, "{asked}");
     }
@@ -625,6 +625,8 @@ fn only_a_plain_buy_asking_for_eth_gets_the_eth_widget() {
         json!({ "cryptoCurrencyCode": "ETH", "calldata": "" }),
         json!({ "cryptoCurrencyCode": "ETH", "contractAddress": "" }),
         json!({ "cryptoCurrencyCode": "ETH", "contractId": "" }),
+        json!({ "cryptoCurrencyCode": "ETH", "tradeType": "" }),
+        json!({ "cryptoCurrencyCode": "ETH", "estimatedGasLimit": 0 }),
     ] {
         assert_eq!(sells(&asked), Sells::Mana, "{asked}");
     }

@@ -33,19 +33,24 @@
 //! **Differences from upstream:**
 //! - The order read answers 401 to an unsigned caller *before* calling
 //!   Transak; upstream reads the order first.
-//! - The order read returns only the fields its clients read: `meta.orderId`
-//!   and `data` with `id`, `status`, `transactionHash`, `walletAddress`,
-//!   `errorMessage`, `isNFTOrder`, `cryptoAmount`, `cryptoCurrency` and
-//!   `network`. That's the union of decentraland-dapps' gateway saga
-//!   (`status`, `transactionHash`, `errorMessage`), the Shop UI's
-//!   `TransakOrderStatus` (which also shows what was bought, how much, and the
-//!   network it lands on), and upstream's declared `OrderResponse`. Upstream
-//!   passes Transak's whole order, with its payment and personal fields.
-//! - The widget sells ETH, on Ethereum alone, to a caller that asks for exactly
-//!   `cryptoCurrencyCode: "ETH"` in a plain buy (no NFT checkout, no contract
-//!   call): the network fee an email account pays from its own address when it
-//!   buys on Ethereum. Every other widget sells MANA on both networks, whatever
-//!   the caller asks, as upstream's always does.
+//! - The order read returns only the fields its clients read, plus
+//!   `cryptoCurrency`: `meta.orderId` and `data` with `id`, `status`,
+//!   `transactionHash`, `walletAddress`, `errorMessage`, `isNFTOrder`,
+//!   `cryptoAmount`, `cryptoCurrency` and `network`. That's the union of
+//!   decentraland-dapps' gateway saga (`status`, `transactionHash`,
+//!   `errorMessage`), the Shop UI's `TransakOrderStatus` (how much, and the
+//!   network it lands on), and upstream's declared `OrderResponse`.
+//!   `cryptoCurrency` is there so a client can tell an ETH order from a MANA
+//!   one; no client reads it yet. Upstream passes Transak's whole order, with
+//!   its payment and personal fields.
+//! - The widget sells ETH, on Ethereum alone and only to buy, to a caller that
+//!   asks for exactly `cryptoCurrencyCode: "ETH"` in a plain buy (no NFT
+//!   checkout, and no contract call, trade type or gas limit): the network fee
+//!   an email account pays from its own address when it buys on Ethereum.
+//!   Every other widget sells MANA on both networks, whatever currency or
+//!   network the caller asks for, as upstream's always does, and keeps the
+//!   caller's other options as upstream does: its `productsAvailed` included,
+//!   so `SELL` still opens the off-ramp.
 //! - An order id that is not `[A-Za-z0-9-]{1,64}` is 400. A Transak 404 is 404,
 //!   and any other failure 502. Upstream answers 500.
 //! - `x-user-ip` is the client address the server pinned (`client_ip`), never a
@@ -647,9 +652,11 @@ struct WidgetOptions {
 }
 
 /// What a widget sells. Upstream's sells MANA alone, on both networks, whatever
-/// the caller asks. ETH is the network fee an email account pays from its own
-/// address when it buys on Ethereum, so it is sold on Ethereum alone (Polygon's
-/// fee isn't paid in ETH), and only to buy.
+/// currency or network the caller asks for. ETH is the network fee an email
+/// account pays from its own address when it buys on Ethereum, so it is sold on
+/// Ethereum alone (Polygon's fee isn't paid in ETH), and the ETH widget alone
+/// is pinned to buying (`productsAvailed: BUY`). The MANA one keeps the
+/// caller's `productsAvailed`, as upstream does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sells {
     Mana,
@@ -659,13 +666,16 @@ enum Sells {
 impl Sells {
     /// ETH for a caller that asks for exactly `ETH` in a plain buy; MANA for
     /// everything else, an NFT checkout or a contract call asking for ETH
-    /// included.
+    /// included. Any value of a checkout's or a contract call's option, even
+    /// an empty one, makes it not plain; `null` is the option left out.
     fn asked(options: &WidgetOptions) -> Self {
         let plain = options.is_nft != Some(true)
             && options.nft_data.is_none()
             && options.calldata.is_none()
             && options.contract_address.is_none()
-            && options.contract_id.is_none();
+            && options.contract_id.is_none()
+            && options.trade_type.is_none()
+            && options.estimated_gas_limit.is_none();
         if plain && options.crypto_currency_code.as_deref() == Some("ETH") {
             Sells::Eth
         } else {
@@ -742,9 +752,10 @@ pub async fn widget_url(
         return ApiError::bad_request("Invalid JSON body").into_response();
     };
     // Last, so the server's values win over the caller's. `cyptoCurrencyList`
-    // is upstream's spelling, sent as is for parity. Transak reads no key
-    // spelled that way, so it pins nothing: `cryptoCurrencyCode` and
-    // `networks` do.
+    // is upstream's spelling: the MANA widget sends it for parity with
+    // upstream, and the ETH widget the same key, so the two differ only in
+    // values. Transak reads no key spelled that way, so it pins nothing:
+    // `cryptoCurrencyCode` and `networks` do.
     for (key, value) in [
         ("apiKey", transak.api_key.as_str()),
         ("referrerDomain", transak.referrer_domain.as_str()),
