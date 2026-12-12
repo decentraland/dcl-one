@@ -2101,6 +2101,7 @@ fn the_decision_is_cached_only_after_installing_the_served_chains() {
     };
     assert_ne!(installed, mainnet);
     catalog::install_served_chains(&Default::default());
+    assert_eq!(catalog::served_chains(), (11_155_111, 80_002));
     assert!(std::ptr::eq(
         installed,
         item_offer::decision_sha256().as_ref()
