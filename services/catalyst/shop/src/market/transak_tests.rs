@@ -120,6 +120,7 @@ async fn fake_transak() -> (String, Shared) {
                     "walletAddress": wallet,
                     "isNFTOrder": false,
                     "cryptoAmount": 512.5,
+                    "cryptoCurrency": "MANA",
                     "network": "polygon",
                     "fiatAmount": 25,
                     "email": "jane.doe@example.com",
@@ -425,6 +426,7 @@ async fn the_order_read_answers_its_wallet_the_fields_clients_read() {
                 "errorMessage": null,
                 "isNFTOrder": false,
                 "cryptoAmount": 512.5,
+                "cryptoCurrency": "MANA",
                 "network": "polygon",
             },
         }}),
@@ -528,6 +530,75 @@ async fn the_widget_sends_the_callers_options_under_the_servers_own() {
         )
     );
     assert!(!body.to_string().contains("widget-detail"));
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn the_widget_sells_eth_on_ethereum_only_to_a_plain_buy_that_asks_for_it() {
+    let Some(db) = OwnDb::create("transak_widget_eth").await else {
+        return;
+    };
+    let (url, fake) = fake_transak().await;
+    let app = replica(&db.pool, &url);
+
+    let wallet = address();
+    let (status, body) = widget(
+        app.clone(),
+        json!({ "defaultNetwork": "polygon", "walletAddress": wallet, "productsAvailed": "SELL", "cryptoCurrencyCode": "ETH" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "ok": true, "data": WIDGET }))
+    );
+    assert_eq!(
+        fake.lock().unwrap().widgets.pop().unwrap(),
+        json!({ "widgetParams": {
+            "walletAddress": wallet,
+            "apiKey": "transak-api-key-example",
+            "referrerDomain": "shop.example.com",
+            "networks": "ethereum",
+            "defaultNetwork": "ethereum",
+            "productsAvailed": "BUY",
+            "cryptoCurrencyCode": "ETH",
+            "defaultCryptoCurrency": "ETH",
+            "cyptoCurrencyList": "ETH",
+        }}),
+        "ETH on Ethereum alone, and only to buy"
+    );
+
+    // Anything else is upstream's MANA widget: another code, another case, or a
+    // checkout that would spend what it buys.
+    for asked in [
+        json!({ "cryptoCurrencyCode": "eth" }),
+        json!({ "cryptoCurrencyCode": "USDC" }),
+        json!({ "cryptoCurrencyCode": "ETH", "isNFT": true }),
+        json!({ "cryptoCurrencyCode": "ETH", "calldata": "0x00" }),
+        json!({ "cryptoCurrencyCode": "ETH", "contractAddress": "0x0000000000000000000000000000000000000001" }),
+        json!({ "cryptoCurrencyCode": "ETH", "contractId": "c" }),
+    ] {
+        let (status, _) = widget(app.clone(), asked.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{asked}");
+        let sent = fake.lock().unwrap().widgets.pop().unwrap();
+        let params = &sent["widgetParams"];
+        assert_eq!(
+            (
+                params["networks"].as_str(),
+                params["cryptoCurrencyCode"].as_str(),
+                params["defaultCryptoCurrency"].as_str(),
+                params["cyptoCurrencyList"].as_str(),
+            ),
+            (
+                Some("ethereum,polygon"),
+                Some("MANA"),
+                Some("MANA"),
+                Some("MANA")
+            ),
+            "{asked}"
+        );
+        assert!(params.get("productsAvailed").is_none(), "{asked}");
+        assert!(params.get("defaultNetwork").is_none(), "{asked}");
+    }
     db.drop().await;
 }
 
