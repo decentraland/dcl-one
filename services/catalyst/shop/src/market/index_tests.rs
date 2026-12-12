@@ -6472,14 +6472,18 @@ async fn nft_fold_rows(pool: &PgPool) -> Vec<(String, String, String, String)> {
 /// Whether the network's `nft` and `nft_order` projections hold a write no
 /// publication has acknowledged.
 async fn nft_projections_pending(pool: &PgPool) -> (bool, bool) {
-    sqlx::query_as(
+    let (nft, orders): (Option<bool>, Option<bool>) = sqlx::query_as(
         "SELECT bool_or(pending) FILTER (WHERE projection = 'nft'),
                 bool_or(pending) FILTER (WHERE projection = 'nft_order')
          FROM shop.projection_write WHERE indexer = 'nft' AND network = 'ethereum'",
     )
     .fetch_one(pool)
     .await
-    .unwrap()
+    .unwrap();
+    (
+        nft.expect("missing nft projection acknowledgement"),
+        orders.expect("missing nft_order projection acknowledgement"),
+    )
 }
 
 async fn publish_nft_fold(pool: &PgPool) {
@@ -6490,6 +6494,51 @@ async fn publish_nft_fold(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_polygon_rebuild_repairs_each_part_of_the_token_id() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let net = ChainNet::Matic;
+    let owner = chain_walk::test_owner(pool, &NftIndex::new(net), &IndexSettings::default()).await;
+    sqlx::query(
+        "INSERT INTO shop.nft_event
+            (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address)
+         VALUES ('matic', 1, 0, 100, 'transfer', $1, $1, $2::text::numeric + 7, $3)",
+    )
+    .bind(ALICE)
+    .bind(crate::shared::collections::ITEM_SHIFT)
+    .bind(BOB)
+    .execute(pool).await.unwrap();
+    assert_eq!(
+        nft_index::fold(pool, net, None, &owner).await.unwrap().nfts,
+        1
+    );
+    for edit in [
+        "UPDATE shop.nft SET item_id = NULL WHERE network = 'matic'",
+        "UPDATE shop.nft SET issued_id = NULL WHERE network = 'matic'",
+    ] {
+        sqlx::query(edit).execute(pool).await.unwrap();
+        assert_eq!(
+            nft_index::fold(pool, net, None, &owner).await.unwrap().nfts,
+            1
+        );
+        let ids: (i64, i64) = sqlx::query_as(
+            "SELECT item_id::bigint, issued_id::bigint FROM shop.nft WHERE network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, (1, 7));
+    }
+    assert_eq!(
+        nft_index::fold(pool, net, None, &owner).await.unwrap().nfts,
+        0
+    );
+    db.drop().await;
 }
 
 /// A rebuild (`since` -1, the fold after a rewind cleared `fold_through`)

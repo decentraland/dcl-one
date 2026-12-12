@@ -541,6 +541,7 @@ ON CONFLICT (network, contract_address, token_id) DO UPDATE SET
     minted_block = EXCLUDED.minted_block, minted_at = EXCLUDED.minted_at,
     transferred_block = EXCLUDED.transferred_block, transferred_log = EXCLUDED.transferred_log,
     transferred_at = EXCLUDED.transferred_at, sold_at = EXCLUDED.sold_at
+-- Keep both comparison tuples in the same order as every column in SET.
 WHERE (nft.owner, nft.item_id, nft.issued_id, nft.wearable_id, nft.ens_subdomain, nft.minted_block, nft.minted_at,
        nft.transferred_block, nft.transferred_log, nft.transferred_at, nft.sold_at)
     IS DISTINCT FROM (EXCLUDED.owner, EXCLUDED.item_id, EXCLUDED.issued_id, EXCLUDED.wearable_id, EXCLUDED.ens_subdomain,
@@ -582,6 +583,7 @@ ON CONFLICT (network, contract_address, token_id) DO UPDATE SET
     seller = EXCLUDED.seller, buyer = EXCLUDED.buyer, price = EXCLUDED.price, expires_at = EXCLUDED.expires_at,
     created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at,
     updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log
+-- Keep both comparison tuples in the same order as every column in SET.
 WHERE (nft_order.order_id, nft_order.marketplace_address, nft_order.status, nft_order.seller, nft_order.buyer,
        nft_order.price, nft_order.expires_at, nft_order.created_at, nft_order.updated_at, nft_order.updated_block,
        nft_order.updated_log)
@@ -813,6 +815,7 @@ async fn fold_registry_data(
     let mut written = 0;
     for start in (0..cols.0.len()).step_by(1_000) {
         let end = (start + 1_000).min(cols.0.len());
+        // Keep both comparison tuples in the same order as every column in SET.
         written += sqlx::query(
             "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log, updated_time, updated_time_block) \
              SELECT a, t::numeric, n, d, b, l, bt, b FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::int[], $7::bigint[]) AS u(a, t, n, d, b, l, bt) \

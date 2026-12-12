@@ -8629,7 +8629,7 @@ generic plan. That plan cannot see the bound, so it scans every
 The NFT fold's upserts of `shop.nft`, `shop.nft_order` and `shop.land_data`
 update a stored row only when one of the columns they set differs from the
 fold's result (`IS DISTINCT FROM` over every column of the SET list, as the
-legacy order and bid folds do). A rebuild (`since = -1`, after a rewind
+legacy order fold does). A rebuild (`since = -1`, after a rewind
 cleared `fold_through`) still reads every key of the network and locks each
 conflicting row, but rewrites only the rows whose result changed, and
 repairs a row edited by hand. An unchanged row fires no row trigger and is
@@ -10754,9 +10754,9 @@ network: an ownership change files it anew.
   of thousands of `shop.nft` rows), not every NFT a creator holds.
 - **The index build.** The index is listed in
   `schema_migrate::CONCURRENT_INDEXES`. Its write cost is one entry per NAME
-  row. `minted_block` is indexed through `INCLUDE`, but the nft fold's upsert
-  writes the value a row already holds, so its updates stay HOT, and it
-  skips a row whose fold result it already holds.
+  row. The NFT fold skips unchanged rows. When another column changes
+  and `minted_block` retains its value, including it in this index does
+  not prevent a HOT update.
 
 No feed starts a directory read. The grouped unified feeds and the trending
 rail name their rows' creators the way the top-creators rail names its page
