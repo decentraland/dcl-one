@@ -20993,7 +20993,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/Upcoming.tsx",
-      "sha256": "58c120e2b08a011e50caa696dfb236a7ec6fb9e91670e41a7b470cfbf02ceeb9"
+      "sha256": "99ecd424791eaaf01560275b61ff1371a8988987569cfc3042d143b6bfd64498"
     },
     {
       "path": "library/ui/apps/sites/events/UsersTable.module.css",
@@ -21013,7 +21013,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "eb68a2a39b831b15f6369fce2582117c40638f941a3bef4c803b8482fd1e2749"
+      "sha256": "96906a9468cd99d9e4fd29b632053c82a38cd507000b47ebb9950630c59313b5"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -21889,11 +21889,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "de84821353f64246cd0b3aedde432c078f8ace5c9da148a0311030b144f899d3"
+      "sha256": "fb86d1cb2080f7292e7d7cfe64457955763545c303acc09f19748ec59bd73245"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "20299c6af5a73837446fe267aae6d64350b8da711b22fda3c1966079edfd0494"
+      "sha256": "9b08269c1442f4faeff7df94ca4a6a6e3c26ea802e267a0cdc25f113d9230855"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
