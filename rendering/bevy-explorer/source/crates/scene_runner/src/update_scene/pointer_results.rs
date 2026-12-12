@@ -1,7 +1,7 @@
 use bevy::{
     diagnostic::FrameCount,
     ecs::{entity::Entities, system::SystemParam},
-    input::InputSystem,
+    input::{keyboard::KeyboardInput, ButtonState, InputSystem},
     math::FloatOrd,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -280,6 +280,16 @@ pub struct PressCapture {
     pub info: PointerTargetInfo,
     pub mode: ActionCandidateMode,
     pub lock: bool,
+}
+
+impl PressCapture {
+    fn drag_event(&self) -> PointerEventType {
+        if self.lock {
+            PointerEventType::PetDragLocked
+        } else {
+            PointerEventType::PetDrag
+        }
+    }
 }
 
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
@@ -1800,7 +1810,6 @@ fn send_action_events(
     pointer_requests: Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &GlobalTransform)>,
     input_mgr: InputManager,
-    walk: Res<WalkToggle>,
     timestamp: Res<MonotonicTimestamp<PbPointerEventsResult>>,
     time: Res<Time>,
     mut action_target: ResMut<PointerActionTarget>,
@@ -1811,6 +1820,7 @@ fn send_action_events(
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
     mut presses: Local<ScenePresses>,
+    (mut keyboard, walk): (EventReader<KeyboardInput>, Res<WalkToggle>),
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
@@ -1818,95 +1828,96 @@ fn send_action_events(
     // (a drag lock, and the cursor lock with it) ends with the key. The scene roots hear walking
     // start and stop instead (`WalkToggle`: a tap keeps it on until the next one), whatever entity
     // took the key's press.
-    let edges = input_mgr.scene_edges(&mut presses);
+    let edges = input_mgr.scene_edges(&mut presses, keyboard.read());
+    let frame_delta = input_mgr.get_analog(POINTER_SET, InputPriority::Scene);
+    let mut dragged = HashSet::new();
 
-    for down in edges.down.iter().map(IaToDcl::to_dcl) {
-        let consumed_by = match resolve_action_winner(
-            target.0.as_ref(),
-            &proximity,
-            &pointer_requests,
-            ActionCategory::Press,
-            down,
-        ) {
-            Some((info, mode)) => {
-                // `send_action_event` is a no-op if the winner has no PetDown
-                // entry, so calling it unconditionally is safe — and necessary,
-                // since the press winner is now resolved per-category and may
-                // be capturing the press only for drag.
-                let consumed = send_action_event(
-                    &pointer_requests,
-                    &mut scenes,
-                    &timestamp,
-                    &time,
-                    &info,
-                    mode,
-                    PointerEventType::PetDown,
-                    down,
-                    None,
-                    &synthetic,
-                    &mut log,
-                    frame.0,
-                );
-                // Capture the press winner so subsequent PetDrag/Locked CRDTs
-                // fire on the same entity even if cursor / proximity state
-                // changes mid-drag. PetDragLocked overrides PetDrag when both
-                // are present (HashMap.insert overwrites).
-                if filtered_events(
-                    &pointer_requests,
-                    &info,
-                    mode,
-                    PointerEventType::PetDrag,
-                    down,
-                )
-                .next()
-                .is_some()
-                {
-                    debug!("added drag");
-                    action_target.entities.insert(
+    for (action, state) in edges {
+        let button = action.to_dcl();
+        if state == ButtonState::Pressed {
+            let down = button;
+            let consumed_by = match resolve_action_winner(
+                target.0.as_ref(),
+                &proximity,
+                &pointer_requests,
+                ActionCategory::Press,
+                down,
+            ) {
+                Some((info, mode)) => {
+                    // `send_action_event` is a no-op if the winner has no PetDown
+                    // entry, so calling it unconditionally is safe — and necessary,
+                    // since the press winner is now resolved per-category and may
+                    // be capturing the press only for drag.
+                    let consumed = send_action_event(
+                        &pointer_requests,
+                        &mut scenes,
+                        &timestamp,
+                        &time,
+                        &info,
+                        mode,
+                        PointerEventType::PetDown,
                         down,
-                        PressCapture {
-                            info: info.clone(),
-                            mode,
-                            lock: false,
-                        },
+                        None,
+                        &synthetic,
+                        &mut log,
+                        frame.0,
                     );
-                }
-                if filtered_events(
-                    &pointer_requests,
-                    &info,
-                    mode,
-                    PointerEventType::PetDragLocked,
-                    down,
-                )
-                .next()
-                .is_some()
-                {
-                    debug!("added drag lock");
-                    action_target.entities.insert(
+                    // Capture the press winner so subsequent PetDrag/Locked CRDTs
+                    // fire on the same entity even if cursor / proximity state
+                    // changes mid-drag. PetDragLocked overrides PetDrag when both
+                    // are present (HashMap.insert overwrites).
+                    if filtered_events(
+                        &pointer_requests,
+                        &info,
+                        mode,
+                        PointerEventType::PetDrag,
                         down,
-                        PressCapture {
-                            info: info.clone(),
-                            mode,
-                            lock: true,
-                        },
-                    );
+                    )
+                    .next()
+                    .is_some()
+                    {
+                        debug!("added drag");
+                        action_target.entities.insert(
+                            down,
+                            PressCapture {
+                                info: info.clone(),
+                                mode,
+                                lock: false,
+                            },
+                        );
+                    }
+                    if filtered_events(
+                        &pointer_requests,
+                        &info,
+                        mode,
+                        PointerEventType::PetDragLocked,
+                        down,
+                    )
+                    .next()
+                    .is_some()
+                    {
+                        debug!("added drag lock");
+                        action_target.entities.insert(
+                            down,
+                            PressCapture {
+                                info: info.clone(),
+                                mode,
+                                lock: true,
+                            },
+                        );
+                    }
+                    consumed
                 }
-                consumed
+                None => None,
+            };
+            if down != InputAction::IaWalk {
+                events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
             }
-            None => None,
-        };
-        if down != InputAction::IaWalk {
-            events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
+            continue;
         }
-    }
-    if walk.started() {
-        events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
-    }
 
-    // Release lifecycle. The Release category covers PetUp and PetDragEnd —
-    // resolved independently from the press so a PetUp-only entity doesn't
-    // outbid a PetDown-only proximity candidate for the press itself.
-    for up in edges.up.iter().map(IaToDcl::to_dcl) {
+        // Resolve release separately so a PetUp-only entity cannot take the press.
+        let up = button;
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1933,42 +1944,24 @@ fn send_action_events(
         if up != InputAction::IaWalk {
             events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
         }
-    }
-    if walk.stopped() {
-        events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
-    }
-
-    // send any drags
-    let frame_delta = input_mgr.get_analog(POINTER_SET, InputPriority::Scene);
-
-    let mut any_drag_lock = false;
-    for (input, cap) in action_target.entities.iter() {
-        if frame_delta != Vec2::ZERO {
-            send_action_event(
-                &pointer_requests,
-                &mut scenes,
-                &timestamp,
-                &time,
-                &cap.info,
-                cap.mode,
-                if cap.lock {
-                    PointerEventType::PetDragLocked
-                } else {
-                    PointerEventType::PetDrag
-                },
-                *input,
-                Some(frame_delta),
-                &synthetic,
-                &mut log,
-                frame.0,
-            );
-        }
-        any_drag_lock |= cap.lock;
-    }
-
-    // send drag ends
-    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         if let Some(cap) = action_target.entities.remove(&up) {
+            // End the old capture before a same-frame re-press can claim the action.
+            if frame_delta != Vec2::ZERO && dragged.insert(up) {
+                send_action_event(
+                    &pointer_requests,
+                    &mut scenes,
+                    &timestamp,
+                    &time,
+                    &cap.info,
+                    cap.mode,
+                    cap.drag_event(),
+                    up,
+                    Some(frame_delta),
+                    &synthetic,
+                    &mut log,
+                    frame.0,
+                );
+            }
             send_action_event(
                 &pointer_requests,
                 &mut scenes,
@@ -1986,10 +1979,40 @@ fn send_action_events(
         }
     }
 
-    if any_drag_lock {
+    if frame_delta != Vec2::ZERO {
+        for (&button, cap) in action_target
+            .entities
+            .iter()
+            .filter(|(button, _)| !dragged.contains(*button))
+        {
+            send_action_event(
+                &pointer_requests,
+                &mut scenes,
+                &timestamp,
+                &time,
+                &cap.info,
+                cap.mode,
+                cap.drag_event(),
+                button,
+                Some(frame_delta),
+                &synthetic,
+                &mut log,
+                frame.0,
+            );
+        }
+    }
+
+    if action_target.entities.values().any(|capture| capture.lock) {
         locks.0.insert("pointer");
     } else {
         locks.0.remove("pointer");
+    }
+
+    if walk.started() {
+        events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
+    }
+    if walk.stopped() {
+        events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
     }
 
     // send events to scene roots
@@ -2225,6 +2248,8 @@ fn handle_proximity_stream(
 
 #[cfg(test)]
 mod walk_toggle_tests {
+    use bevy::input::keyboard::{keyboard_input_system, Key, KeyboardFocusLost};
+
     use super::*;
     use crate::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
     use common::inputs::InputMap;
@@ -2259,7 +2284,17 @@ mod walk_toggle_tests {
             .init_resource::<PointerEventLog>()
             .init_resource::<FrameCount>()
             .init_resource::<PortableScenes>()
-            .add_systems(Update, (update_walk_toggle, send_action_events).chain());
+            .add_event::<KeyboardInput>()
+            .add_event::<KeyboardFocusLost>()
+            .add_systems(
+                Update,
+                (
+                    keyboard_input_system,
+                    update_walk_toggle,
+                    send_action_events,
+                )
+                    .chain(),
+            );
         let scene = app
             .world_mut()
             .spawn((
@@ -2337,34 +2372,28 @@ mod walk_toggle_tests {
         (app, scene)
     }
 
-    /// One frame that took `millis` before it, with the walk key's edges set before it, then the
-    /// edges cleared as bevy does.
     fn frame(app: &mut App, millis: u64) {
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(millis));
         app.update();
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .clear();
     }
 
-    fn press(app: &mut App) {
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::ControlLeft);
-    }
-
-    fn release(app: &mut App) {
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .release(KeyCode::ControlLeft);
+    fn walk_key(app: &mut App, state: ButtonState) {
+        app.world_mut().send_event(KeyboardInput {
+            key_code: KeyCode::ControlLeft,
+            logical_key: Key::Control,
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
     }
 
     /// A tap of the walk key within one frame: it toggles walking.
     fn tap(app: &mut App) {
-        press(app);
-        release(app);
+        walk_key(app, ButtonState::Pressed);
+        walk_key(app, ButtonState::Released);
         frame(app, 16);
     }
 
@@ -2403,7 +2432,7 @@ mod walk_toggle_tests {
     #[test]
     fn an_entity_hears_the_walk_key_held_and_its_drag_lock_lasts_while_the_key_is_down() {
         let (mut app, scene) = app();
-        press(&mut app);
+        walk_key(&mut app, ButtonState::Pressed);
         frame(&mut app, 16);
         assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN]);
         assert_eq!(
@@ -2419,7 +2448,7 @@ mod walk_toggle_tests {
             "while the key is down"
         );
 
-        release(&mut app);
+        walk_key(&mut app, ButtonState::Released);
         frame(&mut app, 16);
         assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP]);
         assert_eq!(
@@ -2801,6 +2830,170 @@ mod pointer_target_tests {
         })));
 
         (world, behind_the_notch)
+    }
+
+    fn movement_input_rig() -> (World, Entity, Schedule) {
+        use bevy::input::keyboard::{keyboard_input_system, KeyboardFocusLost};
+        use common::inputs::InputMap;
+        use input_manager::{CumulativeAxisData, InputPriorities};
+
+        let (mut world, _) = notch_world();
+        let scene = world
+            .query_filtered::<Entity, With<RendererSceneContext>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(scene).insert(GlobalTransform::default());
+        world.init_resource::<PointerTarget>();
+        world.init_resource::<ProximityCandidates>();
+        world.init_resource::<PointerActionTarget>();
+        world.init_resource::<PointerEventLog>();
+        world.init_resource::<MonotonicTimestamp<PbPointerEventsResult>>();
+        world.init_resource::<CursorLocks>();
+        world.init_resource::<FrameCount>();
+        world.init_resource::<Time>();
+        world.init_resource::<InputMap>();
+        world.init_resource::<InputPriorities>();
+        world.init_resource::<CumulativeAxisData>();
+        world.init_resource::<WalkToggle>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<Events<KeyboardInput>>();
+        world.init_resource::<Events<KeyboardFocusLost>>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((keyboard_input_system, send_action_events).chain());
+
+        (world, scene, schedule)
+    }
+
+    fn movement_payloads(
+        world: &mut World,
+        scene: Entity,
+        schedule: &mut Schedule,
+        batches: &[&[(KeyCode, ButtonState, bool)]],
+    ) -> Vec<(InputAction, PointerEventType)> {
+        use bevy::input::keyboard::Key;
+        use dcl_component::DclReader;
+
+        for &batch in batches {
+            for &(key_code, state, repeat) in batch {
+                world.send_event(KeyboardInput {
+                    key_code,
+                    logical_key: Key::Character("key".into()),
+                    state,
+                    text: None,
+                    repeat,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            schedule.run(world);
+        }
+
+        let context = world.get::<RendererSceneContext>(scene).unwrap();
+        let commands: Vec<PbPointerEventsResult> =
+            context.crdt_store.go[&SceneComponentId::POINTER_RESULT].0[&SceneEntityId::ROOT]
+                .iter()
+                .map(|value| DclReader::new(&value.data).read().unwrap())
+                .collect();
+        assert!(commands
+            .windows(2)
+            .all(|pair| pair[0].timestamp < pair[1].timestamp));
+        commands
+            .iter()
+            .map(|command| (command.button(), command.state()))
+            .collect()
+    }
+
+    #[test]
+    fn scene_roots_get_ordered_edges_for_default_and_rebound_movement_keys() {
+        use common::inputs::{InputIdentifier, InputMap};
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        for (key, action) in [
+            (KeyCode::KeyW, InputAction::IaForward),
+            (KeyCode::KeyA, InputAction::IaLeft),
+            (KeyCode::KeyS, InputAction::IaBackward),
+            (KeyCode::KeyD, InputAction::IaRight),
+            (KeyCode::KeyG, InputAction::IaForward),
+        ] {
+            let (mut world, scene, mut schedule) = movement_input_rig();
+            if key == KeyCode::KeyG {
+                world.resource_mut::<InputMap>().inputs.insert(
+                    Action::Scene(CommonInputAction::IaForward),
+                    vec![InputIdentifier::Key(key)],
+                );
+            }
+            let former_binding = if key == KeyCode::KeyG {
+                &[
+                    (KeyCode::KeyW, Pressed, false),
+                    (KeyCode::KeyW, Released, false),
+                ][..]
+            } else {
+                &[]
+            };
+            let down = (key, Pressed, false);
+            let up = (key, Released, false);
+            let delivered = movement_payloads(
+                &mut world,
+                scene,
+                &mut schedule,
+                &[
+                    former_binding,
+                    &[down],
+                    &[up, down],
+                    &[],
+                    &[(key, Pressed, true)],
+                    &[up],
+                    &[down, up],
+                ],
+            );
+            assert_eq!(
+                delivered,
+                [(action, PetDown), (action, PetUp)].repeat(3),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scene_roots_keep_order_between_movement_actions() {
+        use ButtonState::{Pressed, Released};
+        use InputAction::{IaBackward, IaForward, IaRight};
+        use PointerEventType::{PetDown, PetUp};
+
+        let (mut world, scene, mut schedule) = movement_input_rig();
+        let down = |key| (key, Pressed, false);
+        let up = |key| (key, Released, false);
+        let (w, d, s) = (KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyS);
+        let delivered = movement_payloads(
+            &mut world,
+            scene,
+            &mut schedule,
+            &[
+                &[down(w), down(d)],
+                &[up(d), up(w), down(d), down(w)],
+                &[],
+                &[up(d)],
+                &[down(s)],
+                &[up(s)],
+                &[up(w)],
+            ],
+        );
+        assert_eq!(
+            delivered,
+            [
+                (IaForward, PetDown),
+                (IaRight, PetDown),
+                (IaRight, PetUp),
+                (IaForward, PetUp),
+                (IaRight, PetDown),
+                (IaForward, PetDown),
+                (IaRight, PetUp),
+                (IaBackward, PetDown),
+                (IaBackward, PetUp),
+                (IaForward, PetUp),
+            ]
+        );
     }
 
     #[test]
