@@ -723,10 +723,12 @@ where that dialog won't open. Expectations:
 - **The passport goes first.** Unsaved profile edits ask "Discard changes?" before the Shop opens; Keep editing opens
   nothing.
 - **BUY buys over the passport**, which stays until the purchase's Go to backpack (asked first with unsaved edits,
-  as the Shop is), and the Backpack opens. Another purchase holding the dialog, or an earlier one of the item still
-  settling, opens nothing. The host refusing the purchase opens the Shop on the item, as VIEW does, unless the
-  passport closed or another popup opened over it while the shell answered. A purchase started again from the
-  dialog (TRY AGAIN, a changed price) is followed on to its Go to backpack; one cancelled or failed, or a passport
+  as the Shop is), and the Backpack opens. Another purchase holding the dialog opens nothing. An earlier purchase
+  holding the item (alone, or as one of a cart's lines) and still settling opens nothing new: the shell shows its
+  dialog again over the passport, and its Go to backpack goes where BUY's would, while the Shop's page, if mounted,
+  still lets go of what the cart bought. The host refusing the purchase opens the Shop on the item, as VIEW does,
+  unless the passport closed or another popup opened over it while the shell answered. A purchase started again from
+  the dialog (TRY AGAIN, a changed price) is followed on to its Go to backpack; one cancelled or failed, or a passport
   closed, is no longer followed, and its Go to backpack, if any, is the Shop's.
 - **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) open in the
   in-world Shop; any other listed item's BUY or VIEW is its web link.
@@ -738,7 +740,9 @@ where that dialog won't open. Expectations:
   `library/ui/apps/hud/test/hosted/passport.container.test.tsx` (the discard confirm, BUY over the passport and its
   fallback); `profile.passport` and `profile.passportCreations` (the tiles' action);
   `apps/bevy-explorer/src/play/test/inWorldShop.test.tsx` ("opened on an item");
-  `apps/bevy-explorer/src/play/test/scenePurchase.test.ts` (what BUY opens and follows).
+  `apps/bevy-explorer/src/play/test/scenePurchase.test.ts` (what BUY opens and follows);
+  `apps/bevy-explorer/src/play/test/inWorldShopCart.test.tsx` (a cart purchase BUY showed again, with the Shop
+  mounted).
 
 ## Preview texture optimization
 

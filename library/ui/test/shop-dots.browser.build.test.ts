@@ -280,26 +280,36 @@ describe('when Shop Home draws its carousels in the scaled HUD', () => {
     await open('wide', 1280, 720)
     await hover(null)
     // What Tab reaches right after the Outfits rail's Next: focused, the rail holds no focus and its controls rest.
-    const after = await browser.evaluate<string | null>(`(() => {
+    const after = await browser.evaluate<{ focused: boolean } | null>(`(() => {
       const next = document.querySelector(${JSON.stringify(OUTFITS)}).querySelector('button[aria-label="Next outfits"]')
       const all = [...document.querySelectorAll('a[href], button:not(:disabled), input, [tabindex]:not([tabindex="-1"])')]
       const following = all.slice(all.indexOf(next) + 1)[0]
       if (!next || !following) return null
       following.setAttribute('data-after-outfits', '')
       following.focus()
-      return following.outerHTML.slice(0, 80)
+      return { focused: document.activeElement === following }
     })()`)
-    expect(after).not.toBeNull()
+    // Shift+Tab below starts from there.
+    expect(after).toEqual({ focused: true })
     expect((await measurePager(OUTFITS)).arrows).toEqual([
       expect.objectContaining(AT_REST),
       expect.objectContaining(AT_REST)
     ])
     await tab(true)
+    // Next, with focus the keyboard can see: its focus ring drawn, the controls shown.
     expect(
-      await browser.evaluate<string | null>(
-        `document.activeElement?.closest(${JSON.stringify(OUTFITS)}) ? document.activeElement.getAttribute('aria-label') : null`
-      )
-    ).toBe('Next outfits')
+      await browser.evaluate<{
+        name: string | null
+        visible: boolean
+        outline: string
+      } | null>(`(() => {
+        const next = document.activeElement
+        if (!next?.closest(${JSON.stringify(OUTFITS)})) return null
+        const style = getComputedStyle(next)
+        return { name: next.getAttribute('aria-label'), visible: next.matches(':focus-visible'),
+          outline: [style.outlineStyle, style.outlineWidth].join(' ') }
+      })()`)
+    ).toEqual({ name: 'Next outfits', visible: true, outline: 'solid 2px' })
     expect((await measurePager(OUTFITS)).arrows.map((arrow) => arrow.opacity)).toEqual(['1', '1'])
     await tab()
     expect(

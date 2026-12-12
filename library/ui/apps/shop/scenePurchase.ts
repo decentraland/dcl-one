@@ -6,14 +6,15 @@
 // starts again from the dialog (a changed price) is a new operation, and the scene's request ended with
 // the first. When the shell answers with an earlier purchase of the item that is still settling, not one
 // this request opened, the request is `dismissed` at once: following it would hold every scene's next
-// request until that purchase settles, with its view already closed.
+// request until that purchase settles.
 // openItemPurchase opens the same dialog for a HUD surface (the passport's BUY), and follows it only to its Go to backpack:
 // through a purchase started again from the dialog, and no longer once it ends without that step or the surface goes.
+// An earlier purchase holding the item, still settling, which the shell shows again, is `busy` and followed the same way.
 
 import { onShellMessage, shellRequest } from '@explorer-core/lib/shell'
 import { isShellError, ShellError } from '@explorer-core/lib/shellReply'
 import type { ItemPurchaseState } from '@explorer-core/engine/generated'
-import { LEGACY_SHOP_BUSY_MESSAGE, parseOperationEvent, SHOP_BUSY, SHOP_EVENT, SHOP_METHODS, SHOP_PROTOCOL, type ShopBuyRequest, type ShopOperation, type ShopOperationState } from './shopProtocol'
+import { LEGACY_SHOP_BUSY_MESSAGE, parseOperationEvent, sameItem, SHOP_BUSY, SHOP_EVENT, SHOP_METHODS, SHOP_PROTOCOL, type ShopBuyRequest, type ShopOperation, type ShopOperationState } from './shopProtocol'
 
 /** What the scene is told, in the engine's own words for it. */
 export type SceneItemOutcome = Extract<ItemPurchaseState, 'purchased' | 'dismissed' | 'failed'>
@@ -102,8 +103,8 @@ export function purchaseSceneItem(item: { contract: string; itemId: string }, sh
 }
 
 /** How opening a purchase for a HUD surface went: the shell's dialog took it (`opened`), another purchase holds the
- *  dialog or an earlier one of the item is still settling (`busy`), or the shell would not take it or did not answer
- *  (`unavailable`). */
+ *  dialog or an earlier one holding the item is still settling, shown again (`busy`), or the shell would not take it or
+ *  did not answer (`unavailable`). */
 export type ItemPurchaseOpening = 'opened' | 'busy' | 'unavailable'
 
 /** The operation a HUD surface opened and follows to its Go to backpack: until it ends without the step, the surface
@@ -135,14 +136,20 @@ export async function openItemPurchase(
     const answer = await shell.request<ShopOperation>(SHOP_METHODS.buy, request, BUY_TIMEOUT_MS)
     const opened = answer != null && typeof answer === 'object' ? parseOperationEvent({ ...answer, type: SHOP_EVENT }) : null
     if (opened == null) throw new Error(`the shell answered no purchase it can read (shop protocol ${String(answer?.v)})`)
-    // The shell's answer must be a purchase of this item, and nothing else.
-    const [line, ...others] = opened.items
-    if (line === undefined || others.length > 0 || line.contract !== wanted.contract || line.itemId !== wanted.itemId) throw new Error('the shell answered with a purchase of something else')
-    // A purchase this BUY opened starts in review; anything else is an earlier one of the item, still settling, whose
-    // view has closed: nothing opened, and its Go to backpack stays the Shop's.
-    if (opened.state !== 'reviewing') return 'busy'
-    if (onBackpack != null && signal?.aborted !== true) follow(opened.operation, onBackpack, shell, signal)
-    return 'opened'
+    // The shell's answer must hold this item (a NAME's holds no items), as the shell matches it.
+    if (!opened.items.some((line) => sameItem(line, wanted))) throw new Error('the shell answered with a purchase of something else')
+    if (opened.state === 'reviewing') {
+      // A purchase this BUY opened: in review, for the one unit asked, and nothing else.
+      const [line, ...others] = opened.items
+      if (line === undefined || others.length > 0 || line.quantity !== 1) throw new Error('the shell answered with a purchase of more than the item')
+      if (onBackpack != null && signal?.aborted !== true) follow(opened.operation, onBackpack, shell, signal)
+      return 'opened'
+    }
+    // An earlier purchase holding the item (one of a cart's lines, perhaps), still settling: nothing new opened. The shell
+    // shows its dialog again, over this surface, so its Go to backpack goes where this surface sends it, as a purchase
+    // this BUY opened would. One already ended is not on screen, and is not followed.
+    if ((opened.state === 'processing' || opened.state === 'pending') && onBackpack != null && signal?.aborted !== true) follow(opened.operation, onBackpack, shell, signal)
+    return 'busy'
   } catch (e) {
     // A shell from before coded refusals says busy in words only.
     if (isShellError(e, SHOP_BUSY) || (e instanceof Error && !(e instanceof ShellError) && e.message === LEGACY_SHOP_BUSY_MESSAGE)) return 'busy'

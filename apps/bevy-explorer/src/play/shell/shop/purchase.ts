@@ -1848,6 +1848,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     op.unwatchWallet?.()
     op.unwatchWallet = undefined
     // Its end names the operation that carries it on, so whoever follows the purchase (the passport's BUY) keeps following it.
+    // The id is reserved here, before the claim (which runs on its own), so the ending event can name it. If the claim
+    // rejects, no operation takes that id: a follower waiting on it ends with its surface, or gives way to the next
+    // purchase the surface follows.
     const id = svc.newId()
     op.restartedAs = id
     move(op, ended)

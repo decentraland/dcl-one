@@ -183,7 +183,53 @@ describe('a purchase a HUD surface opens over itself', () => {
     expect([firstBackpack.mock.calls.length, secondBackpack.mock.calls.length]).toEqual([0, 1])
   })
 
-  it.each(['processing', 'pending', 'succeeded', 'failed', 'cancelled'])('is busy, following nothing, when the shell answers with an earlier purchase of the item (%s)', async (state) => {
+  /** Earlier purchases holding the item: alone, or a cart's second line, of two units. */
+  const holding = [
+    ['the item', { items: [{ contract: CONTRACT, itemId: '7', quantity: 1 }] }],
+    ['a cart holding it', { items: [{ contract: CONTRACT, itemId: '8', quantity: 1 }, { contract: CONTRACT, itemId: '7', quantity: 2 }], cart: true }]
+  ] as const
+  const settling = (['processing', 'pending'] as const).flatMap((state) => holding.map(([what, lines]) => [state, what, lines] as const))
+
+  it.each(settling)('is busy when the shell answers with an earlier purchase still settling (%s) of %s, and sends its Go to backpack where the surface says, once', async (state, _, lines) => {
+    const s = fakeShell()
+    const onBackpack = vi.fn()
+    const opening = openItemPurchase(ITEM, 'pointer', onBackpack, undefined, s.shell)
+    // the shell shows that purchase's dialog again, over the surface
+    s.answer({ ...operation(state, 'op-earlier'), ...lines })
+    expect(await opening).toBe('busy')
+    expect([s.listening(), followedByHud('op-earlier')]).toEqual([1, true])
+    s.post({ ...operation('succeeded', 'op-earlier'), ...lines, next: 'backpack' })
+    s.post({ ...operation('succeeded', 'op-earlier'), ...lines, next: 'backpack' })
+    expect(onBackpack).toHaveBeenCalledTimes(1)
+    expect([s.listening(), followedByHud('op-earlier')]).toEqual([0, true])
+  })
+
+  it.each(settling)('stops following an earlier purchase still settling (%s) of %s once the surface goes before its Go to backpack', async (state, _, lines) => {
+    const s = fakeShell()
+    const onBackpack = vi.fn()
+    const life = new AbortController()
+    const opening = openItemPurchase(ITEM, 'pointer', onBackpack, life.signal, s.shell)
+    s.answer({ ...operation(state, 'op-earlier'), ...lines })
+    expect(await opening).toBe('busy')
+    life.abort()
+    expect([s.listening(), followedByHud('op-earlier')]).toEqual([0, false])
+    // its Go to backpack is then the Shop's
+    s.post({ ...operation('succeeded', 'op-earlier'), ...lines, next: 'backpack' })
+    expect(onBackpack).not.toHaveBeenCalled()
+  })
+
+  it.each(settling)('follows nothing for a surface gone before the shell answered with an earlier purchase still settling (%s) of %s', async (state, _, lines) => {
+    const s = fakeShell()
+    const onBackpack = vi.fn()
+    const gone = new AbortController()
+    const opening = openItemPurchase(ITEM, 'pointer', onBackpack, gone.signal, s.shell)
+    gone.abort()
+    s.answer({ ...operation(state, 'op-earlier'), ...lines })
+    expect(await opening).toBe('busy')
+    expect([s.listening(), followedByHud('op-earlier')]).toEqual([0, false])
+  })
+
+  it.each(['succeeded', 'failed', 'cancelled'])('is busy, following nothing, when the shell answers with an earlier purchase of the item already ended (%s)', async (state) => {
     const s = fakeShell()
     const onBackpack = vi.fn()
     const opening = openItemPurchase(ITEM, 'pointer', onBackpack, undefined, s.shell)
@@ -198,12 +244,23 @@ describe('a purchase a HUD surface opens over itself', () => {
   it.each([
     ['another item', { items: [{ contract: CONTRACT, itemId: '8', quantity: 1 }] }],
     ['more than the item', { items: [{ contract: CONTRACT, itemId: '7', quantity: 1 }, { contract: CONTRACT, itemId: '8', quantity: 1 }] }],
+    ['more than one unit', { items: [{ contract: CONTRACT, itemId: '7', quantity: 2 }] }],
     ['a NAME', { items: [], name: 'Mojito', mode: 'live' }]
-  ])('is unavailable, following nothing, when the shell answers with a purchase of %s', async (_, other) => {
+  ])('is unavailable, following nothing, when the shell answers with a purchase in review of %s', async (_, other) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const s = fakeShell()
     const opening = openItemPurchase(ITEM, 'pointer', vi.fn(), undefined, s.shell)
     s.answer({ ...operation('reviewing', 'op-other'), ...other })
+    expect(await opening).toBe('unavailable')
+    expect([s.listening(), followedByHud('op-other')]).toEqual([0, false])
+    warn.mockRestore()
+  })
+
+  it.each(['processing', 'pending'])('is unavailable, following nothing, when the shell answers with a purchase still settling (%s) without the item', async (state) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = fakeShell()
+    const opening = openItemPurchase(ITEM, 'pointer', vi.fn(), undefined, s.shell)
+    s.answer({ ...operation(state, 'op-other'), items: [{ contract: CONTRACT, itemId: '8', quantity: 1 }, { contract: CONTRACT, itemId: '9', quantity: 1 }], cart: true })
     expect(await opening).toBe('unavailable')
     expect([s.listening(), followedByHud('op-other')]).toEqual([0, false])
     warn.mockRestore()

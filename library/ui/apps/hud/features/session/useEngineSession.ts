@@ -696,8 +696,9 @@ export interface ShopState {
 
 /** Which of the Shop's catalogues an item is in. */
 export type ShopItemKind = 'wearable' | 'emote'
-/** How opening a purchase over the HUD went: open (`opened`), another purchase holds the dialog or an earlier one of the
- *  item is still settling (`busy`), or the host would not open it (`unavailable`). */
+/** How opening a purchase over the HUD went: open (`opened`), another purchase holds the dialog or an earlier one holding
+ *  the item is still settling, shown again (`busy`), or the host would not open it (`unavailable`). `onBackpack` runs on
+ *  the Go to backpack of a purchase opened, or of an earlier one shown again. */
 export type ItemPurchaseOpening = 'opened' | 'busy' | 'unavailable'
 /** Opens the host's purchase confirmation for one collection item over the HUD; `onBackpack` runs on its Go to backpack
  *  until the purchase ends without one or `signal` aborts. */
