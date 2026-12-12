@@ -7,6 +7,7 @@
 import { Button, Spinner } from '@dcl/one-ui'
 import { ArmedButton, Avatar, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
 import { ItemTile, RaysPopup } from '../rewards/RewardPopup'
+import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './GiftTransferPanel.module.css'
 
 export interface GiftTransferRecipient {
@@ -65,7 +66,7 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
   switch (view.step) {
     case 'loading':
       return (
-        <Modal look="explorer" className={`${styles.card} ${styles.noActions}`} ariaLabel="Preparing Gift">
+        <Modal look="explorer" className={`${dialog.card} ${dialog.noActions}`} ariaLabel="Preparing Gift">
           <div className={styles.centre}>
             <Spinner variant="thin" />
           </div>
@@ -73,8 +74,8 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
       )
     case 'confirm':
       return (
-        <Modal look="explorer" className={styles.card} ariaLabel={`Send Gift to ${nameOf(view.recipient)}`}>
-          <ModalTitle title={<span className={styles.heading}>Send Gift to</span>} centered onClose={handlers.onClose} closeLabel="Close" />
+        <Modal look="explorer" className={dialog.card} ariaLabel={`Send Gift to ${nameOf(view.recipient)}`}>
+          <ModalTitle title={<span className={dialog.heading}>Send Gift to</span>} centered onClose={handlers.onClose} closeLabel="Close" />
           <div className={styles.body}>
             <div className={styles.recipient}>
               <Recipient recipient={view.recipient} size={32} />
@@ -88,7 +89,7 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
             <span className={styles.itemName}>{view.item.name}</span>
             <p className={styles.hint}>Gifting an item cannot be undone.</p>
           </div>
-          <ModalActions equal className={styles.actions}>
+          <ModalActions equal className={dialog.actions}>
             <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CANCEL
             </Button>
@@ -101,8 +102,8 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
       )
     case 'preparing':
       return (
-        <Modal look="explorer" className={`${styles.card} ${styles.noActions}`} ariaLabel={`Preparing Gift for ${nameOf(view.recipient)}`}>
-          <ModalTitle title={<span className={styles.heading}>Preparing Gift for</span>} centered onClose={handlers.onClose} closeLabel="Close" />
+        <Modal look="explorer" className={`${dialog.card} ${dialog.noActions}`} ariaLabel={`Preparing Gift for ${nameOf(view.recipient)}`}>
+          <ModalTitle title={<span className={dialog.heading}>Preparing Gift for</span>} centered onClose={handlers.onClose} closeLabel="Close" />
           <div className={styles.body}>
             <div className={styles.recipient}>
               <Recipient recipient={view.recipient} size={32} />
@@ -145,15 +146,15 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
       )
     case 'failed':
       return (
-        <Modal look="explorer" className={styles.card} ariaLabel="Something went wrong">
-          <ModalTitle title={<span className={styles.heading}>Something went wrong</span>} centered />
+        <Modal look="explorer" className={dialog.card} ariaLabel="Something went wrong">
+          <ModalTitle title={<span className={dialog.heading}>Something went wrong</span>} centered />
           <p className={styles.failed}>
             Your gift wasn&apos;t delivered. Please try again or contact Support.{' '}
             <button type="button" className={styles.link} onClick={handlers.onSupport}>
               Contact Support
             </button>
           </p>
-          <ModalActions equal className={styles.actions}>
+          <ModalActions equal className={dialog.actions}>
             <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>

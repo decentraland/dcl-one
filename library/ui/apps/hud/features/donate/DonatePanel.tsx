@@ -7,6 +7,7 @@ import { Button, Spinner } from '@dcl/one-ui'
 import { useState } from 'react'
 import { ArmedButton, Avatar, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
 import { MIN_TIP, TIP_AMOUNT, type DonateCreator, type DonateHandlers, type DonateView } from './types'
+import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './DonatePanel.module.css'
 
 const OTHER = -1
@@ -87,7 +88,7 @@ function Form({ view, handlers }: { view: Extract<DonateView, { step: 'form' }>;
     <>
       <ModalTitle
         title={
-          <span className={styles.heading}>
+          <span className={dialog.heading}>
             Send a Tip to <span className={styles.scene}>{view.scene}</span>&apos;s Creator
           </span>
         }
@@ -149,7 +150,7 @@ function Form({ view, handlers }: { view: Extract<DonateView, { step: 'form' }>;
           </span>
         )}
       </div>
-      <ModalActions equal className={styles.actions}>
+      <ModalActions equal className={dialog.actions}>
         <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
           Cancel
         </Button>
@@ -168,8 +169,8 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
   switch (view.step) {
     case 'loading':
       return (
-        <Modal ariaLabel={label} look="explorer" className={`${styles.card} ${styles.noActions}`}>
-          <ModalTitle title={<span className={styles.heading}>Send a Tip</span>} centered onClose={handlers.onClose} />
+        <Modal ariaLabel={label} look="explorer" className={`${dialog.card} ${dialog.noActions}`}>
+          <ModalTitle title={<span className={dialog.heading}>Send a Tip</span>} centered onClose={handlers.onClose} />
           <div className={styles.loading}>
             <Spinner variant="thin" />
           </div>
@@ -177,16 +178,16 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
       )
     case 'form':
       return (
-        <Modal ariaLabel={label} look="explorer" className={styles.card}>
+        <Modal ariaLabel={label} look="explorer" className={dialog.card}>
           <Form view={view} handlers={handlers} />
         </Modal>
       )
     case 'sending':
     case 'processing':
       return (
-        <Modal ariaLabel={label} look="explorer" className={styles.card}>
+        <Modal ariaLabel={label} look="explorer" className={dialog.card}>
           <div className={styles.status} role="status">
-            <span className={styles.heading}>Preparing {view.amount} MANA Tip for</span>
+            <span className={dialog.heading}>Preparing {view.amount} MANA Tip for</span>
             <Creator creator={view.creator} />
             {!(view.step === 'processing' && view.final) && <Spinner variant="thin" />}
             <span className={styles.note}>
@@ -198,7 +199,7 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
             </span>
           </div>
           {/* Closing while sending cancels before the wallet signs; after, the tip goes on and is watched. */}
-          <ModalActions equal className={styles.actions}>
+          <ModalActions equal className={dialog.actions}>
             <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>
@@ -220,13 +221,13 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
       )
     case 'elsewhere':
       return (
-        <Modal ariaLabel={label} look="explorer" className={styles.card}>
+        <Modal ariaLabel={label} look="explorer" className={dialog.card}>
           <div className={styles.status} role="status">
-            <span className={styles.heading}>A tip is in progress in another tab</span>
+            <span className={dialog.heading}>A tip is in progress in another tab</span>
             <Spinner variant="thin" />
             <span className={styles.note}>This panel continues once it finishes. You can close it meanwhile.</span>
           </div>
-          <ModalActions equal className={styles.actions}>
+          <ModalActions equal className={dialog.actions}>
             <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>
@@ -235,15 +236,15 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
       )
     case 'failed':
       return (
-        <Modal ariaLabel="Something Went Wrong" look="explorer" className={styles.card} role="alertdialog">
-          <ModalTitle title={<span className={styles.heading}>Something Went Wrong</span>} centered onClose={handlers.onClose} />
+        <Modal ariaLabel="Something Went Wrong" look="explorer" className={dialog.card} role="alertdialog">
+          <ModalTitle title={<span className={dialog.heading}>Something Went Wrong</span>} centered onClose={handlers.onClose} />
           <div className={`${styles.body} ${styles.message}`}>
             <p className={styles.note}>Your tip wasn&apos;t delivered. Please try again or contact Support.</p>
             <button type="button" className={styles.link} onClick={handlers.onSupport}>
               Contact Support
             </button>
           </div>
-          <ModalActions equal className={styles.actions}>
+          <ModalActions equal className={dialog.actions}>
             <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>
