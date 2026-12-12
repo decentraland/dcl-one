@@ -321,7 +321,6 @@ describe("a purchase bound to its units", () => {
     method: "credits",
     quote: { method: "credits", quoted: 120 as UsdCents },
     usdQuote: null,
-    named: false,
     coupon: null,
     bundle: false,
     manaFromWallet: 0n,

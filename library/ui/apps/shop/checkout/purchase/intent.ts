@@ -38,7 +38,6 @@ export function purchaseUnits(group: ReviewedGroup, split?: ReviewedSplit): Purc
       method,
       quote,
       usdQuote: offerQuote(offer, "credits"),
-      named: !!line.listing.tradeId,
       coupon: offer.coupon ? { couponAddress: offer.coupon.couponAddress.toLowerCase(), discountPpm: offer.coupon.discountPpm } : null,
       bundle: offer.bundle,
       manaFromWallet: both ? split.manaWei : 0n,

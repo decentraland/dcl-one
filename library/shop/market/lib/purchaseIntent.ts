@@ -57,13 +57,11 @@ export type PurchaseUnit = {
   method: "credits" | "mana" | "split";
   /** Its price as reviewed: a Credits quote when paid with Credits alone, its MANA quote otherwise. */
   quote: Quote;
-  /** The offer's Credits quote, which holds a listing priced in USD and paid in MANA to its reviewed price. */
-  usdQuote: Quote | null;
   /**
-   * The line names the listing it buys (its trade id). With no Credits quote to hold a USD price to, settlement takes only
-   * the named listing at its own price (`listingPriceMatches`), and so does the check.
+   * The offer's Credits quote, which holds a listing priced in USD and paid in MANA to its reviewed price. With none, the
+   * MANA quote's own USD price (`usdCents`) does; with neither, such a listing is refused.
    */
-  named: boolean;
+  usdQuote: Quote | null;
   /** The coupon the offer was priced with: settled with exactly it (`acceptWithCoupon`), or with none (`accept`). */
   coupon: { couponAddress: string; discountPpm: number } | null;
   /** Several items in one listing: `asset` is one of them, and the rest go to the account too. */
@@ -280,8 +278,9 @@ function fits(item: Settled, unit: PurchaseUnit, credited: boolean, chainId: Cha
   const [price] = trade.received as [OnChainAsset];
   const mana = BOOK.chainContracts(chainId)?.mana.address;
   if ((price.assetType !== ASSET_TYPE.ERC20 && price.assetType !== ASSET_TYPE.USD_PEGGED_MANA) || lower(price.contractAddress) !== mana || !emptyBytes(price.extra)) return false;
-  // Settlement's own rule: a USD price paid in MANA holds against the Credits quote, or with none, the listing named.
-  return listingPriceMatches({ assetType: Number(price.assetType), amount: price.value.toString() }, unit.coupon?.discountPpm, unit.quote, unit.usdQuote, unit.named);
+  // Settlement's own rule: a USD price holds against the USD price the buyer reviewed. The check can't tell which trade a
+  // line named, so with no USD price to hold it to, it refuses (`named: false`).
+  return listingPriceMatches({ assetType: Number(price.assetType), amount: price.value.toString() }, unit.coupon?.discountPpm, unit.quote, unit.usdQuote, false);
 }
 
 /**
@@ -326,13 +325,14 @@ function wellFormedUnit(unit: PurchaseUnit): boolean {
   // The store mints items, and with no coupon.
   if (unit.venue === "store" && (asset.kind !== "item" || coupon !== null)) return false;
   if (!isRecord(quote) || (unit.method === "credits" ? quote.method !== "credits" : quote.method !== "mana")) return false;
+  if (quote.method === "mana" && quote.usdCents !== undefined && (!Number.isSafeInteger(quote.usdCents) || quote.usdCents <= 0)) return false;
   if (unit.method !== "credits" && unit.method !== "mana" && unit.method !== "split") return false;
   if (usdQuote !== null && (!isRecord(usdQuote) || usdQuote.method !== "credits")) return false;
   if (coupon !== null) {
     if (!isRecord(coupon) || !isAddress(coupon.couponAddress)) return false;
     if (!Number.isSafeInteger(coupon.discountPpm) || coupon.discountPpm <= 0 || coupon.discountPpm >= PPM) return false;
   }
-  if (typeof unit.bundle !== "boolean" || typeof unit.named !== "boolean" || typeof unit.manaFromWallet !== "bigint") return false;
+  if (typeof unit.bundle !== "boolean" || typeof unit.manaFromWallet !== "bigint") return false;
   // From the wallet through the CreditsManager: a split's gap, and nothing for a unit paid with Credits alone.
   return unit.method === "split" ? unit.manaFromWallet > 0n : unit.manaFromWallet === 0n;
 }

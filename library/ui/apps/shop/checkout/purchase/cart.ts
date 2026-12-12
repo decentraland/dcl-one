@@ -244,9 +244,9 @@ export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undef
 
 /**
  * Whether the signed trade's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so
- * on the MANA rail its signed USD price is held to the offer's Credits quote instead (`usdQuote`, that very USD price),
- * whenever the offer has one: paid either way, it settles at the price the buyer reviewed. With none, only the trade the
- * line names (`named`) settles: one found for a line that names no trade is stale.
+ * its signed USD price is held to the USD price the buyer reviewed (the Credits quote, the offer's, or the MANA quote's
+ * `usdCents`). With none of them (an older node), only the trade the line names (`named`) settles: one found for a line
+ * that names no trade is stale.
  */
 function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
   return listingPriceMatches(listingPriceOf(trade), coupon?.discount, quote, usdQuote, named);

@@ -3,7 +3,7 @@
 // settlement (`resolveLine`, which holds a live trade or store price to the reviewed offer before anything is asked of
 // the wallet) and the check of the call a wallet is asked to sign for that purchase (`@shop/market/lib/purchaseIntent`).
 
-import { centsFromUsdWeiCeil, discountedCents, discountedMana, usdCents, type ManaWei } from "../../model/money";
+import { centsFromUsdWeiCeil, discountedCents, discountedMana, usdCents, type ManaWei, type UsdCents } from "../../model/money";
 import type { OfferCoupon } from "../../model/purchase";
 import type { Quote } from "../../model/settlement";
 import { ASSET_TYPE } from "./trade";
@@ -36,20 +36,31 @@ export function listingManaPrice(price: ListingPrice | undefined, discountPpm?: 
 }
 
 /**
- * Whether a listing's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so on the
- * MANA rail its USD price is held to the offer's Credits quote instead (`usdQuote`, that very USD price), whenever the
- * offer has one: paid either way, it settles at the price the buyer reviewed. With none, nothing holds its price but the
- * trade itself: only the trade the line names (`named`, known by its id) can be its price. Whoever can't tell which trade
- * it holds passes `named: false`.
+ * The USD price a USD-pegged listing is held to: the Credits quote it is paid at, else the offer's Credits quote
+ * (`usdQuote`), else the MANA quote's own USD price (`usdCents`). The node computes all three by one function, from the
+ * trade's signed USD amount. Null when the offer carries none (a node from before `usdCents`).
+ */
+function usdReference(quote: Quote, usdQuote: Quote | null): UsdCents | null {
+  if (quote.method === "credits") return quote.quoted;
+  if (usdQuote?.method === "credits") return usdQuote.quoted;
+  return quote.usdCents ?? null;
+}
+
+/**
+ * Whether a listing's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so its
+ * signed USD price is held to the USD price the buyer reviewed (`usdReference`): paid either way, it settles at it. With
+ * no USD price on the offer (an older node), nothing holds its price but the trade itself: only the trade the line names
+ * (`named`, known by its id) can be its price. A wallet's signer, which can't tell which trade it holds, passes
+ * `named: false`, so it signs no USD-pegged listing it has no USD price for.
  */
 export function listingPriceMatches(price: ListingPrice | undefined, discountPpm: number | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
   if (!price || !price.amount) return false;
   if (price.assetType === ASSET_TYPE.USD_PEGGED_MANA) {
-    const usd = quote.method === "credits" ? quote : usdQuote;
-    if (usd?.method !== "credits") return quote.method !== "credits" && named;
+    const reference = usdReference(quote, usdQuote);
+    if (reference === null) return quote.method !== "credits" && named;
     const list = usdWeiToCents(price.amount);
     const expected = discountPpm === undefined ? usdCents(list) : discountedCents(usdCents(list), discountPpm);
-    return expected === usd.quoted;
+    return expected === reference;
   }
   if (quote.method === "credits") return true;
   if (price.assetType !== ASSET_TYPE.ERC20) return true;

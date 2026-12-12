@@ -271,15 +271,26 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
       expect(requests).toContain(replacementPath);
     });
 
-    it("a line naming no trade, paid in MANA, whose offer has no Credits quote to hold a USD-pegged price to, is stale", async () => {
+    it("a line naming no trade, paid in MANA, whose offer carries no USD price to hold a USD-pegged trade to, is stale", async () => {
+      // An offer from a node that quotes no USD price with MANA: no Credits quote, and no `usdCents`.
       const offer = creatorOrder(session);
-      const manaOnly: PurchaseOffer = { ...offer, quotes: offer.quotes.filter((q) => q.method === "mana") };
+      const manaOnly: PurchaseOffer = { ...offer, quotes: offer.quotes.filter((q) => q.method === "mana").map((q) => (q.method === "mana" ? { method: "mana", amount: q.amount } : q)) };
       const { lines } = cartWith([{ offer: manaOnly, name: "Order" }]);
       const line = { ...lines[0]!, method: "mana" as const };
       expect(await resolveLine(line, manaOnly, session, BOOK.buyer, resolvers({ trade: async () => creatorTrade() }))).toEqual({ status: "stale", lineId: line.id, detail: "price moved" });
       // The line that names its trade settles it: its signed price is the one reviewed.
       const { lines: named } = cartWith([{ offer: manaOnly, tradeId: "trade-creator-1", name: "Order" }]);
       expect(await resolveLine({ ...named[0]!, method: "mana" }, manaOnly, session, BOOK.buyer, resolvers())).toMatchObject({ status: "buyable" });
+    });
+
+    it("a USD-pegged trade paid in MANA with no Credits quote is held to the MANA quote's own USD price", async () => {
+      const offer = creatorOrder(session);
+      const manaOnly: PurchaseOffer = { ...offer, quotes: offer.quotes.filter((q) => q.method === "mana") };
+      expect(manaOnly.quotes).toEqual([expect.objectContaining({ method: "mana", usdCents: expect.any(Number) })]);
+      const { lines } = cartWith([{ offer: manaOnly, name: "Order" }]);
+      const line = { ...lines[0]!, method: "mana" as const };
+      expect(await resolveLine(line, manaOnly, session, BOOK.buyer, resolvers({ trade: async () => creatorTrade() }))).toMatchObject({ status: "buyable" });
+      expect(await resolveLine(line, manaOnly, session, BOOK.buyer, resolvers({ trade: async () => replacement }))).toEqual({ status: "stale", lineId: line.id, detail: "price moved" });
     });
 
     it("a USD-pegged trade paid in MANA is held to the USD price the offer was quoted at", async () => {
@@ -1476,11 +1487,25 @@ describe("an email account's purchase, signed only against what the buyer confir
     const h = await harness({ method: "mana", session: web2() });
     h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
     const { deps, signBound } = boundTo(h);
-    // A resale priced in USD, with no Credits quote: it holds as the listing the line named, as settlement holds it.
-    expect(h.offer.quotes.map((q) => q.method)).toEqual(["mana"]);
+    // A resale priced in USD, with no Credits quote: its MANA quote's own USD price holds it, as settlement holds it.
+    expect(h.offer.quotes).toEqual([expect.objectContaining({ method: "mana", usdCents: 100 })]);
     expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
     expect(signBound).toHaveBeenCalledTimes(1);
     expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("MANA, from a node that quotes no USD price with it: refused before signing, though settlement takes the named listing", async () => {
+    const resale = wearableResale(web2());
+    const older = { ...resale, quotes: resale.quotes.map((q) => (q.method === "mana" ? { method: "mana", amount: q.amount } : q)) } as PurchaseOffer;
+    const h = await harness({ method: "mana", session: web2(), offer: older });
+    h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+    // Settlement still takes the listing the line named (its fallback for such a node)...
+    expect(h.resolved.size).toBe(1);
+    const { deps, signBound } = boundTo(h);
+    // ...but the signer can't tell which listing that was, so it signs none.
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed" });
+    expect(signBound).not.toHaveBeenCalled();
+    expect(h.relay.posts).toHaveLength(0);
   });
 
   it("Credits alone with a credit worth less than the call credits: refused before signing, as MANA nobody confirmed", async () => {

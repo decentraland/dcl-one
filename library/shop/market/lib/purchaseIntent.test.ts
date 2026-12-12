@@ -31,6 +31,8 @@ const ROOT = `0x${"77".repeat(32)}` as Hex;
 
 const credits = (cents: number): Quote => ({ method: "credits", quoted: cents as UsdCents });
 const mana = (wei: bigint): Quote => ({ method: "mana", amount: wei as ManaWei });
+/** A USD-pegged trade's MANA quote: its amount, and the USD price the node quoted with it. */
+const manaAt = (wei: bigint, cents: number): Quote => ({ method: "mana", amount: wei as ManaWei, usdCents: cents as UsdCents });
 
 type Json = Record<string, any>;
 
@@ -156,7 +158,6 @@ function mint(over: Partial<PurchaseUnit> = {}): PurchaseUnit {
     method,
     quote: method === "credits" ? credits(120) : mana(PRICE),
     usdQuote: credits(120),
-    named: false,
     coupon: null,
     bundle: false,
     manaFromWallet: 0n,
@@ -173,7 +174,6 @@ function resale(over: Partial<PurchaseUnit> = {}): PurchaseUnit {
     method,
     quote: method === "credits" ? credits(120) : mana(PRICE),
     usdQuote: credits(120),
-    named: true,
     coupon: null,
     bundle: false,
     manaFromWallet: 0n,
@@ -320,14 +320,25 @@ describe("a listing bought", () => {
     const usd = listing({ received: [{ assetType: 2n, contractAddress: MANA, value: 12n * 10n ** 17n }] });
     expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([usd]), MARKET.address)))).toEqual([0]);
     expect(outcome(purchase([resale({ quote: credits(121) })]), metaTx(MANAGER, useCredits(accept([usd]), MARKET.address)))).toBe("units");
-    // MANA: the exact amount; a USD price against the offer's Credits quote, or with none, only for the listing the line
-    // named (settlement's rule: it fetched that very listing).
+    // MANA: the exact amount; a USD price against the offer's Credits quote, or with none, the MANA quote's own USD price.
     expect(outcome(purchase([resale({ method: "mana" })]), metaTx(MARKET, accept([listing()])))).toEqual([0]);
     expect(outcome(purchase([resale({ method: "mana", quote: mana(PRICE - 1n) })]), metaTx(MARKET, accept([listing()])))).toBe("units");
     expect(outcome(purchase([resale({ method: "mana" })]), metaTx(MARKET, accept([usd])))).toEqual([0]);
     expect(outcome(purchase([resale({ method: "mana", usdQuote: credits(121) })]), metaTx(MARKET, accept([usd])))).toBe("units");
-    expect(outcome(purchase([resale({ method: "mana", usdQuote: null })]), metaTx(MARKET, accept([usd])))).toEqual([0]);
-    expect(outcome(purchase([resale({ method: "mana", usdQuote: null, named: false })]), metaTx(MARKET, accept([usd])))).toBe("units");
+  });
+
+  it("holds a USD-priced listing paid in MANA with no Credits quote to the MANA quote's own USD price, and refuses one without", () => {
+    // $1.20 signed: held to the cents the node quoted with the MANA amount, rounded up as the node rounds them.
+    const usd = (value: bigint) => listing({ received: [{ assetType: 2n, contractAddress: MANA, value }] });
+    const pegged = (usdCents?: number) => resale({ method: "mana", quote: usdCents === undefined ? mana(PRICE) : manaAt(PRICE, usdCents), usdQuote: null });
+    expect(outcome(purchase([pegged(120)]), metaTx(MARKET, accept([usd(12n * 10n ** 17n)])))).toEqual([0]);
+    expect(outcome(purchase([pegged(121)]), metaTx(MARKET, accept([usd(12n * 10n ** 17n + 1n)])))).toEqual([0]);
+    expect(outcome(purchase([pegged(120)]), metaTx(MARKET, accept([usd(12n * 10n ** 17n + 1n)])))).toBe("units");
+    expect(outcome(purchase([pegged(121)]), metaTx(MARKET, accept([usd(12n * 10n ** 17n)])))).toBe("units");
+    // With no USD price on the offer, the check can't tell which listing the line named: it signs none.
+    expect(outcome(purchase([pegged()]), metaTx(MARKET, accept([usd(12n * 10n ** 17n)])))).toBe("units");
+    // A listing priced in MANA needs none: its amount is the quote's.
+    expect(outcome(purchase([pegged()]), metaTx(MARKET, accept([listing()])))).toEqual([0]);
   });
 
   it("refuses anything asked of the account but MANA: an NFT, another token, a second price", () => {
@@ -451,7 +462,8 @@ describe("a purchase intent", () => {
       purchase([mint({ method: "mana", quote: credits(120) })]),
       purchase([mint({ manaFromWallet: 1n })]),
       purchase([mint({ method: "split", quote: mana(PRICE), manaFromWallet: 0n })]),
-      purchase([resale({ named: "yes" as never })]),
+      purchase([resale({ method: "mana", quote: manaAt(PRICE, 0) })]),
+      purchase([resale({ method: "mana", quote: manaAt(PRICE, 1.5) })]),
     ];
     for (const intent of bad) expect(outcome(intent, typed)).toBe("intent");
   });

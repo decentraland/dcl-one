@@ -27,7 +27,7 @@ describe("the units a reviewed group confirms", () => {
     const offer = storeMint(session);
     const units = purchaseUnits({ key: keyOf(offer, "credits"), priced: [{ line: lineFor(offer, "a", { quantity: 3 }), offer }] });
     expect(units).toHaveLength(3);
-    expect(units[0]).toMatchObject({ venue: "store", contract: BOOK.store.contract.toLowerCase(), asset: { kind: "item", itemId: 7n }, method: "credits", quote: { method: "credits" }, named: false, manaFromWallet: 0n });
+    expect(units[0]).toMatchObject({ venue: "store", contract: BOOK.store.contract.toLowerCase(), asset: { kind: "item", itemId: 7n }, method: "credits", quote: { method: "credits" }, manaFromWallet: 0n });
   });
 
   it("are one for a token line, whatever its quantity says: a token settles once", () => {
@@ -36,10 +36,10 @@ describe("the units a reviewed group confirms", () => {
     expect(purchaseUnits({ key: keyOf(resale, "mana"), priced })).toHaveLength(1);
   });
 
-  it("carry a listing's token, its Credits quote for a USD price, its coupon, and whether the line named it", () => {
+  it("carry a listing's token, its Credits quote for a USD price, and its coupon", () => {
     const resale = wearableResale(session);
     const [unit] = purchaseUnits({ key: keyOf(resale, "mana"), priced: [{ line: lineFor(resale, "r", { tradeId: "trade-resale-1", method: "mana" }), offer: resale }] });
-    expect(unit).toMatchObject({ venue: "market", asset: { kind: "token", tokenId: 42n }, method: "mana", quote: { method: "mana" }, usdQuote: null, coupon: null, named: true });
+    expect(unit).toMatchObject({ venue: "market", asset: { kind: "token", tokenId: 42n }, method: "mana", quote: { method: "mana" }, usdQuote: null, coupon: null });
     const discounted = creatorOrder(session, "wearable", 100_000);
     const [order] = purchaseUnits({ key: keyOf(discounted, "credits"), priced: [{ line: lineFor(discounted, "c", { tradeId: "trade-creator-1" }), offer: discounted }] });
     expect(order).toMatchObject({ asset: { kind: "item" }, usdQuote: { method: "credits" }, coupon: { couponAddress: discounted.coupon!.couponAddress.toLowerCase(), discountPpm: 100_000 } });
