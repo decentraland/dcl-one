@@ -157,7 +157,9 @@ export function VideoCard({
     setPosition(time)
   }
 
-  const controls = state === 'playing' || state === 'paused'
+  // A seek can make a started clip wait for data: its controls stay, so the focused seek bar keeps the focus.
+  const controls =
+    state === 'playing' || state === 'paused' || (state === 'loading' && hasPlayed.current)
   const played = duration > 0 ? Math.min(position / duration, 1) * 100 : 0
   const clock = `${timeLabel(position)} / ${timeLabel(duration)}`
   const AudioIcon = muted ? GeneralAudioOff : GeneralAudioOn
