@@ -22,10 +22,33 @@ pub(crate) fn scene_updates(frame_target: Option<Duration>) -> SceneUpdates {
         loop_end_time: web_time::Instant::now(),
         frame_target,
         priority_scenes: Default::default(),
+        moving_controller: None,
         frames: 0,
         skipped_in_flight: 0,
         skipped_already_sent: 0,
     }
+}
+
+#[test]
+fn only_a_selected_nonzero_horizontal_request_arms_the_final_receive() {
+    use crate::late_movement_stop::MOVEMENT_OWNER;
+
+    let mut world = World::new();
+    let owner = world.spawn_empty().id();
+    let other_owner = world.spawn_empty().id();
+    let mut updates = scene_updates(None);
+    for idle in [Vec3::ZERO, Vec3::Y, Vec3::new(f32::NAN, 0.0, 1.0)] {
+        updates.set_movement_controller(Some((owner, idle)));
+        assert_eq!(updates.priority_scenes.get(MOVEMENT_OWNER), Some(&owner));
+        assert_eq!(updates.moving_controller, None);
+    }
+    updates.set_movement_controller(Some((owner, Vec3::NEG_Z)));
+    assert_eq!(updates.moving_controller, Some(owner));
+    updates.set_movement_controller(Some((other_owner, Vec3::X)));
+    assert_eq!(updates.moving_controller, Some(other_owner));
+    updates.set_movement_controller(None);
+    assert_eq!(updates.moving_controller, None);
+    assert!(!updates.priority_scenes.contains_key(MOVEMENT_OWNER));
 }
 
 /// A rendering app's world targeting 60 fps, with the player in world.
