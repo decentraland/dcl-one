@@ -75,8 +75,8 @@ export type MiscEvents = {
     source: "fallback" | "live";
   };
   signing_intent_mismatch: {
-    intent_kind: "bid" | "listing" | "transfer" | "unknown";
-    reason: "account" | "allowedRoot" | "call" | "checks" | "contract" | "domain" | "expiration" | "externalChecks" | "from" | "kind" | "message" | "received" | "sent" | "spent" | "types" | "unconfirmed" | "uses";
-    typed_kind: "legacy" | "trade" | "transfer";
+    intent_kind: "bid" | "listing" | "name" | "purchase" | "transfer" | "unknown";
+    reason: "account" | "allowedRoot" | "call" | "checks" | "contract" | "credits" | "domain" | "expiration" | "externalChecks" | "from" | "intent" | "kind" | "message" | "received" | "sent" | "spent" | "types" | "unconfirmed" | "units" | "uses";
+    typed_kind: "legacy" | "purchase" | "trade" | "transfer";
   };
 };

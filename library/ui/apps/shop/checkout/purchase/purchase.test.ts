@@ -8,7 +8,7 @@ import { setSplitPaymentForTests } from "@shop/payment/present";
 import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
-import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
+import { offerQuote, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
 import {
@@ -46,6 +46,8 @@ import { computePaymentOptions, distributeCreditsAcrossUnits, findOption, hasPay
 import type { RailContext } from "./rail";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { RefusedBeforeWallet } from "../chain/wallet";
+import { confirmIntent, intentProvider, registerBoundSigner } from "@shop/market/lib/intentProvider";
+import { purchaseIntent, type ReviewedSplit } from "./intent";
 
 function memoryStorage(): CartStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -382,6 +384,9 @@ type Harness = {
   deps: CheckoutDeps;
   store: CartStore;
   group: CartGroup;
+  /** The group's one line and the offer the buyer reviewed it at. */
+  line: CartLine;
+  offer: PurchaseOffer;
   resolved: Map<string, ResolvedLine>;
   shop: ReturnType<typeof createFakeShop>;
   chain: ReturnType<typeof createFakeChain>;
@@ -391,11 +396,11 @@ type Harness = {
 };
 
 async function harness(
-  opts: { method?: "credits" | "mana"; handlers?: FakeHandlers; resolvers?: Partial<SettlementResolvers>; session?: Session; relay?: "ok" | "refuse" | "down" | "fail-after-send"; refuseStatus?: number; refuseEvidence?: boolean; refuseBody?: Record<string, unknown>; failStatus?: number; failBody?: unknown; confirm?: "success" | "reverted" | "none" } = {},
+  opts: { method?: "credits" | "mana"; offer?: PurchaseOffer; tradeId?: string | null; handlers?: FakeHandlers; resolvers?: Partial<SettlementResolvers>; session?: Session; relay?: "ok" | "refuse" | "down" | "fail-after-send"; refuseStatus?: number; refuseEvidence?: boolean; refuseBody?: Record<string, unknown>; failStatus?: number; failBody?: unknown; confirm?: "success" | "reverted" | "none" } = {},
 ): Promise<Harness> {
   const session = opts.session ?? web3();
-  const offer = opts.method === "mana" ? wearableResale(session) : creatorOrder(session);
-  const tradeId = opts.method === "mana" ? "trade-resale-1" : "trade-creator-1";
+  const offer = opts.offer ?? (opts.method === "mana" ? wearableResale(session) : creatorOrder(session));
+  const tradeId = opts.tradeId !== undefined ? (opts.tradeId ?? undefined) : opts.method === "mana" ? "trade-resale-1" : "trade-creator-1";
   const { store, lines, storage } = cartWith([{ offer, tradeId, name: "Line" }]);
   const chain = createFakeChain();
   const relay = createFakeRelay({
@@ -443,6 +448,8 @@ async function harness(
     deps: { ctx, store, guard: createSpendGuard() },
     store,
     group: part.groups[0]!,
+    line: lines[0]!,
+    offer,
     resolved: new Map(review.buyable.map((r) => [r.line.id, r])),
     shop,
     chain,
@@ -1436,5 +1443,100 @@ describe("running a MANA group", () => {
     const sold = await harness({ method: "mana", confirm: "reverted" });
     sold.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
     expect(await runGroup(sold.deps, sold.group, sold.resolved)).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+  });
+});
+
+describe("an email account's purchase, signed only against what the buyer confirmed", () => {
+  // The rails' own encoders under the in-app wallet's bound entry: each call they sign is one the confirmed units hold,
+  // and a call the units don't hold is refused before the signer is asked.
+  function boundTo(h: Harness, split?: ReviewedSplit, line = h.line) {
+    const signBound = vi.fn(async () => `0x${"11".repeat(64)}1b`);
+    registerBoundSigner(h.wallet, signBound);
+    const confirmed = confirmIntent(purchaseIntent(BOOK.buyer, h.group.key.chainId, [{ key: h.group.key, priced: [{ line, offer: h.offer }] }], split));
+    const deps: CheckoutDeps = { ...h.deps, ctx: { ...h.deps.ctx, provider: intentProvider(h.wallet, confirmed, () => true) } };
+    return { deps, signBound };
+  }
+  const relayedUseCredits = (body: unknown) => {
+    const data = (body as { transactionData: { params: [string, Hex] } }).transactionData.params[1];
+    const meta = decodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, data });
+    return decodeFunctionData({ abi: CREDITS_MANAGER_ABI, data: meta.args[1] as Hex }).args[0] as { maxCreditedValue: bigint; maxUncreditedValue: bigint };
+  };
+
+  it("Credits alone: one useCredits, signed through the bound entry, that takes nothing from the wallet", async () => {
+    const h = await harness({ session: web2() });
+    const { deps, signBound } = boundTo(h);
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(h.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(false);
+    expect(h.relay.posts).toHaveLength(1);
+    expect(relayedUseCredits(h.relay.posts[0]).maxUncreditedValue).toBe(0n);
+  });
+
+  it("MANA: the marketplace's accept, signed through the bound entry", async () => {
+    const h = await harness({ method: "mana", session: web2() });
+    h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+    const { deps, signBound } = boundTo(h);
+    // A resale priced in USD, with no Credits quote: it holds as the listing the line named, as settlement holds it.
+    expect(h.offer.quotes.map((q) => q.method)).toEqual(["mana"]);
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("a store mint with Credits: the store's buy inside one useCredits", async () => {
+    // A store mint names no trade.
+    const h = await harness({ session: web2(), offer: storeMint(web2()), tradeId: null });
+    expect(h.group.key.call.kind).toBe("storeBuy");
+    const { deps, signBound } = boundTo(h);
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(relayedUseCredits(h.relay.posts[0]).maxUncreditedValue).toBe(0n);
+  });
+
+  it("Credits and MANA together: the wallet's part is the gap the buyer confirmed, and not one wei more", async () => {
+    const PART = 40;
+    const listing = creatorTrade({ received: [{ assetType: ASSET_TYPE.ERC20, contractAddress: BOOK.mana, amount: (23n * 10n ** 17n).toString(), extra: "0x", beneficiary: BOOK.creator }] });
+    let price = 0n;
+    // Its offer quotes MANA at the listing's price, as the server quotes a listing priced in MANA.
+    const order = creatorOrder(web2());
+    const offer = { ...order, quotes: order.quotes.map((q) => (q.method === "mana" ? { method: "mana", amount: 23n * 10n ** 17n } : q)) } as PurchaseOffer;
+    const split = async (confirmedGap: (gap: bigint) => bigint) => {
+      const h = await harness({
+        session: web2(),
+        offer,
+        resolvers: { trade: async () => listing },
+        handlers: {
+          authorizeCreditBatch: ({ body }) => {
+            const value = ((price * BigInt(PART)) / 100n).toString();
+            const answer = batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+            return { ...answer, credit: { ...answer.credit, amount: value, availableAmount: value }, maxCreditedValue: value };
+          },
+        },
+      });
+      price = splitPriceOf([...h.resolved.values()][0]!)!;
+      const gap = price - (price * BigInt(PART)) / 100n;
+      h.deps.split = { creditsCents: PART, confirmedWei: gap, session: { walletKind: "web2" } };
+      // The intent's split as the screen confirmed it; the rail sends the gap it computes.
+      return { h, gap, bound: boundTo(h, { lineId: h.line.id, manaWei: confirmedGap(gap) }) };
+    };
+    const exact = await split((gap) => gap);
+    // The offer's MANA quote is the listing's price: the split unit holds the listing to it.
+    expect(offerQuote(exact.h.offer, "mana")).toEqual({ method: "mana", amount: price });
+    expect(await runGroup(exact.bound.deps, exact.h.group, exact.h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(relayedUseCredits(exact.h.relay.posts[0]).maxUncreditedValue).toBe(exact.gap);
+    const short = await split((gap) => gap - 1n);
+    expect(await runGroup(short.bound.deps, short.h.group, short.h.resolved)).toMatchObject({ status: "failed" });
+    expect(short.bound.signBound).not.toHaveBeenCalled();
+    expect(short.h.relay.posts).toHaveLength(0);
+  });
+
+  it("refuses the group's call under a confirmation of another item, signing and sending nothing", async () => {
+    const h = await harness({ session: web2() });
+    const other = { ...h.line, asset: { ...h.line.asset, token: { kind: "item", itemId: "8" } } } as CartLine;
+    const { deps, signBound } = boundTo(h, undefined, other);
+    const result = await runGroup(deps, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed" });
+    expect(signBound).not.toHaveBeenCalled();
+    expect(h.relay.posts).toHaveLength(0);
   });
 });

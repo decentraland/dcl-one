@@ -13,12 +13,13 @@ export type { TradeResolver, StoreResolver, CouponResolver, SettlementResolvers 
 import { type ShopClient } from "@shop/api/shop";
 import type { CreditLineRequest } from "@shop/api/types";
 import { sameAsset, tokenRefId, type AssetId } from "@shop/model/asset";
-import { discountedCents, discountedMana, usdCents, type ManaWei, type UsdCents } from "@shop/model/money";
+import { type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
 import type { PaymentMethod, Quote, Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
 import { lineUnits } from "@shop/cart/partition";
-import { fetchStoreMintState, isTradeNotFound, resolveLiveTrade, usdWeiToCents } from "@shop/checkout/lib/api";
+import { fetchStoreMintState, isTradeNotFound, resolveLiveTrade } from "@shop/checkout/lib/api";
+import { couponTermsMatch, listingManaPrice, listingPriceMatches, RATE_DISCOUNT, storePriceMatches, type ListingPrice } from "@shop/checkout/lib/settlement-terms";
 import { getCouponManagerForTrade, getMarketplaceForTrade } from "../lib/marketplace";
 import { isOwnTrade } from "@shop/checkout/lib/ownership";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./encoding";
@@ -27,8 +28,6 @@ import { shopClient } from "@shop-host";
 import { chainContracts } from "../chain/contracts";
 
 const PPM = 1_000_000;
-/** CollectionDiscountCoupon.DISCOUNT_TYPE_RATE: the only kind the Shop prices and settles. */
-const RATE_DISCOUNT = 1;
 
 /** sessionStorage flag: a top-up was started to finish this cart; the cart page resumes the review on return. */
 export { RESUME_CART_KEY } from "@shop/checkout/persistenceKeys";
@@ -224,12 +223,14 @@ export type LineOutcome = { status: "buyable"; resolved: ResolvedLine } | { stat
 
 /** The coupon about to settle is the one the offer was priced with: same id, contract and discount. */
 function sameCoupon(coupon: ListingCoupon, priced: PurchaseOffer["coupon"]): boolean {
-  return (
-    !!priced &&
-    coupon.id === priced.id &&
-    coupon.couponAddress.toLowerCase() === priced.couponAddress.toLowerCase() &&
-    Number(coupon.discount) === priced.discountPpm
-  );
+  return !!priced && coupon.id === priced.id && couponTermsMatch({ couponAddress: coupon.couponAddress, discountPpm: Number(coupon.discount) }, priced);
+}
+
+/** A trade's price as the settlement terms read it: what it receives first. */
+function listingPriceOf(trade: SignedTrade): ListingPrice | undefined {
+  const price = trade.received[0];
+  const amount = price?.amount ?? price?.value;
+  return price && amount ? { assetType: Number(price.assetType), amount: String(amount) } : undefined;
 }
 
 /**
@@ -238,11 +239,7 @@ function sameCoupon(coupon: ListingCoupon, priced: PurchaseOffer["coupon"]): boo
  * reads its feed at settlement, and for a price it cannot read.
  */
 export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undefined): ManaWei | null {
-  const price = trade.received[0];
-  const amount = price?.amount ?? price?.value;
-  if (!price || !amount || price.assetType !== ASSET_TYPE.ERC20) return null;
-  const wei = BigInt(amount) as ManaWei;
-  return coupon ? discountedMana(wei, coupon.discount) : wei;
+  return listingManaPrice(listingPriceOf(trade), coupon?.discount);
 }
 
 /**
@@ -252,20 +249,7 @@ export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undef
  * line names (`named`) settles: one found for a line that names no trade is stale.
  */
 function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
-  const price = trade.received[0];
-  const amount = price?.amount ?? price?.value;
-  if (!price || !amount) return false;
-  if (price.assetType === ASSET_TYPE.USD_PEGGED_MANA) {
-    const usd = quote.method === "credits" ? quote : usdQuote;
-    // Nothing to hold its signed price to: only the very trade the buyer reviewed (`named`, its own id) can be its price.
-    if (usd?.method !== "credits") return quote.method !== "credits" && named;
-    const list = usdWeiToCents(amount);
-    const expected = coupon ? discountedCents(usdCents(list), coupon.discount) : usdCents(list);
-    return expected === usd.quoted;
-  }
-  if (quote.method === "credits") return true;
-  if (price.assetType !== ASSET_TYPE.ERC20) return true;
-  return tradeManaPrice(trade, coupon) === quote.amount;
+  return listingPriceMatches(listingPriceOf(trade), coupon?.discount, quote, usdQuote, named);
 }
 
 /**
@@ -298,7 +282,7 @@ export async function resolveLine(
     if (!storeSellsLine(key, line.asset)) return { status: "stale", lineId: line.id, detail: "settles elsewhere" };
     const live = await resolvers.store(line);
     if (!live || live.available < quantity) return { status: "gone", lineId: line.id };
-    if (quote.method === "mana" && BigInt(live.priceWei) !== quote.amount) return { status: "stale", lineId: line.id, detail: "store price moved" };
+    if (!storePriceMatches(BigInt(live.priceWei), quote)) return { status: "stale", lineId: line.id, detail: "store price moved" };
     return { status: "buyable", resolved: { ...base, acquisition: "store", priceWei: live.priceWei, available: live.available } };
   }
 
