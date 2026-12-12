@@ -1148,7 +1148,7 @@ describe("when /events is linked with a date range", () => {
       const panel = await screen.findByRole("tabpanel", { name: "My Events" });
       expect(await within(panel).findByRole("link", { name: "mine3" })).toBeTruthy();
       expect(within(panel).getByRole("link", { name: "mine1" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Event dates" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Event dates/ })).toBeNull();
       expect(screen.getByRole("tab", { name: "My Events" }).getAttribute("href")).toBe("/events?tab=my");
       expect(screen.getByRole("tab", { name: "All Events" }).getAttribute("href")).toBe("/events");
     });
@@ -1156,7 +1156,7 @@ describe("when /events is linked with a date range", () => {
 });
 
 describe("when the All Events date control is used", () => {
-  const trigger = () => screen.findByRole("button", { name: "Event dates" });
+  const trigger = () => screen.findByRole("button", { name: /^Event dates/ });
   const days = async () => within(await screen.findByRole("navigation", { name: "Event days" })).getAllByRole("listitem");
 
   it("should open one month at the visible day and cancel without changing the link", async () => {
@@ -1178,6 +1178,7 @@ describe("when the All Events date control is used", () => {
     await user.keyboard("{ArrowRight}{Enter}");
     expect(router.state.location.search).toBe("?date=2026-12-31");
     expect(document.activeElement).toBe(await trigger());
+    expect((await trigger()).getAttribute("aria-label") ?? (await trigger()).textContent).toMatch(/Dec 31, 2026/);
     const labels = (await days()).map(day => day.textContent);
     expect(labels).toHaveLength(4);
     expect(labels[0]).toMatch(/December 31, 2026$/);

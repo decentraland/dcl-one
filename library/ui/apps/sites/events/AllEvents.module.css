@@ -133,7 +133,7 @@
   }
 
   .narrowList + .columns,
-  .dateLabel ~ .dateLabel {
+  [data-layout='responsive'] .dateLabel ~ .dateLabel {
     display: none;
   }
 }

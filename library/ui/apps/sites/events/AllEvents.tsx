@@ -182,6 +182,7 @@ function AllEvents({
       id={id}
       ref={sectionRef}
       className={styles.root}
+      data-layout={layout}
       aria-labelledby={views ? undefined : titleId}
       aria-label={views ? text('All Events') : undefined}
     >

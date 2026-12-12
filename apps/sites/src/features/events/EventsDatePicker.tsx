@@ -1,4 +1,4 @@
-import { DateRangeDropdown, useEventsCopy } from "@dcl/one-ui";
+import { DateRangeDropdown, formatDateRange, useEventsCopy } from "@dcl/one-ui";
 
 import { addDays } from "./date-range";
 import { MAX_DAY_OFFSET } from "./view";
@@ -16,7 +16,8 @@ export function EventsDatePicker({
   return (
     <DateRangeDropdown
       selection="day"
-      triggerLabel={text("Event dates")}
+      // The trigger is an icon on phones: its name carries the chosen day.
+      triggerLabel={`${text("Event dates")}, ${formatDateRange({ start: value, end: value }, locale)}`}
       today={today}
       todayLabel={text("Today")}
       value={value}

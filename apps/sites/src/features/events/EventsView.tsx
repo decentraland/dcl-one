@@ -151,6 +151,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const start = readStartDate(params, today);
   const range = start ? null : readDateRange(params, today);
   // A range already over in the viewer's zone reads the undated calendar, though another zone's would bound it.
+  // Pager steps inside one read block keep the same key, so they show the cached days without a new read.
   const calendar = useQuery(calendarQuery(start || range ? calendarBound(params, now) : undefined));
 
   const eventId = readEventId(params);

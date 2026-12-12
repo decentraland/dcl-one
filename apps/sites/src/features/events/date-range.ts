@@ -6,6 +6,8 @@ import { DAY_PARAM, MAX_DAY_OFFSET } from "./view";
 const DATE_PARAM = "date";
 /** Maximum number of days the responsive calendar can show at once. */
 export const MAX_DAY_COLUMNS = 5;
+/** How many days a dated read covers at a time, counted from UTC's today. */
+export const DATE_READ_BLOCK_DAYS = 14;
 export const FROM_PARAM = "from";
 export const TO_PARAM = "to";
 
@@ -69,8 +71,14 @@ export function calendarBound(params: URLSearchParams, now: number): string | un
   const utcToday = new Date(now).toISOString().slice(0, 10);
   const last = addDays(utcToday, MAX_DAY_OFFSET + 1);
   const start = selectedDate(params, addDays(utcToday, -1), last);
-  // SSR and every viewport share a query that covers even the widest row from this starting day.
-  if (start) return rangeUpperBound({ start, end: addDays(start, MAX_DAY_COLUMNS - 1) });
+  // SSR and every viewport share a query that covers even the widest row from this starting day. The bound
+  // steps in blocks of days from UTC's today, so paging the pager inside a block keeps the same read.
+  if (start) {
+    const end = addDays(start, MAX_DAY_COLUMNS - 1);
+    const block = Math.ceil(Math.max(1, daysBetween(utcToday, end)) / DATE_READ_BLOCK_DAYS) * DATE_READ_BLOCK_DAYS;
+    const blockEnd = addDays(utcToday, block);
+    return rangeUpperBound({ start, end: blockEnd > last ? last : blockEnd });
+  }
   const from = calendarDate(params.get(FROM_PARAM));
   const to = calendarDate(params.get(TO_PARAM));
   if (!from || !to || from > to || to < addDays(utcToday, -1) || from > last) return undefined;

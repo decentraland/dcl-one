@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  addDays,
   calendarBound,
   dayBounds,
   rangeUpperBound,
@@ -194,6 +195,14 @@ describe("when a range's days are bucketed", () => {
   });
 });
 
+describe("when the pager moves the starting date inside one read block", () => {
+  it("should keep the same calendar read, and move it only when the row leaves the block", () => {
+    const at = (date: string) => calendarBound(new URLSearchParams({ date }), Date.parse(TODAY));
+    expect(at(addDays(TODAY, 1))).toBe(at(addDays(TODAY, 9)));
+    expect(at(addDays(TODAY, 11))).not.toBe(at(addDays(TODAY, 9)));
+  });
+});
+
 describe("when a single starting date is selected", () => {
   it("should replace legacy pagination and range and keep unrelated parameters", () => {
     const params = new URLSearchParams("day=3&from=2026-12-10&to=2026-12-13&id=e1");
@@ -201,7 +210,8 @@ describe("when a single starting date is selected", () => {
     expect(next.toString()).toBe("id=e1&date=2026-12-31");
     expect(withStartDate(next, TODAY, TODAY).toString()).toBe("id=e1");
     expect(readStartDate(next, TODAY)).toBe("2026-12-31");
-    expect(calendarBound(next, Date.parse(TODAY))).toBe("2027-01-06T00:00:00.000Z");
+    // The 31st's widest row ends on January 4, inside the block that ends 28 days from today.
+    expect(calendarBound(next, Date.parse(TODAY))).toBe(rangeUpperBound({ start: "2026-12-31", end: addDays(TODAY, 28) }));
   });
 
   it.each(["", "yesterday", "2026-12-06", "2027-02-30", "2027-12-08"])("should ignore an unavailable starting date %s", (date) => {
