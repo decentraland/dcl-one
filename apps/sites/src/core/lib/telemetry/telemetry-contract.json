@@ -3723,6 +3723,8 @@
           "values": [
             "bid",
             "listing",
+            "name",
+            "purchase",
             "transfer",
             "unknown"
           ],
@@ -3736,10 +3738,12 @@
             "call",
             "checks",
             "contract",
+            "credits",
             "domain",
             "expiration",
             "externalChecks",
             "from",
+            "intent",
             "kind",
             "message",
             "received",
@@ -3747,6 +3751,7 @@
             "spent",
             "types",
             "unconfirmed",
+            "units",
             "uses"
           ],
           "optional": false
@@ -3755,6 +3760,7 @@
           "kind": "enum-string",
           "values": [
             "legacy",
+            "purchase",
             "trade",
             "transfer"
           ],

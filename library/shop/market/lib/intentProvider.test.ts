@@ -1,12 +1,15 @@
-import { encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData, parseAbi, type Hex } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
+import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI } from "../../checkout/chain/abi";
+import { createShopContracts } from "../../checkout/chain/contracts";
 import { CHAIN } from "../../model/chain";
+import type { UsdCents } from "../../model/money";
 import { ReviewEndedError } from "../../model/review";
 import { latestOffChainMarketplace, manaToken } from "./contracts";
 import { confirmIntent, intentProvider, IntentRefusedError, registerBoundSigner, type RequestProvider } from "./intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "./intentReports";
-import type { BidIntent, TransferIntent } from "./signingIntent";
+import type { BidIntent, PurchaseIntent, PurchaseUnit, TransferIntent } from "./signingIntent";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const ATTACKER = "0x00000000000000000000000000000000000000ee";
@@ -264,6 +267,123 @@ describe("a browser wallet bound to a confirmed operation", () => {
       expect(reports).toEqual([]);
     } finally {
       setIntentMismatchReporter(null);
+    }
+  });
+});
+
+describe("a purchase bound to its units", () => {
+  const BOOK = createShopContracts(() => null).requireContracts(CHAIN.POLYGON);
+  const MANAGER = BOOK.creditsManager!;
+  const STORE = BOOK.collectionStore!;
+  const OTHER = "0x00000000000000000000000000000000000000c1";
+
+  /** A mint of `collection`'s item 5, paid with Credits through the CreditsManager, as the in-app wallet is asked it. */
+  function minted(collection = COLLECTION): string {
+    const buy = encodeFunctionData({ abi: COLLECTION_STORE_ABI, functionName: "buy", args: [[{ collection: collection as Hex, ids: [5n], prices: [PRICE], beneficiaries: [ACCOUNT] }]] });
+    const data = encodeFunctionData({
+      abi: CREDITS_MANAGER_ABI,
+      functionName: "useCredits",
+      args: [
+        {
+          credits: [{ value: PRICE, expiresAt: 2_000_000_000n, salt: `0x${"01".padStart(64, "0")}` }],
+          creditsSignatures: [`0x${"33".repeat(65)}`],
+          externalCall: { target: STORE.address, selector: buy.slice(0, 10) as Hex, data: `0x${buy.slice(10)}`, expiresAt: 2_000_000_000n, salt: `0x${"44".repeat(32)}` },
+          customExternalCallSignature: "0x",
+          maxUncreditedValue: 0n,
+          maxCreditedValue: PRICE,
+        },
+      ],
+    });
+    return JSON.stringify({
+      types: {
+        EIP712Domain: [
+          { name: "name", type: "string" },
+          { name: "version", type: "string" },
+          { name: "verifyingContract", type: "address" },
+          { name: "salt", type: "bytes32" },
+        ],
+        MetaTransaction: [
+          { name: "nonce", type: "uint256" },
+          { name: "from", type: "address" },
+          { name: "functionData", type: "bytes" },
+        ],
+      },
+      domain: { name: MANAGER.name, version: MANAGER.version, verifyingContract: MANAGER.address, salt: SALT },
+      primaryType: "MetaTransaction",
+      message: { nonce: "7", from: ACCOUNT, functionData: data },
+    });
+  }
+
+  const unit = (collection: string): PurchaseUnit => ({
+    venue: "store",
+    contract: STORE.address,
+    asset: { kind: "item", contract: collection, itemId: 5n },
+    method: "credits",
+    quote: { method: "credits", quoted: 120 as UsdCents },
+    usdQuote: null,
+    named: false,
+    coupon: null,
+    bundle: false,
+    manaFromWallet: 0n,
+  });
+  // A cart of two groups: one mint each.
+  const cart: PurchaseIntent = { kind: "purchase", account: ACCOUNT, chainId: CHAIN.POLYGON, manager: MANAGER.address, units: [unit(COLLECTION), unit(OTHER)] };
+
+  it("signs each unit once, a call at a time, and refuses a call for units already signed as signed", async () => {
+    const { inner, signBound } = inAppWallet();
+    const confirmed = confirmIntent(cart);
+    const bound = intentProvider(inner, confirmed, () => true);
+    await expect(sign(bound, minted())).resolves.toBe("0xbound");
+    await expect(sign(bound, minted())).rejects.toThrow("This was already signed once.");
+    await expect(sign(bound, minted(OTHER))).resolves.toBe("0xbound");
+    await expect(sign(bound, minted(OTHER))).rejects.toThrow("This was already signed once.");
+    expect(signBound).toHaveBeenCalledTimes(2);
+    expect(Object.isFrozen(confirmed.units) && Object.isFrozen(confirmed.units[0]) && Object.isFrozen(confirmed.units[0]!.asset)).toBe(true);
+  });
+
+  it("keeps a failed signature's units used, and uses none for a call it refuses", async () => {
+    const { inner, signBound } = inAppWallet();
+    const bound = intentProvider(inner, confirmIntent(cart), () => true);
+    signBound.mockRejectedValueOnce(new Error("signer down"));
+    await expect(sign(bound, minted())).rejects.toThrow("signer down");
+    // It may have been made: that mint is not signed again under this confirmation.
+    await expect(sign(bound, minted())).rejects.toThrow("This was already signed once.");
+    // A call for no unit is refused and uses nothing: the other group still signs.
+    await expect(sign(bound, minted("0x00000000000000000000000000000000000000c2"))).rejects.toThrow("This isn't what you confirmed");
+    await expect(sign(bound, minted(OTHER))).resolves.toBe("0xbound");
+  });
+
+  it("signs again under a new confirmation of the units left (a cart's Resume)", async () => {
+    const { inner, signBound } = inAppWallet();
+    const first = intentProvider(inner, confirmIntent(cart), () => true);
+    await expect(sign(first, minted())).resolves.toBe("0xbound");
+    signBound.mockRejectedValueOnce(new Error("declined"));
+    await expect(sign(first, minted(OTHER))).rejects.toThrow("declined");
+    // Resume confirms the unfinished group alone: its call signs, the finished one's does not.
+    const resumed = intentProvider(inner, confirmIntent({ ...cart, units: [unit(OTHER)] }), () => true);
+    await expect(sign(resumed, minted())).rejects.toThrow("This isn't what you confirmed");
+    await expect(sign(resumed, minted(OTHER))).resolves.toBe("0xbound");
+  });
+
+  it("marks the units a browser wallet is asked for, and reports what fits none", async () => {
+    const inner = wallet();
+    const reports: IntentMismatchReport[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setIntentMismatchReporter((report) => reports.push(report));
+    try {
+      const bound = intentProvider(inner, confirmIntent(cart), () => true);
+      await expect(sign(bound, minted())).resolves.toBe("0xwallet");
+      expect(reports).toEqual([]);
+      await expect(sign(bound, minted())).resolves.toBe("0xwallet");
+      expect(reports).toEqual([{ intent: "purchase", kind: "purchase", reason: "spent" }]);
+      await expect(sign(bound, minted("0x00000000000000000000000000000000000000c2"))).resolves.toBe("0xwallet");
+      expect(reports.at(-1)).toEqual({ intent: "purchase", kind: "purchase", reason: "units" });
+      // The call that fit nothing marked nothing: the other group's is still its own.
+      await expect(sign(bound, minted(OTHER))).resolves.toBe("0xwallet");
+      expect(reports).toHaveLength(2);
+    } finally {
+      setIntentMismatchReporter(null);
+      warn.mockRestore();
     }
   });
 });

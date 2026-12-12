@@ -6,7 +6,9 @@
 //    price, paid to the confirmed beneficiary, for the confirmed number of uses, expiring no later than confirmed,
 //    open to anyone (no allow-list root) and with no external checks;
 //  - a meta-transaction NFT transfer: exactly the confirmed token of the confirmed collection, from the account to the
-//    confirmed recipient.
+//    confirmed recipient;
+//  - a purchase (a mint, a listing bought, paid with Credits, MANA or both) or a NAME bought with Credits: what
+//    `purchaseIntent.ts` reads.
 //
 // `boundKind` names the typed data that may be signed only against an intent, so the signer can refuse it when none was
 // given. The checks are pure: no reads, no clock.
@@ -15,11 +17,28 @@ import { decodeFunctionData, parseAbi, type Hex } from "viem";
 
 import type { ChainId } from "../../model/chain";
 import { deployedOffChainMarketplaces, manaToken } from "./contracts";
+import {
+  ASSET_TYPE,
+  chainSalt,
+  DOMAIN_FIELDS,
+  DOMAIN_TYPES,
+  emptyBytes,
+  hasExactly,
+  HEX,
+  isRecord,
+  lower,
+  mismatch,
+  sameFields,
+  uint,
+  WORD,
+  ZERO_ADDRESS,
+  ZERO_WORD,
+  type IntentAsset,
+} from "./intentParts";
+import { checkName, checkPurchase, isCreditedPublication, PURCHASE_SELECTORS, type NameIntent, type PurchaseIntent } from "./purchaseIntent";
 
-/** The item a trade lists or bids for: a minted token (a resale), or a collection item (a primary sale). */
-export type IntentAsset =
-  | { kind: "token"; contract: string; tokenId: bigint; /** The estate fingerprint the trade carries, if any. */ extra?: Hex }
-  | { kind: "item"; contract: string; itemId: bigint };
+export { IntentMismatchError, type IntentAsset, type MismatchReason } from "./intentParts";
+export type { NameIntent, PurchaseIntent, PurchaseUnit } from "./purchaseIntent";
 
 /** What the trade receives: MANA, MANA priced in USD (wei of USD), or nothing (a free item). */
 export type IntentPrice = { kind: "mana"; wei: bigint } | { kind: "usdPegged"; wei: bigint } | { kind: "free" };
@@ -58,36 +77,7 @@ export type TransferIntent = {
   to: string;
 };
 
-export type SigningIntent = ListingIntent | BidIntent | TransferIntent;
-
-/** The part of the typed data that differs from the intent: for reports, never shown to the account. */
-export type MismatchReason =
-  | "kind"
-  | "domain"
-  | "types"
-  | "message"
-  | "sent"
-  | "received"
-  | "uses"
-  | "expiration"
-  | "allowedRoot"
-  | "externalChecks"
-  | "checks"
-  | "contract"
-  | "from"
-  | "call";
-
-/** The typed data is not what the account confirmed. */
-export class IntentMismatchError extends Error {
-  override name = "IntentMismatchError";
-  constructor(readonly reason: MismatchReason) {
-    super("This isn't what you confirmed, so nothing was signed.");
-  }
-}
-
-const ASSET_TYPE = { ERC20: 1n, USD_PEGGED_MANA: 2n, ERC721: 3n, COLLECTION_ITEM: 4n } as const;
-const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
-const ZERO_WORD = `0x${"0".repeat(64)}`;
+export type SigningIntent = ListingIntent | BidIntent | TransferIntent | PurchaseIntent | NameIntent;
 
 const TRADE_TYPES = {
   Trade: [
@@ -126,14 +116,6 @@ const TRADE_TYPES = {
   ],
 } as const;
 
-const DOMAIN_FIELDS = ["name", "version", "verifyingContract", "salt"] as const;
-const DOMAIN_TYPES = [
-  { name: "name", type: "string" },
-  { name: "version", type: "string" },
-  { name: "verifyingContract", type: "address" },
-  { name: "salt", type: "bytes32" },
-] as const;
-
 // The calls that move an NFT: `transferFrom`, both `safeTransferFrom` overloads, and ERC721CollectionV2's batch
 // transfers. Each is signed only against an intent; an intent names one token, so a batch is never signed.
 const TRANSFERS = parseAbi([
@@ -144,59 +126,22 @@ const TRANSFERS = parseAbi([
   "function safeBatchTransferFrom(address from, address to, uint256[] tokenIds, bytes data)",
 ]);
 const TRANSFER_SELECTORS: ReadonlySet<string> = new Set(["0x23b872dd", "0x42842e0e", "0xb88d4fde", "0xf3993d11", "0x28cfbd46"]);
-// The older Polygon venues' order and bid: MarketplaceV2's `createOrder` (both overloads) and BidV2's `placeBid` (both
-// overloads). A listing or a bid, so never signed without an intent; and no intent describes them (the Shop lists and
-// bids on the off-chain marketplace), so they are never signed at all. No flow here sends them.
-const LEGACY_SELECTORS: ReadonlySet<string> = new Set(["0x6f652e1a", "0xa1ba444d", "0x81281be8", "0xac063725"]);
-
-/** Typed data signed only against an intent. `legacy`: an older venue's order or bid, which no intent signs. */
-export type BoundKind = "trade" | "transfer" | "legacy";
-
-const UINT = /^\d{1,78}$/;
-const HEX = /^0x([0-9a-fA-F]{2})*$/;
-const WORD = /^0x[0-9a-fA-F]{64}$/;
-
-function mismatch(reason: MismatchReason): never {
-  throw new IntentMismatchError(reason);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Exactly `keys`, no more, each present. */
-function hasExactly(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return isRecord(value) && Object.keys(value).length === keys.length && keys.every((key) => key in value);
-}
-
-const lower = (value: unknown): string => (typeof value === "string" ? value.toLowerCase() : "");
-
-/** A uint256 as the signer will hash it: a decimal string, a number or a bigint. Null when it is none of those. */
-function uint(value: unknown): bigint | null {
-  if (typeof value === "bigint") return value >= 0n ? value : null;
-  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
-  if (typeof value === "string" && UINT.test(value)) return BigInt(value);
-  return null;
-}
-
-/** Empty bytes, written either way the builders write them. */
-const emptyBytes = (value: unknown): boolean => value === "0x" || value === "";
-
-function sameFields(fields: unknown, expected: readonly { name: string; type: string }[]): boolean {
-  return (
-    Array.isArray(fields) &&
-    fields.length === expected.length &&
-    fields.every((f, i) => hasExactly(f, ["name", "type"]) && f.name === expected[i]!.name && f.type === expected[i]!.type)
-  );
-}
-
-function chainSalt(chainId: number): string {
-  return `0x${chainId.toString(16).padStart(64, "0")}`;
-}
+// The older Polygon venues' order, bid and purchase: MarketplaceV2's `createOrder` (both overloads), BidV2's `placeBid`
+// (both overloads), and MarketplaceV2's `executeOrder` and `safeExecuteOrder`. A listing, a bid or a purchase, so never
+// signed without an intent; and no intent describes them (the Shop lists, bids and buys on the off-chain marketplace and
+// the store, and buys a legacy order only from a browser wallet, which sends it itself), so they are never signed at all.
+const LEGACY_SELECTORS: ReadonlySet<string> = new Set(["0x6f652e1a", "0xa1ba444d", "0x81281be8", "0xac063725", "0xae7b0333", "0x9b214f77"]);
 
 /**
- * The typed data must be signed only against an intent: a `Trade`, a meta-transaction whose call moves an NFT, or one
- * that places an order or a bid on an older venue (`legacy`, which no intent matches).
+ * Typed data signed only against an intent. `legacy`: an older venue's order, bid or purchase, which no intent signs.
+ * `purchase`: a call that buys (`purchaseIntent.ts`), by its selector, whichever contract the domain names.
+ */
+export type BoundKind = "trade" | "transfer" | "legacy" | "purchase";
+
+/**
+ * The typed data must be signed only against an intent: a `Trade`, a meta-transaction whose call moves an NFT, one that
+ * places an order, a bid or a purchase on an older venue (`legacy`, which no intent matches), or one that buys. A
+ * creator's publication paid with a credit buys nothing and has no intent yet (`isCreditedPublication`).
  */
 export function boundKind(typedData: unknown): BoundKind | null {
   if (!isRecord(typedData)) return null;
@@ -208,6 +153,7 @@ export function boundKind(typedData: unknown): BoundKind | null {
       const selector = call.slice(0, 10).toLowerCase();
       if (TRANSFER_SELECTORS.has(selector)) return "transfer";
       if (LEGACY_SELECTORS.has(selector)) return "legacy";
+      if (PURCHASE_SELECTORS.has(selector)) return isCreditedPublication(typedData) ? null : "purchase";
     }
   }
   return null;
@@ -322,15 +268,29 @@ function checkTransfer(intent: TransferIntent, typedData: Record<string, unknown
   if (lower(from) !== intent.account.toLowerCase() || lower(to) !== intent.to.toLowerCase() || tokenId !== intent.tokenId) mismatch("call");
 }
 
-/** Throws `IntentMismatchError` unless `typedData` is exactly what `intent` confirmed. */
-export function checkSigningIntent(intent: SigningIntent, typedData: unknown): void {
+/**
+ * Throws `IntentMismatchError` unless `typedData` is exactly what `intent` confirmed. A purchase may sign several calls,
+ * each settling some of its units: the units this one settles, from those not in `spent`, are returned (none for the
+ * other kinds, which sign once).
+ */
+export function checkSigningIntent(intent: SigningIntent, typedData: unknown, spent: ReadonlySet<number> = new Set()): number[] {
   if (!isRecord(typedData)) mismatch("kind");
   const kind = boundKind(typedData);
-  if (intent.kind === "transfer") {
-    if (kind !== "transfer") mismatch("kind");
-    checkTransfer(intent, typedData);
-    return;
+  switch (intent.kind) {
+    case "transfer":
+      if (kind !== "transfer") mismatch("kind");
+      checkTransfer(intent, typedData);
+      return [];
+    case "purchase":
+      if (kind !== "purchase") mismatch("kind");
+      return checkPurchase(intent, typedData, spent);
+    case "name":
+      if (kind !== "purchase") mismatch("kind");
+      checkName(intent, typedData);
+      return [];
+    default:
+      if (kind !== "trade") mismatch("kind");
+      checkTrade(intent, typedData);
+      return [];
   }
-  if (kind !== "trade") mismatch("kind");
-  checkTrade(intent, typedData);
 }

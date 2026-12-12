@@ -1223,6 +1223,10 @@
           "kind": "regular"
         },
         {
+          "name": "settlement-terms.ts",
+          "kind": "regular"
+        },
+        {
           "name": "trade.ts",
           "kind": "regular"
         },

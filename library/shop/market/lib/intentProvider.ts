@@ -1,6 +1,7 @@
 // A wallet bound to one confirmed operation (`signingIntent.ts`). A confirmation point (the screen where the account
-// confirms a listing, a bid or a transfer) turns what it showed into a confirmed intent (`confirmIntent`) and wraps the
-// wallet in `intentProvider(wallet, intent, live)`; the operation's builders sign through that wrapper.
+// confirms a listing, a bid, a transfer, a purchase or a NAME) turns what it showed into a confirmed intent
+// (`confirmIntent`) and wraps the wallet in `intentProvider(wallet, intent, live)`; the operation's builders sign through
+// that wrapper. An intent signs once; a purchase signs each of its units once, a call (a cart's group) at a time.
 //
 // For typed data that moves an asset (`boundKind`):
 //  - a signer that asks the account nothing (an email account's in-app wallet) refuses it on its own `request`, and
@@ -37,18 +38,26 @@ export class IntentRefusedError extends Error {
 const boundSigners = new WeakMap<object, BoundSign>();
 const confirmed = new WeakSet<object>();
 const spent = new WeakSet<object>();
-const INTENT_KINDS: ReadonlySet<string> = new Set<SigningIntent["kind"]>(["listing", "bid", "transfer"]);
+// A purchase's units signed so far, by index: the intent is spent once every unit is.
+const spentUnits = new WeakMap<object, Set<number>>();
+const NONE: ReadonlySet<number> = new Set();
+const INTENT_KINDS: ReadonlySet<string> = new Set<SigningIntent["kind"]>(["listing", "bid", "transfer", "purchase", "name"]);
+
+/** A private copy of `value`, frozen all the way down: what the screen confirmed can't change after it. */
+function frozenCopy<T>(value: T): T {
+  if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy)) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozenCopy(field)]))) as T;
+  }
+  return value;
+}
 
 /**
- * What the account confirmed, as the screen showed it, made into an intent that signs at most once. Only the
- * confirmation points call this (Sites' `signing-intents.boundary.test.ts` lists them).
+ * What the account confirmed, as the screen showed it, made into an intent that signs at most once (a purchase: each unit
+ * at most once). Only the confirmation points call this (Sites' `signing-intents.boundary.test.ts` lists them).
  */
 export function confirmIntent<I extends SigningIntent>(intent: I): ConfirmedIntent<I> {
-  const nested = {
-    ...("asset" in intent ? { asset: Object.freeze({ ...intent.asset }) } : {}),
-    ...("price" in intent ? { price: Object.freeze({ ...intent.price }) } : {}),
-  };
-  const frozen = Object.freeze({ ...intent, ...nested });
+  const frozen = frozenCopy(intent);
   confirmed.add(frozen);
   return frozen as unknown as ConfirmedIntent<I>;
 }
@@ -71,18 +80,44 @@ export function typedDataSnapshot(data: unknown): unknown {
   }
 }
 
-/** Why `typed` may not be signed for `from` under `intent`, or null when it may. */
-function problemWith(intent: ConfirmedIntent, from: string, typed: unknown): MismatchReason | "unconfirmed" | "spent" | "account" | null {
-  if (!confirmed.has(intent)) return "unconfirmed";
-  if (spent.has(intent)) return "spent";
-  if (from.toLowerCase() !== intent.account.toLowerCase()) return "account";
+type Problem = MismatchReason | "unconfirmed" | "spent" | "account";
+
+/** The reason `checkSigningIntent` refused; typed data it couldn't even read is refused as its message. */
+const reasonOf = (e: unknown): MismatchReason => (e instanceof IntentMismatchError ? e.reason : "message");
+
+/** Why `typed` may not be signed for `from` under `intent`, or the units it settles (a purchase's) when it may. */
+function problemWith(intent: ConfirmedIntent, from: string, typed: unknown): { problem: Problem } | { units: number[] } {
+  if (!confirmed.has(intent)) return { problem: "unconfirmed" };
+  if (spent.has(intent)) return { problem: "spent" };
+  if (from.toLowerCase() !== intent.account.toLowerCase()) return { problem: "account" };
+  const used = spentUnits.get(intent) ?? NONE;
   try {
-    checkSigningIntent(intent, typed);
-    return null;
+    return { units: checkSigningIntent(intent, typed, used) };
   } catch (e) {
-    if (e instanceof IntentMismatchError) return e.reason;
-    throw e;
+    const reason = reasonOf(e);
+    // A call that fits only units already signed for is one signed again.
+    if (reason === "units" && used.size > 0) {
+      try {
+        checkSigningIntent(intent, typed);
+        return { problem: "spent" };
+      } catch {
+        // Not those units either: the mismatch stands.
+      }
+    }
+    return { problem: reason };
   }
+}
+
+/** Marks what a signature uses: a purchase's `units` (the intent, once all are), any other intent whole. */
+function spend(intent: ConfirmedIntent, units: readonly number[]): void {
+  if (intent.kind !== "purchase") {
+    spent.add(intent);
+    return;
+  }
+  const used = spentUnits.get(intent) ?? new Set<number>();
+  for (const unit of units) used.add(unit);
+  spentUnits.set(intent, used);
+  if (used.size >= intent.units.length) spent.add(intent);
 }
 
 /**
@@ -97,20 +132,24 @@ export function intentProvider<P extends RequestProvider>(provider: P, intent: C
     const kind = boundKind(typed);
     if (kind === null) return provider.request(args);
     const from = typeof params[0] === "string" ? params[0] : "";
-    const problem = problemWith(intent, from, typed);
+    const checked = problemWith(intent, from, typed);
     const bound = boundSigners.get(provider);
     if (!bound) {
-      if (problem) {
-        console.warn(`[shop] signing intent mismatch, asked of the browser wallet anyway: ${intent.kind} ${kind} ${problem}`);
-        reportIntentMismatch({ intent: INTENT_KINDS.has(intent.kind) ? intent.kind : "unknown", kind, reason: problem });
+      if ("problem" in checked) {
+        console.warn(`[shop] signing intent mismatch, asked of the browser wallet anyway: ${intent.kind} ${kind} ${checked.problem}`);
+        reportIntentMismatch({ intent: INTENT_KINDS.has(intent.kind) ? intent.kind : "unknown", kind, reason: checked.problem });
       }
-      if (confirmed.has(intent)) spent.add(intent);
+      // What the wallet is asked counts as used: an intent whole, a purchase's units when the call fit them.
+      if (confirmed.has(intent)) spend(intent, "units" in checked ? checked.units : []);
       // The wallet gets what was checked: a string as it came (it cannot change), an object as its snapshot.
       return provider.request(typeof params[1] === "string" ? args : { ...args, params: [params[0], typed] });
     }
-    if (problem) throw new IntentRefusedError(problem === "spent" ? "This was already signed once." : "This isn't what you confirmed, so nothing was signed.");
+    if ("problem" in checked) {
+      throw new IntentRefusedError(checked.problem === "spent" ? "This was already signed once." : "This isn't what you confirmed, so nothing was signed.");
+    }
     if (!live()) throw new ReviewEndedError();
-    spent.add(intent);
+    // Used from here on, whatever the signer answers: a signature that fails may still have been made.
+    spend(intent, checked.units);
     const signature = await bound(from, typed, intent);
     if (!live()) throw new ReviewEndedError();
     return signature;
