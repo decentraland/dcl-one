@@ -142,6 +142,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0129_content_deleter_queue_any_status",
             "0130_shop_campaign_content",
             "0131_onboarding_checkpoints_retired",
+            "0132_land_authz_token_right_time",
             "0133_blob_handoff_pins_expiry_index",
             "0134_shop_account_listing_token_right_guard",
             "0135_shop_land_data_time",

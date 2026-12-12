@@ -519,7 +519,12 @@ pub(super) async fn comms_states(
         Some(market.index.clone()),
         eip1654,
         policy.clone() as Arc<dyn AccessPolicy>,
-        Arc::new(worlds::rooms::SceneResolver::new(pool.clone())),
+        Arc::new(
+            worlds::rooms::SceneResolver::new(pool.clone()).with_avatar_realm_settings(
+                &worlds::node_realm_name(config),
+                config.worlds_content.worlds_realm_name_strip_ens,
+            ),
+        ),
         presence,
         social_directory,
     )
@@ -563,7 +568,16 @@ pub(super) async fn comms_states(
     gatekeeper
         .presence
         .attach_topology(archipelago.feed.topology.clone());
-    if primary {
+    if primary && config.node.connector_role_leased {
+        // No term is open until this process takes the role's lease.
+        archipelago.restart.close_term();
+        gatekeeper.start_island_feed_leased(
+            jobs,
+            archipelago.clone(),
+            archipelago::CONNECTOR_ROLE_JOB,
+            archipelago.clone(),
+        );
+    } else if primary {
         gatekeeper.start_island_feed(jobs, archipelago.clone());
     }
     archipelago::spawn_jobs(&archipelago, jobs);

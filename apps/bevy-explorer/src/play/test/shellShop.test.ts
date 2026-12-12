@@ -177,7 +177,7 @@ function setup(
     },
     fetchItem: async (_contract, itemId) => opts.items?.[itemId] ?? (opts.listing === undefined ? LISTING : opts.listing),
     offers: opts.offers ?? (() => async (queries, session) => Object.fromEntries(queries.map((q) => [q.key, storeMint(session)]))),
-    balance: async () => ({ balanceCents: cents, credits: Math.floor(cents / 10) }),
+    balance: async () => ({ balanceCents: cents, credits: Math.floor(cents / 10), cardPurchases: 'open' as const }),
     resolvers: opts.resolvers ?? (() => ({ trade: async () => null, store: async () => ({ priceWei: '2300000000000000000', available: 10 }) })),
     reader: () =>
       ({

@@ -189,12 +189,11 @@ export function loadBlogSearchSuggestions(request: Request, env?: BaseEnv): Prom
       payload: {
         query,
         total: found.total,
-        posts: found.posts.slice(0, BLOG_SEARCH_SUGGESTIONS_LIMIT).map(({ slug, title, description, image, hue, category }) => ({
+        posts: found.posts.slice(0, BLOG_SEARCH_SUGGESTIONS_LIMIT).map(({ slug, title, description, image, category }) => ({
           slug,
           title,
           description,
           image,
-          hue,
           href: blogPostHref(category.slug, slug),
         })),
       },

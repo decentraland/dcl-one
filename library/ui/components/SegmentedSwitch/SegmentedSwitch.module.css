@@ -52,6 +52,20 @@
     --ss-option-pad: var(--dcl-space-12);
   }
 
+  /* Figma draws the icon-only switch at a fixed width with its two options filling it: 108px at lg, md and sm (either
+     viewport), 88 at xs and 72 at xxs. Its icons alone are narrower, so the options would otherwise hug them. */
+  .root[data-icon-only] {
+    width: 108px;
+  }
+
+  .root[data-icon-only][data-size='xs'] {
+    width: 88px;
+  }
+
+  .root[data-icon-only][data-size='xxs'] {
+    width: 72px;
+  }
+
   .root[data-size='xs'] {
     --ss-height: 24px;
     --ss-pad: 2px;

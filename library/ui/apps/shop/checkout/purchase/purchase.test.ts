@@ -144,13 +144,18 @@ describe("payment options come from the rule, not from balances", () => {
     expect(o.topUp).toEqual({ short: 70, required: 100, balance: 30 });
   });
 
-  it("a resale is MANA only: no credit price, no top-up, no combined rail; web2 gets guidance", () => {
+  it("a resale is MANA only: no credit price, no top-up, no combined rail; web2 pays it on Polygon, and gets guidance on Ethereum", () => {
     const o = computePaymentOptions(presentPayment(wearableResale(web2()), web2(), { creditsBalance: 0 as never, report: noop }));
     expect(o.options.map((x) => x.method)).toEqual(["mana"]);
     expect(o.topUp).toBeNull();
     expect(o.manaOnly).toBe(true);
-    expect(o.guidance).toMatchObject({ chainId: 137, account: BOOK.buyer });
-    expect(hasPayableOption(o)).toBe(false);
+    // its in-app signer pays a Polygon resale's MANA through the relay: no wallet asked for
+    expect(o.guidance).toBeNull();
+    expect(hasPayableOption(o)).toBe(true);
+    // a NAME resale settles on Ethereum, which needs gas: a wallet is asked for
+    const name = computePaymentOptions(presentPayment(nameResale(web2()), web2(), { creditsBalance: 0 as never, report: noop }));
+    expect(name.guidance).toMatchObject({ chainId: 1, account: BOOK.buyer, nativeGasRequired: true });
+    expect(hasPayableOption(name)).toBe(false);
   });
 
   it("spreads a balance across units in order", () => {

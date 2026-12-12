@@ -169,7 +169,7 @@ function page(
       client: () => w.shop.client,
       fetchItem: async (contract, itemId) => ({ id: `listing-${itemId}`, name: `Item ${itemId}`, creator: BOOK.creator, contractAddress: contract, itemId, chainId: 137, rarity: 'epic', category: 'wearable', wearableCategory: 'upper_body', available: 10 }) as unknown as CatalogItem,
       offers: () => async (queries, session) => Object.fromEntries(queries.map((q) => [q.key, offerFor(q.asset, session)])),
-      balance: async () => ({ balanceCents: cents as UsdCents, credits: Math.floor(cents / 10) }),
+      balance: async () => ({ balanceCents: cents as UsdCents, credits: Math.floor(cents / 10), cardPurchases: 'open' as const }),
       resolvers: () => ({ trade: async () => null, store: async () => ({ priceWei: w.price.wei, available: 10 }) }),
       reader: () => w.chain,
       primeFlags: async () => {},

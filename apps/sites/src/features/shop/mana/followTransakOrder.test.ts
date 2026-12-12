@@ -171,6 +171,37 @@ describe("followTransakOrder", () => {
     third.stop();
   });
 
+  it("past `until`, ends as it takes the lease back after leaving a pending read to the holder, with no further read", async () => {
+    let holding = false;
+    const late = follow([order("PROCESSING"), order("PROCESSING")], { until: Date.now() - 1, holds: () => holding });
+    await vi.advanceTimersByTimeAsync(0);
+    // A pending read is shown whoever holds the lease; only the window's end waits for it.
+    expect(late.events).toEqual(["read PROCESSING pending"]);
+    holding = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(late.reads).toHaveLength(1);
+    expect(late.events).toEqual(["read PROCESSING pending", "stop window"]);
+  });
+
+  it("past `until`, reads again and shows an end it had left to the holder, when the lease comes back", async () => {
+    let holding = false;
+    const late = follow([order("COMPLETED"), order("COMPLETED")], { until: Date.now() - 1, holds: () => holding });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.events).toEqual([]);
+    holding = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(late.reads).toHaveLength(2);
+    expect(late.events).toEqual(["read COMPLETED completed"]);
+  });
+
+  it("still makes the read of a restart past `until` after an earlier follow already read past it", async () => {
+    const backoff = { failures: 0, retryAt: 0, lastReadAt: Date.now() - 1 };
+    const restarted = follow([order("COMPLETED")], { backoff, until: Date.now() - 1_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(restarted.reads).toHaveLength(1);
+    expect(restarted.events).toEqual(["read COMPLETED completed"]);
+  });
+
   it("still makes the first read of a restart whose retry falls past `until`", async () => {
     const backoff = { failures: 3, retryAt: Date.now() + 5_000, lastReadAt: Date.now() - 1_000 };
     const late = follow([order("PROCESSING")], { backoff, until: Date.now() + 1_000 });

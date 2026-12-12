@@ -302,9 +302,9 @@ export default function BuyManaModal({
       pollMs,
       // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does. A read has
       // no bound here and the node's can run near a minute when Transak is slow (a timed-out call retried, a token
-      // wait), so its claim holds for as long as the longest backoff: a notice taking over mid-read would announce the
-      // end this dialog then shows too. `keep` renews the lease over each wait; a tab closed on the dialog leaves it
-      // until then.
+      // wait), so its claim holds for the longest backoff plus a poll, 13 polls (65 s). That bound is best effort, and
+      // accepted: a read that outlasts it lets another tab's notice take the lapsed lease, and both may then act on the
+      // same end. `keep` renews the lease over each wait; a tab closed on the dialog leaves it until then.
       mayRead: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
       keep: (holdMs) => claimManaFollow(account, following, "dialog", holdMs),
       // The buyer watches this dialog, so it acts on the end it read: it takes the lease back first, so a notice that

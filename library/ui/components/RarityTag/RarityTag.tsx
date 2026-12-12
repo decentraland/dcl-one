@@ -20,7 +20,8 @@ export type RarityTagProps = {
   /** The localized name of the rarity. */
   label: string
   appearance?: 'solid' | 'semi-transparent'
-  viewport?: 'desktop' | 'mobile'
+  /** Figma's viewport: `desktop` 26px, `mobile` 24px; `responsive` is the mobile tag below 768px or on a coarse pointer. */
+  viewport?: 'desktop' | 'mobile' | 'responsive'
   /** Supply counts as whole numbers. Invalid or incomplete counts are omitted. */
   count?: Readonly<{ minted: number; total: number; accessibleLabel?: string }>
 }
@@ -53,7 +54,6 @@ export function RarityTag({
       data-appearance={appearance}
       data-viewport={viewport}
       data-rarity={rarity}
-      data-count={validCount ? '' : undefined}
       style={palette}
     >
       <span>{label}</span>
