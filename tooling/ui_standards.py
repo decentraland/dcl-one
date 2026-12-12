@@ -336,8 +336,8 @@ PAINT = re.compile(r'(?:-[a-z]+-)?(?:background(?:-(?:color|image))?|'
                    r'border-image(?:-[\w-]+)?|box-shadow|text-shadow|outline(?:-(?:color|style))?|color|opacity|'
                    r'(?:backdrop-)?filter|fill|stroke|all|'
                    r'--(?:button-(?:background|border|color|hover|pressed)|'
-                   r'download-(?:background|hover|pressed)|split-(?:fill|hover|pressed)|'
-                   r'dcl-(?:bg|border|brand|feedback|neutrals|icon|text|transparencies|primary|action)-[\w-]+))', re.I)
+                   r'download-(?:background|hover|pressed)|split-(?:fill|hover|pressed)|frame-ring|'
+                   r'dcl-(?:bg|border|brand|feedback|neutrals|icon|text|transparencies|primary|action|system)-[\w-]+))', re.I)
 # Matches a class on the control itself with optional state classes, pseudo-classes and attributes, and a
 # pseudo-element. Combinators, including a space before a descendant's :hover, are deliberately outside this check.
 CONTROL_SELECTOR = re.compile(r'\.(?P<name>[\w-]+)(?:\.[\w-]+|:(?!:)[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[^\]]+\])*'
@@ -417,10 +417,15 @@ def normalize_selector(selector):
 
 
 def split_selectors(text):
-    """A selector list split on its top-level commas: none inside parentheses, brackets or quotes."""
+    """A selector list split on its top-level commas: none inside parentheses, brackets or quotes, and none escaped."""
     parts, depth, quote, start = [], 0, None, 0
+    escaped = False
     for index, char in enumerate(text):
-        if quote:
+        if escaped:
+            escaped = False
+        elif char == '\\':
+            escaped = True
+        elif quote:
             quote = None if char == quote else quote
         elif char in '"\'':
             quote = char

@@ -518,16 +518,18 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         self.bind_cta()
         (self.path / 'Home.module.css').write_text(
             '.cta { --dcl-primary-primary: hotpink; --dcl-transparencies-white-10: red; --dcl-action-primary: red;\n'
-            '  --download-hover: red; --split-fill: red; --unrelated-gap: 4px }\n')
+            '  --download-hover: red; --split-fill: red; --frame-ring: red; --dcl-system-red-dark-2: red;\n'
+            '  --unrelated-gap: 4px }\n')
         issues = ui_standards.check('HEAD')
-        self.assertEqual(len(issues), 5, issues)
+        self.assertEqual(len(issues), 7, issues)
         for prop in ('--dcl-primary-primary', '--dcl-transparencies-white-10', '--dcl-action-primary',
-                     '--download-hover', '--split-fill'):
+                     '--download-hover', '--split-fill', '--frame-ring', '--dcl-system-red-dark-2'):
             self.assertTrue(any(f'.cta sets {prop}' in issue for issue in issues), prop)
 
     def test_shared_control_paint_keeps_a_comma_before_nested_parentheses_inside_one_selector(self):
         self.assertEqual(ui_standards.split_selectors('.cta:where(:hover, :not(.x)), .b[data-x="a,b"]'),
                          ['.cta:where(:hover, :not(.x))', '.b[data-x="a,b"]'])
+        self.assertEqual(ui_standards.split_selectors(r'.w-\(x, .cta:hover'), [r'.w-\(x', '.cta:hover'])
         self.assertEqual(ui_standards.control_paint('.cta:where(:hover, :not(.x)) { background: red }', 'cta'),
                          {('.cta:where(:hover, :not(.x))', 'background')})
 
