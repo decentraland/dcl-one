@@ -330,6 +330,20 @@ function DateRangeDemo() {
   )
 }
 
+function StartingDayDemo() {
+  const [value, setValue] = useState('2026-10-26')
+  return (
+    <DateRangeDropdown
+      selection="day"
+      value={value}
+      today="2026-10-26"
+      todayLabel="Today"
+      triggerLabel={value}
+      onSelect={setValue}
+    />
+  )
+}
+
 type SegmentedSize = 'lg' | 'md' | 'sm' | 'xs' | 'xxs'
 const segmentedSizes: SegmentedSize[] = ['lg', 'md', 'sm', 'xs', 'xxs']
 
@@ -714,6 +728,7 @@ export const formEntries: GalleryEntry[] = [
     minHeight: 600,
     examples: [
       { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
+      { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
       {
         id: 'parts',
         title: 'Trigger, preset, day and the open pickers',

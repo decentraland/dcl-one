@@ -1263,6 +1263,7 @@ const messages = {
     '이벤트 기간',
     'イベントの期間'
   ],
+  'Starting day': ['Día de inicio', 'Jour de début', '起始日期', '시작일', '開始日'],
   'Previous month': ['Mes anterior', 'Mois précédent', '上个月', '이전 달', '前の月'],
   'Next month': ['Mes siguiente', 'Mois suivant', '下个月', '다음 달', '次の月'],
   Custom: ['Personalizado', 'Personnalisé', '自定义', '사용자 지정', 'カスタム'],

@@ -100,7 +100,9 @@ async function open(path: string, { browser = "chrome", locale = "en" }: { brows
   return server;
 }
 
-const trigger = () => container.querySelector<HTMLButtonElement>('#all-events button[aria-haspopup="dialog"]')!;
+/** The days All Events shows, as their labels in the day navigation. */
+const shownDays = () =>
+  [...container.querySelectorAll<HTMLElement>('#all-events nav li')].map((day) => day.textContent);
 const allEvents = () => container.querySelector<HTMLElement>("#all-events")!;
 const lateTime = () => within(allEvents()).getAllByRole("link", { name: "Late Night" })[0]!.closest("li, article")!.querySelector("time");
 
@@ -134,8 +136,7 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       server = await open("/events?from=2026-12-11&to=2026-12-12");
     });
 
-    it("should write the range label with plain spaces and the event at its UTC time in the document", () => {
-      expect(server).toContain("Dec 11 – 12, 2026");
+    it("should write the event at its UTC time in the document", () => {
       expect(server).toContain("1:00 AM");
     });
 
@@ -143,8 +144,8 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       expect(recover).not.toHaveBeenCalled();
     });
 
-    it("should show the range label as the browser writes it", () => {
-      expect(trigger().textContent).toBe("Dec 11 – 12, 2026");
+    it("should show the link's two days", () => {
+      expect(shownDays()).toHaveLength(2);
     });
 
     it("should move the event to the viewer's local time after hydration", () => {
@@ -157,9 +158,9 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       await open("/events?from=2026-12-11&to=2026-12-12", { browser: "safari", locale: "es" });
     });
 
-    it("should hydrate without a mismatch and keep the label", () => {
+    it("should hydrate without a mismatch and keep the link's two days", () => {
       expect(recover).not.toHaveBeenCalled();
-      expect(trigger().textContent).toBe("11 – 12 dic 2026");
+      expect(shownDays()).toHaveLength(2);
     });
   });
 
@@ -168,9 +169,9 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       await open("/events?from=2026-12-11&to=2026-12-11");
     });
 
-    it("should hydrate without a mismatch and label the one day", () => {
+    it("should hydrate without a mismatch and show the one day", () => {
       expect(recover).not.toHaveBeenCalled();
-      expect(trigger().textContent).toBe("Dec 11, 2026");
+      expect(shownDays()).toHaveLength(1);
     });
   });
 
@@ -181,9 +182,9 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
         await open(path);
       });
 
-      it("should hydrate without a mismatch and offer any date", () => {
+      it("should hydrate without a mismatch and fall back to the days from today", () => {
         expect(recover).not.toHaveBeenCalled();
-        expect(trigger().textContent).toBe("Any date");
+        expect(shownDays().length).toBeGreaterThan(0);
       });
     },
   );
