@@ -44,6 +44,7 @@ import type { PurchaseSceneItem } from './features/itemPurchase/answer'
 import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
+import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
 import { DebugPanelHost } from './features/debug/DebugPanel'
 import { BootProgress } from './features/engine/BootProgress'
 import { StartupFlow } from './features/startup/StartupFlow'
@@ -643,6 +644,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       {/* Popups (imperative overlay stack) live inside the session provider so popup-mounted surfaces
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
+      {/* The shell's purchase dialog's avatar, drawn by the engine through every layer above (only in the shell). */}
+      {inShell && <ShellPurchasePreview />}
       <ToastHost />
       <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
