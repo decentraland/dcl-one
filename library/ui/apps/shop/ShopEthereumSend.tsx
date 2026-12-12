@@ -117,6 +117,21 @@ function failedLead(reason: 'reverted' | 'rejected' | 'dropped', charged: boolea
   return charged ? 'The rest of your purchase was stopped before it was sent.' : 'It was stopped before anything was sent. Nothing was charged.'
 }
 
+/**
+ * Where the purchase stands, first in every state and the same node in each (its icon above it, if any), so a screen
+ * reader announces the new text when the state changes: the fee went up, it didn't go through.
+ */
+function Status({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+  return (
+    <div className={dialog.group}>
+      {icon ?? null}
+      <p className={dialog.lead} role="status">
+        {children}
+      </p>
+    </div>
+  )
+}
+
 function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
   const close = (
     <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -127,14 +142,11 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
     const allSent = state.steps.every((step) => step.state !== 'waiting')
     return (
       <>
-        <div className={dialog.group}>
-          <Spinner variant="thick" size={40} label="Sending to Ethereum" />
-          <p className={dialog.lead} role="status">
-            {allSent
-              ? "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
-              : 'Sending to Ethereum. It can take a few minutes; keep this open until the purchase is sent.'}
-          </p>
-        </div>
+        <Status icon={<Spinner variant="thick" size={40} label="Sending to Ethereum" />}>
+          {allSent
+            ? "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
+            : 'Sending to Ethereum. It can take a few minutes; keep this open until the purchase is sent.'}
+        </Status>
         <Steps steps={state.steps} />
         <div className={dialog.action}>
           <Explorer txUrl={txUrl} />
@@ -150,11 +162,11 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
     const short = state.ethBalance < state.fee.max
     return (
       <>
-        <p className={dialog.lead} role="status">
+        <Status>
           {done
             ? 'Ethereum got busier before we sent the rest of your purchase, and its fee rose past what you confirmed. Nothing else was sent.'
             : 'Ethereum got busier before we sent your purchase, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.'}
-        </p>
+        </Status>
         {done ? <Steps steps={state.steps} /> : null}
         <dl className={dialog.box}>
           <div className={dialog.row}>
@@ -199,9 +211,7 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
       .join(' ')
     return (
       <>
-        <p className={dialog.lead} role="status">
-          {failedLead(state.reason, charged)}
-        </p>
+        <Status>{failedLead(state.reason, charged)}</Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
@@ -213,12 +223,9 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
   }
   return (
     <>
-      <div className={dialog.group}>
-        <GeneralTime size={40} aria-hidden="true" focusable="false" />
-        <p className={dialog.lead} role="status">
-          Ethereum hasn&apos;t confirmed your purchase yet. It can still go through: check Etherscan before trying again.
-        </p>
-      </div>
+      <Status icon={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
+        Ethereum hasn&apos;t confirmed your purchase yet. It can still go through: check Etherscan before trying again.
+      </Status>
       <div className={dialog.action}>
         <Explorer txUrl={txUrl} />
         {close}

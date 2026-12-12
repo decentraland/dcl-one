@@ -403,7 +403,7 @@ describe('ShopEthereumSend', () => {
     expect(send).not.toHaveTextContent('the fee is paid even when a step fails')
   })
 
-  it('should announce where the purchase stands as it changes', () => {
+  it('should announce where the purchase stands from the same status as it changes', () => {
     const feeMoved = {
       kind: 'fee-moved',
       steps: [{ step: 'buy', state: 'waiting' }],
@@ -411,16 +411,21 @@ describe('ShopEthereumSend', () => {
       fee: { likely: micro(1600), max: micro(5100) },
       ethBalance: micro(21000)
     } as const
-    const { rerender } = render(<ShopEthereumSend state={feeMoved} onClose={noop} />)
-    expect(screen.getByRole('status')).toHaveTextContent('Ethereum got busier before we sent your purchase')
+    const { rerender } = render(<ShopEthereumSend state={{ kind: 'sending', steps: [{ step: 'buy', state: 'sent' }] }} onClose={noop} />)
+    // The Spinner is a status too; the purchase's own is the paragraph.
+    const status = screen.getAllByRole('status').find((node) => node.tagName === 'P') as HTMLElement
+    expect(status).toHaveTextContent("Sent to Ethereum. It can take a few minutes; closing this doesn't stop it.")
+    // Each state's text lands in that same mounted node, so it is announced rather than mounted silently.
+    rerender(<ShopEthereumSend state={feeMoved} onClose={noop} />)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('Ethereum got busier before we sent your purchase')
     rerender(<ShopEthereumSend state={{ kind: 'failed', reason: 'reverted', steps: [] }} onClose={noop} />)
-    expect(screen.getByRole('status')).toHaveTextContent('The network turned the purchase down')
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('The network turned the purchase down')
     rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onClose={noop} />)
-    expect(screen.getByRole('status')).toHaveTextContent("Ethereum hasn't confirmed your purchase yet.")
-    rerender(<ShopEthereumSend state={{ kind: 'sending', steps: [{ step: 'buy', state: 'sent' }] }} onClose={noop} />)
-    expect(screen.getAllByRole('status').map((status) => status.textContent)).toContain(
-      "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
-    )
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent("Ethereum hasn't confirmed your purchase yet.")
+    expect(status).toBeInTheDocument()
   })
 
   it('should offer no new try while Ethereum has not confirmed it', () => {
