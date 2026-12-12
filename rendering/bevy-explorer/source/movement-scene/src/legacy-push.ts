@@ -1,0 +1,165 @@
+// Legacy pushes: the `vector` of PhysicsCombinedImpulse and PhysicsCombinedForce, which scenes built before the
+// `physicsVector` pushes rely on. They keep their own rules, held here apart from the physical model (vertical.ts,
+// horizontal.ts), which takes the other pushes:
+//  - impulses, and the horizontal part of forces, build a push velocity of their own (`side`) that fades at
+//    LEGACY_DRAG per second, LEGACY_DRAG + LEGACY_GROUND_FRICTION on the ground, on every axis and either way, capped at
+//    MAX_EXTERNAL_SPEED as a whole vector. Its vertical part is dropped on the ground. The glider leaves it alone.
+//  - an upward impulse stops the player's fall and leaves the ground, and near the ground it gives the jumps back.
+//  - while a force has a vertical part, and until the rise it gave ends, the vertical speed is taken from the model
+//    (`lift`, see handOver): stepped on a fixed tick of LEGACY_TICK, it gains (F - g) * tick while not rising and
+//    (F - 4g) * tick while rising, with no fade. Gliding, the force is LEGACY_GLIDE_FORCE times as strong and the speed
+//    falls no faster than the glider's sink speed.
+// The fixed tick is what makes a force between g and 4g hold the player: the speed steps up and back around 0, which
+// drifts slowly up or down depending on the force and on the speed it started from.
+import { Vector3 } from '@dcl/sdk/math';
+import { GRAVITY, MAX_EXTERNAL_SPEED } from './constants';
+import { glidingFallingSpeed } from './parameters';
+
+const G = -GRAVITY.y;
+const LEGACY_DRAG = 1.5; // 1/s
+const LEGACY_GROUND_FRICTION = 4; // 1/s
+const LEGACY_TICK = 0.02; // s
+const LEGACY_RISE_GRAVITY = 4; // gravity's factor while the force's speed rises
+const LEGACY_GLIDE_FORCE = 1.5;
+const LEGACY_JUMP_RESET_DISTANCE = 1; // m above the ground within which an upward impulse gives the jumps back
+const STOPPED = 0.01; // m/s, a push velocity this slow stops
+
+const side = Vector3.Zero();
+var lift = 0;
+var holds = false; // `lift` carries the vertical speed
+var held = false; // ... and did on the previous tick, which handOver reads
+var clock = 0; // s since the last fixed tick
+const force = Vector3.Zero();
+var upward = false; // an upward impulse arrived this tick
+
+// The tick's legacy pushes, from AvatarMovementInfo: the impulses summed over the tick, the forces' mean.
+export function arriveLegacy(impulse: Vector3 | undefined, meanForce: Vector3 | undefined) {
+  Vector3.copyFrom(meanForce ?? Vector3.Zero(), force);
+  upward = impulse !== undefined && impulse.y > 0;
+  if (impulse !== undefined) {
+    Vector3.addToRef(side, impulse, side);
+    capSide();
+  }
+  holds = force.y !== 0 || (holds && lift > 0);
+}
+
+// The engine moves the player itself: nothing legacy carries on.
+export function resetLegacy() {
+  Vector3.copyFrom(Vector3.Zero(), side);
+  lift = 0;
+  holds = held = false;
+  upward = false;
+}
+
+// An upward impulse arrived this tick.
+export function legacyUpward(): boolean {
+  return upward;
+}
+
+// The legacy pushes lift the player off the ground this tick, or keep it off.
+export function legacyLaunches(gliding: boolean): boolean {
+  return upward || (holds && (lift > 0 || force.y * forceScale(gliding) >= G));
+}
+
+// `lift` carries the vertical speed this tick: the model runs without gravity.
+export function legacyHoldsGravity(): boolean {
+  return holds;
+}
+
+// The legacy vertical speed, on top of the model's.
+export function legacyVerticalSpeed(): number {
+  return side.y + lift;
+}
+
+type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number };
+
+// Before the model's tick: an upward impulse stops the fall (the model's and `lift`'s) and, near the ground, gives the
+// jumps back; when `lift` starts to carry the vertical speed it takes the model's, and when it stops the model takes
+// the fall it is left with.
+export function handOver(s: ModelSpeeds, groundDistance: number) {
+  if (upward) {
+    s.vy = Math.max(0, s.vy);
+    s.vg = Math.max(0, s.vg);
+    s.ve = Math.max(0, s.ve);
+    lift = Math.max(0, lift);
+    if (groundDistance <= LEGACY_JUMP_RESET_DISTANCE) s.jumpCount = 0;
+  }
+  if (holds && !held) {
+    lift = s.vy + s.ve;
+    s.vy = s.vg = s.ve = 0;
+  } else if (!holds && held) {
+    s.vy = s.vg = Math.min(0, lift);
+    lift = 0;
+  }
+  held = holds;
+}
+
+// Steps the legacy pushes over the tick `h`, after the models: returns their mean velocity over it, which the reply adds.
+export function stepLegacy(h: number, grounded: boolean, gliding: boolean): Vector3 {
+  const out = Vector3.Zero();
+  if (h <= 0) return out;
+  const k = forceScale(gliding && !grounded);
+  const drag = grounded ? LEGACY_DRAG + LEGACY_GROUND_FRICTION : LEGACY_DRAG;
+  if (grounded) side.y = 0;
+  const x = dragStep(side.x, force.x * k, drag, h);
+  const y = dragStep(side.y, 0, drag, h);
+  const z = dragStep(side.z, force.z * k, drag, h);
+  side.x = x.v; side.y = y.v; side.z = z.v;
+  capSide();
+  if (Vector3.length(side) < STOPPED) Vector3.copyFrom(Vector3.Zero(), side);
+
+  let liftTravel = 0;
+  if (holds) {
+    const F = force.y * k;
+    if (grounded && lift <= 0 && F < G) {
+      lift = 0;
+      clock = (clock + h) % LEGACY_TICK;
+    } else {
+      if (grounded) lift = Math.max(0, lift);
+      liftTravel = tickLift(F, gliding && !grounded, h);
+    }
+    holds = force.y !== 0 || lift > 0;
+  } else {
+    clock = (clock + h) % LEGACY_TICK;
+  }
+
+  out.x = x.dy / h;
+  out.y = (y.dy + liftTravel) / h;
+  out.z = z.dy / h;
+  return out;
+}
+
+function forceScale(gliding: boolean): number {
+  return gliding ? LEGACY_GLIDE_FORCE : 1;
+}
+
+function capSide() {
+  const speed = Vector3.length(side);
+  if (speed > MAX_EXTERNAL_SPEED) Vector3.scaleToRef(side, MAX_EXTERNAL_SPEED / speed, side);
+}
+
+// `lift` over `h` on the fixed tick: it holds between ticks and steps at each one. Returns the height moved.
+function tickLift(F: number, gliding: boolean, h: number): number {
+  let dy = 0, left = h;
+  while (left > 1e-9) {
+    const toTick = LEGACY_TICK - clock;
+    if (toTick > left) {
+      dy += lift * left;
+      clock += left;
+      break;
+    }
+    dy += lift * toTick;
+    left -= toTick;
+    clock = 0;
+    lift += (F - G * (lift > 0 ? LEGACY_RISE_GRAVITY : 1)) * LEGACY_TICK;
+    if (gliding) lift = Math.max(lift, -glidingFallingSpeed);
+  }
+  return dy;
+}
+
+// Linear drag `k` with a steady acceleration `a` over `h`, exactly: the speed at the end and the distance moved.
+function dragStep(v: number, a: number, k: number, h: number): { v: number, dy: number } {
+  const e = Math.exp(-k * h);
+  const terminal = a / k;
+  return { v: terminal + (v - terminal) * e, dy: terminal * h + (v - terminal) * (1 - e) / k };
+}

@@ -16,6 +16,7 @@ import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landin
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
 import { GlideProp } from './glide-prop';
 import { intoFace, NO_SLOPE, Slope, slope, updateSlope } from './slope';
+import { handOver, legacyHoldsGravity, legacyLaunches, legacyVerticalSpeed } from './legacy-push';
 
 const G = -GRAVITY.y;
 
@@ -45,7 +46,8 @@ export function updateVerticalVelocity() {
   const snap = snapDistance();
   if (snap > 0) setGrounded(true);
   updateSlope(!grounded && !stepping && !pushLaunched ? steepAngle : 0);
-  applyJumpAndGravity(false);
+  // while a legacy force carries the vertical speed, the model runs without gravity (legacy-push.ts)
+  applyJumpAndGravity(legacyHoldsGravity());
   // pushed upward: off the ground for this tick's horizontal move, and until the push ends
   if (pushLaunched) setGrounded(false);
   if (!grounded || jumpStartHeight !== undefined) {
@@ -475,6 +477,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     || Vector3.lengthSquared(movementAxis) > 0);
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
+  handOver(vstate, groundDistance);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);
@@ -499,7 +502,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     slope,
   );
   // a push launch ends once the avatar no longer rises
-  if (pushLaunched && vstate.vy + vstate.ve <= 0) pushLaunched = false;
+  if (pushLaunched && vstate.vy + vstate.ve + legacyVerticalSpeed() <= 0) pushLaunched = false;
   if (vstate.launched) {
     jumpStartHeight = playerPosition.y;
     setGrounded(false);
@@ -722,7 +725,7 @@ var pushLaunched = false;
 var pushLeftGround = false;
 // Updates the launch for this tick's pushes; true when a push launches the avatar on this tick.
 function updatePushLaunch(): boolean {
-  if (prevExternalVelocity.y > G * tickTime) {
+  if (prevExternalVelocity.y > G * tickTime || legacyLaunches(isGliding)) {
     pushLaunched = true;
     pushLeftGround = !castGrounded;
     return true;

@@ -4,9 +4,19 @@ overrides:
   # @dcl/inspector asks for ^2.17.0; the scene keeps the version it was imported with.
   '@dcl/asset-packs': 2.15.3
   # @dcl/quests-client asks for the "latest" @dcl/sdk; this keeps it on the scene's version.
-  '@dcl/quests-client>@dcl/sdk': 7.33.1-45449076924.commit-76c9960
+  '@dcl/quests-client>@dcl/sdk': npm:@dcl-regenesislabs/sdk@7.35.3-49017606031.commit-99033a4
 minimumReleaseAge: 1440
+# The SDK preview this scene pins, which exports the movement components: `package.json` names
+# `@dcl/sdk` and `@dcl/js-runtime`, and `@dcl/sdk` brings the rest at the same version. Drop each
+# entry once the version is a day old.
+minimumReleaseAgeExclude:
+  - '@dcl-regenesislabs/ecs@7.35.3-49017606031.commit-99033a4'
+  - '@dcl-regenesislabs/js-runtime@7.35.3-49017606031.commit-99033a4'
+  - '@dcl-regenesislabs/react-ecs@7.35.3-49017606031.commit-99033a4'
+  - '@dcl-regenesislabs/sdk@7.35.3-49017606031.commit-99033a4'
+  - '@dcl-regenesislabs/sdk-commands@7.35.3-49017606031.commit-99033a4'
 allowBuilds:
   '@dcl/sdk-commands': false
+  '@dcl-regenesislabs/sdk-commands': false
   esbuild: false
   protobufjs: false
