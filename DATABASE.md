@@ -247,8 +247,8 @@ its modified time every ten minutes so the sweep leaves it.
 The CID collector walks each registered content or item-files tree in bounded
 chunks and probes that tree's reference catalog by CID. Public content references,
 embedded scene content lists and configured global scene pins keep only content
-copies. Builder's `items.local_content_hash` and `uploaded_contents.hash` keep only
-item-file copies. Identical CIDs in both trees therefore have independent
+copies. Builder's `items.local_content_hash`, `uploaded_contents.hash` and
+`validation_pictures.hash` keep only item-file copies. Identical CIDs in both trees therefore have independent
 lifetimes. Before a scheduled or operator-triggered pass unlinks anything, every
 bound tree must have a declared catalog and every required source column must
 exist; an unknown tree or missing source refuses deletion. Immediate reclaim
@@ -4552,7 +4552,7 @@ Writers and readers:
   window has passed (`validator_seen_signatures_expires_idx`).
 - Each validator call whose signature verifies inserts its signature
   (`ON CONFLICT DO NOTHING` on the primary key) on the call's own
-  transaction, which also carries its claim, lease or verdict; a call that
+  transaction, which also carries its claim, lease, picture or verdict; a call that
   inserts nothing is a replay, and a call the node refuses rolls the row
   back with the rest of its work.
 
@@ -4594,6 +4594,58 @@ retention selects up to 1,000 due requests per pass in settlement-time order
 using `validation_requests_settled_idx` and skips rows held by another writer; the
 seen-signature sweep an index scan of
 `validator_seen_signatures_expires_idx`.
+
+### Validation pictures
+
+`builder.validation_pictures` holds the pictures the validator renders of a
+claim's items (`services/catalyst/builder/src/validator/pictures.rs`): one
+row per (request, claim, item, hash), with the picture's size and sides. The
+object pass creates it.
+
+- `POST /v1/validator/claims/{validationId}/pictures` first reads, on a
+  connection it gives back, whether its signature is in
+  `builder.validator_seen_signatures` (by primary key) and whether the
+  `builder` flag is on; only then does it store the PNG in the item-files
+  tree, before its transaction. Then, in the call's transaction, it admits
+  the call again (the seen-signature insert and the flag) and
+  locks the request row (`FOR UPDATE`, by primary key, with `claim_id`,
+  `settled_at IS NULL` and `lease_until` in the predicate), counts the
+  claim's pictures over the primary key's `(validation_id, claim_id)`
+  prefix, takes the store lock's shared side, checks the blob is still
+  stored and inserts the row. A replay or a call while the flag is off
+  stores nothing; a call its transaction refuses after the bytes were
+  stored leaves bytes no row names, which the collector takes after its age
+  floor.
+- A verdict from the current claim reads, over the primary key, that every
+  picture it names is a row of its claim and item.
+- `GET /v1/collections/{id}/pictures/{hash}` reads whether a row with that
+  hash (`validation_pictures_hash_idx`) belongs to a request of the
+  collection (`validation_requests` by primary key).
+- The collector probes `hash` (`validation_pictures_hash_idx`) as a source
+  of the item-files tree.
+- Rows go with their request (`ON DELETE CASCADE`), when the
+  `builder-validation-requests` job deletes it 30 days after it settled, or
+  with its collection. The import's start-over empties the table with the
+  requests.
+
+`item_id` has no foreign key to `builder.items`: a picture belongs to its
+request, which names its items in `item_ids` (an array, which no foreign
+key can reference), and outlives an item deleted while its request is kept,
+so curators still see what the verdict named. The invariant that `item_id`
+is one of its request's `item_ids` holds at the one write path,
+`pictures.rs::record`, which reads `$3 = ANY(item_ids)` from the request row
+it locks and refuses the picture (400) otherwise. Deleting an item deletes
+none of its pictures; they go with their request as above.
+
+Invariants: a picture is a PNG of 1 byte to 2 MiB with sides of 1 to 2,048
+pixels (checks on `size`, `width` and `height`); a claim keeps at most 8
+pictures of an item, 400 in all and 128 MiB together, counted under the
+request's row lock; only the open request's current claim, within its lease,
+adds one.
+
+Size: one review a day of a median of one item, a few pictures an item, kept
+30 days past settlement: hundreds of rows and, at the bounds, at most 128
+MiB a claim in the item-files tree.
 
 ## Builder review timeline workload
 

@@ -781,6 +781,16 @@ fn api_routes() -> Router<SharedState> {
                 .layer(DefaultBodyLimit::max(handlers::validator::SMALL_BODY)),
         )
         .route(
+            "/v1/validator/claims/{id}/pictures",
+            post(handlers::validator::picture)
+                .layer(DefaultBodyLimit::max(handlers::validator::PICTURE_BODY)),
+        )
+        .route(
+            "/v1/collections/{id}/pictures/{hash}",
+            get(handlers::storage::get_validation_picture)
+                .head(handlers::storage::get_validation_picture),
+        )
+        .route(
             "/v1/collections/{id}/validations",
             post(handlers::review::validations),
         )

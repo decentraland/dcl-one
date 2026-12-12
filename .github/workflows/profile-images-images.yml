@@ -17,11 +17,17 @@ name: Profile images / Images
 # apis-sites-images.yml's entries for it and its dependencies and writes none of them. While `build`
 # compiles the renderer, the `catalyst` job compiles a `catalyst` that no APIs entry holds on a
 # runner of its own, and hands it over as an artifact of the run, named by the derivation.
+#
+# The same renderer build makes the wearable validator's image (infra/containers/wearable-validator.nix): `build` hands
+# item_render over once the profile-images image is built, saved and uploaded, the `wearable-validator` job builds and
+# smoke tests the image with the job, and `publish-wearable-validator` publishes it to QUAY_WEARABLE_VALIDATOR_REPOSITORY.
+# A main or tag run that leaves it untested says so in a warning (`wearable-validator-untested`).
 on:
   push:
     branches: [main]
     tags: ['v*']
-    # The catalyst.nix source fileset, the renderer's Nix inputs and the image's own inputs.
+    # The catalyst.nix source fileset, the renderer's Nix inputs and the images' own inputs: for the wearable
+    # validator, the files infra/packages/wearable-validator.nix reads.
     paths:
       - 'flake.*'
       - 'rust-toolchain*'
@@ -48,6 +54,18 @@ on:
       - 'infra/packages/librusty-v8.nix'
       - 'infra/containers/layered.nix'
       - 'infra/containers/profile-images.nix'
+      - 'infra/containers/wearable-validator.nix'
+      - 'infra/packages/wearable-validator.nix'
+      - 'infra/packages/pnpm-fleet.nix'
+      - 'services/wearable-validator/package.json'
+      - 'services/wearable-validator/pnpm-*.yaml'
+      - 'services/wearable-validator/.env.default'
+      - 'services/wearable-validator/LICENSE'
+      - 'services/wearable-validator/src/**'
+      - 'services/wearable-validator/fixtures/**'
+      - 'library/wearable-validator/package.json'
+      - 'library/wearable-validator/LICENSE'
+      - 'library/wearable-validator/src/**'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - 'tooling/image-cache.py'
@@ -73,6 +91,18 @@ on:
       - 'infra/packages/patched-source.nix'
       - 'infra/containers/layered.nix'
       - 'infra/containers/profile-images.nix'
+      - 'infra/containers/wearable-validator.nix'
+      - 'infra/packages/wearable-validator.nix'
+      - 'infra/packages/pnpm-fleet.nix'
+      - 'services/wearable-validator/package.json'
+      - 'services/wearable-validator/pnpm-*.yaml'
+      - 'services/wearable-validator/.env.default'
+      - 'services/wearable-validator/LICENSE'
+      - 'services/wearable-validator/src/**'
+      - 'services/wearable-validator/fixtures/**'
+      - 'library/wearable-validator/package.json'
+      - 'library/wearable-validator/LICENSE'
+      - 'library/wearable-validator/src/**'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - 'tooling/image-cache.py'
@@ -82,7 +112,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the tested profile-images image to Quay
+        description: Publish the tested profile-images and wearable validator images to Quay
         type: boolean
         default: false
 permissions:
@@ -401,8 +431,8 @@ jobs:
         if: env.SAVES == 'true' && steps.renderer-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p .cache/renderer-nix
-          # Its runtime closure: the renderer, Mesa, LLVM and the Vulkan loader.
-          nix copy --to "file://$PWD/.cache/renderer-nix?compression=zstd&compression-level=3" .#avatar-render
+          # Both outputs' runtime closures: the renderers, Mesa, LLVM and the Vulkan loader.
+          nix copy --to "file://$PWD/.cache/renderer-nix?compression=zstd&compression-level=3" .#avatar-render .#avatar-render.item
           du -sh .cache/renderer-nix
       - name: Save the tested renderer
         if: steps.renderer-export.outcome == 'success'
@@ -433,6 +463,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      # After everything the profile-images image needs, so the wearable validator never holds it up; a failure here
+      # leaves the run to the profile-images image and only the wearable-validator job fails.
+      - name: Export item_render for the wearable validator
+        id: item-render-export
+        continue-on-error: true
+        run: |
+          nix copy --to "file://$PWD/.cache/item-render-handoff-nix?compression=zstd&compression-level=3" .#avatar-render.item
+          du -sh .cache/item-render-handoff-nix
+      - name: Hand item_render over to the wearable validator
+        if: steps.item-render-export.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wearable-validator-item-render-${{ github.sha }}
+          path: .cache/item-render-handoff-nix
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -440,6 +489,111 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: ignore
           retention-days: 7
+  # The wearable validator's image (infra/containers/wearable-validator.nix): the job and `build`'s item_render. Like
+  # `catalyst`, its failure leaves the run's conclusion, which the APIs pairing reads, to `build` and `publish`;
+  # `publish-wearable-validator` publishes only what this job tested.
+  wearable-validator:
+    needs: build
+    runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
+    timeout-minutes: 45
+    continue-on-error: true
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wearable-validator-item-render-${{ github.sha }}
+          path: .cache/item-render-handoff-nix
+      # Unsigned, as the catalyst's hand-over: only this run's jobs can upload its artifacts.
+      - name: Import item_render
+        run: |
+          shopt -s nullglob
+          narinfo=(.cache/item-render-handoff-nix/*.narinfo)
+          mapfile -t paths < <(sed -n 's/^StorePath: //p' "${narinfo[@]}")
+          nix copy --no-check-sigs --from "file://$PWD/.cache/item-render-handoff-nix" "${paths[@]}"
+          rm -rf .cache/item-render-handoff-nix
+      # As a validator pod runs it: the job as root, starting item_render as the image's unprivileged account, a
+      # read-only root, a writable /tmp, two CPUs. Its self-test draws a fixture hat on its own for both body shapes
+      # and needs no secret: the claim and the model call are left out. The base avatar comes from the content server, so a failed draw runs again, three attempts
+      # in all; a picture that is missing or empty fails.
+      - name: Build the wearable validator image
+        run: |
+          mkdir -p .cache/wearable-validator-image
+          nix build .#image-wearable-validator --out-link .cache/wearable-validator-image/result -L
+          cp -L .cache/wearable-validator-image/result .cache/wearable-validator-image/image.tar.gz
+          docker load --input .cache/wearable-validator-image/image.tar.gz
+          image=foundation-wearable-validator:nix
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+      - name: Draw a wearable in the wearable validator image
+        run: |
+          out="$RUNNER_TEMP/smoke/wearable-validator"
+          mkdir -p "$out/pictures" && chmod -R 777 "$out"
+          for attempt in 1 2 3; do
+            start=$(date +%s)
+            status=0
+            docker run --rm --cpus 2 -e LP_NUM_THREADS=2 -e DCL_PEER_BASE=https://peer.decentraland.org --read-only \
+              --tmpfs /tmp:exec,size=2g -v "$out/pictures:/out" foundation-wearable-validator:nix \
+              /bin/wearable-validator-self-test render --out /out \
+              > "$out/self-test-$attempt.out" 2> "$out/self-test-$attempt.log" || status=$?
+            grep '^{' "$out/self-test-$attempt.out" > "$out/self-test-$attempt.jsonl" || true
+            cat "$out/self-test-$attempt.jsonl"
+            if [ "$status" = 0 ] && [ "$(jq -s 'map(select(.part == "render")) | length == 1 and all(.ok == true)' "$out/self-test-$attempt.jsonl")" = true ]; then break; fi
+            tail -n 50 "$out/self-test-$attempt.log"
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::The wearable validator did not draw the fixture; drawing again"
+          done
+          # Two commands: under `bash -e` a failure left of `&&` does not stop the step.
+          test -s "$out/pictures/BaseMale-wearable-000.png"
+          test -s "$out/pictures/BaseFemale-wearable-000.png"
+          {
+            echo '### Wearable validator smoke (arm64)'
+            echo
+            echo "$(docker image inspect foundation-wearable-validator:nix --format '{{.Size}}' | numfmt --to=iec) unpacked;"
+            echo "a hat drawn for both body shapes in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors:"
+            jq -r 'select(.part == "render") | .measured' "$out/self-test-$attempt.jsonl"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wearable-validator-image-linux-arm64-${{ github.sha }}
+          path: .cache/wearable-validator-image/image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Mark the image tested
+        id: tested
+        run: echo tested=true >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: wearable-validator-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: ignore
+          retention-days: 7
+  # `wearable-validator` fails without failing the run, so a main or tag run whose validator image went untested, and is
+  # therefore not published, says so here; it never fails the run or holds the profile-images publish.
+  wearable-validator-untested:
+    needs: wearable-validator
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.wearable-validator.outputs.tested != 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Flag the untested wearable validator image
+        run: |
+          echo "::warning title=Wearable validator image untested::The wearable-validator job did not test this commit's validator image, so it is not published; see that job's log."
+          {
+            echo '### Wearable validator image untested'
+            echo
+            echo "The \`wearable-validator\` job did not test this commit's validator image, so it is not published; see that job's log."
+          } >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: build
     if: >-
@@ -465,3 +619,32 @@ jobs:
           QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
           QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
         run: python3 tooling/image-publish.py .cache/profile-images-publish --component profile-images
+  # The wearable validator's image, published as the profile-images image is, to its own repository: pair it with the
+  # APIs image of the same commit, since the job speaks the builder's validator routes.
+  publish-wearable-validator:
+    needs: wearable-validator
+    # Its repository unset, there is nowhere to publish: skipped, on a manual run too.
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.wearable-validator.outputs.tested == 'true' &&
+      vars.QUAY_WEARABLE_VALIDATOR_REPOSITORY != '' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      QUAY_WEARABLE_VALIDATOR_REPOSITORY: ${{ vars.QUAY_WEARABLE_VALIDATOR_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wearable-validator-image-linux-arm64-${{ github.sha }}
+          path: .cache/wearable-validator-publish/wearable-validator-image-linux-arm64-${{ github.sha }}
+      - name: Install the image transfer tool
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Publish the tested archive and verify its architecture
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+        run: python3 tooling/image-publish.py .cache/wearable-validator-publish --component wearable-validator

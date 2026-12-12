@@ -2650,6 +2650,32 @@ pub async fn read_file(
     }))
 }
 
+/// `GET /v1/collections/:id/pictures/:hash`: a picture the validator
+/// stored for a request of the collection, to whoever [`read_review`]
+/// admits. A hash that isn't a canonical CID or that the content deny list
+/// withholds, and one no request of the collection holds, is refused as an
+/// absent file.
+pub async fn read_picture(
+    state: &SharedState,
+    signer: &Signer,
+    raw: &str,
+    hash: &str,
+) -> Result<Option<FileRead>, ApiError> {
+    let read = read_review(state, signer, raw).await?;
+    if !dcl_auth::is_canonical_cid(hash) || state.denylist.contains(hash) {
+        return Ok(None);
+    }
+    let mut conn = state.items.pool().acquire().await?;
+    Ok(
+        crate::validator::pictures::of_collection(&mut conn, read.id(), hash)
+            .await?
+            .then(|| FileRead {
+                hash: hash.to_string(),
+                public: false,
+            }),
+    )
+}
+
 /// `GET /v1/published-collections/:address/items/:id/utility` and `GET
 /// /v1/items/:address/:id/contents`, unsigned: the minted item whose
 /// standard collection's stored contract is exactly `contract` and whose

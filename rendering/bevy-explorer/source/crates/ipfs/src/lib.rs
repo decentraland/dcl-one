@@ -2432,18 +2432,11 @@ impl IpfsIo {
             // file realm: a `file://` baseUrl (local static scene export, e.g. `--system-scene <dir>`)
             // reads straight from disk — no cache write, no request slot, no retries.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(local) = remote.strip_prefix("file://") {
-                // url normalization writes windows paths as `file:///C:/...`; the path
-                // component's leading slash isn't part of the disk path, so strip it
-                // when a drive letter follows (unix absolute paths keep theirs)
-                let local = match local.as_bytes() {
-                    [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &local[1..],
-                    _ => local,
-                };
+            if remote.starts_with("file://") {
                 // canonicalize (resolving `..` and symlinks) and require a registered root, so
                 // urn-supplied baseUrls / content hashes can't address arbitrary disk paths
-                let local = std::fs::canonicalize(local)
-                    .ok()
+                let local = file_url_path(&remote)
+                    .and_then(|local| std::fs::canonicalize(local).ok())
                     .filter(|canonical| {
                         self.allowed_file_roots
                             .read_ignore_poison()
@@ -2811,6 +2804,17 @@ fn apply_max_downloads(config: Option<Res<common::structs::AppConfig>>, ipfs: Re
     if let Some(config) = config.filter(|config| config.is_changed()) {
         ipfs.set_concurrent_remote_count(config.max_concurrent_remotes);
     }
+}
+
+/// The disk path a `file://` url names. `IpfsPath::to_url` serialises urls, so a space or `#` in a
+/// path arrives escaped and is decoded here.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_url_path(remote: &str) -> Option<PathBuf> {
+    url::Url::parse(remote)
+        .ok()
+        .filter(|url| url.scheme() == "file")?
+        .to_file_path()
+        .ok()
 }
 
 #[cfg(test)]
@@ -3572,6 +3576,63 @@ mod tests {
             ("b/z.png", "hash_bs"),
         ] {
             assert_eq!(map.hash(src).as_deref(), Some(expected), "{src}");
+        }
+    }
+
+    /// A content map of `file://` urls, as `item_render` registers an item's local files.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn local_item(files: &[(&str, &std::path::Path)]) -> IpfsContext {
+        let mut context = IpfsContext::default();
+        super::IpfsIo::insert_collection(
+            &mut context,
+            "item".to_owned(),
+            ContentMap::from_content(files.iter().map(|(key, path)| {
+                let url = url::Url::from_file_path(path).unwrap();
+                ((*key).to_owned(), url.to_string())
+            })),
+            Some(IpfsModifier {
+                base_url: Some(String::new()),
+            }),
+            None,
+        );
+        context
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn target(context: &IpfsContext, file: &str) -> anyhow::Result<String> {
+        use crate::ipfs_path::{IpfsPath, IpfsType};
+        IpfsPath::new(IpfsType::new_content_file(
+            "item".to_owned(),
+            file.to_owned(),
+        ))
+        .to_url(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_local_file_url_reads_back_the_path_it_names() {
+        let dir = std::env::temp_dir().join("an item #2? 100%");
+        let path = dir.join("My Shirt #1.glb");
+        let context = local_item(&[("male/shirt.glb", path.as_path())]);
+        let remote = target(&context, "male/shirt.glb").unwrap();
+        assert_eq!(super::file_url_path(&remote), Some(path));
+    }
+
+    // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
+    // itself, from the network or from another item's folder
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pinned_local_item_resolves_only_the_files_it_maps() {
+        let path = std::env::temp_dir().join("item").join("a.glb");
+        let mut context = local_item(&[("male/a.glb", path.as_path())]);
+        context.require_content_map = true;
+        assert!(target(&context, "male/a.glb").is_ok());
+        for uri in [
+            "https://example.com/probe.bin",
+            "file:///etc/passwd",
+            "file:///tmp/other-item/a.png",
+        ] {
+            assert!(target(&context, uri).is_err(), "{uri} resolved");
         }
     }
 }

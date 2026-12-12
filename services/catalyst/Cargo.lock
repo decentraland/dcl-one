@@ -1761,6 +1761,7 @@ dependencies = [
  "alloy-sol-types",
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "catalyst-chain-index",
  "catalyst-content",

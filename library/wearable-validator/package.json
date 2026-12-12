@@ -1,0 +1,55 @@
+{
+  "name": "@dcl-regenesislabs/wearable-validator",
+  "version": "0.4.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "The Decentraland wearable & emote rule book as code — every check runnable separately, in node and the browser.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./ai": "./src/adapters/ai.ts",
+    "./native": "./src/adapters/native.ts",
+    "./test/*": "./test/helpers/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
+    "gen:sources": "tsx generate-source-links.ts"
+  },
+  "dependencies": {
+    "@dcl/schemas": "^27.2.0",
+    "@gltf-transform/core": "^4.2.1",
+    "@gltf-transform/extensions": "^4.2.1",
+    "commander": "^12.1.0",
+    "fast-png": "^6.3.0",
+    "image-size": "^2.0.4",
+    "jpeg-js": "^0.4.4",
+    "jsqr": "^1.4.0",
+    "jszip": "^3.10.1",
+    "music-metadata": "^11.0.0",
+    "pako": "2.2.0"
+  },
+  "devDependencies": {
+    "@dcl/hashing": "3.0.4",
+    "@earendil-works/pi-ai": "0.84.1",
+    "@types/node": "^22.0.0",
+    "@types/pako": "2.0.4",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "0.84.1"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    }
+  },
+  "imports": {
+    "#test/*": "./test/*"
+  },
+  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0"
+}

@@ -13,13 +13,14 @@ conformance capture corpus and internal docs stay in the private repository.
 | Path | Contents |
 | --- | --- |
 | `services/catalyst/` | Rust workspace: the `catalyst` binary (APIs, content, comms, worlds, shop, social) |
+| `services/wearable-validator/` | The wearable validator's review job: TypeScript, claims the builder's validation requests ([ADR](docs/adr/2026-12-10-wearable-validator-in-dcl-one.md)) |
 | `apps/sites/` | Web sites |
 | `apps/dcl-scene-cli/` | The scene SDK toolchain (`dcl-scene-cli`) |
 | `apps/creator-hub/` | Creator Hub desktop: pnpm workspace with the Electron app, `@dcl/inspector` and `@dcl/asset-packs` ([ADR](docs/adr/2026-11-09-creator-hub-in-dcl-one.md)) |
 | `rendering/bevy-explorer/` | Explorer source and Play pins |
 | `apps/bevy-explorer/` | Explorer builds and images |
 | `rendering/avatar-preview/` | Avatar preview renderer: the Explorer's avatar look as a standalone wasm module for the shop and the creator hub |
-| `library/` | Shared crates, API types, the protocol (`library/protocol`), the SDK (`library/js-sdk-toolchain`) |
+| `library/` | Shared crates, API types, the protocol (`library/protocol`), the SDK (`library/js-sdk-toolchain`), the wearable rule book (`library/wearable-validator`) |
 | `schemas/` | The PostgreSQL schema |
 | `infra/` | Nix packages, container images, the gateway |
 | `tooling/` | Build and publication tools used by the workflows, developer tools such as the Shop parity harness, and their tests |
@@ -106,6 +107,6 @@ gh repo clone decentraland/dcl-one && cd dcl-one
 git lfs install --local && git lfs pull
 ```
 
-Root code is [AGPL-3.0](LICENSE); the Explorer keeps Apache-2.0.
+Root code is [AGPL-3.0](LICENSE); a folder with a `LICENSE` of its own keeps it, such as the Explorer and the wearable validator (`library/wearable-validator`, `services/wearable-validator`), both Apache-2.0.
 
 Contributor contracts: [AGENTS.md](AGENTS.md), [DATABASE.md](DATABASE.md). Engineering references and [ADRs](docs/README.md) are tracked; working reports and private ledgers stay outside the public tree.

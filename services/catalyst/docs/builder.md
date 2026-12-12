@@ -162,14 +162,16 @@ the curation queue from that copy and the collections index's curations.
 - `CREATE_WRITES_ENABLED=true` opens the writes; off, each answers 503, and
   the builder's jobs (the terms forward to the warehouse and the
   validation-request sweep) change no row and call no outside service.
-- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, apart from
+- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, and the validator's pictures of a review, apart from
   the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
   store and send there.
 - The `builder` flags document, which Explore's flags mirror stores, turns
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
-  `WEARABLE_VALIDATOR_CALLBACK_SECRET`.
+  `WEARABLE_VALIDATOR_CALLBACK_SECRET`. The job that claims the requests is
+  `services/wearable-validator`, which holds the same secret
+  ([deployment](../../wearable-validator/docs/deployment.md)).
 
 ## Uploads, drafts and request budgets
 
@@ -353,6 +355,12 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of a subscription's `source` | 100 | `handlers::newsletter::MAX_SOURCE` |
 | Body of a validator claim or lease | 4 KiB | `handlers::validator::SMALL_BODY` |
 | Body of a validator verdict | 5 MiB | `handlers::validator::VERDICT_BODY` |
+| Body of a validator picture upload | 3 MiB | `handlers::validator::PICTURE_BODY` |
+| Bytes of one validator picture | 2 MiB | `validator::pictures::MAX_BYTES` |
+| Pixels of a validator picture's longest side | 2,048 | `validator::pictures::MAX_SIDE` |
+| Pictures one claim keeps of one item | 8 | `validator::pictures::PER_ITEM` |
+| Pictures one claim keeps | 400 | `validator::pictures::PER_CLAIM` |
+| Bytes one claim's pictures hold together | 128 MiB | `validator::pictures::CLAIM_BYTES` |
 | Characters of a third-party id in a path | 512 | `handlers::third_parties::ID_MAX` |
 | Body of a video upload | 251,048,576 bytes | `items::video::BODY_LIMIT` |
 | Bytes a video upload's form may hold besides the video's | 64 KiB | `items::video::FRAMING_BYTES` |

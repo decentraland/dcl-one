@@ -290,6 +290,16 @@
       ]
     },
     {
+      "id": "wearable-validator",
+      "description": "Wearable and emote rule book and its review job",
+      "owners": ["@RocioCM"],
+      "paths": [
+        "/library/wearable-validator/",
+        "/services/wearable-validator/",
+        "/.github/workflows/wearable-validator.yml"
+      ]
+    },
+    {
       "id": "explorer-client",
       "description": "Explorer source, its HUD UI and page core, local app builds, component workflows, the tools that rebuild and prove its sources and select its CI, and its Nix package",
       "owners": [

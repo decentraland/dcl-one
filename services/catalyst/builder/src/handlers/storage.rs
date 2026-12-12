@@ -1,5 +1,6 @@
 //! `GET`/`HEAD /v1/storage/contents/{hash}` and its `exists` check: an item
-//! file by hash, to anyone once published and to its signers before.
+//! file by hash, to anyone once published and to its signers before; and the
+//! validator's pictures of a collection's reviews, to its review readers.
 
 use axum::Json;
 use axum::body::Body;
@@ -10,7 +11,7 @@ use serde_json::json;
 
 use crate::SharedState;
 use crate::access::{self, FileRead};
-use crate::auth::MaybeSigned;
+use crate::auth::{MaybeSigned, Signed};
 use crate::content::formatters::{ParsedRange, parse_range_header};
 use crate::http::ApiError;
 use crate::storage::OpenedContent;
@@ -87,6 +88,37 @@ pub async fn get_storage_content(
     headers: HeaderMap,
 ) -> Response {
     let read = match access::read_file(&state, signer.as_ref(), &hash).await {
+        Ok(Some(read)) => read,
+        Ok(None) => return refused(),
+        Err(error) => return error.into_response(),
+    };
+    match state.items.open_file(&read).await {
+        Ok(Some(opened)) => serve(&state, opened, &read, &method, &headers)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+        Ok(None) => refused(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// `GET` and `HEAD /v1/collections/:id/pictures/:hash`, signed: a picture
+/// the validator rendered for a review of the collection
+/// ([`access::read_picture`]) while the review flow is on, answered as a
+/// signed file read is.
+pub async fn get_validation_picture(
+    State(state): State<SharedState>,
+    Signed(signer): Signed,
+    Path((id, hash)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refusal) = crate::limits::spend_review(&state, signer.as_str(), true) {
+        return refusal.into_response();
+    }
+    if let Err(refusal) = super::review::flow_on(&state).await {
+        return refusal.into_response();
+    }
+    let read = match access::read_picture(&state, &signer, &id, &hash).await {
         Ok(Some(read)) => read,
         Ok(None) => return refused(),
         Err(error) => return error.into_response(),
