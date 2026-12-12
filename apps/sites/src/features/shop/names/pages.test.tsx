@@ -27,6 +27,10 @@ import type { PurchaseOffer } from "@shop/model/purchase";
 import { nameRegistration } from "@shop/payment/fixtures";
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { createFakeChain, createFakeRelay } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
+import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 
 const MANA = 10n ** 18n;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
@@ -70,6 +74,8 @@ type Setup = {
   ethManaGate?: Promise<void>;
   /** A web2 account's purchase: the host's provider is the fake wallet, and `useCredits` is relayed as `RELAYED_TX`. */
   relayed?: boolean;
+  /** A web2 account's purchase signed and relayed as the dialog does it: the host's provider is the fake wallet. */
+  inAppWallet?: boolean;
 };
 
 /** Where the page left the URL, and the history state of that entry. */
@@ -116,7 +122,7 @@ function setup(o: Setup) {
   // Stable across a re-render (the session ending), as the page's own props are.
   const loadBanned = async () => ["banned"];
   const tree = (session: Setup["session"], account: string = BUYER) => (
-    <ShopHarness session={session} account={account} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} state={o.state} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
+    <ShopHarness session={session} account={account} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} state={o.state} route="/shop/names" host={o.relayed || o.inAppWallet ? { ...o.host, provider: () => wallet } : o.host}>
       <>
         <NamesHub client={client} offerSource={offerSource} loadBanned={loadBanned} debounceMs={0} modal={{ readerFor: dialogReader, timing: o.timing ?? timing, ...(o.relayed ? { submitUseCredits: async () => RELAYED_TX } : {}) }} />
         <Where />
@@ -1128,6 +1134,42 @@ describe("the NAME buy dialog", () => {
     const done = await screen.findByRole("dialog", { name: outcome });
     expect(within(done).queryByRole("link", { name: /^View transaction/ })).toBeNull();
     expect(unexpected).toEqual([]);
+  });
+
+  it("a web2 account's Credits registration is signed through the in-app wallet's bound entry, held to the NAME it confirmed", async () => {
+    // The in-app wallet signs only a useCredits that credits this NAME's price through the chain's CreditsManager and takes
+    // no MANA a Credits purchase never showed: the dialog hands the relay a provider bound to what it confirmed.
+    const chain = createFakeChain();
+    setShopChainReader(chain);
+    onTestFinished(() => setShopChainReader(null));
+    const relay = createFakeRelay({ chain });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as { id?: number; method?: string }) : null;
+      if (body?.method === "eth_getTransactionReceipt") return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { status: "0x1" } }));
+      return relay.fetchImpl(String(input), init ?? {});
+    });
+    // As the node issues them: a credit of the NAME's price on the chain's own CreditsManager (the relay refuses any
+    // other), and a route it signed.
+    const { credit, route, extra } = creditRoute();
+    const price = NAME_PRICE_WEI.toString();
+    const issued = { ...credit, amount: price, availableAmount: price, contract: requireContracts(CHAIN.POLYGON).creditsManager!.address };
+    const authorized = { body: { credit: issued, maxCreditedValue: price, usdCents: 5000, oracleRate: "1" } };
+    const signed = { body: { ...route.body, customExternalCallSignature: `0x${"66".repeat(65)}` } };
+    const { wallet } = setup({
+      session: "web2",
+      chainId: 137,
+      inAppWallet: true,
+      extra: { ...extra, "GET /shop-api/v1/names/credit-route": signed, "POST /shop-api/v1/credit-authorizations": authorized },
+    });
+    const signBound = vi.fn(async () => `0x${"11".repeat(64)}1b`);
+    registerBoundSigner(wallet, signBound);
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    await screen.findByRole("dialog", { name: "Purchase complete!" });
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(relay.posts).toHaveLength(1);
+    expect(wallet.sent).toHaveLength(0);
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
