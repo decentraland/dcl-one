@@ -125,6 +125,21 @@ A PostgreSQL 17.6 fixture held 200,000 Polygon event rows, with one accepted bid
 
 A local Polygon refold fixture replayed 288 legacy sales in 288 distinct blocks using PostgreSQL and a loopback RPC with successful receipts. Replacing the NFT cursor epoch without a boundary forced a complete rebuild. Each rebuild settled all 288 payments and published in three consecutive passes with 36 RPC requests. Three warmed runs took 90, 88 and 85 ms, excluding scheduling delays. Production history size, provider latency, retries and pass scheduling determine deployment recovery time.
 
+The index process counts forward progress per `indexer` and `network` after
+each projection commits. `catalyst_index_committed_blocks_total` includes
+replayed ranges, `catalyst_index_committed_logs_total` counts the input logs
+offered and `catalyst_index_committed_rows_total` counts what the writer
+reports. A shared window counts once per projection. Backfill lanes and
+post-publication repairs are outside these counters. For rows per input log,
+divide the two rates over the same interval when the log rate is positive.
+
+`catalyst_index_fold_seconds` times a completed fold call including errors,
+excluding held and cancelled folds. The p95 over 15 minutes is
+`histogram_quantile(0.95, sum by (le, indexer, network) (rate(catalyst_index_fold_seconds_bucket[15m])))`.
+`catalyst_index_publication_lag_blocks` samples the gap to the measured head
+on successful publications. Check its sample count and cursor freshness
+together since a projection unable to publish emits no new lag samples.
+
 The index process increments `catalyst_index_fold_holds_total` by indexer, network and outcome each time a pass leaves its fold to a later one because a backfill is owed: `held` while the standing publication keeps serving, `expired` when that publication aged past the ready window and was withdrawn. `catalyst_index_nft_backfill_withdrawals_total` counts, by network, the backfill lane windows that wrote rows and so withdrew the publication until their fold.
 
 The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.

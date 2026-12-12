@@ -5370,9 +5370,9 @@ fn from_start(tag: &str, s: u64) -> String {
 const PINNED_OUTCOMES: &[&str] = &[
     "requests 9 logs 2 rows 2 to +9999 paused true published false rewound None",
     "requests 9 logs 0 rows 0 to +19999 paused true published false rewound None",
-    "requests 12 logs 1 rows 1 to +29936 paused false published true rewound None",
+    "requests 11 logs 1 rows 1 to +29936 paused false published true rewound None",
     "requests 5 logs 0 rows 0 to +29936 paused false published true rewound None",
-    "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
+    "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published true rewound None",
@@ -5380,7 +5380,7 @@ const PINNED_OUTCOMES: &[&str] = &[
     "requests 10 logs 1 rows 1 to +29999 paused true published false rewound None",
     "requests 7 logs 0 rows 0 to +29999 paused true published false rewound None",
     "requests 6 logs 0 rows 0 to +29999 paused true published false rewound None",
-    "requests 11 logs 0 rows 0 to +30036 paused false published true rewound None",
+    "requests 10 logs 0 rows 0 to +30036 paused false published true rewound None",
 ];
 
 const PINNED_CALLS: &[&str] = &[
@@ -5405,7 +5405,6 @@ const PINNED_CALLS: &[&str] = &[
     "header s+19999",
     "head",
     "finalized",
-    "header s+29936",
     "logs s+20000..s+29936 x3",
     "logs s+20000..s+29936 x2",
     "logs s+20000..s+29936 x1",
@@ -5422,7 +5421,6 @@ const PINNED_CALLS: &[&str] = &[
     "header s+29936",
     "head",
     "finalized",
-    "header s+30036",
     "logs s+29937..s+30036 x4",
     "logs s+29937..s+30036 x2",
     "logs s+29937..s+30036 x2",
@@ -5483,7 +5481,6 @@ const PINNED_CALLS: &[&str] = &[
     "header s+29999",
     "head",
     "finalized",
-    "header s+30036",
     "logs s+30000..s+30036 x4",
     "logs s+30000..s+30036 x2",
     "logs s+30000..s+30036 x2",
@@ -11577,7 +11574,7 @@ mod supervisor {
         .into();
         assert_eq!(together_calls, expected, "{together_calls:#?}");
         assert_eq!(sent, 10, "the shared walk's own requests");
-        assert_eq!(alone_calls.len(), 20, "{alone_calls:#?}");
+        assert_eq!(alone_calls.len(), 18, "{alone_calls:#?}");
         for table in PROJECTION_TABLES {
             assert_eq!(
                 table_rows(&together.pool, table).await,
@@ -14923,11 +14920,11 @@ mod recovery {
         let st = state_over(db.pool.clone(), &url, index_settings(1, 100), false);
         assert!(publish(&st, &url, &MANA).await.published);
         // The next window is [999, 1098], narrowed to [999, 1058]; the fork
-        // comes once its second read at 1098 (the bracket's close) answered.
+        // comes after the closing numbered read. The finalized tag opens it.
         *chain.head.lock() = 1_100;
         *chain.fork_after.lock() = Some(ForkAfter {
             header: 1_098,
-            reads: 2,
+            reads: 1,
             from: 1_020,
             salt: 0xee,
             logs: new.iter().map(log_json).collect(),
@@ -14960,7 +14957,7 @@ mod recovery {
         *chain.head.lock() = 1_100;
         *chain.fork_after.lock() = Some(ForkAfter {
             header: 1_098,
-            reads: 2,
+            reads: 1,
             from: 1_020,
             salt: 0xee,
             logs: new.iter().map(log_json).collect(),
