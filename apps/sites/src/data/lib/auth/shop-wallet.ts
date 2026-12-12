@@ -10,6 +10,7 @@ import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { magicSigningKeyFor } from "./magic-session";
 import { signInKindFor, type SignInKind } from "./signin-kind";
 import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
+import type { ManagedTypedDataCheck } from "./managed-typed-data";
 import { signTypedData } from "./typed-data";
 import { hasWallet, walletProvider, WalletError, type Eip1193Provider } from "./wallet";
 
@@ -65,12 +66,32 @@ export function browserProvider(): Eip1193Provider | null {
 
 type TypedData = Parameters<typeof signTypedData>[0];
 
+// One check for the page, so the collections it confirms are remembered across the providers it hands out. It loads on
+// the first signature: the contract tables it reads stay out of the pages that never sign.
+let pageCheck: Promise<ManagedTypedDataCheck> | null = null;
+const managedCheck: ManagedTypedDataCheck = async (typedData) => {
+  pageCheck ??= import("./managed-typed-data").then(
+    (module) => module.managedTypedDataCheck(),
+    (error: unknown) => {
+      pageCheck = null;
+      throw error;
+    },
+  );
+  return (await pageCheck)(typedData);
+};
+
 /**
  * The managed (in-app) wallet as the Shop's signing seam: it names its account and signs EIP-712 data
  * through the in-app signer, which is all the relayed rails (credits, approvals) ask of it. It holds
  * no gas and sends nothing itself, so every other request is refused; reads go over the Shop's RPC.
+ * Nothing asks the account before it signs, so `check` decides what it signs: Decentraland's contracts
+ * on Polygon (`managed-typed-data.ts`).
  */
-export function managedShopProvider(account: string, sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData): Eip1193Provider {
+export function managedShopProvider(
+  account: string,
+  sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData,
+  check: ManagedTypedDataCheck = managedCheck,
+): Eip1193Provider {
   const self = account.toLowerCase();
   return {
     async request({ method, params }) {
@@ -81,7 +102,16 @@ export function managedShopProvider(account: string, sign: (typedData: TypedData
         case "eth_signTypedData_v4": {
           const [from, data] = (params ?? []) as [string, unknown];
           if (typeof from !== "string" || from.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
-          return sign((typeof data === "string" ? JSON.parse(data) : data) as TypedData, self);
+          let typed: unknown = data;
+          if (typeof data === "string") {
+            try {
+              typed = JSON.parse(data);
+            } catch {
+              throw new WalletError("The in-app wallet signs only EIP-712 typed data.", 4100);
+            }
+          }
+          await check(typed);
+          return sign(typed as TypedData, self);
         }
         default:
           throw new WalletError(`The in-app wallet does not support ${method}.`, 4200);

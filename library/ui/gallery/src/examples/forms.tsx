@@ -4,6 +4,7 @@ import {
   CoverUploader,
   CheckboxLabel,
   Dropdown,
+  LanguageDropdown,
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
@@ -51,6 +52,12 @@ import {
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
+import flagEn from '../../../assets/flags/1f1ec-1f1e7.svg'
+import flagEs from '../../../assets/flags/1f1ea-1f1f8.svg'
+import flagFr from '../../../assets/flags/1f1eb-1f1f7.svg'
+import flagZh from '../../../assets/flags/1f1e8-1f1f3.svg'
+import flagKo from '../../../assets/flags/1f1f0-1f1f7.svg'
+import flagJa from '../../../assets/flags/1f1ef-1f1f5.svg'
 import { covers } from './data'
 import layout from './layout.module.css'
 
@@ -157,7 +164,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark' | 'secondary' | 'white'
+  variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -170,6 +177,29 @@ function SingleDropdownDemo({
         value={value}
         onChange={setValue}
         help="Where the purchase is paid."
+      />
+    </div>
+  )
+}
+
+const languages = [
+  { code: 'en', label: 'English', flag: flagEn },
+  { code: 'es', label: 'Español', flag: flagEs },
+  { code: 'fr', label: 'Français', flag: flagFr },
+  { code: 'zh', label: '中文', flag: flagZh },
+  { code: 'ko', label: '한국어', flag: flagKo },
+  { code: 'ja', label: '日本語', flag: flagJa }
+]
+
+function LanguageDropdownDemo() {
+  const [value, setValue] = useState('en')
+  return (
+    <div className={layout.languageRoom}>
+      <LanguageDropdown
+        languages={languages}
+        value={value}
+        onChange={setValue}
+        label={(current) => `Change language: ${current}`}
       />
     </div>
   )
@@ -905,7 +935,7 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title:
-          'Explorer HUD: the dark field, the light field, an invalid value, an action, the large field and a multi-line one',
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -937,6 +967,22 @@ export const formEntries: GalleryEntry[] = [
               multiline
               label="About me"
               placeholder="Tell people about yourself"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              variant="light"
+              fieldSize="control"
+              label="Profession"
+              placeholder="Write here"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              multiline
+              variant="light"
+              fieldSize="control"
+              resize="none"
+              label="About me"
+              placeholder="Write about you"
             />
           </div>
         )
@@ -1168,6 +1214,12 @@ export const formEntries: GalleryEntry[] = [
         note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
         render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
       },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the item page activity sort)',
+        note: "Figma's dropdown-trigger in its Semi-transparent theme: a White 5 field in a White 40 border, over the dark list.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="semiTransparent" />
+      },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
@@ -1209,6 +1261,17 @@ export const formEntries: GalleryEntry[] = [
           </div>
         )
       }
+    ]
+  },
+  {
+    name: 'LanguageDropdown',
+    group: 'Forms',
+    summary:
+      'The Sites footer language selector: the current flag and name, opening the supported languages above it.',
+    components: ['LanguageDropdown'],
+    minHeight: 360,
+    examples: [
+      { id: 'footer', title: 'Footer language selector', render: () => <LanguageDropdownDemo /> }
     ]
   },
   {
@@ -1318,7 +1381,8 @@ export const formEntries: GalleryEntry[] = [
   {
     name: 'FieldLabel',
     group: 'Forms',
-    summary: 'A field label with an optional notice and helper line.',
+    summary:
+      'A field label with an optional mark, notice and helper line, plain or in small capitals.',
     components: ['FieldLabel'],
     examples: [
       {
@@ -1330,6 +1394,18 @@ export const formEntries: GalleryEntry[] = [
             <FieldLabel notice="Optional" sublabel="Shown on your passport">
               Country
             </FieldLabel>
+          </div>
+        )
+      },
+      {
+        id: 'caps',
+        title: 'In small capitals, with a mark before the text',
+        render: () => (
+          <div className={layout.stack}>
+            <FieldLabel variant="caps" icon={<GeneralSearch size={20} />}>
+              Favorite hobby
+            </FieldLabel>
+            <FieldLabel variant="caps">Real name</FieldLabel>
           </div>
         )
       }
@@ -1391,7 +1467,8 @@ export const formEntries: GalleryEntry[] = [
   {
     name: 'DateField',
     group: 'Forms',
-    summary: 'A date entered as three lists, day, month and year, with no native date picker.',
+    summary:
+      'A date entered as three lists, day, month and year, or typed into one field, with no native date picker.',
     components: ['DateField'],
     minHeight: 420,
     examples: [
@@ -1410,6 +1487,13 @@ export const formEntries: GalleryEntry[] = [
         id: 'disabled',
         title: 'Disabled',
         render: () => <DateFieldExample initial="2001-07-04" disabled />
+      },
+      {
+        id: 'text',
+        title:
+          "Typed into one field as DD/MM/YYYY, at the Dropdown control's size, saying so under a date that is not one",
+        surface: 'light',
+        render: () => <DateFieldExample initial="1995-11-09" variant="light" entry="text" />
       }
     ]
   },
@@ -1576,11 +1660,13 @@ function ColorPickerExample({ swatch = false }: { swatch?: boolean }) {
 function DateFieldExample({
   initial,
   variant,
-  disabled
+  disabled,
+  entry
 }: {
   initial: string
   variant?: 'light'
   disabled?: boolean
+  entry?: 'text'
 }) {
   const [date, setDate] = useState(initial)
   return (
@@ -1591,6 +1677,9 @@ function DateFieldExample({
         onChange={setDate}
         variant={variant}
         disabled={disabled}
+        entry={entry}
+        fieldSize={entry === 'text' ? 'control' : undefined}
+        error={entry === 'text' ? 'Enter a date as DD/MM/YYYY' : undefined}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
     </div>

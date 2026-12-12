@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -138,6 +138,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const { locale, text } = useEventsCopy();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const search = params.toString();
   const { identity } = useAuth();
   const { zone, now, columns, layout, calendarRef } = useViewer(initial?.now ?? Date.now(), platform);
@@ -168,14 +169,21 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
       event.preventDefault();
       if (eventIdForTelemetry && sid)
         track("lp_event_card_clicked", { event_id: eventIdForTelemetry }, { sid, story: STORY });
-      void navigate(href, { preventScrollReset: true });
+      void navigate(href, {
+        preventScrollReset: true,
+        state: { eventsDetailFromList: true },
+      });
     },
     [navigate, sid],
   );
 
   const close = useCallback(() => {
+    if (location.state?.eventsDetailFromList === true) {
+      void navigate(-1);
+      return;
+    }
     void navigate(closedHref(search), { replace: true, preventScrollReset: true });
-  }, [navigate, search]);
+  }, [location.state, navigate, search]);
 
   // A link to an event or place the catalogue does not know closes, as source; an outage keeps the URL.
   const missing =
@@ -274,6 +282,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     };
   });
 
+  // The calendar read carries no occupancy, so a live day card takes its count from the live read.
+  const liveUsers = useMemo(
+    () => new Map((live.data?.events ?? []).map((event) => [event.id, eventUsers(event)])),
+    [live.data],
+  );
+
   const allDays: AllEventsDay[] = days.map((day, i) => ({
     key: day.key,
     label: dayLabel(day.date, offset + i, locale),
@@ -282,7 +296,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     cards: (buckets[i] ?? []).map((occurrence): ExperienceCardProps => {
       const { event } = occurrence;
       const href = eventHref(event.id, search);
-      const users = occurrence.live ? eventUsers(event) : undefined;
+      const users = occurrence.live ? (eventUsers(event) ?? liveUsers.get(event.id)) : undefined;
       return {
         id: `${event.id}@${occurrence.start}`,
         title: event.name ?? text("Untitled event"),
@@ -341,6 +355,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         <>
           {eventId && detail.data ? (
             <EventDetail
+              mobileNavigation
               sid={sid}
               event={detail.data}
               zone={zone}
@@ -365,7 +380,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         </>
       }
     >
-      <LiveNow cards={liveCards} fallback={fallbackCard} />
+      <LiveNow cards={liveCards} fallback={fallbackCard} loading={live.isPending} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
         sectionRef={calendarRef}
