@@ -2896,14 +2896,17 @@ async fn each_read_column_of_a_token_right_still_captures() {
     db.drop().await;
 }
 
-/// The guard's columns are the columns of land_authz.token_right the rows
-/// read: the schema names the table only as `tr` in
-/// `account_listing_identities` and in its two install rows (the capture and
-/// the truncate guard), and the `tr.` columns read there are exactly the four
-/// the guard compares.
-#[test]
-fn the_token_right_guard_compares_every_column_the_rows_read() {
-    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
+/// Compare the identity reads and both sides of the NULL-safe update guard.
+fn capture_columns(
+    table: &str,
+    alias: &str,
+    expected_reads: usize,
+    capture_name: &str,
+) -> std::collections::BTreeSet<String> {
+    const SCHEMA: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/35_shop_account_listing.sql"
+    ));
     let function = |name: &str| {
         let start = SCHEMA
             .find(&format!("CREATE FUNCTION {name}("))
@@ -2912,60 +2915,109 @@ fn the_token_right_guard_compares_every_column_the_rows_read() {
         (start, &SCHEMA[start..start + len])
     };
     let (at, identities) = function("shop.account_listing_identities");
-    let table = "land_authz.token_right";
+    let prefix = format!("{alias}.");
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    // Each install row names the table as its relation and in its trigger's
-    // DDL; account_listing_identities reads it twice, as `tr`.
-    let (mut rows, mut triggers, mut reads) = (0, 0, 0);
+    let columns = |text: &str, prefix: &str| -> std::collections::BTreeSet<String> {
+        text.match_indices(prefix)
+            .filter(|(i, _)| !text[..*i].ends_with(word))
+            .map(|(i, _)| {
+                let rest = &text[i + prefix.len()..];
+                rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())].to_owned()
+            })
+            .collect()
+    };
+    let (mut rows, mut triggers) = (0, 0);
+    let mut read = std::collections::BTreeSet::new();
+    let mut subqueries = 0;
     for (i, _) in SCHEMA.match_indices(table) {
         let after = &SCHEMA[i + table.len()..];
-        let as_tr = after
-            .strip_prefix(" tr")
-            .is_some_and(|rest| !rest.starts_with(word));
         if SCHEMA[..i].ends_with("('") && after.starts_with("', '") {
             rows += 1;
         } else if SCHEMA[..i].ends_with(" ON ") && after.starts_with(" FOR EACH ") {
             triggers += 1;
-        } else if (at..at + identities.len()).contains(&i) && as_tr {
-            reads += 1;
+        } else if (at..at + identities.len()).contains(&i)
+            && after
+                .strip_prefix(&format!(" {alias}"))
+                .is_some_and(|rest| !rest.starts_with(word))
+        {
+            if alias == "tr" {
+                // Only token_right uses this alias throughout the function.
+                read.extend(columns(identities, &prefix));
+                subqueries += 1;
+                continue;
+            }
+            // Other tables also use e. Scope this read from (SELECT to
+            // the parenthesis that closes it.
+            let start = SCHEMA[..i].rfind("(SELECT").expect("a subquery");
+            let mut depth = 0;
+            let end = SCHEMA[start..]
+                .char_indices()
+                .find_map(|(j, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    (depth == 0).then_some(start + j)
+                })
+                .expect("the subquery closes");
+            let subquery = &SCHEMA[start..end];
+            assert!(
+                !subquery.contains("e.*"),
+                "an `e.*` read takes every column"
+            );
+            read.extend(columns(subquery, &prefix));
+            subqueries += 1;
         } else {
             panic!(
-                "{table} named outside its install rows and account_listing_identities' `tr`: {}",
+                "{table} named outside its install rows and account_listing_identities' `{alias}`: {}",
                 &SCHEMA[i.saturating_sub(80)..i + table.len()]
             );
         }
     }
     assert_eq!(
-        (rows, triggers, reads),
-        (2, 2, 2),
+        (rows, triggers, subqueries),
+        (2, 2, expected_reads),
         "a new reference to {table}: check the columns the guard compares"
     );
-    let read: std::collections::BTreeSet<&str> = identities
-        .match_indices("tr.")
-        .filter(|(i, _)| !identities[..*i].ends_with(word))
-        .map(|(i, _)| {
-            let rest = &identities[i + 3..];
-            &rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())]
-        })
-        .collect();
-    assert!(!read.contains(""), "a `tr.*` read takes every column");
-    let (_, capture) = function("shop.account_listing_capture_token_right");
+    assert!(!read.contains(""), "a wildcard reads every column");
+    let (_, capture) = function(capture_name);
     let compared = capture
         .split_once("IF (NEW.")
         .and_then(|(_, rest)| rest.split_once(')'))
         .map(|(list, _)| format!("NEW.{list}"))
         .expect("the guard compares NEW's columns");
-    let guard: std::collections::BTreeSet<&str> = compared
+    let guard: std::collections::BTreeSet<String> = compared
         .split(", ")
-        .map(|c| c.trim_start_matches("NEW."))
+        .map(|c| c.trim_start_matches("NEW.").to_owned())
         .collect();
     assert_eq!(read, guard);
+
     assert!(
         capture.contains(&format!(
             "IS NOT DISTINCT FROM ({})",
             compared.replace("NEW.", "OLD.")
         )),
         "the guard compares OLD's same columns, NULL as a value"
+    );
+    let own: std::collections::BTreeSet<String> = columns(capture, "OLD.")
+        .union(&columns(capture, "NEW."))
+        .cloned()
+        .collect();
+    assert!(
+        own.is_subset(&guard),
+        "the capture reads {own:?}, the guard compares {guard:?}"
+    );
+    guard
+}
+
+#[test]
+fn the_token_right_guard_compares_every_column_the_rows_read() {
+    capture_columns(
+        "land_authz.token_right",
+        "tr",
+        2,
+        "shop.account_listing_capture_token_right",
     );
 }
 
@@ -3011,8 +3063,8 @@ async fn assert_capture_upgrade(label: &'static str, function: &str, step: &str)
     };
     let fresh = definition().await;
     let guard = fresh
-        .find("    -- The rows read only")
-        .expect("the guard's comment");
+        .find("    IF TG_OP = 'UPDATE' THEN")
+        .expect("the update guard");
     let after = fresh
         .find("    IF shop.account_listing_overflowed('ethereum')")
         .expect("the body after the guard");
@@ -3191,111 +3243,17 @@ async fn each_read_column_of_an_authz_event_still_captures() {
     db.drop().await;
 }
 
-/// The authz_event guard's columns are the columns of land_authz.authz_event
-/// the rows read: the schema names the table only in its two install rows
-/// (the capture and the truncate guard) and in the subqueries of
-/// `account_listing_identities`, and the `e.` columns those subqueries read
-/// are exactly the six the guard compares. The capture function reads no
-/// other column of the row either.
 #[test]
 fn the_authz_event_guard_compares_every_column_the_rows_read() {
-    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
-    let function = |name: &str| {
-        let start = SCHEMA
-            .find(&format!("CREATE FUNCTION {name}("))
-            .unwrap_or_else(|| panic!("the schema creates {name}"));
-        let len = SCHEMA[start..].find("\n$$;").expect("the function ends");
-        (start, &SCHEMA[start..start + len])
-    };
-    let (at, identities) = function("shop.account_listing_identities");
-    let table = "land_authz.authz_event";
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let columns = |text: &str, prefix: &str| -> std::collections::BTreeSet<String> {
-        text.match_indices(prefix)
-            .filter(|(i, _)| !text[..*i].ends_with(word))
-            .map(|(i, _)| {
-                let rest = &text[i + prefix.len()..];
-                rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())].to_owned()
-            })
-            .collect()
-    };
-    let (mut rows, mut triggers) = (0, 0);
-    let mut read = std::collections::BTreeSet::new();
-    let mut subqueries = 0;
-    for (i, _) in SCHEMA.match_indices(table) {
-        let after = &SCHEMA[i + table.len()..];
-        if SCHEMA[..i].ends_with("('") && after.starts_with("', '") {
-            rows += 1;
-        } else if SCHEMA[..i].ends_with(" ON ") && after.starts_with(" FOR EACH ") {
-            triggers += 1;
-        } else if (at..at + identities.len()).contains(&i)
-            && after
-                .strip_prefix(" e")
-                .is_some_and(|rest| !rest.starts_with(word))
-        {
-            // The subquery around this read, as `e`: from its `(SELECT` to
-            // the parenthesis that closes it.
-            let start = SCHEMA[..i].rfind("(SELECT").expect("a subquery");
-            let mut depth = 0;
-            let end = SCHEMA[start..]
-                .char_indices()
-                .find_map(|(j, c)| {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        _ => {}
-                    }
-                    (depth == 0).then_some(start + j)
-                })
-                .expect("the subquery closes");
-            let subquery = &SCHEMA[start..end];
-            assert!(
-                !subquery.contains("e.*"),
-                "an `e.*` read takes every column"
-            );
-            read.extend(columns(subquery, "e."));
-            subqueries += 1;
-        } else {
-            panic!(
-                "{table} named outside its install rows and account_listing_identities' `e`: {}",
-                &SCHEMA[i.saturating_sub(80)..i + table.len()]
-            );
-        }
-    }
-    assert_eq!(
-        (rows, triggers, subqueries),
-        (2, 2, 3),
-        "a new reference to {table}: check the columns the guard compares"
+    let guard = capture_columns(
+        "land_authz.authz_event",
+        "e",
+        3,
+        "shop.account_listing_capture_authz_event",
     );
-    let (_, capture) = function("shop.account_listing_capture_authz_event");
-    let compared = capture
-        .split_once("IF (NEW.")
-        .and_then(|(_, rest)| rest.split_once(')'))
-        .map(|(list, _)| format!("NEW.{list}"))
-        .expect("the guard compares NEW's columns");
-    let guard: std::collections::BTreeSet<String> = compared
-        .split(", ")
-        .map(|c| c.trim_start_matches("NEW.").to_owned())
-        .collect();
-    assert_eq!(read, guard);
     assert!(
         guard.contains("block_time"),
         "the block-time repair is a change"
-    );
-    assert!(
-        capture.contains(&format!(
-            "IS NOT DISTINCT FROM ({})",
-            compared.replace("NEW.", "OLD.")
-        )),
-        "the guard compares OLD's same columns, NULL as a value"
-    );
-    let own: std::collections::BTreeSet<String> = columns(capture, "OLD.")
-        .union(&columns(capture, "NEW."))
-        .cloned()
-        .collect();
-    assert!(
-        own.is_subset(&guard),
-        "the capture reads {own:?}, the guard compares {guard:?}"
     );
 }
 
