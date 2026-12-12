@@ -2062,6 +2062,51 @@ async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
     fx.drop().await;
 }
 
+#[test]
+fn the_decision_is_cached_only_after_installing_the_served_chains() {
+    use std::borrow::Cow;
+    // Installing the testnet pair is irreversible within this process.
+    const CHILD: &str = "CATALYST_ITEM_OFFER_CACHE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::the_decision_is_cached_only_after_installing_the_served_chains"
+                )
+                .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let mainnet = item_offer::decision_sha256();
+    assert!(matches!(mainnet, Cow::Owned(_)));
+    assert!(matches!(item_offer::decision_sha256(), Cow::Owned(_)));
+    catalog::install_served_chains(&crate::market::chain_walk::IndexSettings {
+        chain_id_ethereum: 11_155_111,
+        chain_id_matic: 80_002,
+        ..Default::default()
+    });
+    let Cow::Borrowed(installed) = item_offer::decision_sha256() else {
+        panic!("the installed fingerprint must be cached");
+    };
+    assert_ne!(installed, mainnet);
+    catalog::install_served_chains(&Default::default());
+    assert!(std::ptr::eq(
+        installed,
+        item_offer::decision_sha256().as_ref()
+    ));
+}
+
 /// The decision statement is pinned to its version: a change to it, or to a
 /// constant it inlines, fails here until `VERSION` is bumped and the pin
 /// updated, so a deployed refresh rebuilds offers an older rule decided.
