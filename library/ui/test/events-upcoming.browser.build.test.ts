@@ -33,7 +33,7 @@ const until = (ready: string) =>
     if (!(${ready})) throw new Error('the page never reached the expected state')
   })()`)
 
-type Focus = { name: string | null; whole: boolean; page: string | null }
+type Focus = { name: string | null; tag: string; whole: boolean; page: string | null }
 
 /** The focused element's name, whether it shows whole inside the grid's clip, and the page marked current. */
 const focus = () =>
@@ -42,6 +42,7 @@ const focus = () =>
     const box = active.getBoundingClientRect(), edge = document.querySelector('ul').getBoundingClientRect()
     resolve({
       name: active.getAttribute('aria-label') ?? active.textContent,
+      tag: active.tagName,
       whole: box.left >= edge.left - 1 && box.right <= edge.right + 1,
       page: document.querySelector('[aria-current="true"]')?.getAttribute('aria-label') ?? null
     })
@@ -68,7 +69,13 @@ describe('when the keyboard tabs through Upcoming on a phone, two cards a page',
       await tab()
       const at = await focus()
       seen.push(at)
-      expect(at.whole, `${at.name} is cut by the grid`).toBe(true)
+      expect(
+        at.whole,
+        `step ${n}: ${at.tag} ${at.name} is cut by the grid, after ${seen
+          .slice(0, -1)
+          .map((step) => step.name)
+          .join(' > ')}`
+      ).toBe(true)
       if (at.name === 'Page 3 of 3') break
     }
     const page = (name: string) => seen.find((at) => at.name === name)?.page
