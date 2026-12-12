@@ -180,9 +180,8 @@ async fn committee_replay(ix: CommitteeIndex, other: i64) {
     assert_eq!(members(&db.pool, id).await.unwrap(), Some(vec![BOB.into()]));
 
     // Replacing the suffix withdraws publication until the new fork is complete.
-    replay
-        .chain
-        .fork(s + 4, 0xab, vec![member_set(last, CARL, true, s + 4, 0)]);
+    let replacement = || vec![member_set(last, CARL, true, s + 4, 0)];
+    replay.chain.fork(s + 4, 0xab, replacement());
     let rewind = replay.run().await.unwrap();
     assert_eq!(rewind.reorg_rewound_to, Some((s + 3) as i64));
     assert_eq!(events(&db.pool).await, expected[..1]);
@@ -191,10 +190,28 @@ async fn committee_replay(ix: CommitteeIndex, other: i64) {
     assert_eq!(members(&db.pool, id).await.unwrap(), None);
     assert!(replay.run().await.unwrap().published);
     replay.assert_published(s + 7).await;
+    let recovered = events(&db.pool).await;
+    let recovered_members = members(&db.pool, id).await.unwrap();
+    assert_eq!(recovered_members, Some(vec![ALICE.into(), CARL.into()]));
+    db.drop().await;
+
+    // Start a fresh job on the replacement fork. Equal membership alone
+    // would miss extra rows, incorrect times or a different log position.
+    let db = ScratchDb::create().await.unwrap();
+    let clean = Replay::new(&db.pool, &ix, s + 7, history(), settings(100, 8)).await;
+    clean.chain.fork(s + 4, 0xab, replacement());
+    assert!(clean.run().await.unwrap().published);
+    clean.assert_published(s + 7).await;
+    assert_eq!(members(&db.pool, id).await.unwrap(), recovered_members);
+    let canonical = events(&db.pool).await;
     assert_eq!(
-        members(&db.pool, id).await.unwrap(),
-        Some(vec![ALICE.into(), CARL.into()])
+        canonical,
+        [
+            row(s + 2, 0, first, ALICE, true),
+            row(s + 4, 0, last, CARL, true),
+        ]
     );
+    assert_eq!(recovered, canonical);
     db.drop().await;
 }
 
