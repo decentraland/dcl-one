@@ -1739,6 +1739,10 @@
           "kind": "directory"
         },
         {
+          "name": "captures",
+          "kind": "directory"
+        },
+        {
           "name": "components",
           "kind": "directory"
         },

@@ -65,7 +65,23 @@ pnpm review                  # Review gallery on http://localhost:6019/dcl-ui-re
 pnpm review:build --base <BASE>  # static Review; BASE is / (default), ./, or an absolute nested prefix
 pnpm review:check-build      # the built gallery navigates and renders in Chromium
 pnpm exec vite --config gallery/vite.config.ts  # runtime gallery on http://127.0.0.1:6020/
+pnpm exec tsx captures/capture.ts  # every screen of captures/views.tsx as PNGs in captures/out (see Screen captures)
 ```
+
+## Screen captures
+
+`pnpm exec tsx captures/capture.ts` photographs app screens in each of their states: the real components, built for production from this commit and drawn in Chrome from fixed data, at 1440×900 and 390×844 CSS pixels, twice the pixels by default. It writes `<viewport>/<id>.png` and a `manifest.json` to `captures/out`: the commit and whether `library/ui` had local changes, the browser, and each image's size and sha256. A folder without the manifest holds a run that stopped. The same commit gives the same bytes, so two runs can be compared file by file.
+
+The screens are the views in [captures/views.tsx](captures/views.tsx), one per state, named `<area>/<flow>/<state>`. Each names the texts that tell its state apart, and a run fails when a view lacks one, throws, logs an error, misses a request or lays out at another width. Add a view where a screen or state is built. Pictures come from the gallery's (`gallery/src/examples/assets`, served at `/assets/`), since cards load only https or root-relative images.
+
+```sh
+pnpm exec tsx captures/capture.ts --views shop/ethereum  # one flow (or several, comma-separated id prefixes)
+pnpm exec tsx captures/capture.ts --viewports mobile --scale 3  # one viewport, at three device pixels per CSS pixel
+pnpm exec tsx captures/capture.ts --format webp --quality 80  # smaller files
+pnpm exec tsx captures/capture.ts --backdrop page.png --out shots  # an image behind every dialog, as the page it opens over
+```
+
+Each run empties its `--out` folder first, and refuses a non-empty folder it did not write.
 
 ## The capture lives in figma-design-system
 
