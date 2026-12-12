@@ -16,6 +16,8 @@ const page = browserPage("/test/browser/purchaseAvatar.tsx", {
   prebundle: ["react/jsx-runtime", "viem"],
 });
 const { evaluate, until } = page;
+/** STOP / PLAY, found in the page by its label (it carries no pressed state). */
+const PLAY_BUTTON = "[...document.querySelectorAll('button')].find((b) => b.textContent === 'Stop' || b.textContent === 'Play')";
 beforeAll(async () => {
   await page.open();
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
@@ -23,19 +25,20 @@ beforeAll(async () => {
   await until("window.renderPurchase");
   await evaluate("window.renderPurchase('emote')");
   // STOP shows once the avatar is drawn, as the window opens.
-  await until("document.querySelector('button[aria-pressed]') != null");
+  await until(`(${PLAY_BUTTON})?.textContent === 'Stop'`);
 }, 120_000);
 afterAll(page.close);
 
 type Box = { x: number; y: number; width: number; height: number };
-const box = (selector: string) =>
-  evaluate<Box>(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
 /** The avatar window: the box STOP stands in. */
 const avatarWindow = () =>
-  evaluate<Box>(`(() => { const r = document.querySelector('button[aria-pressed]').parentElement.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+  evaluate<Box>(`(() => { const r = (${PLAY_BUTTON}).parentElement.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+/** STOP / PLAY's own box. */
+const playButton = () =>
+  evaluate<Box>(`(() => { const r = (${PLAY_BUTTON}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
 /** What the pointer reaches at a point: the overlay itself, the page under it, or what in the dialog. */
 const hit = (x: number, y: number) =>
-  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button[aria-pressed]') ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
+  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button') === (${PLAY_BUTTON}) ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
 const frames = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 async function press(x: number, y: number): Promise<void> {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
@@ -61,7 +64,7 @@ describe("the purchase dialog's avatar window", () => {
   });
 
   it("leaves STOP drawn and pressed in the dialog, inside the window", async () => {
-    const stop = await box("button[aria-pressed]");
+    const stop = await playButton();
     const at = { x: stop.x + stop.width / 2, y: stop.y + stop.height / 2 };
     expect(await hit(at.x, at.y)).toBe("stop");
     await press(at.x, at.y);
@@ -72,11 +75,11 @@ describe("the purchase dialog's avatar window", () => {
   it("draws the hint in the dialog over STOP, turns the avatar with a real drag that starts on it, then opens its box", async () => {
     const at = await evaluate<{ x: number; y: number; over: number }>(`(() => {
       const r = document.querySelector('span[data-over-play]').getBoundingClientRect();
-      const stop = document.querySelector('button[aria-pressed]').getBoundingClientRect();
+      const stop = (${PLAY_BUTTON}).getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, over: stop.top - r.bottom };
     })()`);
     expect(at.over).toBe(8);
-    const underHint = `document.elementFromPoint(${at.x}, ${at.y}) === document.querySelector('button[aria-pressed]').parentElement`;
+    const underHint = `document.elementFromPoint(${at.x}, ${at.y}) === (${PLAY_BUTTON}).parentElement`;
     // Its box is shut again in the cut, and it takes no press: the window under it is what the pointer reaches.
     expect(await evaluate(underHint)).toBe(true);
     await evaluate("window.hands = []");
