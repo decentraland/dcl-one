@@ -115,8 +115,15 @@ export function PassportAvatar({
 }): React.JSX.Element {
   const { passportPreview } = useSession()
   const popup = useContext(PopupIdContext)
-  const [id] = useState(() => nextId++)
-  const active = useSyncExternalStore(subscribe, () => top() === id, () => false)
+  // Its claim on the stage, for as long as it is mounted: the order of the avatars asking for it.
+  const [claim] = useState(() => nextId++)
+  const active = useSyncExternalStore(subscribe, () => top() === claim, () => false)
+  // What it asks the scene under (the avatar it opens, the answers it reads, its drag): a new id each time it takes the
+  // stage back from another avatar, so an answer the session still holds for an earlier ask (its own ready, from
+  // before) does not count for the avatar drawn anew.
+  const [ask, setAsk] = useState({ id: claim, active: false, before: false })
+  if (ask.active !== active) setAsk({ id: active && ask.before ? newPassportPreviewId() : ask.id, active, before: ask.before || active })
+  const id = ask.id
   const [timedOut, setTimedOut] = useState(false)
   const state = passportPreview.state?.id === id ? passportPreview.state.state : null
   const failed = state === 'failed' || timedOut
@@ -132,13 +139,13 @@ export function PassportAvatar({
   const waveRef = useRef(wave)
 
   useLayoutEffect(() => {
-    claims = [...claims, id]
+    claims = [...claims, claim]
     changed()
     return () => {
-      claims = claims.filter((claim) => claim !== id)
+      claims = claims.filter((other) => other !== claim)
       changed()
     }
-  }, [id])
+  }, [claim])
 
   useEffect(() => {
     if (!on || shown) return
@@ -197,11 +204,11 @@ export function PassportAvatar({
       if (live?.id === id) live = null
       onLiveRef.current(false)
       // A newer passport's avatar has taken the stage already: closing here would close that one.
-      if (claims.some((claim) => claim > id)) return
+      if (claims.some((other) => other > claim)) return
       if (reported) send.current({ kind: 'passportPreview', open: null })
       setEngineWindow(null)
     }
-  }, [on, id, popup])
+  }, [on, id, claim, popup])
   const lookKey = JSON.stringify(look)
   useLayoutEffect(() => {
     push.current?.()

@@ -1,5 +1,7 @@
 // A page for test/browser/purchaseAvatar.browser.test.ts: the shop's purchase dialog with its avatar window open over an
 // interactive page, laid out in a real browser. The app's answer is faked: the avatar is "drawn" as soon as it is asked.
+// The foundations' colours, which the shell's document loads (the Sites root) and the HUD's tokens are drawn from.
+import '@dcl/one-ui/foundations/colors/colors.css'
 import { SHOP_PREVIEW_INPUT, type ShopPreviewEvent, type ShopPreviewHand, type ShopPreviewInput, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
 import { createShopOverlay } from '../../shell/shop/overlay'
 import type { ShopPreviewLink } from '../../shell/shop/purchaseAvatar'

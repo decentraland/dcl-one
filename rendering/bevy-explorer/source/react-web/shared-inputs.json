@@ -17908,7 +17908,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/PassportAvatar.tsx",
-      "sha256": "6009927ea622c0ddcd62bfed85bad641d6dc423e3815f360928405bc788bcdf5"
+      "sha256": "1a3055121110cd4be58c0b3bc93a5e9c6faf80578c096e44a2eaa1ce4d0713a8"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfileEditForm.module.css",
@@ -18884,7 +18884,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passportAvatar.test.tsx",
-      "sha256": "d55e703f674f1485e2632a2a2df918a0cce5f4c5793f83c86abbe524dd24a417"
+      "sha256": "d66589085ff1d7c46e19b76e6aa58c0915350312d410021c20f41436788b8a9f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",

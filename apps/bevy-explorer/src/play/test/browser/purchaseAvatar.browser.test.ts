@@ -132,6 +132,38 @@ describe("the purchase dialog's avatar window", () => {
     expect(hands[0]!.anchor).toBeCloseTo(0.25, 2);
     expect(await evaluate("window.wheelKept")).toBe(true);
   });
+
+  it("draws STOP's keyboard focus ring inside its own box, which the cut leaves drawn", async () => {
+    const stop = await playButton();
+    const clip = { ...stop, scale: 1 };
+    const shot = async () => ((await page.send("Page.captureScreenshot", { format: "png", clip })) as { data: string }).data;
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    await evaluate("document.activeElement?.blur()");
+    await frames();
+    const atRest = await shot();
+    // To the control before it and back, by the keyboard.
+    await evaluate(`(${PLAY_BUTTON}).focus()`);
+    for (const modifiers of [8, 0])
+      for (const type of ["keyDown", "keyUp"])
+        await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers });
+    await frames();
+    expect(
+      await evaluate<{ stop: boolean; visible: boolean; ring: string; inside: boolean }>(`(() => {
+        const el = document.activeElement;
+        const s = getComputedStyle(el);
+        return {
+          stop: el === (${PLAY_BUTTON}),
+          visible: el.matches(':focus-visible'),
+          ring: s.outlineStyle + ' ' + s.outlineWidth,
+          inside: parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth) <= 0,
+        };
+      })()`),
+    ).toEqual({ stop: true, visible: true, ring: "solid 2px", inside: true });
+    // ...and it is there to see: the box STOP keeps out of the cut looks different focused.
+    expect(await shot()).not.toBe(atRest);
+    expect(await hit(stop.x + stop.width / 2, stop.y + stop.height / 2)).toBe("stop");
+    await evaluate("document.activeElement?.blur()");
+  });
 });
 
 // The compact Preview dialog, so it stands clear of a 1080px window's edges: 40px above and below, the panel 24px under

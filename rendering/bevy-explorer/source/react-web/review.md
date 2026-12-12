@@ -304,8 +304,14 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       foot and the hint just above it. A passport opened over the dialog takes the avatar and the window
       closes, empty; once the passport closes the avatar is drawn anew at the whole body and the
       wheel starts over. A passport open under the dialog shows its picture until the dialog closes,
-      then gets its avatar back. An avatar that can't be drawn, or no answer within 20 seconds,
-      leaves the window closed and empty; the purchase still works.
+      then gets its avatar back, its spinner up until the engine draws it anew. STOP / PLAY shows a
+      ring inside its own box when Tab reaches it. An avatar that can't be drawn, or no answer from
+      the engine within 15 seconds (the app's deadline; the shell gives up after 20 if the app itself
+      never answers, its frame reloaded), leaves the window closed and empty; the purchase still
+      works. Covered by `apps/bevy-explorer/src/play/test/purchaseAvatar.test.tsx` and
+      `test/browser/purchaseAvatar.browser.test.ts` (the cut, real presses, drags, the wheel and
+      STOP's focus ring in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
+      and `passportAvatar.test.tsx` (the stage shared with the passport).
 - [ ] **Minimap Camera style** (`bridge-scene/src/domains/minimap.tsx`, map region): picking Camera in
       Minimap settings, expanding the minimap in that style and entering a World each show the map
       square black until the engine reports `minimapReady`, then the top-down view, with nothing of

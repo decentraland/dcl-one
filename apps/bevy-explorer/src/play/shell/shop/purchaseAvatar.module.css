@@ -36,9 +36,10 @@
 .play:hover {
   background: var(--black-60);
 }
+/* Inside the button's own box: the window is cut open right around it, so a ring outside would not be drawn. */
 .play:focus-visible {
   outline: 2px solid var(--text);
-  outline-offset: 2px;
+  outline-offset: -4px;
 }
 
 /* Until the buyer first turns or zooms the avatar, what the window does, at its feet: a pill on Transparencies/Black 40,
