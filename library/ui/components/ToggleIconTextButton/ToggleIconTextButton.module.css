@@ -118,9 +118,17 @@
       border: 1px solid CanvasText;
     }
 
-    .root[aria-pressed='true']:not(:focus-visible) {
-      outline: 2px solid CanvasText;
-      outline-offset: -3px;
+    .root[aria-pressed='true'] {
+      position: relative;
+    }
+
+    .root[aria-pressed='true']::after {
+      content: '';
+      position: absolute;
+      inset: 1px;
+      border: 2px solid CanvasText;
+      border-radius: inherit;
+      pointer-events: none;
     }
 
     .root:focus-visible {

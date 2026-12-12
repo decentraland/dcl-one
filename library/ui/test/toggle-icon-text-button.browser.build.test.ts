@@ -5,13 +5,15 @@ import { productionBrowser } from './production-browser.helpers'
 const browser = productionBrowser('test/consumer/toggle-icon-text-button.tsx')
 
 const outline = (pressed: boolean) =>
-  browser.evaluate<{ focused: boolean; offset: number; width: number }>(`(() => {
+  browser.evaluate<{ focused: boolean; focusRing: boolean; selectionBorder: boolean }>(`(() => {
     const button = document.querySelector('button[aria-pressed="${pressed}"]')
     const style = getComputedStyle(button)
+    const marker = getComputedStyle(button, '::after')
     return {
+      selectionBorder: marker.content !== 'none' && marker.borderTopWidth === '2px' &&
+        marker.top === '1px' && Number.parseFloat(marker.width) > 0 && Number.parseFloat(marker.height) > 0,
       focused: button.matches(':focus-visible'),
-      offset: Number.parseFloat(style.outlineOffset),
-      width: Number.parseFloat(style.outlineWidth)
+      focusRing: style.outlineStyle === 'solid' && style.outlineOffset === '2px' && style.outlineWidth === '2px'
     }
   })()`)
 
@@ -33,17 +35,36 @@ describe('when forced colors are active', () => {
       features: [{ name: 'forced-colors', value: 'active' }]
     })
     try {
+      await browser.session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
       await browser.session.navigate(browser.origin)
       await browser.session.send('Page.bringToFront')
-      expect(await outline(true)).toEqual({ focused: false, offset: -3, width: 2 })
+      await expect
+        .poll(() => browser.evaluate('document.querySelectorAll("button[aria-pressed]").length'))
+        .toBe(2)
+      expect(await outline(true)).toEqual({
+        focused: false,
+        focusRing: false,
+        selectionBorder: true
+      })
       await tab()
-      expect(await outline(true)).toEqual({ focused: true, offset: 2, width: 2 })
+      expect(await outline(true)).toEqual({ focused: true, focusRing: true, selectionBorder: true })
       await tab()
-      expect(await outline(false)).toEqual({ focused: true, offset: 2, width: 2 })
-      expect(await outline(true)).toEqual({ focused: false, offset: -3, width: 2 })
+      expect(await outline(false)).toEqual({
+        focused: true,
+        focusRing: true,
+        selectionBorder: false
+      })
+      expect(await outline(true)).toEqual({
+        focused: false,
+        focusRing: false,
+        selectionBorder: true
+      })
       expect(browser.session.runtimeErrors.slice(errorStart)).toEqual([])
     } finally {
-      await browser.session.send('Emulation.setEmulatedMedia', { features: [] })
+      await Promise.all([
+        browser.session.send('Emulation.setFocusEmulationEnabled', { enabled: false }),
+        browser.session.send('Emulation.setEmulatedMedia', { features: [] })
+      ])
     }
   })
 })
