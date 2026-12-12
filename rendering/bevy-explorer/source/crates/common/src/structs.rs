@@ -1053,9 +1053,9 @@ impl ConfigOverride {
     }
 }
 
-/// bump to run one-time migrations of the preset-managed settings in existing configs
+/// bump to run one-time migrations of saved settings in existing configs
 /// (see [`AppConfig::reset_outdated_settings`])
-pub const SETTINGS_GENERATION: u32 = 7;
+pub const SETTINGS_GENERATION: u32 = 8;
 
 /// bump to run one-time migrations of saved input binding tables
 /// (see [`AppConfig::migrate_inputs`])
@@ -1547,6 +1547,9 @@ impl AppConfig {
             self.scene_load_distance = default.scene_load_distance;
             self.scene_unload_extra_distance = default.scene_unload_extra_distance;
         }
+        if self.settings_generation < 8 {
+            self.audio.mute_mic_in_background = false;
+        }
         self.settings_generation = SETTINGS_GENERATION;
     }
 
@@ -2009,7 +2012,7 @@ impl Default for AudioSettings {
             streaming: 100,
             system: 100,
             avatar: 100,
-            mute_mic_in_background: true,
+            mute_mic_in_background: false,
             hear_nearby_voice: true,
             microphone: None,
         }
@@ -4061,7 +4064,7 @@ mod tests {
                 streaming: 100,
                 system: 20,
                 avatar: 10,
-                mute_mic_in_background: true,
+                mute_mic_in_background: false,
                 hear_nearby_voice: true,
                 microphone: None,
             }
@@ -4069,16 +4072,83 @@ mod tests {
     }
 
     #[test]
+    fn the_mic_stays_live_in_the_background_by_default() {
+        for audio in [
+            AudioSettings::default(),
+            AppConfig::from_json(br#"{}"#).audio,
+            AppConfig::from_json(br#"{"audio":{}}"#).audio,
+        ] {
+            assert!(!audio.mute_mic_in_background);
+            assert_eq!(
+                audio.microphone_focus(ClientWindowFocus::NoFocus),
+                ClientWindowFocus::Focused
+            );
+        }
+    }
+
+    #[test]
+    fn saved_background_mic_defaults_are_migrated_once() {
+        for generation in 0..=7 {
+            for mute in [false, true] {
+                let json = format!(
+                    r#"{{"user_id":"player","settings_generation":{generation},"audio":{{"master":80,"voice":40,"mute_mic_in_background":{mute},"hear_nearby_voice":false,"microphone":"chosen-input"}}}}"#
+                );
+                let mut config = AppConfig::from_json(json.as_bytes());
+                let mut expected_audio = config.audio.clone();
+                expected_audio.mute_mic_in_background = false;
+                config.reset_outdated_settings();
+                assert_eq!(config.audio, expected_audio);
+                assert_eq!(config.user_id, "player");
+                assert_eq!(config.settings_generation, SETTINGS_GENERATION);
+                assert_eq!(
+                    config.audio.microphone_focus(ClientWindowFocus::NoFocus),
+                    ClientWindowFocus::Focused
+                );
+
+                // A choice made after the update survives both another reset and a restart.
+                for chosen in [true, false] {
+                    config.audio.mute_mic_in_background = chosen;
+                    config.reset_outdated_settings();
+                    let saved = serde_json::to_vec(&config.saved()).unwrap();
+                    config = AppConfig::from_json(&saved);
+                    config.reset_outdated_settings();
+                    assert_eq!(config.audio.mute_mic_in_background, chosen);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_background_mic_choices_are_preserved() {
+        for mute in [false, true] {
+            let json = format!(
+                r#"{{"settings_generation":{SETTINGS_GENERATION},"audio":{{"mute_mic_in_background":{mute}}}}}"#
+            );
+            let mut config = AppConfig::from_json(json.as_bytes());
+            config.reset_outdated_settings();
+            assert_eq!(config.audio.mute_mic_in_background, mute);
+            assert_eq!(
+                config.audio.microphone_focus(ClientWindowFocus::NoFocus),
+                if mute {
+                    ClientWindowFocus::NoFocus
+                } else {
+                    ClientWindowFocus::Focused
+                }
+            );
+        }
+    }
+
+    #[test]
     fn the_mic_follows_the_window_focus_only_while_it_mutes_in_the_background() {
         let mut audio = AudioSettings::default();
         assert_eq!(
             audio.microphone_focus(ClientWindowFocus::NoFocus),
-            ClientWindowFocus::NoFocus
+            ClientWindowFocus::Focused
         );
-        audio.mute_mic_in_background = false;
+        audio.mute_mic_in_background = true;
         assert_eq!(
             audio.microphone_focus(ClientWindowFocus::NoFocus),
-            ClientWindowFocus::Focused
+            ClientWindowFocus::NoFocus
         );
     }
 

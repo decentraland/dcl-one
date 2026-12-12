@@ -6,6 +6,8 @@ Apache-2.0, building in `source/target`. App builds, workflows and the
 ([npm packages](../../apps/bevy-explorer/README.md#npm-packages)). Support links point at
 [public Decentraland support](https://decentraland.org/help/).
 
+Player-facing updates are in the [Explorer release notes](docs/release-notes.md).
+
 Pins: the engine artifact is identified by its producer commit in `/play/sites-play.json` (no npm
 engine pin). Sites runs the same shared HUD as the Explorer, so it has no separate HUD review pin.
 
