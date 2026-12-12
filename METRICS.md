@@ -1272,6 +1272,8 @@ A publication that resumes a collection from the stored rows (`collections_proje
 
 **After,** local, synthetic: one publication through the walk's path (cursor update, catalogue lock, projection, commit) over 6,200 collections of 2 items plus the minted ones, on PostgreSQL 18, debug build. Rows from `pg_stat_xact_user_tables` inside the publishing transaction, WAL from `pg_current_wal_insert_lsn()` around it, time as the median of 7 runs:
 
+The synthetic comparison used regenerated keys. It excludes the cost of comparing stored URNs and derived columns directly and of replaying a collection with unrepresentable values. Treat the timings as estimates for clean data.
+
 | One publication | Item rows written before / after | WAL before / after | Time before / after |
 | --- | ---: | ---: | ---: |
 | one mint, 1 item | 1 / 1 | 1.4 KB / 1.2 KB | 9.5 / 8.2 ms |

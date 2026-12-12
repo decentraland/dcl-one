@@ -3466,8 +3466,10 @@ Invariants:
   503. Under the index both date from the published fold (`folded_at`): a
   fold that resumes from the stored rows writes, and stamps `mirrored_at`
   on, only the collection rows and item rows whose values its events
-  change (a rebuild, or a collection folded again from its creation,
-  writes every row it folds), so a row untouched
+  change. A chain or testnet stamp mismatch rewrites the whole collection.
+  If a required fold field is NULL or an item or outcome type cannot be
+  decoded, the fold replays that contract from its creation. Replays and
+  rebuilds write every row they fold. A row untouched
   for months is as fresh as the publication that stands behind it, and a
   contract the published catalogue lacks is absent as of that fold. A guard
   reads no catalogue row for a collection without a contract address.

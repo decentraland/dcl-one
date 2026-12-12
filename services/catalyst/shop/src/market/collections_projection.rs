@@ -556,19 +556,17 @@ async fn advance(
             again.push(contract);
             continue;
         };
-        // Compare with the actual stored keys. Resuming with no events
-        // would regenerate the URNs, hiding a stale key that the prune
-        // deletes before the upsert.
-        match collections_fold::resume(collection.clone(), items.clone(), &fresh[&contract]) {
+        // A different stamp requires every row. Retain a comparison copy
+        // only when this collection can skip writes.
+        let before = stamped.then(|| (collection.clone(), items.clone()));
+        match collections_fold::resume(collection, items, &fresh[&contract]) {
             Ok(rows) => {
-                // Rows dated by another chain or testnet proof than this
-                // write's are written whole, so the stamp is this write's.
-                if stamped {
-                    changes.insert(contract, changed(&(collection, items), &rows));
+                if let Some(before) = before {
+                    changes.insert(contract, changed(&before, &rows));
                 }
                 written.push(rows);
             }
-            Err(_) => again.push(contract),
+            Err(collections_fold::NeedsReplay) => again.push(contract),
         }
     }
     let mut out = Projected {
@@ -667,7 +665,9 @@ impl<'a> Upserts<'a> {
     }
 }
 
-/// The stored rows of `contracts`, as the fold reads them back.
+/// Load only contracts whose stored values the fold can represent exactly.
+/// A missing field or unrecognised kind would compare equal to its fallback.
+/// Leave that contract for replay so the event log supplies the actual value.
 async fn load(
     conn: &mut PgConnection,
     net: ChainNet,
@@ -693,10 +693,16 @@ async fn load(
     .fetch_all(&mut *conn)
     .await?
     {
+        let (Some(symbol), Some(search_text)) = (
+            r.get::<Option<String>, _>("symbol"),
+            r.get::<Option<String>, _>("search_text"),
+        ) else {
+            continue;
+        };
         let c = CollectionRow {
             contract_address: r.get("contract_address"),
             name: r.get("name"),
-            symbol: r.get::<Option<String>, _>("symbol").unwrap_or_default(),
+            symbol,
             creator: r.get("creator"),
             owner: r.get("owner"),
             urn: r.get("urn"),
@@ -707,7 +713,7 @@ async fn load(
             minters: r.get("minters"),
             managers: r.get("managers"),
             search_is_store_minter: r.get("search_is_store_minter"),
-            search_text: r.get::<Option<String>, _>("search_text").unwrap_or_default(),
+            search_text,
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
             reviewed_at: r.get("reviewed_at"),
@@ -740,40 +746,53 @@ async fn load(
         let Some(stored) = out.get_mut(&contract) else {
             continue;
         };
+        let raw_type: &str = r.get("item_type");
+        let raw_outcome: Option<&str> = r.get("emote_outcome_type");
+        let (Some(item_type), Some(beneficiary), Some(image), Some(description), Some(search_text)) = (
+            [WEARABLE_V2, SMART_WEARABLE_V1, EMOTE_V1].into_iter().find(|t| *t == raw_type),
+            r.get::<Option<String>, _>("beneficiary"),
+            r.get::<Option<String>, _>("image"),
+            r.get::<Option<String>, _>("description"),
+            r.get::<Option<String>, _>("search_text"),
+        ) else {
+            out.remove(&contract);
+            continue;
+        };
+        let emote_outcome_type = raw_outcome.and_then(|value|
+            OUTCOMES.iter().find(|(_, name)| *name == value).map(|(_, name)| *name)
+        );
+        if raw_outcome != emote_outcome_type {
+            out.remove(&contract);
+            continue;
+        }
         stored.stamped &= stamped(&r);
-        let item_type: String = r.get("item_type");
-        let outcome: Option<String> = r.get("emote_outcome_type");
         let allowances: Vec<String> = r.get("minter_allowances");
         stored.items.push(ItemRow {
             item_id: u256(&r.get::<String, _>("item_id")),
-            item_type: [WEARABLE_V2, SMART_WEARABLE_V1, EMOTE_V1]
-                .into_iter()
-                .find(|t| *t == item_type)
-                .unwrap_or(WEARABLE_V2),
+            item_type,
             urn: r.get("urn"),
             creator: r.get("creator"),
-            beneficiary: r.get::<Option<String>, _>("beneficiary").unwrap_or_default(),
+            beneficiary,
             rarity: r.get("rarity"),
             total_supply: u256(&r.get::<String, _>("total_supply")),
             max_supply: u256(&r.get::<String, _>("max_supply")),
             available: u256(&r.get::<String, _>("available")),
             price: u256(&r.get::<String, _>("price")),
-            image: r.get::<Option<String>, _>("image").unwrap_or_default(),
+            image,
             name: r.get("name"),
-            description: r.get::<Option<String>, _>("description").unwrap_or_default(),
+            description,
             category: r.get("category"),
             body_shapes: r.get("body_shapes"),
             is_smart: r.get("is_smart"),
             emote_loop: r.get("emote_loop"),
             emote_has_sound: r.get("emote_has_sound"),
             emote_has_geometry: r.get("emote_has_geometry"),
-            emote_outcome_type: outcome
-                .and_then(|o| OUTCOMES.iter().find(|(_, name)| *name == o).map(|(_, name)| *name)),
+            emote_outcome_type,
             minters: r.get("minters"),
             minter_allowances: allowances.iter().map(|a| u256(a)).collect(),
             search_is_store_minter: r.get("search_is_store_minter"),
             search_is_collection_approved: r.get("search_is_collection_approved"),
-            search_text: r.get::<Option<String>, _>("search_text").unwrap_or_default(),
+            search_text,
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
             reviewed_at: r.get("reviewed_at"),
@@ -1022,7 +1041,7 @@ mod tests {
         let collections: Vec<String> = sqlx::query_scalar(
             "SELECT row(contract_address, name, symbol, creator, owner, urn, is_completed, is_approved, is_editable, \
                         items_count, minters, managers, search_is_store_minter, search_text, created_at, updated_at, \
-                        reviewed_at, first_listed_at)::text \
+                        reviewed_at, first_listed_at, chain_id, testnet_verified)::text \
              FROM shop.collections WHERE network = 'matic' ORDER BY contract_address",
         )
         .fetch_all(pool)
@@ -1033,7 +1052,7 @@ mod tests {
                         max_supply, available, price, image, name, description, category, body_shapes, is_smart, \
                         emote_loop, emote_has_sound, emote_has_geometry, emote_outcome_type, search_is_store_minter, \
                         search_is_collection_approved, created_at, updated_at, reviewed_at, sold_at, \
-                        first_listed_at, search_text, minters, minter_allowances, content_hash)::text \
+                        first_listed_at, search_text, minters, minter_allowances, content_hash, chain_id, testnet_verified)::text \
              FROM shop.items WHERE network = 'matic' ORDER BY contract_address, item_id",
         )
         .fetch_all(pool)
@@ -1374,6 +1393,114 @@ mod tests {
             tx_hash: None,
             ..e.clone()
         }
+    }
+
+    fn item_event(block: i64, kind: &'static str) -> CollectionEvent {
+        CollectionEvent {
+            block_number: block,
+            log_index: 0,
+            block_time: 1_600_000_000 + block,
+            kind,
+            contract_address: CREATED.into(),
+            item_id: Some("0".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_recovers_unrepresentable_rows_from_the_log() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        let expected = catalogue(&pool).await;
+        for (block, drift) in (98_000_000..).zip([
+            "UPDATE shop.collections SET symbol=NULL WHERE network='matic'",
+            "UPDATE shop.collections SET search_text=NULL WHERE network='matic'",
+            "UPDATE shop.items SET description=NULL WHERE network='matic' AND item_id=1",
+            "UPDATE shop.items SET beneficiary=NULL WHERE network='matic' AND item_id=1",
+            "UPDATE shop.items SET search_text=NULL WHERE network='matic' AND item_id=1",
+            "UPDATE shop.items SET image=NULL WHERE network='matic' AND item_id=1",
+            "UPDATE shop.items SET item_type='wearable_v1' WHERE network='matic' AND item_id=1",
+            "UPDATE shop.items SET emote_outcome_type='unknown' WHERE network='matic' AND item_id=1",
+        ]) {
+            let mut conn = pool.acquire().await.unwrap();
+            assert_eq!(
+                sqlx::query(sqlx::AssertSqlSafe(drift))
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                1
+            );
+            // A manager change has no catalogue output of its own.
+            collections_index::insert_events(
+                &mut conn,
+                NET,
+                &[item_event(block, KIND_SET_ITEM_MANAGER)],
+            )
+            .await
+            .unwrap();
+            drop(conn);
+            let out = project(&pool, &owner, NET, NET.chain_id(), block)
+                .await
+                .unwrap();
+            assert_eq!(catalogue(&pool).await, expected, "{drift}");
+            assert_eq!(out.replayed, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_item_stamp_rewrites_the_collection_and_its_siblings() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE shop.items SET testnet_verified=true WHERE network='matic' AND item_id=1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ((c0, i0), (c1, i1)) =
+            resumed_over(&pool, &owner, item_event(98_000_000, KIND_SET_ITEM_MANAGER)).await;
+        assert_ne!(c0.0, c1.0);
+        assert_eq!(i1.len(), 2);
+        assert!(i0.iter().zip(&i1).all(|(a, b)| a.1 != b.1));
+    }
+
+    #[tokio::test]
+    async fn a_changed_allowance_and_a_pruned_item_leave_the_sibling_untouched() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        for (block, amount) in [(98_000_000, "3"), (98_000_001, "2")] {
+            let event = CollectionEvent {
+                account: Some("0x00000000000000000000000000000000000c0ffe".into()),
+                amount: Some(amount.into()),
+                ..item_event(block, KIND_SET_ITEM_MINTER)
+            };
+            let ((_, before), (_, after)) = resumed_over(&pool, &owner, event).await;
+            assert_ne!(before[0].1, after[0].1);
+            if amount == "2" {
+                assert_eq!(before[0].5, after[0].5, "same minters, new allowance");
+            }
+            assert_eq!(before[1], after[1]);
+        }
+        // Unsupported metadata removes item 0 from the published catalogue.
+        let rescue = CollectionEvent {
+            metadata: Some("unsupported".into()),
+            ..item_event(98_000_002, KIND_RESCUE_ITEM)
+        };
+        let ((_, before), (_, after)) = resumed_over(&pool, &owner, rescue).await;
+        assert_eq!(after, before[1..]);
     }
 
     #[tokio::test]
