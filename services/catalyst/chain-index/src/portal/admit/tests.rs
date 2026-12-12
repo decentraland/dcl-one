@@ -1520,6 +1520,69 @@ async fn only_an_endpoint_error_holds_other_walks() {
     assert!(holds.until(&url).is_none());
 }
 
+/// Explicit endpoint failures win even when an error also names the
+/// filter. Splitting that filter would immediately send more requests.
+#[tokio::test]
+async fn a_throttled_address_filter_is_not_split() {
+    let (url, seen) = scripted_rpc(vec![json!({
+        "status":429,"error":{"message":"too many addresses or requests"}
+    })])
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
+    let mut chunk = 2;
+    let read = source
+        .window(100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
+        .await;
+    assert!(read.is_err());
+    assert_eq!((seen.load(Ordering::SeqCst), chunk), (1, 2));
+}
+
+#[tokio::test]
+async fn strict_status_preserves_the_error_and_holds_never_shorten() {
+    let (url, seen) = scripted_rpc(vec![
+        json!({"status":429, "error":{"message":"over quota"}}),
+        json!({"status":403, "error":{"message":"forbidden"}}),
+        json!({"status":503, "error":{"message":"unavailable"}}),
+    ])
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let holds = crate::rpc::Cooldowns::default();
+    let rpc = crate::rpc::Rpc::at(&http, &url)
+        .with_cooldowns(&holds)
+        .with_strict_status();
+    let mut deadlines = Vec::new();
+    for status in [429, 403, 503] {
+        let err = rpc.head_block().await.unwrap_err();
+        assert!(
+            matches!(err, crate::rpc::RpcError::Provider(crate::http::jsonrpc::RpcError::Status(actual)) if actual==status)
+        );
+        deadlines.push(holds.until(&url).unwrap());
+    }
+    assert!(deadlines[0] < deadlines[1]);
+    assert_eq!(deadlines[1], deadlines[2]);
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn one_block_at_a_time_hints_still_have_a_hard_bound() {
+    let mut script: Vec<_> = (0..64)
+        .map(|i| json!({"error":{"message":format!("try [0x64, 0x{:x}]",9999-i)}}))
+        .collect();
+    script.push(json!({"result":[]}));
+    let (url, seen) = scripted_rpc(script).await;
+    let http = crate::http::Outbound::for_tests();
+    let rpc = crate::rpc::Rpc::at(&http, &url);
+    let (_, upper, requests) = rpc
+        .get_logs_matching(100, 10_000, &json!([A]), &json!([T0]))
+        .await
+        .unwrap();
+    assert_eq!(
+        (upper, requests, seen.load(Ordering::SeqCst)),
+        (100, 65, 65)
+    );
+}
+
 fn narrowing() -> Value {
     json!({"error": {"code": -32005, "message":
         "query returned more than 10000 results. Try with this block range [0x64, 0x96]."}})

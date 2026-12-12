@@ -49,9 +49,34 @@ impl Cooldowns {
     }
 }
 
+#[derive(Clone, Copy)]
+enum EndpointFailure {
+    Credentials,
+    RateLimit,
+    Unavailable,
+}
+
+impl EndpointFailure {
+    fn policy(self) -> (&'static str, u64) {
+        match self {
+            Self::Credentials => ("credentials", 30),
+            Self::RateLimit => ("rate_limit", 5),
+            Self::Unavailable => ("unavailable", 2),
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Credentials => "RPC credentials rejected",
+            Self::RateLimit => "RPC rate limited",
+            Self::Unavailable => "upstream unavailable",
+        }
+    }
+}
+
 /// Only evidence about the endpoint can delay another projection.
 /// In particular -32005 can be a filter limit or throttling.
-fn endpoint_failure(status: u16, answer: &Value) -> Option<(&'static str, u64)> {
+fn endpoint_failure(status: u16, answer: &Value) -> Option<EndpointFailure> {
     let code = answer.pointer("/error/code").and_then(Value::as_i64);
     let message = answer
         .pointer("/error/message")
@@ -64,21 +89,21 @@ fn endpoint_failure(status: u16, answer: &Value) -> Option<(&'static str, u64)> 
         || message.contains("invalid credentials")
         || message.contains("unauthorized")
     {
-        Some(("credentials", 30))
+        Some(EndpointFailure::Credentials)
     } else if status == 429
         || code == Some(429)
         || message.contains("rate limit")
         || message.contains("rate-limit")
         || message.contains("too many requests")
     {
-        Some(("rate_limit", 5))
+        Some(EndpointFailure::RateLimit)
     } else if matches!(status, 502..=504)
         || message.contains("upstream unavailable")
         || message.contains("service unavailable")
         || message.contains("server busy")
         || message.contains("server overloaded")
     {
-        Some(("unavailable", 2))
+        Some(EndpointFailure::Unavailable)
     } else {
         None
     }
@@ -202,7 +227,8 @@ impl<'a> Rpc<'a> {
         self
     }
 
-    fn refuse(&self, (reason, seconds): (&'static str, u64)) {
+    fn refuse(&self, failure: EndpointFailure) {
+        let (reason, seconds) = failure.policy();
         REFUSALS.handle([reason]).increment(1);
         if let Some(holds) = self.cooldowns {
             holds.hold(self.url, Duration::from_secs(seconds));
@@ -276,7 +302,7 @@ impl<'a> Rpc<'a> {
         use crate::http::jsonrpc::RpcError as HttpError;
         match error {
             HttpError::Status(500..=599) | HttpError::Transport(_) => {
-                self.refuse(("unavailable", 2))
+                self.refuse(EndpointFailure::Unavailable)
             }
             HttpError::Status(status) => {
                 if let Some(reason) = endpoint_failure(*status, &Value::Null) {
@@ -308,13 +334,10 @@ impl<'a> Rpc<'a> {
         {
             self.refuse(reason);
             if method == "eth_getLogs" {
-                return Err(RpcError::Rpc(
-                    answer
-                        .pointer("/error/message")
-                        .and_then(Value::as_str)
-                        .unwrap_or(reason.0)
-                        .to_owned(),
-                ));
+                // The caller splits filters on an address-limit message.
+                // An endpoint refusal can mention the filter as well, so
+                // only pass the classified reason to that caller.
+                return Err(RpcError::Rpc(reason.message().into()));
             }
         }
         Ok(answer)
