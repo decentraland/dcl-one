@@ -159,6 +159,11 @@
   display: none;
   transform: translateY(-50%);
 }
+
+/* A disabled edge arrow lets a press through to the card under it. */
+.side:disabled {
+  pointer-events: none;
+}
 .sideNext {
   left: auto;
   right: var(--dcl-space-8);
@@ -167,9 +172,6 @@
   .side {
     display: inline-flex;
   }
-}
-.side[hidden] {
-  display: none;
 }
 .pager {
   display: flex;
