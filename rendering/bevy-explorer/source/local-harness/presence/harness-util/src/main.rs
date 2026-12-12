@@ -6,14 +6,17 @@
 //!   legitimate message, different for a forgery attempt)
 //! - `join (--url U --token-env VARIABLE | --connection-string-env VARIABLE) [--publish-microphone]`:
 //!   join a room and print every observation as one JSON line on standard output, until
-//!   standard input closes or says `leave` (`status` prints the room as seen now; exit code 0)
-//!   or the server ends the session (exit code 2, while standard input may still be open).
+//!   standard input closes or says `leave` (`status` prints the room as seen now; `publish
+//!   <JSON>` sends a scene-driven animation packet; exit code 0) or the server ends the session
+//!   (exit code 2, while standard input may still be open). Every data packet received is printed
+//!   as a `data` line with its arrival time, sender and decoded rfc4 message.
 //!   The token comes from the named environment variable and is never printed
 
 #![forbid(unsafe_code)]
 
 use anyhow::{anyhow, Context};
 
+mod data;
 mod join;
 
 fn seed_wallet(seed: u64) -> wallet::Wallet {

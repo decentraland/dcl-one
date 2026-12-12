@@ -289,6 +289,40 @@ they use and the shape of each answer:
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.
 
+### What the LiveKit client says
+
+`harness-util join` takes line commands on standard input and prints one JSON object per line,
+each with an `event`. `src/livekit.rs` folds them into `LiveKitView`; `cargo test -p
+catalyst-comms-e2e` covers that parser.
+
+| Command | What the client does |
+|---|---|
+| `status` | Prints a `status` event: `state` and `participants`, each with its `tracks` |
+| `publish <JSON object>` | Sends an rfc4 `Packet.scene_driven_animation` to the whole room, as the explorer sends a scene-driven animation: lossy unless `"reliable": true`. The object holds `SceneDrivenAnimation` fields under their protocol names (`scene_hash`, `content_hash`, `speed`, `playback_time`, `transition_seconds`, `loop`, `sound_content_hashes`, `origin_address`, `idle`, `tilt_pitch`, `tilt_roll`, `sequence`); unset fields stay off the wire. Without `sequence` the packet takes the one after the last sent; without `origin_address`, the client's identity (`null` leaves it out). An empty `scene_hash` clears the animation. The explorer takes a packet only when its `sequence` is above the last one it took from that player, and keeps one hash pair per player, chosen by `scene_hash`: an empty `scene_hash`, or an `origin_address` other than the sender's, stops the animation and forgets the pair; a `scene_hash` with a `content_hash` stores that pair; a `scene_hash` without a `content_hash` stops the animation but keeps the pair; no `scene_hash` replays the kept pair and ignores the packet's `content_hash`. It plays only a packet with `speed` and a pair; any other packet it takes stops the animation. Each packet is sent from its own task, so packets published back to back can reach the wire, and print `published`, in either order, and the explorer drops a lower `sequence` that arrives after a higher one: a scenario that needs them in order waits for each `published` before sending the next. An unknown field or a wrong type is an `error` event and sends nothing. `LiveKitJoin::publish` writes it. |
+| `leave`, or the end of input | Waits up to 2 s for the publishes still in flight to print `published` or `error` (one still pending then gets no answer), leaves the room and exits with code 0 |
+
+| Event | Fields |
+|---|---|
+| `connected` | `room`, `identity`, `sid`, `room_sid` |
+| `participant_connected`, `participant_disconnected` | `identity`, `sid` |
+| `track_published`, `track_unpublished`, `track_subscribed` | `identity`, `sid`, `kind`, `source` |
+| `connection_state` | `state` |
+| `reconnecting`, `reconnected` | none |
+| `published` | `wall_ms` (when the client's send returned, which waits while the room reconnects; the client keeps answering commands and printing events meanwhile, and answers a failed send with an `error` event instead), `message`, `sequence`, `kind` (`lossy`, `reliable`), `bytes` |
+| `data` | A data packet received: `wall_ms` (when the client handled it, below), `identity` (sender, or null), `topic`, `kind`, `bytes`, `message` (the rfc4 message it decodes to, such as `scene_driven_animation` or `position`; null when it is not an rfc4 packet) and, for a scene-driven animation, `scene_driven_animation` with the fields that are set. `LiveKitView.data` keeps only scene-driven animations |
+| `disconnected` | `reason` |
+| `error` | `message` |
+
+`wall_ms` is milliseconds since the Unix epoch, to the microsecond, so the times of processes on
+one machine line up. The client stamps a `data` event when it handles the event, not when the
+packet arrives, so the stamp can trail the arrival. A `join` under a Pulse bot's wallet can play that player's scene-driven
+animation with any offset from the bot's Pulse messages. The explorer takes the animation only
+when `origin_address` matches the sender and `sequence` is above the last one it took from that
+player. After `u32::MAX` the client's sequence wraps to 0, as the explorer's does, and receivers
+then drop later packets, because they accept only a strictly greater sequence. A packet whose
+`origin_address` is wrong still uses up its sequence on receivers, because the explorer records
+the sequence before it checks the origin.
+
 ## Writing a scenario
 
 A scenario is an async function and a `static Scenario` naming it, its tags, what it needs and
