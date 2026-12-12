@@ -1611,10 +1611,12 @@ pub(crate) mod tests {
             chain_walk::test_owner(&pool, &NftIndex::new(eth), &Default::default()).await;
         let matic_owner =
             chain_walk::test_owner(&pool, &NftIndex::new(matic), &Default::default()).await;
-        for (net, block, kind, detail, expected) in [
-            (eth, 1_i64, "order_created", "order-1", (0, 1, 0)),
-            (eth, 2, "land_data", "0,Parcel,Description", (0, 0, 1)),
-            (matic, 3, "order_created", "order-2", (0, 1, 0)),
+        let ethereum = (eth, &eth_owner);
+        let polygon = (matic, &matic_owner);
+        for ((net, owner), block, kind, detail, expected) in [
+            (ethereum, 1_i64, "order_created", "order-1", (0, 1, 0)),
+            (ethereum, 2, "land_data", "0,Parcel,Description", (0, 0, 1)),
+            (polygon, 3, "order_created", "order-2", (0, 1, 0)),
         ] {
             sqlx::query(
                 "INSERT INTO shop.nft_event
@@ -1629,7 +1631,6 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
-            let owner = if net == eth { &eth_owner } else { &matic_owner };
             let counts = fold(&pool, net, Some(block - 1), owner).await.unwrap();
             assert_eq!(
                 (counts.nfts, counts.orders, counts.land_data),
