@@ -195,7 +195,6 @@ export function VideoCard({
     // A control of the bar holding the keyboard focus keeps the preview: stopping unmounts the bar, and the focus
     // would fall to the page. The surface and the creator link stay mounted, so they do not keep it.
     if (preview.current && !controlsBar.current?.contains(document.activeElement)) {
-      setPreview(false)
       stop()
     }
   }

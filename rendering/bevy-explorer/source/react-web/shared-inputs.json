@@ -22541,7 +22541,7 @@
     },
     {
       "path": "library/ui/components/VideoCard/VideoCard.tsx",
-      "sha256": "59db1c98eb27a5179d9802d89f7d6585c24fba02435811adb28f0755760285ae"
+      "sha256": "f141ae5809ffb47b931f015ac67ed2bf482a1e6ec93e1d3eb483a83a0927f22e"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
