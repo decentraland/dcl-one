@@ -584,6 +584,16 @@ fn backfills_owed_sql() -> sqlx::AssertSqlSafe<String> {
     ))
 }
 
+/// Whether `net` owes a backfill or the refold of a completed one, on `conn`.
+pub(super) async fn backfill_owed_on(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<bool> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM shop.nft_contract WHERE network = $1 AND (refold_owed OR {BACKFILL_PENDING_SQL}))"
+    )))
+    .bind(net.db_name())
+    .fetch_one(conn)
+    .await
+}
+
 /// Clears `net`'s publish marker on `conn`, with the rows that are not yet a
 /// complete index.
 async fn withdraw_publication(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<()> {

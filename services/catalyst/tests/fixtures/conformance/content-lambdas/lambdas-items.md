@@ -109,7 +109,7 @@ Auth: none. Rate limit: none (C4).
 | Bad `direction` without `orderBy` | 200 (both) | — | — | utils.ts:45-48 | user_items.rs `validate_and_sort` | MATCH |
 | Invalid address | 200 empty (both) | — | — | (no check) | user_items.rs `owned_items_response` | MATCH (LI-16) |
 | Marketplace and subgraph both fail | 502 (C3), both | — | — | elements-fetcher.ts:272-273 | user_items.rs `owned_items_response` | MATCH (dcl-one has no marketplace leg: a failed index read is the 502) |
-| The nft index is not published within 30 minutes on a network the route reads, or the items mirror has no complete pass | dcl-one only: 503 envelope `{"error":"Service Unavailable","message":"the <net> nft index is not published ...","source":"nft-index","configure":"MARKETPLACE_NFT_INDEX_ENABLED"}`, `Retry-After: 60` | — | — | n/a | services/catalyst/shop/src/market/owned_items.rs `require_inventory` | dcl-one only |
+| The nft index is not published within 30 minutes on a network the route reads, or the items mirror has no complete pass | dcl-one only: 503 envelope `{"error":"Service Unavailable","message":"the <net> nft index is not published ...","source":"nft-index","configure":"MARKETPLACE_NFT_INDEX_ENABLED"}`, `Retry-After: 60`; while a late collection's backfill is owed the message names it and `configure` is left out | — | — | n/a | services/catalyst/shop/src/market/owned_items.rs `require_inventory` | dcl-one only |
 | Marketplace bulkhead saturated | upstream 503 (C4) | — | — | marketplace-api-fetcher.ts:307-318 | — | MISSING in dcl-one (P2) |
 | Unhandled | 500 (C5) | — | — | errorHandler.ts:66-76 | — | C5 |
 

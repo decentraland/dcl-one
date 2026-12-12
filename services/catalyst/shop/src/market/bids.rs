@@ -373,6 +373,7 @@ pub(super) async fn trades_rows(
             {
                 return Err(nft_unavailable(
                     net,
+                    Source::NftIndex,
                     &format!(
                         "the {} bids in this read need an up-to-date nft ownership publication on chain {chain}",
                         net.db_name()
@@ -607,9 +608,9 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     NFT_UNAVAILABLE_READS.descriptor,
 ];
 
-fn nft_unavailable(net: ChainNet, why: &str) -> Response {
+fn nft_unavailable(net: ChainNet, source: Source, why: &str) -> Response {
     NFT_UNAVAILABLE_READS.handle([net.db_name()]).increment(1);
-    owned_items::not_ready(why)
+    unavailable(source, why)
 }
 
 /// What a network's bid sellers are read against on a [`bids_snapshot`].
@@ -796,16 +797,17 @@ pub(super) async fn bids_snapshot(
         let nft = chain_walk::cursor_with_rows_publication(&mut tx, INDEXER_NFT, net, &["nft"])
             .await
             .map_err(read_error)?;
-        let Some((nft, nft_rows_published)) =
-            nft.filter(|(c, _)| chain_walk::fresh_fold_on(c, chain, now).is_some())
-        else {
-            return Err(nft_unavailable(
-                net,
-                &format!(
-                    "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
-                    net.db_name()
-                ),
-            ));
+        let (nft, nft_rows_published) = match nft {
+            Some((c, published)) if chain_walk::fresh_fold_on(&c, chain, now).is_some() => {
+                (c, published)
+            }
+            other => {
+                let (source, why) =
+                    owned_items::unpublished(&mut tx, net, other.as_ref().map(|(c, _)| c))
+                        .await
+                        .map_err(read_error)?;
+                return Err(nft_unavailable(net, source, &why));
+            }
         };
         super::catalogue::require_collections_on(&mut tx, state, net, now)
             .await
@@ -1089,6 +1091,7 @@ impl Unresolved {
         match self {
             Self::Nft(net) => nft_unavailable(
                 net,
+                Source::NftIndex,
                 &format!(
                     "the {} nft index has not reached the block or the history of a bid in this read: its seller is not known yet",
                     net.db_name()
