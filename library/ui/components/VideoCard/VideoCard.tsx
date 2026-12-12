@@ -1,25 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
-import { Button } from '../../../components/Button/Button'
-import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
-import { Spinner } from '../../../components/Spinner/Spinner'
-import {
-  EditorPause,
-  EditorPlay,
-  GeneralAudioOff,
-  GeneralAudioOn
-} from '../../../foundations/icons'
-import avatarFace from '../assets/avatar_face.webp'
+import { EditorPause, EditorPlay, GeneralAudioOff, GeneralAudioOn } from '../../foundations/icons'
+import { ProfilePic } from '../ProfilePic/ProfilePic'
+import { Slider } from '../Slider/Slider'
+import { Spinner } from '../Spinner/Spinner'
 import styles from './VideoCard.module.css'
 
-export type VibeItem = {
+export type VideoCardItem = {
   id: string
+  /** The poster, shown until the clip plays. */
   image: string
   video: string
   creator: { name: string; href?: string; avatarUrl?: string }
+  /** Figma's creator-info: a short line about the creator at the end of the footer. Left out when absent. */
+  info?: string
 }
 
-export type VibeLabels = {
+export type VideoCardLabels = {
   play: string
   pause: string
   mute: string
@@ -27,6 +23,18 @@ export type VibeLabels = {
   seek: string
   loading: string
 }
+
+export type VideoCardProps = {
+  item: VideoCardItem
+  labels: VideoCardLabels
+  /** The element the card renders as: `li` in a list of cards, `div` in a carousel slide. */
+  as?: 'li' | 'div'
+  /** False keeps the clip unloaded and stopped, for a card that is off screen or in the layout not shown. */
+  enabled?: boolean
+  /** The avatar shown when the creator has none. */
+  fallbackAvatar?: string
+}
+
 type Playback = 'default' | 'loading' | 'playing' | 'paused'
 
 function timeLabel(seconds: number) {
@@ -34,17 +42,11 @@ function timeLabel(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
-export function VideoCard({
-  item,
-  labels,
-  as: Root = 'li',
-  enabled = true
-}: {
-  item: VibeItem
-  labels: VibeLabels
-  as?: 'li' | 'div'
-  enabled?: boolean
-}) {
+/**
+ * Figma's video-card: a clip that never autoplays. It plays inside the card when the viewer presses play, with
+ * a scrubber, the time and a sound toggle while it plays or is paused.
+ */
+export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallbackAvatar }: VideoCardProps) {
   const video = useRef<HTMLVideoElement>(null)
   const playRequest = useRef(0)
   const wanted = useRef(false)
@@ -77,8 +79,7 @@ export function VideoCard({
   useEffect(() => {
     const media = video.current
     if (!media) return
-    const metadata = () =>
-      setDuration(Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0)
+    const metadata = () => setDuration(Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0)
     metadata()
     media.addEventListener('durationchange', metadata)
     media.addEventListener('loadedmetadata', metadata)
@@ -130,6 +131,7 @@ export function VideoCard({
           error.name !== 'NotAllowedError'
         )
           throw error
+        // The browser refused sound without a gesture it trusts: play muted instead.
         media.muted = true
         setMuted(true)
         await media.play()
@@ -157,23 +159,14 @@ export function VideoCard({
     setPosition(time)
   }
 
-  // A seek can make a started clip wait for data: its controls stay, so the focused seek bar keeps the focus.
-  const controls =
-    state === 'playing' || state === 'paused' || (state === 'loading' && hasPlayed.current)
-  const played = duration > 0 ? Math.min(position / duration, 1) * 100 : 0
+  // A seek can make a started clip wait for data: its controls stay, so the focused scrubber keeps the focus.
+  const controls = state === 'playing' || state === 'paused' || (state === 'loading' && hasPlayed.current)
   const clock = `${timeLabel(position)} / ${timeLabel(duration)}`
   const AudioIcon = muted ? GeneralAudioOff : GeneralAudioOn
   return (
-    <Root className={styles.card} data-state={state} data-playing={active}>
+    <Root className={styles.root} data-state={state} data-playing={active}>
       <div className={styles.media}>
-        <img
-          className={`catch-vibe-image ${styles.poster}`}
-          src={item.image}
-          alt={item.creator.name}
-          loading="lazy"
-          width={680}
-          height={383}
-        />
+        <img className={styles.poster} src={item.image} alt="" loading="lazy" width={680} height={383} />
         <video
           ref={video}
           className={styles.video}
@@ -200,6 +193,7 @@ export function VideoCard({
             if (enabled && state !== 'default') stop()
           }}
         />
+        {/* The whole clip is the play and pause button; the centre mark is its visible face. */}
         <button
           type="button"
           className={styles.surface}
@@ -211,11 +205,11 @@ export function VideoCard({
         >
           {state === 'loading' ? (
             <Spinner className={styles.spinner} variant="dark" label={labels.loading} />
-          ) : (
-            <span className={styles.centerIcon} aria-hidden="true">
-              {active ? <EditorPause /> : <EditorPlay />}
+          ) : state !== 'playing' ? (
+            <span className={styles.playButton} aria-hidden="true">
+              <EditorPlay size={32} />
             </span>
-          )}
+          ) : null}
         </button>
         {state === 'default' && (
           <span className={styles.duration} aria-hidden="true">
@@ -225,57 +219,54 @@ export function VideoCard({
         )}
         {controls && (
           <div className={styles.controls}>
-            {/* The exposed media button also receives clicks on the play/pause mark below. */}
-            <span aria-hidden="true">
-              {state === 'playing' ? <EditorPause size={24} /> : <EditorPlay size={24} />}
+            {/* The surface above is the clip's button; this mark only shows its state. */}
+            <span className={styles.icon} aria-hidden="true">
+              {state === 'paused' ? <EditorPlay size={24} /> : <EditorPause size={24} />}
             </span>
-            <input
-              className={styles.seek}
-              type="range"
-              min={0}
-              max={duration}
-              step="any"
-              disabled={!duration}
-              aria-label={labels.seek}
-              aria-valuetext={clock}
-              value={Math.min(position, duration)}
-              style={{ '--played': `${played}%` } as CSSProperties}
-              onChange={(event) => seek(event.currentTarget.valueAsNumber)}
+            <div
+              className={styles.scrubber}
               onKeyDown={(event) => {
-                // A range uses these arrows to seek, even inside the mobile carousel.
+                // A range uses these arrows to seek, even inside a carousel that pages with them.
                 if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation()
               }}
-            />
+            >
+              <Slider
+                variant="media"
+                min={0}
+                max={duration || 1}
+                step={0.1}
+                value={Math.min(position, duration)}
+                disabled={!duration}
+                aria-label={labels.seek}
+                aria-valuetext={clock}
+                onChange={seek}
+              />
+            </div>
             <span className={styles.time}>{clock}</span>
-            <Button
+            <button
+              type="button"
+              className={styles.iconButton}
               data-carousel-swipe=""
-              variant="text"
-              iconOnly
-              round={24}
-              iconSize={24}
               aria-label={muted ? labels.unmute : labels.mute}
               onClick={toggleMute}
             >
-              <AudioIcon size={24} color="var(--dcl-neutrals-snow)" aria-hidden="true" />
-            </Button>
+              <AudioIcon size={24} aria-hidden="true" />
+            </button>
           </div>
         )}
       </div>
       <div className={styles.footer}>
-        <ProfilePic
-          name={item.creator.name}
-          src={item.creator.avatarUrl || avatarFace}
-          alt=""
-          size={32}
-          loading="lazy"
-        />
-        {item.creator.href ? (
-          <a className={styles.creator} href={item.creator.href}>
-            {item.creator.name}
-          </a>
-        ) : (
-          <span className={styles.creator}>{item.creator.name}</span>
-        )}
+        <span className={styles.creator}>
+          <ProfilePic name={item.creator.name} src={item.creator.avatarUrl || fallbackAvatar} alt="" size={32} loading="lazy" />
+          {item.creator.href ? (
+            <a className={styles.name} href={item.creator.href}>
+              {item.creator.name}
+            </a>
+          ) : (
+            <span className={styles.name}>{item.creator.name}</span>
+          )}
+        </span>
+        {item.info ? <span className={styles.info}>{item.info}</span> : null}
       </div>
     </Root>
   )

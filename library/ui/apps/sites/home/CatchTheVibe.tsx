@@ -3,7 +3,12 @@ import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
 import glow from '../assets/ellipse_gradient.webp'
 import { Carousel, type CarouselLabels } from '../shared/Carousel'
 import { WIDE } from './Hero'
-import { VideoCard, type VibeItem, type VibeLabels } from './VideoCard'
+import {
+  VideoCard,
+  type VideoCardItem as VibeItem,
+  type VideoCardLabels as VibeLabels
+} from '../../../components/VideoCard/VideoCard'
+import avatarFace from '../assets/avatar_face.webp'
 import styles from './CatchTheVibe.module.css'
 
 type CatchTheVibeProps = {
@@ -35,7 +40,13 @@ function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTh
       </h2>
       <ul className={styles.cards}>
         {items.map((item) => (
-          <VideoCard key={item.id} item={item} labels={labels} enabled={layout === 'wide'} />
+          <VideoCard
+            key={item.id}
+            item={item}
+            labels={labels}
+            enabled={layout === 'wide'}
+            fallbackAvatar={avatarFace}
+          />
         ))}
       </ul>
       {/* Below 991px (source's useDesktopMediaQuery) the clips are source's carousel instead of a row. */}
@@ -53,6 +64,7 @@ function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTh
             labels={labels}
             as="div"
             enabled={layout === 'narrow' && !peek}
+            fallbackAvatar={avatarFace}
           />
         )}
       />

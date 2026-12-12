@@ -9485,18 +9485,6 @@
           "kind": "regular"
         },
         {
-          "name": "VideoCard.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "VideoCard.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "VideoCard.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "WeeklyRituals.module.css",
           "kind": "regular"
         },
@@ -10468,6 +10456,10 @@
         },
         {
           "name": "Tooltip",
+          "kind": "directory"
+        },
+        {
+          "name": "VideoCard",
           "kind": "directory"
         },
         {
@@ -12898,6 +12890,23 @@
         },
         {
           "name": "TooltipRegular.figma.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/VideoCard",
+      "entries": [
+        {
+          "name": "VideoCard.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "VideoCard.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "VideoCard.tsx",
           "kind": "regular"
         }
       ]
@@ -20007,10 +20016,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/catch_the_vibe/seek_handle.svg",
-      "sha256": "ba0466011c870c191560ab6d3ac8f90222deff6c34709bd23dd8b4ef4d2c5c28"
-    },
-    {
       "path": "library/ui/apps/sites/assets/come_hang_out_background.webp",
       "sha256": "2c4889c6ca6f7b2874ca1ec8e61f86408417aacc2ab3a77a8a90d0d19ddfa074",
       "lfs": {
@@ -21088,7 +21093,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "193ecb380c410606eff14cd4888c4deb5dc9fd0948dfa3269affba8def022dfa"
+      "sha256": "6cc269033c9d3d960ed7eea90e918c9794f0927c71b7d1c995b51621865b63e9"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -21105,14 +21110,6 @@
     {
       "path": "library/ui/apps/sites/home/Hero.tsx",
       "sha256": "fe85c971430469d24e0f4f1c342a0641ee8de2ac69d0b801ff2c07ddc36320de"
-    },
-    {
-      "path": "library/ui/apps/sites/home/VideoCard.module.css",
-      "sha256": "814a2bb4a38072d0fe419ac9d1e590e191a748e59c116b2dae2b7ec830d8bd70"
-    },
-    {
-      "path": "library/ui/apps/sites/home/VideoCard.tsx",
-      "sha256": "cfb0751f2be25af2f5c5fcd8ecf6cf61173ee60a0306376e23f0400106f42c6a"
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.module.css",
@@ -22384,11 +22381,11 @@
     },
     {
       "path": "library/ui/components/Slider/Slider.module.css",
-      "sha256": "d780d378ea9b0d9000b815902cd4bcc17bb5075d8cbcf9b77df627c05f9a2f73"
+      "sha256": "a7ae080b11a08883a8131897d8d78db9196d4a1dc3bf6f69b5e68d353675c25b"
     },
     {
       "path": "library/ui/components/Slider/Slider.tsx",
-      "sha256": "a52efb5c9fb904688f3fe74aec3a4440fb859ea751b0e35dd6905a1905c428d8"
+      "sha256": "663dd8b38ac5b632a028b000381161c5c3704435efa865af4f284ece2bfb0491"
     },
     {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
@@ -22533,6 +22530,14 @@
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
       "sha256": "147f0f85beea0602bbdb90be26289480e6bdf991898b51f47b5778bb5655f126"
+    },
+    {
+      "path": "library/ui/components/VideoCard/VideoCard.module.css",
+      "sha256": "0a0955511aec02a3b68826958484464c7be7b963a153a112eec1ab38e13e4a3d"
+    },
+    {
+      "path": "library/ui/components/VideoCard/VideoCard.tsx",
+      "sha256": "601d9bd96de19e543cb69b0963f6112534d2986892c1d45c79566437c83e6cbe"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
@@ -22696,7 +22701,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "82b12434dc002bacbff9300d6aab7efa1f2ad1fedfe06c09ad2450d6394bdcc4"
+      "sha256": "d53da35fe407e6f8322efe99c1096464f9578a628bad87cef7d4845b2eea677a"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76127,6 +76132,21 @@
     },
     {
       "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
+      "to": "library/ui/apps/sites/assets/avatar_face.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
+      "to": "library/ui/apps/sites/assets/avatar_face.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
+      "to": "library/ui/apps/sites/assets/avatar_face.webp",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
       "to": "library/ui/apps/sites/assets/ellipse_gradient.webp",
       "kind": "native:runtime"
     },
@@ -76172,21 +76192,6 @@
     },
     {
       "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "to": "library/ui/apps/sites/home/VideoCard.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "to": "library/ui/apps/sites/home/VideoCard.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "to": "library/ui/apps/sites/home/VideoCard.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
       "to": "library/ui/apps/sites/shared/Carousel.tsx",
       "kind": "native:runtime"
     },
@@ -76213,6 +76218,21 @@
     {
       "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76363,96 +76383,6 @@
     {
       "from": "library/ui/apps/sites/home/Hero.tsx",
       "to": "library/ui/apps/sites/home/Hero.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/apps/sites/assets/avatar_face.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/apps/sites/assets/avatar_face.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/apps/sites/assets/avatar_face.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/apps/sites/home/VideoCard.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/apps/sites/home/VideoCard.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/apps/sites/home/VideoCard.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/VideoCard.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -86146,6 +86076,81 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/VideoCard/VideoCard.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/VideoCard/VideoCard.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/components/VideoCard/VideoCard.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/VideoCard/VideoCard.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/VoiceBars/VoiceBars.tsx",
       "to": "library/ui/components/VoiceBars/VoiceBars.module.css",
       "kind": "native:runtime"
@@ -88408,6 +88413,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -93952,11 +93972,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/home/VideoCard.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/home/WeeklyRituals.tsx",
       "kind": "type"
     },
@@ -94873,6 +94888,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/VideoCard/VideoCard.tsx",
       "kind": "type"
     },
     {
@@ -101798,11 +101818,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/catch_the_vibe/roustan.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/catch_the_vibe/seek_handle.svg",
       "kind": "test:asset"
     },
     {
