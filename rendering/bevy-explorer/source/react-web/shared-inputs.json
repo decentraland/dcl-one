@@ -1223,6 +1223,10 @@
           "kind": "regular"
         },
         {
+          "name": "settlement-terms.ts",
+          "kind": "regular"
+        },
+        {
           "name": "trade.ts",
           "kind": "regular"
         },
@@ -15153,7 +15157,7 @@
     },
     {
       "path": "library/shop/model/payment.ts",
-      "sha256": "f954345d079e2adbe2ba2edd39fee2efcdf89c65f11fdcb8c8767eeb6da57070"
+      "sha256": "76af1bf672cd9dda313af0ffc81e29c16d9d8469dbbcba4bf1ece04185727800"
     },
     {
       "path": "library/shop/payment/copy.ts",

@@ -38,6 +38,9 @@ import { erc20Abi, readContract, rpcReader, txHref, TxPendingError, type ChainRe
 import { useLandWallet } from "../land/useLandWallet";
 import { useResource } from "../land/useResource";
 import { metaTxProviderShim } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
   walletUseCreditsSubmitter,
@@ -402,8 +405,22 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         setPhase("success");
       } else {
         const managed = wallet.session.kind !== "web3";
-        const signerProvider = wallet.provider ?? wallet.host?.provider?.() ?? null;
-        const provider = signerProvider && managed ? metaTxProviderShim(signerProvider, creditsChainFor(landChainId())) : signerProvider;
+        const creditsChain = creditsChainFor(landChainId());
+        const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;
+        // The NAME's useCredits is signed only as confirmed here: its price credited, and no more MANA than this rail shows.
+        const confirmed =
+          manager &&
+          confirmIntent({
+            kind: "name",
+            account: wallet.account,
+            chainId: creditsChain,
+            manager,
+            priceWei: NAME_PRICE_WEI,
+            manaWei: rail === "mixed" && mixed ? mixed.manaWei : 0n,
+          });
+        const unbound = wallet.provider ?? wallet.host?.provider?.() ?? null;
+        const signerProvider = unbound && confirmed ? intentProvider(unbound, confirmed, () => review.live()) : unbound;
+        const provider = signerProvider && managed ? metaTxProviderShim(signerProvider, creditsChain) : signerProvider;
         const submit =
           submitUseCredits ?? (signerProvider ? (managed ? relayedUseCreditsSubmitter(signerProvider) : walletUseCreditsSubmitter(signerProvider)) : null);
         if (!provider || !submit) {
