@@ -2454,6 +2454,36 @@ pub(super) struct VerifiedWindow {
     pub diverged: bool,
 }
 
+/// Logs at the window end can use the opening header's timestamp when
+/// they name its hash. The closing check still has to confirm that header.
+/// Keep the original logs intact for routing and shadow comparisons.
+async fn window_times(
+    source: &dyn LogSource,
+    logs: &[RpcLog],
+    opening: &BlockHeader,
+) -> anyhow::Result<Read<HashMap<i64, i64>>> {
+    let mut pending = logs;
+    let height = casts::to_i64(opening.number)?;
+    while let Some((log, rest)) = pending.split_last() {
+        if log.block_timestamp.is_some()
+            || crate::chain_index::rpc::hex_to_i64(&log.block_number) != Some(height)
+            || !log
+                .block_hash
+                .as_ref()
+                .is_some_and(|hash| hash.eq_ignore_ascii_case(&opening.hash))
+        {
+            break;
+        }
+        pending = rest;
+    }
+    let mut times = source.block_times(pending).await?;
+    if pending.len() < logs.len() {
+        // A different log at this height may have supplied its own time.
+        times.value.entry(height).or_insert(opening.timestamp);
+    }
+    Ok(times)
+}
+
 /// The solo and shared walks require the same chain evidence. An endpoint
 /// must answer from one branch between equal headers at `to`. The finalized
 /// header can open that bracket only at the very same height. A narrowed
@@ -2483,8 +2513,7 @@ pub(super) async fn read_window(
         .await
         .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
     requests += window.requests;
-    let times = source
-        .block_times(&window.logs)
+    let times = window_times(source, &window.logs, &before)
         .await
         .context("block times")?;
     requests += times.requests;

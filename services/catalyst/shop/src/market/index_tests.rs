@@ -7032,6 +7032,63 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
 }
 
 #[tokio::test]
+async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
+    let http = crate::http::Outbound::for_tests();
+    let address = "0x00000000000000000000000000000000000000c1";
+    let groups = [chain_walk::LogGroup {
+        addresses: vec![address.into()],
+        topics: json!([]),
+    }];
+    for (strip_hash, strip_time, prior_blocks, expected_batches) in [
+        (false, true, 0, 0),
+        (true, true, 0, 1),
+        (false, false, 0, 0),
+        (false, true, 1, 1),
+        (false, true, 100, 1),
+        (true, true, 100, 2),
+    ] {
+        let mut logs = vec![
+            transfer(address, ZERO, ALICE, v2_token(0, 1), 101, 0),
+            transfer(address, ZERO, BOB, v2_token(0, 2), 101, 1),
+        ];
+        for block in 101 - prior_blocks..101 {
+            logs.push(transfer(address, ZERO, CARL, v2_token(0, 3), block, 0));
+        }
+        let chain = FakeChain::new(110, logs, 1000, 100);
+        chain.strip_block_hash.store(strip_hash, Ordering::SeqCst);
+        chain.strip_timestamps.store(strip_time, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let source = chain_walk::RpcSource::new(Rpc::at(&http, &url));
+        let mut chunk = 100;
+        let read = chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
+            .await
+            .unwrap();
+        assert_eq!(read.times[&101], time_of(101));
+        for block in 101 - prior_blocks..101 {
+            assert_eq!(read.times[&(block as i64)], time_of(block));
+        }
+        if prior_blocks == 1 {
+            assert!(
+                chain
+                    .calls
+                    .lock()
+                    .iter()
+                    .any(|tag| tag == "batch [header 100]")
+            );
+        }
+        assert_eq!(read.window.logs[0].block_timestamp.is_none(), strip_time);
+        assert_eq!(chain.batches.load(Ordering::SeqCst), expected_batches);
+        assert_eq!(read.requests, 3 + expected_batches);
+        assert_eq!(chain.requests.load(Ordering::SeqCst), read.requests);
+
+        chain.first_header_time.lock().insert(101, time_of(101) + 1);
+        let result =
+            chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
+        assert!(result.err().unwrap().to_string().contains("chain changed"));
+    }
+}
+
+#[tokio::test]
 async fn block_times_missing_from_the_logs_come_from_batched_headers() {
     let Some(db) = ScratchDb::create().await else {
         return;
