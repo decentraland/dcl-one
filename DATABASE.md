@@ -13818,6 +13818,11 @@ A cursor move or the passage of time writes no row. An update of
 column of it, so a backfill of another column never overflows. Its trigger
 still fires on each row.
 
+A full NFT fold rewrites only the
+`shop.nft` and `shop.nft_order` rows whose values change, so it captures
+only those and overflows only when they pass the bound; a rebuild over rows
+that already hold its result captures nothing.
+
 **Bounds of a commit phase.** A source transaction that touches a whole
 network (a trade verdict rewind and its refold, a full NFT fold that
 changes many rows) would otherwise take one collection lock per collection
@@ -13835,10 +13840,7 @@ with its capture rows. Build and recompute pages, prune batches and
 missing-set batches set `shop.account_listing_bounded` and never overflow:
 each is bounded by construction. The land-authz rights' time fill changes
 no column the listing reads, and its batches of 1,000 rights would stay
-under the bound even if each captured. A full NFT fold rewrites only the
-`shop.nft` and `shop.nft_order` rows whose values change, so it captures
-only those and overflows only when they pass the bound; a rebuild over rows
-that already hold its result captures nothing.
+under the bound even if each captured.
 
 While any network has `dirty > clean`, every default Account page, and the
 page of every seller, reads the exact page (reason `network_recompute`). The
