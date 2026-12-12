@@ -213,6 +213,44 @@ struct FakeChain {
     gate_at: Mutex<Option<(u64, Arc<tokio::sync::Semaphore>)>>,
     /// Requests that carried an `x-api-key` header (a portal's credential).
     api_keys: AtomicUsize,
+    /// Receipt requests (a single call, or a batch holding one) being
+    /// answered now, and the most answered at once.
+    receipts_in_flight: AtomicUsize,
+    receipts_peak: AtomicUsize,
+    /// Hold each receipt request until two overlap or this long has passed,
+    /// so that overlapping reads show in `receipts_peak`.
+    hold_receipts: Mutex<Option<std::time::Duration>>,
+    /// The first receipt request waits this long, in real time, before it
+    /// is answered (an endpoint that answers one read slowly).
+    stall_receipt: Mutex<Option<std::time::Duration>>,
+    /// Every request being answered now, as [`call_tag`] names it.
+    open: Mutex<Vec<String>>,
+    /// A height whose single header reads are watched, and the requests
+    /// open when each of those reads arrived.
+    watch_header: Mutex<Option<u64>>,
+    open_at_header: Mutex<Vec<Vec<String>>>,
+}
+
+/// Decrements its counter when the request it counts is answered, whatever
+/// way the handler returns.
+struct Answering<'a>(&'a AtomicUsize);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Removes its request from [`FakeChain::open`] once answered.
+struct Open<'a>(&'a FakeChain, String);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        let mut open = self.0.open.lock();
+        if let Some(i) = open.iter().position(|t| *t == self.1) {
+            open.swap_remove(i);
+        }
+    }
 }
 
 /// The logs and the fork a fork lasting one log read restores.
@@ -290,6 +328,13 @@ impl FakeChain {
             gate_after: Mutex::new(None),
             gate_at: Mutex::new(None),
             api_keys: AtomicUsize::new(0),
+            receipts_in_flight: AtomicUsize::new(0),
+            receipts_peak: AtomicUsize::new(0),
+            hold_receipts: Mutex::new(None),
+            stall_receipt: Mutex::new(None),
+            open: Mutex::new(Vec::new()),
+            watch_header: Mutex::new(None),
+            open_at_header: Mutex::new(Vec::new()),
         })
     }
 
@@ -405,6 +450,16 @@ async fn rpc(
         ),
         one => call_tag(one),
     };
+    if let Value::Object(_) = &body
+        && body["method"] == "eth_getBlockByNumber"
+        && let Some(watched) = *chain.watch_header.lock()
+        && body["params"][0] == format!("0x{watched:x}")
+    {
+        let open = chain.open.lock().clone();
+        chain.open_at_header.lock().push(open);
+    }
+    chain.open.lock().push(tag.clone());
+    let _open = Open(&chain, tag.clone());
     chain.calls.lock().push(tag);
     if let Value::Object(_) = &body
         && body["method"] == "eth_getBlockByNumber"
@@ -439,6 +494,31 @@ async fn rpc(
             return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32000, "message": "header unavailable" } })).into_response();
         }
     }
+    let is_receipt = |v: &Value| v["method"] == "eth_getTransactionReceipt";
+    let _receipt = if body
+        .as_array()
+        .map_or_else(|| is_receipt(&body), |calls| calls.iter().any(is_receipt))
+    {
+        let now = chain.receipts_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        chain.receipts_peak.fetch_max(now, Ordering::SeqCst);
+        let stall = chain.stall_receipt.lock().take();
+        if let Some(stall) = stall {
+            tokio::time::sleep(stall).await;
+        }
+        let hold = *chain.hold_receipts.lock();
+        if let Some(hold) = hold {
+            let until = tokio::time::Instant::now() + hold;
+            while chain.receipts_peak.load(Ordering::SeqCst) < 2
+                && tokio::time::Instant::now() < until
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Some(Answering(&chain.receipts_in_flight))
+    } else {
+        None
+    };
     if chain.fail_receipt_batch.load(Ordering::SeqCst)
         && body.as_array().is_some_and(|req| {
             req.iter()
@@ -3263,6 +3343,8 @@ async fn legacy_default_mirrors_require_an_explicit_testnet_rebind() {
     for (setup, reason) in [
         ("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id)
             VALUES ('matic',1,0,1,'transfer','asset','asset',1)", "NFT history"),
+        ("INSERT INTO shop.collection_projection(network,owned_at,projected_through)
+            VALUES ('matic',now(),100)", "collections index owns"),
         ("UPDATE shop.mirror_state SET source_url='custom'", "legacy mainnet default"),
         ("UPDATE shop.mirror_state SET pass_block_hash='pin'", "legacy mainnet default"),
         ("UPDATE shop.mirror_state SET chain_id=80002", "legacy mainnet default"),
@@ -3280,6 +3362,11 @@ async fn legacy_default_mirrors_require_an_explicit_testnet_rebind() {
             .await
             .is_err()
     );
+    // A hand-back keeps the projection row but releases catalogue ownership.
+    sqlx::query("INSERT INTO shop.collection_projection(network, owned_at, projected_through, generation) VALUES ('matic', NULL, NULL, 2)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     sqlx::raw_sql(REBIND).execute(&mut *conn).await.unwrap();
     test.check_catalogue_db(&db.pool, true, [None, None])
         .await
