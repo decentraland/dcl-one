@@ -100,7 +100,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "DESCARGÁ EN",
       total: "Descargas totales: {downloads}",
     },
   },
@@ -149,7 +149,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "TÉLÉCHARGER SUR",
       total: "Téléchargements totaux : {downloads}",
     },
   },
@@ -198,7 +198,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "下载平台：",
       total: "总下载量：{downloads}",
     },
   },
@@ -247,7 +247,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "다운로드 스토어:",
       total: "총 다운로드: {downloads}",
     },
   },
@@ -296,7 +296,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "ダウンロード先：",
       total: "総ダウンロード数：{downloads}",
     },
   },

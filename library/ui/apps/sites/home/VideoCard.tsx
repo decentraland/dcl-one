@@ -24,8 +24,8 @@ export type VibeLabels = {
   pause: string
   mute: string
   unmute: string
-  seek?: string
-  loading?: string
+  seek: string
+  loading: string
 }
 type Playback = 'default' | 'loading' | 'playing' | 'paused'
 
@@ -234,7 +234,7 @@ export function VideoCard({
               max={duration}
               step="any"
               disabled={!duration}
-              aria-label={labels.seek ?? 'Seek'}
+              aria-label={labels.seek}
               aria-valuetext={clock}
               value={Math.min(position, duration)}
               style={{ '--played': `${played}%` } as CSSProperties}
