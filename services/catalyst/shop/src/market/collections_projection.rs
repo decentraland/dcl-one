@@ -542,22 +542,17 @@ async fn advance(
             again.push(contract);
             continue;
         };
-        // The stored rows as the fold writes them: `load` reads back neither
-        // what the fold derives (availability, image) nor NULL text, and a
-        // resume with no event gives the rows in the form the fold's own
-        // write gave them, the form the resumed rows are compared in.
-        let before = collections_fold::resume(collection.clone(), items.clone(), &[]);
-        match (
-            before,
-            collections_fold::resume(collection, items, &fresh[&contract]),
-        ) {
-            (Ok(before), Ok(rows)) => {
+        // Compare with the actual stored keys. Resuming with no events
+        // would regenerate the URNs, hiding a stale key that the prune
+        // deletes before the upsert.
+        match collections_fold::resume(collection.clone(), items.clone(), &fresh[&contract]) {
+            Ok(rows) => {
                 // Rows dated by another chain or testnet proof than this
                 // write's are written whole, so the stamp is this write's.
-                changes.push(stamped.then(|| changed(&before, &rows)));
+                changes.push(stamped.then(|| changed(&(collection, items), &rows)));
                 written.push(rows);
             }
-            _ => again.push(contract),
+            Err(_) => again.push(contract),
         }
     }
     let mut out = Projected {
@@ -712,7 +707,7 @@ async fn load(
     }
     for r in sqlx::query(
         "SELECT contract_address, item_id::text AS item_id, item_type, urn, creator, beneficiary, rarity, \
-                total_supply::text AS total_supply, max_supply::text AS max_supply, price::text AS price, name, \
+                total_supply::text AS total_supply, max_supply::text AS max_supply, price::text AS price, available::text AS available, image, is_smart, name, \
                 description, category, body_shapes, emote_loop, emote_has_sound, emote_has_geometry, \
                 emote_outcome_type, minters, minter_allowances::text[] AS minter_allowances, \
                 search_is_store_minter, search_is_collection_approved, search_text, created_at, updated_at, \
@@ -744,14 +739,14 @@ async fn load(
             rarity: r.get("rarity"),
             total_supply: u256(&r.get::<String, _>("total_supply")),
             max_supply: u256(&r.get::<String, _>("max_supply")),
-            available: U256::ZERO,
+            available: u256(&r.get::<String, _>("available")),
             price: u256(&r.get::<String, _>("price")),
-            image: String::new(),
+            image: r.get::<Option<String>, _>("image").unwrap_or_default(),
             name: r.get("name"),
             description: r.get::<Option<String>, _>("description").unwrap_or_default(),
             category: r.get("category"),
             body_shapes: r.get("body_shapes"),
-            is_smart: item_type == SMART_WEARABLE_V1,
+            is_smart: r.get("is_smart"),
             emote_loop: r.get("emote_loop"),
             emote_has_sound: r.get("emote_has_sound"),
             emote_has_geometry: r.get("emote_has_geometry"),
@@ -1367,6 +1362,51 @@ mod tests {
             tx_hash: None,
             ..e.clone()
         }
+    }
+
+    #[tokio::test]
+    async fn a_resume_repairs_a_siblings_stale_urn_before_pruning() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        let drift = sqlx::query(
+            "UPDATE shop.items SET urn = 'stale' WHERE network = 'matic' AND contract_address = $1 AND item_id = 1",
+        )
+        .bind(CREATED)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(drift.rows_affected(), 1);
+        let log = logged();
+        let issue = log
+            .iter()
+            .find(|e| e.kind == KIND_ISSUE && e.contract_address == CREATED)
+            .unwrap();
+        let mint = CollectionEvent {
+            amount: Some("50".into()),
+            ..past_the_log(issue, 98_000_100, "0")
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        collections_index::insert_events(&mut conn, NET, &[mint])
+            .await
+            .unwrap();
+        drop(conn);
+        let out = project(&pool, &owner, NET, NET.chain_id(), 98_000_100)
+            .await
+            .unwrap();
+        assert!(!out.rebuilt);
+        let resumed = catalogue(&pool).await;
+        assert_eq!(resumed.1.len(), 2);
+        let mut conn = pool.acquire().await.unwrap();
+        invalidate(&mut conn, NET).await.unwrap();
+        drop(conn);
+        project(&pool, &owner, NET, NET.chain_id(), 98_000_100)
+            .await
+            .unwrap();
+        assert_eq!(resumed, catalogue(&pool).await);
     }
 
     /// A resume upserts only the rows its events change: one mint in a
