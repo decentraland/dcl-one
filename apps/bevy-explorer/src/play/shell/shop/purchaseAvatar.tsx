@@ -3,8 +3,9 @@
 // tells the app where it is, shows a spinner until the app says the avatar is drawn, then is cut out of this page's
 // dialog (its scrim and its card), so the engine's picture shows through. The dialog's overlay is not cut: a press in
 // the window still lands on the dialog, never on the page under it, and is passed to the app from there: a drag turns
-// the avatar and the wheel zooms it toward the pointer, as the Shop's TRY ON does. An emote's STOP / PLAY stays drawn
-// here, kept out of the cut. An avatar that can't be drawn leaves the window empty.
+// the avatar and the wheel zooms it toward the pointer, as the Shop's TRY ON does. Until the buyer first does either, a
+// hint at the avatar's feet says so. An emote's STOP / PLAY and the hint stay drawn here, kept out of the cut. An avatar
+// that can't be drawn leaves the window empty.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Spinner } from '@dcl/one-ui'
@@ -41,17 +42,22 @@ type Measured = ShopPreviewRect & { scale: number }
 const sameRect = (a: Measured | null, b: Measured): boolean =>
   a != null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.scale === b.scale
 
+/** A box on screen, as getBoundingClientRect gives it. */
+type Box = { left: number; top: number; right: number; bottom: number }
+
 /**
  * The cut, in the dialog's layers' own pixels (they fill the page from its top left, unscaled): the window, rounded,
- * open; the button's box (when there is one) closed again inside it, so the button is still drawn and pressed here.
+ * open; each box (the button, the hint, where they are) closed again inside it, so what it holds is still drawn here.
+ * The boxes must not overlap: evenodd would open their overlap again.
  */
-export function windowCut(rect: ShopPreviewRect, radius: number, button?: { left: number; top: number; right: number; bottom: number }): string {
+export function windowCut(rect: ShopPreviewRect, radius: number, boxes: readonly Box[] = []): string {
   const hole = holeClip(rect, { topLeft: radius, topRight: radius, bottomRight: radius, bottomLeft: radius }).clipPath as string
-  if (button == null) return hole
-  const { left, top, right, bottom } = button
-  const box = [`${left}px ${top}px`, `${right}px ${top}px`, `${right}px ${bottom}px`, `${left}px ${bottom}px`, `${left}px ${top}px`]
-  // evenodd: a box inside the hole is inside the shape again. The path goes back to 0 0 between the two.
-  return hole.replace(/, 0 0\)$/, `, 0 0, ${box.join(', ')}, 0 0)`)
+  if (boxes.length === 0) return hole
+  // evenodd: a box inside the hole is inside the shape again. The path goes back to 0 0 after each.
+  const shut = boxes.map(({ left, top, right, bottom }) =>
+    [`${left}px ${top}px`, `${right}px ${top}px`, `${right}px ${bottom}px`, `${left}px ${bottom}px`, `${left}px ${top}px`, '0 0'].join(', ')
+  )
+  return hole.replace(/, 0 0\)$/, `, 0 0, ${shut.join(', ')})`)
 }
 
 export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink; urn: string; category?: string }): React.JSX.Element {
@@ -62,6 +68,9 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   const [rect, setRect] = useState<Measured | null>(null)
   const self = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const hint = useRef<HTMLSpanElement>(null)
+  // The buyer has turned or zoomed the avatar: the hint has said its part.
+  const [handled, setHandled] = useState(false)
 
   useEffect(() => link.listen((answer) => answer.id === id && setState(answer.state)), [link, id])
 
@@ -103,13 +112,15 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   useEffect(() => () => link.post({ type: SHOP_PREVIEW_EVENT, v: SHOP_PREVIEW_PROTOCOL, open: null }), [link])
 
   // The buyer's hand on the drawn avatar. A press in the window lands on the dialog's overlay itself (its layers are cut
-  // there; STOP is not, and takes its own); from there a drag turns the avatar, and the wheel zooms it.
+  // there; STOP is not, and takes its own), or on the window where the hint's box is shut again (the hint takes no
+  // press); from there a drag turns the avatar, and the wheel zooms it.
   const zoom = useRef(1)
   useEffect(() => {
     const root = self.current?.closest<HTMLElement>('[data-shell-dialog]')
     if (state !== 'ready' || rect == null || root == null) return
+    const pane = self.current
     const inside = (e: MouseEvent): boolean =>
-      e.target === root && e.clientX >= rect.x && e.clientX < rect.x + rect.width && e.clientY >= rect.y && e.clientY < rect.y + rect.height
+      (e.target === root || e.target === pane) && e.clientX >= rect.x && e.clientX < rect.x + rect.width && e.clientY >= rect.y && e.clientY < rect.y + rect.height
     const hand = (h: ShopPreviewHand): void => link.post({ type: SHOP_PREVIEW_INPUT, v: SHOP_PREVIEW_PROTOCOL, id, hand: h })
     let drag: { pointer: number; x: number } | null = null
     // Sent at most once a frame: the drag since the last one (in screen pixels: the engine turns the avatar a degree a
@@ -144,6 +155,7 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       if (drag?.pointer === e.pointerId) {
         pending.dx += e.clientX - drag.x
         drag.x = e.clientX
+        if (pending.dx !== 0) setHandled(true)
         schedule()
       }
       grab(e)
@@ -156,6 +168,7 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
     const wheel = (e: WheelEvent): void => {
       if (!inside(e)) return
       e.preventDefault()
+      setHandled(true)
       const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
       if (next === zoom.current) return
       zoom.current = next
@@ -188,11 +201,12 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   useLayoutEffect(() => {
     const layers = self.current?.closest<HTMLElement>('[data-shell-dialog-layers]')
     if (state !== 'ready' || rect == null || layers == null) return
-    layers.style.clipPath = windowCut(rect, RADIUS * rect.scale, button.current?.getBoundingClientRect())
+    const kept = [button.current, hint.current].flatMap((el) => (el == null ? [] : [el.getBoundingClientRect()]))
+    layers.style.clipPath = windowCut(rect, RADIUS * rect.scale, kept)
     return () => {
       layers.style.clipPath = ''
     }
-  }, [state, rect, playing])
+  }, [state, rect, playing, handled])
 
   return (
     <div ref={self} className={styles.window}>
@@ -205,6 +219,11 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
         <button ref={button} type="button" className={styles.play} aria-pressed={playing} onClick={() => setPlaying((on) => !on)}>
           {playing ? 'Stop' : 'Play'}
         </button>
+      )}
+      {state === 'ready' && !handled && (
+        <span ref={hint} className={styles.hint} data-over-play={emote || undefined} aria-hidden="true">
+          Drag to rotate · Scroll to zoom
+        </span>
       )}
     </div>
   )

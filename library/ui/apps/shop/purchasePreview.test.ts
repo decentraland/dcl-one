@@ -13,7 +13,7 @@ describe('the shell’s ask, as the app reads it', () => {
   })
 
   it('fills what may be left out: no category, a pixel ratio of 1, square corners, not playing', () => {
-    const { category: _c, dpr: _d, radius: _r, playing: _p, ...bare } = open
+    const bare = { id: open.id, urn: open.urn, emote: open.emote, rect: open.rect }
     expect(parsePreviewEvent(event(bare))?.open).toEqual({ ...bare, category: null, dpr: 1, radius: 0, playing: false })
   })
 

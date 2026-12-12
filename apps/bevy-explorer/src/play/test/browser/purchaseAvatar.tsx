@@ -8,7 +8,7 @@ document.documentElement.style.setProperty('--ui-scale', '1')
 document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
 
 type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null; hands: ShopPreviewHand[]; wheelKept: boolean | null }
-const probe = window as unknown as Probe & { renderPurchase: (kind: 'hat' | 'emote') => void; showMethod: () => void }
+const probe = window as unknown as Probe & { renderPurchase: (kind: 'hat' | 'emote') => void; showMethod: (name?: string) => void }
 probe.appPresses = 0
 probe.pressedOn = null
 probe.playing = null
@@ -50,10 +50,10 @@ probe.renderPurchase = (kind) => {
   const ui = createShopOverlay(() => {}, link)
   const item = { name: kind === 'emote' ? 'Backflip' : "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits: 13, urn: URN, category: kind === 'emote' ? 'emote' : 'hat' }
   ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: () => {}, onConfirm: () => {} })
-  // The same item's Buy Item with both payment options, in the same dialog.
-  probe.showMethod = () =>
+  // The same item's Buy Item with both payment options, in the same dialog (under another name, where one is given).
+  probe.showMethod = (name) =>
     ui.show(
-      { step: 'method', items: [item], credits: { price: 13, balance: 82, pays: true }, mana: { price: 25n * 10n ** 18n, balance: 318n * 10n ** 18n, pays: true } },
+      { step: 'method', items: [{ ...item, name: name ?? item.name }], credits: { price: 13, balance: 82, pays: true }, mana: { price: 25n * 10n ** 18n, balance: 318n * 10n ** 18n, pays: true } },
       { onClose: () => {}, onPay: () => {} }
     )
   // The page under the dialog, added after it opened so it is not made inert: only the dialog keeps a press off it.

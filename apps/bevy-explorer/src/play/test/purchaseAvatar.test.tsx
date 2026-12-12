@@ -1,5 +1,5 @@
 // The purchase dialog's avatar window (shell/shop/purchaseAvatar) as the shop overlay draws it: what it asks the app
-// for, when it opens the dialog over the engine's picture, and STOP / PLAY for an emote.
+// for, when it opens the dialog over the engine's picture, the hint at the avatar's feet, and STOP / PLAY for an emote.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { holeClip } from '@explorer-core/lib/holeClip'
@@ -30,6 +30,8 @@ const opened = (l: ReturnType<typeof link>) => asks(l).at(-1)?.open
 const hands = (l: ReturnType<typeof link>) => l.posted.flatMap((e) => (e.type === SHOP_PREVIEW_INPUT ? [e] : []))
 const overlayRoot = () => document.querySelector<HTMLElement>('[data-shell-dialog]')!
 const dialogRoot = () => document.querySelector<HTMLElement>('[data-shell-dialog-layers]')!
+const HINT = 'Drag to rotate · Scroll to zoom'
+const hint = () => screen.queryByText(HINT)
 
 describe('the purchase dialog’s avatar window', () => {
   beforeEach(() => {
@@ -48,6 +50,7 @@ describe('the purchase dialog’s avatar window', () => {
     expect(screen.getByRole('status', { name: 'Loading your avatar' })).toBeInTheDocument()
     // Not open before the avatar is drawn: the app's page, not the avatar, would show through.
     expect(dialogRoot().style.clipPath).toBe('')
+    expect(hint()).toBeNull()
   })
 
   it('opens the dialog over the window once the app says the avatar is drawn, and closes it with the dialog', async () => {
@@ -59,7 +62,8 @@ describe('the purchase dialog’s avatar window', () => {
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: id + 1, state: 'ready' })
     expect(root.style.clipPath).toBe('')
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
-    expect(root.style.clipPath).toBe(windowCut(WINDOW, 12))
+    // Open, but for the hint's box (here the mocked window's).
+    expect(root.style.clipPath).toBe(windowCut(WINDOW, 12, [hint()!.getBoundingClientRect()]))
     expect(screen.queryByRole('status', { name: 'Loading your avatar' })).toBeNull()
     await act(async () => ui.hide())
     expect(l.posted.at(-1)).toMatchObject({ open: null })
@@ -73,6 +77,7 @@ describe('the purchase dialog’s avatar window', () => {
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'failed' })
     expect(dialogRoot().style.clipPath).toBe('')
     expect(screen.queryByRole('status', { name: 'Loading your avatar' })).toBeNull()
+    expect(hint()).toBeNull()
   })
 
   it('plays an emote, stops it with STOP and plays it again with PLAY, keeping the button out of the opening', async () => {
@@ -84,9 +89,11 @@ describe('the purchase dialog’s avatar window', () => {
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
     const stop = screen.getByRole('button', { name: 'Stop' })
     expect(stop).toHaveAttribute('aria-pressed', 'true')
-    // The button's own box (here the mocked window's) is shut again inside the opening.
-    expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, stop.getBoundingClientRect()))
+    // The button's own box and the hint's (here the mocked window's) are shut again inside the opening; the hint stands
+    // over the button.
+    expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [stop.getBoundingClientRect(), hint()!.getBoundingClientRect()]))
     expect(dialogRoot().style.clipPath).not.toBe(windowCut(WINDOW, 12))
+    expect(hint()).toHaveAttribute('data-over-play')
     // a press on it is the button's, not a drag of the avatar
     fireEvent.pointerDown(stop, { pointerId: 1, button: 0, clientX: 200, clientY: 620 })
     fireEvent.pointerMove(overlayRoot(), { pointerId: 1, clientX: 240, clientY: 620 })
@@ -142,6 +149,41 @@ describe('the purchase dialog’s avatar window', () => {
     expect(root.style.cursor).toBe('')
   })
 
+  it('says at the avatar’s feet what the window does until the buyer first turns it, and a press on the hint turns it', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    const id = opened(l)!.id
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
+    const shown = hint()!
+    expect(shown).toHaveAttribute('aria-hidden', 'true')
+    expect(shown).not.toHaveAttribute('data-over-play')
+    // Where its box is shut again, a press lands on the window under the hint (which takes none): still the avatar's.
+    const pane = shown.parentElement!
+    fireEvent.pointerDown(pane, { pointerId: 1, button: 0, clientX: 240, clientY: 630 })
+    // a press alone says nothing yet
+    expect(hint()).not.toBeNull()
+    fireEvent.pointerMove(overlayRoot(), { pointerId: 1, clientX: 260, clientY: 630 })
+    await waitFor(() => expect(hands(l)).toHaveLength(1))
+    expect(hands(l)[0]).toMatchObject({ id, hand: { kind: 'drag', dx: 20 } })
+    // turned once: the hint is gone, and the window open where it was
+    expect(hint()).toBeNull()
+    expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12))
+    fireEvent.pointerUp(overlayRoot(), { pointerId: 1, clientX: 260, clientY: 630 })
+  })
+
+  it('takes the hint away at the first zoom too', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
+    // a wheel outside the window is not the avatar's
+    fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 50, clientY: 314 })
+    expect(hint()).not.toBeNull()
+    fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 200, clientY: 314 })
+    expect(hint()).toBeNull()
+  })
+
   it('zooms the drawn avatar with the wheel toward the pointer, between the Shop’s bounds, and leaves the wheel alone elsewhere', async () => {
     const l = link()
     const ui = createShopOverlay(vi.fn(), l)
@@ -187,13 +229,22 @@ describe('the purchase dialog’s avatar window', () => {
 })
 
 describe('windowCut', () => {
-  it('is the rounded window alone, without a button', () => {
+  it('is the rounded window alone, without a box', () => {
     expect(windowCut(WINDOW, 12)).toBe(holeClip(WINDOW, { topLeft: 12, topRight: 12, bottomRight: 12, bottomLeft: 12 }).clipPath)
+    expect(windowCut(WINDOW, 12, [])).toBe(windowCut(WINDOW, 12))
   })
 
   it('shuts the button’s box again inside the window (evenodd), back at the corner after it', () => {
-    const cut = windowCut(WINDOW, 12, { left: 180, top: 600, right: 308, bottom: 632 })
+    const cut = windowCut(WINDOW, 12, [{ left: 180, top: 600, right: 308, bottom: 632 }])
     expect(cut.startsWith('polygon(evenodd,')).toBe(true)
     expect(cut.endsWith(', 0 0, 180px 600px, 308px 600px, 308px 632px, 180px 632px, 180px 600px, 0 0)')).toBe(true)
+  })
+
+  it('shuts each box in turn, back at the corner after each', () => {
+    const cut = windowCut(WINDOW, 12, [
+      { left: 180, top: 600, right: 308, bottom: 632 },
+      { left: 150, top: 570, right: 340, bottom: 592 }
+    ])
+    expect(cut.endsWith(', 0 0, 180px 600px, 308px 600px, 308px 632px, 180px 632px, 180px 600px, 0 0, 150px 570px, 340px 570px, 340px 592px, 150px 592px, 150px 570px, 0 0)')).toBe(true)
   })
 })

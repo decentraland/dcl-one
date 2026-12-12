@@ -1,7 +1,8 @@
 // @vitest-environment node
 // The purchase dialog's avatar window over the page under it: the dialog is cut open where the engine's avatar shows,
 // yet a press there still lands on the dialog, never on the page under it, and an emote's STOP still takes its own. A drag
-// there turns the avatar and the wheel zooms it, passed to the app from the dialog.
+// there turns the avatar and the wheel zooms it, passed to the app from the dialog; until then a hint says so, drawn in
+// the dialog, and a drag that starts on it turns the avatar too.
 // jsdom has no layout or hit-testing, so this drives Chrome or Chromium.
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -68,6 +69,34 @@ describe("the purchase dialog's avatar window", () => {
     expect(await evaluate("window.appPresses")).toBe(0);
   });
 
+  it("draws the hint in the dialog over STOP, turns the avatar with a real drag that starts on it, then opens its box", async () => {
+    const at = await evaluate<{ x: number; y: number; over: number }>(`(() => {
+      const r = document.querySelector('span[data-over-play]').getBoundingClientRect();
+      const stop = document.querySelector('button[aria-pressed]').getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, over: stop.top - r.bottom };
+    })()`);
+    expect(at.over).toBe(8);
+    const underHint = `document.elementFromPoint(${at.x}, ${at.y}) === document.querySelector('button[aria-pressed]').parentElement`;
+    // Its box is shut again in the cut, and it takes no press: the window under it is what the pointer reaches.
+    expect(await evaluate(underHint)).toBe(true);
+    await evaluate("window.hands = []");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: "none", buttons: 0 });
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 3; step++) {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x + step * 10, y: at.y, button: "left", buttons: 1 });
+      await frames();
+    }
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x + 30, y: at.y, button: "left", buttons: 0, clickCount: 1 });
+    await frames();
+    const hands = await evaluate<Array<{ kind: string; dx: number }>>("window.hands");
+    expect(hands.every((h) => h.kind === "drag")).toBe(true);
+    expect(hands.reduce((total, h) => total + h.dx, 0)).toBe(30);
+    expect(await evaluate("window.appPresses")).toBe(0);
+    // turned once: no hint, and the window is open where it was
+    expect(await evaluate("document.querySelector('span[data-over-play]') == null")).toBe(true);
+    expect(await hit(at.x, at.y)).toBe("overlay");
+  });
+
   it("turns the avatar with a real drag in the window, and keeps it off the page under the dialog", async () => {
     const w = await avatarWindow();
     const from = { x: w.x + w.width / 2 - 40, y: w.y + 80 };
@@ -131,5 +160,33 @@ describe("the purchase dialog with its payment options", () => {
     expect(at.underPanel).toBe(16);
     expect(at.underOptions).toBe(24);
     expect(at.options).toEqual([54, 54]);
+  });
+
+  it("gives a long name two lines on the card, which has no price beside the options, and keeps the panel's height", async () => {
+    const LONG = "Golden Christmas Hat of the Winter Festival Limited Edition";
+    const measure = () =>
+      evaluate<{ name: number; clamped: boolean; panel: number; price: boolean; balance: boolean }>(`(() => {
+        const dialog = document.querySelector('[role=dialog]');
+        const card = dialog.querySelector('[role=group]');
+        const name = card.querySelector('[title]');
+        return {
+          name: name.getBoundingClientRect().height,
+          clamped: name.scrollHeight > name.clientHeight + 1,
+          panel: dialog.querySelector('h2').parentElement.nextElementSibling.getBoundingClientRect().height,
+          price: card.textContent.includes('Price'),
+          balance: dialog.textContent.includes('Your Balance'),
+        };
+      })()`);
+    const short = await measure();
+    expect(short.clamped).toBe(false);
+    await evaluate(`window.showMethod(${JSON.stringify(LONG)})`);
+    await until(`document.querySelector('[role=dialog] [role=group]')?.getAttribute('aria-label') === ${JSON.stringify(LONG)}`);
+    const long = await measure();
+    // Two lines (the text's 2px top padding counted once), the rest cut off at the second.
+    expect(long.name).toBeCloseTo(2 * short.name - 2, 0);
+    expect(long.clamped).toBe(true);
+    expect(long.panel).toBe(504);
+    expect(long.price).toBe(false);
+    expect(long.balance).toBe(false);
   });
 });

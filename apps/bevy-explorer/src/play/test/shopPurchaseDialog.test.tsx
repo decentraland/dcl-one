@@ -370,12 +370,13 @@ describe('the purchase dialog', () => {
 
     afterEach(() => vi.useRealTimers())
 
-    it('shows the balance, the item, an option per currency with what it pays, the Credits picked first, and BUY pays with the one picked', () => {
+    it('shows the item, an option per currency with the balance and what it pays, the Credits picked first, and BUY pays with the one picked', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana })
       const dialog = screen.getByRole('dialog', { name: 'Buy Item' })
-      expect(dialog.textContent).toContain('Your Balance:7007,000')
-      expect(dialog.textContent).toContain('Golden Armor')
+      // One item's card over the options: the balance and the price are the options', said once.
+      expect(dialog.textContent).not.toContain('Your Balance')
+      expect(within(screen.getByRole('group', { name: 'Golden Armor' })).queryByText('Price')).toBeNull()
       expect(screen.getByRole('radiogroup', { name: 'Payment method' })).toBeInTheDocument()
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700500')
       expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
@@ -411,6 +412,8 @@ describe('the purchase dialog', () => {
     it('adds a cart’s total under its options, in the currency picked', () => {
       show({ step: 'method', items: [item, item], credits: { ...credits, price: 1000 }, mana: { ...mana, price: 10000n * MANA, balance: 20000n * MANA } })
       const dialog = screen.getByRole('dialog', { name: 'Buy 2 Items' })
+      // A cart's list keeps the balance in the header.
+      expect(dialog.textContent).toContain('Your Balance:70020,000')
       expect(dialog.textContent).toContain('Total: 2 Items1,000')
       fireEvent.click(box(/^MANA/))
       expect(dialog.textContent).toContain('Total: 2 Items10,000')
@@ -626,6 +629,7 @@ describe('the purchase dialog', () => {
   describe('one wearable or emote (the Preview layout)', () => {
     afterEach(cleanup)
     const hat = { ...item, name: "Santa's Hat", rarity: 'mythic', creatorFace: 'https://img.test/face.png', thumbnail: 'https://img.test/hat.png' }
+    const option = (name: RegExp) => (screen.getByRole('radio', { name }) as HTMLInputElement).closest('label')?.textContent
 
     it('shows its card: the name, the rarity, the creator and the price, with an X that closes', () => {
       const h = show({ step: 'confirm', items: [hat], balance: 700 })
@@ -646,16 +650,29 @@ describe('the purchase dialog', () => {
       expect(avatar.parentElement?.nextElementSibling).toBe(screen.getByRole('group', { name: "Santa's Hat" }))
     })
 
-    it('prices a MANA-only item in MANA on the payment step', () => {
+    it('leaves a MANA-only item’s price to its MANA option on the payment step, and the balance to the options', () => {
       const MANA = 10n ** 18n
       show({ step: 'method', items: [{ ...hat, credits: 0 }], credits: { price: 0, balance: 700, pays: false }, mana: { price: 12n * MANA, balance: 40n * MANA, pays: true } })
-      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).getByTitle('12 MANA')).toHaveTextContent('12')
+      const card = screen.getByRole('group', { name: "Santa's Hat" })
+      expect(within(card).queryByText('Price')).toBeNull()
+      expect(within(card).queryByTitle('12 MANA')).toBeNull()
+      expect(option(/^MANA/)).toContain('MANA Balance:40')
+      expect(screen.getByRole('dialog', { name: 'Buy Item' }).textContent).not.toContain('Your Balance')
     })
 
-    it('shows Insufficient Funds with the card too', () => {
+    it('shows Insufficient Funds with the card too: its price and the balance, or, where MANA is offered, the options', () => {
       show({ step: 'insufficient', items: [hat], balance: 4, need: 9 })
       expect(screen.getByRole('group', { name: "Santa's Hat" })).toBeVisible()
       expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
+      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).getByText('Price')).toBeVisible()
+      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).toContain('Your Balance:4')
+      cleanup()
+      const MANA = 10n ** 18n
+      show({ step: 'insufficient', items: [hat], balance: 4, need: 496, mana: { price: 50n * MANA, balance: 15n * MANA } })
+      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).queryByText('Price')).toBeNull()
+      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).not.toContain('Your Balance')
+      expect(option(/^Credits/)).toContain('Credits Balance:4')
+      expect(option(/^MANA/)).toContain('MANA Balance:15')
     })
 
     it('keeps a cart, and a NAME, in the list, without the X', () => {

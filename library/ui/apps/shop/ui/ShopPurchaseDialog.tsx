@@ -5,6 +5,8 @@
 //    buyer's balance and what each pays, and a cart adds its total under them. One option is picked at a time (the
 //    design's checkboxes also allow both, which isn't offered yet).
 //  - Insufficient Funds: what is missing, BUY CREDITS; where MANA is offered, both options shown off, as neither pays.
+//    One item's card (the Preview layout) over payment options leaves the balance and the price to them: the header
+//    has no balance line and the card no price, so neither is said twice.
 //  - Confirm in your wallet: while the buyer's own wallet asks them to sign.
 //  - Processing, Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
 //    happened, CANCEL and TRY AGAIN when it may be tried again, else CLOSE; or CANCEL and SWITCH TO <network> AND RETRY
@@ -403,7 +405,7 @@ export function ShopPurchaseDialog({
           <ShopModalHeader>
             <Illustration kind="credits" />
             <h2 className={styles.title}>Insufficient Funds</h2>
-            <Balance credits={view.balance} mana={mana?.balance} />
+            {!(one && mana) && <Balance credits={view.balance} mana={mana?.balance} />}
           </ShopModalHeader>
           <p className={styles.text}>
             {mana ? (
@@ -414,7 +416,7 @@ export function ShopPurchaseDialog({
               </>
             )}
           </p>
-          {one ? <ItemPreview item={one} avatar={avatar} /> : <ItemList items={view.items} />}
+          {one ? <ItemPreview item={one} avatar={avatar} priced={!mana} /> : <ItemList items={view.items} />}
           {mana && (
             <PaymentOptions
               credits={{ price: view.balance + view.need, balance: view.balance, pays: false }}
@@ -837,10 +839,11 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
 
 /**
  * The Preview layout's panel (the Shop file's Buy Item with the avatar): the host's avatar window (`avatar`), then the
- * item's card on its rarity's glow, the picture over its category, name and rarity, its creator and its price: the
- * Credits, or the MANA (`mana`) of an item only MANA buys. Without an avatar the card stands alone.
+ * item's card on its rarity's glow, the picture over its category, name and rarity, its creator and its Credits price.
+ * `priced` false: no price, where the payment options under the card say what each way pays. Without an avatar the card
+ * stands alone.
  */
-function ItemPreview({ item, avatar, mana, network }: { item: ShopPurchaseItem; avatar?: React.ReactNode; mana?: bigint; network?: 'ethereum' }): React.JSX.Element {
+function ItemPreview({ item, avatar, priced = true }: { item: ShopPurchaseItem; avatar?: React.ReactNode; priced?: boolean }): React.JSX.Element {
   return (
     <div className={styles.preview}>
       {avatar != null && <div className={styles.previewAvatar}>{avatar}</div>}
@@ -869,20 +872,13 @@ function ItemPreview({ item, avatar, mana, network }: { item: ShopPurchaseItem; 
               <span className={styles.previewCreatorName}>{item.creator}</span>
             </span>
           </div>
-          {(item.credits > 0 || (mana != null && mana > 0n)) && (
+          {priced && item.credits > 0 && (
             <div className={styles.previewSection}>
               <span className={styles.previewLabel}>Price</span>
-              {item.credits > 0 ? (
-                <span className={styles.previewPrice} title={`${formatCreditsFull(item.credits)} Credits`}>
-                  <img src={creditsCoin} alt="" aria-hidden="true" width={24} height={24} />
-                  {formatCreditsFull(item.credits)}
-                </span>
-              ) : (
-                <span className={styles.previewPrice} title={`${formatMana(mana as ManaWei, { group: true })} MANA`}>
-                  <ShopManaMark size={24} network={network ?? 'polygon'} />
-                  {formatManaPrice(mana as ManaWei)}
-                </span>
-              )}
+              <span className={styles.previewPrice} title={`${formatCreditsFull(item.credits)} Credits`}>
+                <img src={creditsCoin} alt="" aria-hidden="true" width={24} height={24} />
+                {formatCreditsFull(item.credits)}
+              </span>
             </div>
           )}
         </div>
@@ -958,9 +954,9 @@ function MethodStep({
     >
       <ShopModalHeader>
         <h2 className={styles.title}>{title}</h2>
-        <Balance credits={credits.balance} mana={mana.balance} network={mana.network} />
+        {!one && <Balance credits={credits.balance} mana={mana.balance} network={mana.network} />}
       </ShopModalHeader>
-      {one ? <ItemPreview item={one} avatar={avatar} mana={mana.price} network={mana.network} /> : <ItemList items={view.items} />}
+      {one ? <ItemPreview item={one} avatar={avatar} priced={false} /> : <ItemList items={view.items} />}
       {view.notice && (
         <p className={styles.message} role="status">
           {view.notice}

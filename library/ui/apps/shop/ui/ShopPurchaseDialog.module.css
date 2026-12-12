@@ -258,8 +258,9 @@
 }
 
 /* The Preview layout's panel (the Shop file's Buy Item with the avatar): 504 tall on Transparencies/Black 20, 24px in,
-   the avatar's 283px window and the item's 302px card 16px apart; the card alone, centred, without the avatar. The name
-   takes one line, as the design's and Unity's do: a longer one ends in an ellipsis, whole on hover and to a reader. */
+   the avatar's 283px window and the item's 302px card 16px apart; the card alone, centred, without the avatar. A name on
+   two lines fits beside the avatar where the card has no price (payment options under it say what each way pays);
+   with the price, it makes the card, and the window beside it, that much taller. */
 .preview {
   display: flex;
   flex: none;
@@ -359,11 +360,12 @@
 }
 /* A long name takes a second line, then ends in an ellipsis. */
 .previewNameText {
-  min-width: 0;
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   padding-top: 2px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* The rarity in its colour on 20% of it. */
 .previewRarity {

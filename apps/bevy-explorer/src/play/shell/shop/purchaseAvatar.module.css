@@ -40,3 +40,24 @@
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
+
+/* Until the buyer first turns or zooms the avatar, what the window does, at its feet: a pill on Transparencies/Black 40,
+   over STOP / PLAY for an emote (40px up: the button's 32 and 8 between). It takes no press: one on it turns the avatar. */
+.hint {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: var(--black-40);
+  color: var(--text);
+  font-size: var(--type-12);
+  font-weight: var(--fw-semibold);
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.hint[data-over-play] {
+  bottom: 52px;
+}
