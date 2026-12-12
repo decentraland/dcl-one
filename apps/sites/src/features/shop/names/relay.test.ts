@@ -96,6 +96,15 @@ describe("an email account's NAME, signed only against what the buyer confirmed"
     expect(relay.posts).toHaveLength(1);
   });
 
+  it("Credits alone with a credit worth less than the price: refused before signing, as MANA nobody confirmed", async () => {
+    // The node's credit covers the whole price for a Credits-only NAME; were it short, useCredits would take the rest from
+    // the wallet, which the buyer never confirmed.
+    const short = await submitted(NAME_PRICE_WEI - 1n, 0n);
+    await expect(short.sent).rejects.toMatchObject({ reason: "signing-failed", message: "This isn't what you confirmed, so nothing was signed." });
+    expect(short.signBound).not.toHaveBeenCalled();
+    expect(short.relay.posts).toHaveLength(0);
+  });
+
   it("Credits and MANA: signs a gap the node's rounding made smaller than the MANA shown, and refuses one wei more", async () => {
     // The buyer was shown 40 MANA; the node's credit covers a little more than 60, so the gap is a little under 40.
     const shown = 40n * MANA;

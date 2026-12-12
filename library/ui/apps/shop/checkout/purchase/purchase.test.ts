@@ -46,7 +46,7 @@ import { computePaymentOptions, distributeCreditsAcrossUnits, findOption, hasPay
 import type { RailContext } from "./rail";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { RefusedBeforeWallet } from "../chain/wallet";
-import { confirmIntent, intentProvider, registerBoundSigner } from "@shop/market/lib/intentProvider";
+import { confirmIntent, IntentRefusedError, intentProvider, registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { purchaseIntent, type ReviewedSplit } from "./intent";
 
 function memoryStorage(): CartStorage & { data: Map<string, string> } {
@@ -1481,6 +1481,30 @@ describe("an email account's purchase, signed only against what the buyer confir
     expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
     expect(signBound).toHaveBeenCalledTimes(1);
     expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("Credits alone with a credit worth less than the call credits: refused before signing, as MANA nobody confirmed", async () => {
+    // The node issues a credit worth exactly what it authorizes (available = amount = maxCreditedValue); were it ever
+    // less, useCredits would take the rest from the wallet, which a Credits-only purchase never confirmed.
+    const h = await harness({
+      session: web2(),
+      handlers: {
+        authorizeCreditBatch: ({ body }) => {
+          const answer = batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+          const short = (BigInt(answer.maxCreditedValue) - 1n).toString();
+          return { ...answer, credit: { ...answer.credit, availableAmount: short } };
+        },
+      },
+    });
+    const { deps, signBound } = boundTo(h);
+    // The refusal is the bound wallet's own, for the call it was asked to sign.
+    const refusals: unknown[] = [];
+    const bound = deps.ctx.provider;
+    const provider = { request: (args: { method: string; params?: unknown }) => bound.request(args).catch((error: unknown) => Promise.reject(refusals.push(error) && error)) };
+    expect(await runGroup({ ...deps, ctx: { ...deps.ctx, provider } }, h.group, h.resolved)).toMatchObject({ status: "failed" });
+    expect(refusals.some((error) => error instanceof IntentRefusedError)).toBe(true);
+    expect(signBound).not.toHaveBeenCalled();
+    expect(h.relay.posts).toHaveLength(0);
   });
 
   it("a store mint with Credits: the store's buy inside one useCredits", async () => {
