@@ -1476,7 +1476,7 @@ pub struct PassOutcome {
     pub requests: usize,
     pub logs: usize,
     pub rows_written: usize,
-    /// The budget ran out (or shutdown came) before the target.
+    /// The budget ran out before the target or shutdown interrupted the pass.
     pub paused: bool,
     pub reorg_rewound_to: Option<i64>,
     pub folded: bool,
@@ -2620,9 +2620,14 @@ async fn walk(
     out.requests += spent.requests;
     let mut next = casts::to_u64(cur.last_block + 1)?;
     let mut expected = (cur.last_block, cur.last_block_hash.clone());
-    while next <= target {
+    loop {
+        // A cancelled lane can leave the cursor at the target. Pause before
+        // deciding whether the pass can proceed to repairs and folding.
         if cancel.is_some_and(|c| c.is_cancelled()) {
             out.paused = true;
+            break;
+        }
+        if next > target {
             break;
         }
         let to = (next + settings.window_blocks.max(1) - 1).min(target);
