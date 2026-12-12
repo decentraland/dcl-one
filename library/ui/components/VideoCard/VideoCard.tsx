@@ -224,7 +224,7 @@ export function VideoCard({
         <video
           ref={video}
           className={styles.video}
-          src={enabled ? item.video : undefined}
+          src={(enabled && item.video) || undefined}
           muted
           playsInline
           loop
