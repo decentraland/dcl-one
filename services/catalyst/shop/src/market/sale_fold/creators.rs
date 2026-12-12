@@ -118,6 +118,8 @@ pub(super) async fn write(
         {
             reads.push_back(read(fold.rpc, headers, &selector, batch));
         }
+        // Only next() polls the queued reads. Applying this result can wait
+        // on SQL locks while the next response's 60 s deadline keeps running.
         let Some(answered) = reads.next().await else {
             break;
         };
