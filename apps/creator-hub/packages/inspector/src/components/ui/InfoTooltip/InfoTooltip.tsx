@@ -1,6 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { VscQuestion as QuestionIcon } from 'react-icons/vsc';
-import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
+import { GeneralInfoButton } from '@dcl/one-ui';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
 import { cx } from '../../../lib/utils/cx';
 import { Tooltip } from '../Tooltip';
@@ -59,14 +58,8 @@ const InfoTooltip: React.FC<Props> = ({
   );
 
   const renderIconTrigger = useCallback(() => {
-    switch (type) {
-      case 'info':
-        return <InfoIcon size={16} />;
-      case 'warning':
-        return <WarningIcon size={16} />;
-      default:
-        return <QuestionIcon size={16} />;
-    }
+    // The design draws info and help with the same info button.
+    return type === 'warning' ? <WarningIcon size={16} /> : <GeneralInfoButton size={12} />;
   }, [type]);
 
   const renderContent = useCallback(() => {
