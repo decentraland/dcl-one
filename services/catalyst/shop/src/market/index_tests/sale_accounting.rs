@@ -3330,7 +3330,7 @@ const MANY_ORDERS: u64 = 100;
 /// overlap (or half a second has passed). With `fail_batches` the endpoint refuses
 /// every receipt batch, so each receipt is read alone.
 async fn fold_many_receipts(fail_batches: bool) -> Option<ManyReceipts> {
-    let out = fold_many_receipts_stalled(fail_batches, None).await?;
+    let out = fold_many_receipts_stalled(fail_batches, None, ReceiptScenario::Normal).await?;
     assert_eq!(out.failed, None, "the sales accounting pass");
     Some(out)
 }
@@ -3338,11 +3338,18 @@ async fn fold_many_receipts(fail_batches: bool) -> Option<ManyReceipts> {
 /// Connections [`ScratchDb`]'s pool opens at most.
 const SCRATCH_POOL_SIZE: usize = 4;
 
+enum ReceiptScenario {
+    Normal,
+    Fork,
+    Defer,
+}
+
 /// [`fold_many_receipts`], the first receipt request answered only after
 /// `stall` (real time) when given, and the pass's error kept.
 async fn fold_many_receipts_stalled(
     fail_batches: bool,
     stall: Option<std::time::Duration>,
+    scenario: ReceiptScenario,
 ) -> Option<ManyReceipts> {
     let db = ScratchDb::create().await?;
     // Record the session that writes the publication, inside the fold's
@@ -3483,10 +3490,57 @@ async fn fold_many_receipts_stalled(
     *chain.hold_receipts.lock() = Some(std::time::Duration::from_millis(500));
     *chain.watch_header.lock() = Some(block);
     *chain.stall_receipt.lock() = stall;
-    let failed = crate::market::sale_fold::pass(&db.pool, &rpc, net)
+    if matches!(scenario, ReceiptScenario::Fork) {
+        *chain.fork_after.lock() = Some(ForkAfter {
+            header: block,
+            reads: 1,
+            from: block,
+            salt: 0x31,
+            logs: Vec::new(),
+            one_read: false,
+        });
+    }
+    let failed = if matches!(scenario, ReceiptScenario::Defer) {
+        // An exhausted budget still admits batches. A rejected one leaves the
+        // receipt unresolved for a later pass instead of trying each call.
+        crate::market::sale_fold::pass_with_retry_budget(
+            &db.pool,
+            &rpc,
+            net,
+            std::time::Duration::ZERO,
+        )
         .await
-        .err()
-        .map(|e| format!("{e:#}"));
+        .unwrap();
+        assert!(chain.receipts_peak.load(Ordering::SeqCst) > 0);
+        assert!(
+            !chain
+                .calls
+                .lock()
+                .iter()
+                .any(|c| c == "eth_getTransactionReceipt")
+        );
+        let unread: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.sale_execution WHERE NOT receipt_read AND receipt_attempted_at IS NOT NULL"
+        ).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(unread, MANY_ORDERS as i64 + 2);
+        chain.fail_receipt_batch.store(false, Ordering::SeqCst);
+        // Make the receipts due, then process the backlog in 48-row pages.
+        sqlx::query("UPDATE shop.sale_execution SET receipt_attempted_at=NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            crate::market::sale_fold::pass(&db.pool, &rpc, net)
+                .await
+                .unwrap();
+        }
+        None
+    } else {
+        crate::market::sale_fold::pass(&db.pool, &rpc, net)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"))
+    };
     let fold_session = sqlx::query_as("SELECT pid,idle_bound FROM public.fold_session")
         .fetch_all(&db.pool)
         .await
@@ -3663,6 +3717,25 @@ async fn sales_measure_publication_lag_after_the_end_witness() {
     );
 }
 
+/// Every receipt shares the opening header. A fork after that read must
+/// invalidate every write, even when every receipt matches the old hash.
+#[tokio::test]
+async fn a_fork_after_the_sales_opening_header_rolls_back_the_fold() {
+    let Some(out) = fold_many_receipts_stalled(false, None, ReceiptScenario::Fork).await else {
+        return;
+    };
+    assert!(
+        out.failed
+            .as_deref()
+            .is_some_and(|e| e.contains("sales prefix changed during fold")),
+        "{:?}",
+        out.failed
+    );
+    assert!(out.states.is_empty() && out.payouts.is_empty());
+    assert!(out.fold_session.is_empty());
+    assert!(!out.calls.iter().any(|tag| tag == "head"));
+}
+
 /// The fold reads its receipt batches [`RPC_READS_IN_FLIGHT`] at a time and
 /// applies them in order: never more receipt requests at once, and more than
 /// one.
@@ -3675,12 +3748,35 @@ async fn sales_receipt_batches_overlap_within_the_bound_before_the_end_witness()
     };
     assert_eq!(out.single_reads, 0, "{:?}", out.calls);
     assert_eq!(
+        out.calls
+            .iter()
+            .filter(|tag| tag.starts_with("batch [header"))
+            .count(),
+        1,
+        "all batches share the verified opening header: {:?}",
+        out.calls
+    );
+    assert_eq!(
+        out.calls.iter().filter(|tag| **tag == out.witness).count(),
+        1,
+        "the end witness must still be read from the provider"
+    );
+    assert_eq!(
         out.peak,
         crate::market::sale_fold::RPC_READS_IN_FLIGHT,
         "receipt requests answered at once"
     );
     assert!(out.peak > 1);
     assert_witness_read_last(&out);
+    assert_many_receipts_settled(&out);
+}
+
+#[tokio::test]
+async fn expired_sales_retry_budget_preserves_unread_receipts_for_recovery() {
+    let Some(out) = fold_many_receipts_stalled(true, None, ReceiptScenario::Defer).await else {
+        return;
+    };
+    assert_eq!(out.single_reads, 0);
     assert_many_receipts_settled(&out);
 }
 
@@ -3739,8 +3835,12 @@ async fn the_sales_fold_transaction_sets_its_own_idle_bound_and_leaks_none() {
 #[tokio::test]
 #[ignore = "slow: stalls one receipt read for 35 s of real time"]
 async fn slow_a_receipt_read_past_the_pool_idle_bound_keeps_the_sales_fold_session() {
-    let Some(out) =
-        fold_many_receipts_stalled(false, Some(std::time::Duration::from_secs(35))).await
+    let Some(out) = fold_many_receipts_stalled(
+        false,
+        Some(std::time::Duration::from_secs(35)),
+        ReceiptScenario::Normal,
+    )
+    .await
     else {
         return;
     };
