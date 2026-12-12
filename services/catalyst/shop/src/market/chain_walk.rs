@@ -35,6 +35,12 @@ use sqlx::{PgConnection, PgPool};
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
 
+/// One positional UNNEST parameter per field. Text and JSON borrow the
+/// event payload until SQLx encodes the column. Keep NULLs in their slots.
+pub(crate) fn event_column<'a, T, U>(rows: &'a [T], field: impl Fn(&'a T) -> U) -> Vec<U> {
+    rows.iter().map(field).collect()
+}
+
 pub(crate) fn topic_address(topic: &str) -> Option<String> {
     let hex = topic.strip_prefix("0x")?;
     (hex.len() == 64).then(|| format!("0x{}", &hex[24..]).to_ascii_lowercase())
