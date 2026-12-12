@@ -34,9 +34,12 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// resets only the statement bound and `application_name`).
 ///
 /// Between SQL statements the server sees the transaction as idle while
-/// the fold waits for RPC. Each request has a 60 s deadline. A receipt
-/// batch and its headers, or the end witness and the head, typically need
-/// at most two round trips. Omitted headers can add individual reads.
+/// the fold waits for RPC. A receipt batch followed by its headers normally
+/// takes two requests. After updating creator_attempted_at, the fold also
+/// reads headers and the first creator batch before its next statement.
+/// With two reads in flight, each next result adds at most its own requests
+/// to the wait. The five-minute budget covers five 60 s requests, allowing
+/// three individual reads of omitted headers after a two-request gap.
 ///
 /// A read without a write extends the same idle gap. This includes failed
 /// receipts and creator groups without usable answers. All receipt batches
