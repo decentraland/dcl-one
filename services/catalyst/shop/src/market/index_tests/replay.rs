@@ -207,3 +207,103 @@ async fn polygon_committee_replay_matches_a_single_window() {
 async fn amoy_committee_replay_matches_a_single_window() {
     committee_replay(AMOY, POLYGON.chain_id()).await;
 }
+
+/// The counters are scoped to this scratch database. Both samples omit the
+/// counters query itself. No statistics are reset on the host cluster.
+async fn sql_cost(pool: &PgPool) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT coalesce(sum(calls), 0)::bigint, coalesce(sum(wal_bytes), 0)::bigint
+         FROM public.pg_stat_statements
+         WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+         AND toplevel AND query NOT LIKE '%pg_stat_statements%'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("preload pg_stat_statements on the benchmark cluster")
+}
+
+impl Replay<'_> {
+    /// Time only the job pass, from chain verification to publication.
+    /// Include the loopback server in elapsed time and count its HTTP sends.
+    async fn measure(&self, sample: usize, workload: &str) -> PassOutcome {
+        let (calls, wal) = sql_cost(self.pool).await;
+        let requests = self.chain.requests.load(Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        let out = self.run().await.unwrap();
+        let elapsed = start.elapsed();
+        let requests = self.chain.requests.load(Ordering::SeqCst) - requests;
+        let (after_calls, after_wal) = sql_cost(self.pool).await;
+        assert!(out.published, "{out:?}");
+        assert_eq!(out.requests, requests);
+        assert!(after_calls > calls && after_wal >= wal);
+        println!(
+            "{}",
+            json!({
+                "indexer": self.index.indexer(),
+                "chain": self.index.chain_id(),
+                "sample": sample,
+                "workload": workload,
+                "elapsed_us": elapsed.as_micros(),
+                "blocks": out.blocks(),
+                "blocks_per_s": out.blocks() as f64 / elapsed.as_secs_f64(),
+                "logs": out.logs,
+                "logs_per_s": out.logs as f64 / elapsed.as_secs_f64(),
+                "events_written": out.rows_written,
+                "http_requests": requests,
+                "sql_calls": after_calls - calls,
+                "sql_wal_bytes": after_wal - wal,
+            })
+        );
+        out
+    }
+}
+
+/// Each pass inserts a new range of the same shape on an advancing chain.
+/// The first sample includes first acquisition and binding. Later samples
+/// reuse the owner, connection pool and HTTP client. Every pass runs against
+/// a loopback server holding only the current range.
+#[tokio::test]
+#[ignore = "requires a PostgreSQL scratch cluster with pg_stat_statements preloaded"]
+async fn benchmark_committee_replay() {
+    let db = ScratchDb::create()
+        .await
+        .expect("set CATALYST_TEST_DATABASE_URL");
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let width = 4096;
+    let stride = 4;
+    let ix = POLYGON;
+    let mut from = ix.start_block();
+    let replay = Replay::new(&db.pool, &ix, from, vec![], index_settings(100, 1024)).await;
+    for sample in 0..11 {
+        let through = from + width - 1;
+        *replay.chain.head.lock() = through + ix.net().confirmations();
+        *replay.chain.logs.lock() = (from..=through)
+            .step_by(stride)
+            .map(|height| {
+                let set = !(height - from).is_multiple_of(2 * stride as u64);
+                log_json(&member_set(
+                    ix.contracts[usize::from(set)],
+                    ALICE,
+                    set,
+                    height,
+                    0,
+                ))
+            })
+            .collect();
+        let out = replay.measure(sample, "advance").await;
+        assert_eq!(out.blocks(), width as i64);
+        assert_eq!(out.rows_written, width as usize / stride);
+        replay.assert_published(through).await;
+        assert_eq!(
+            members(&db.pool, ix.chain_id()).await.unwrap(),
+            Some(vec![ALICE.into()])
+        );
+        let idle = replay.measure(sample, "idle").await;
+        assert_eq!((idle.blocks(), idle.logs, idle.rows_written), (0, 0, 0));
+        from = through + 1;
+    }
+    db.drop().await;
+}
