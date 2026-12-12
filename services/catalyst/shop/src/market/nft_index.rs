@@ -449,9 +449,11 @@ const LEGACY_BOOK_REBUILD_PER_PASS: std::time::Duration = std::time::Duration::f
 
 /// The keys a fold past `$2` touches, counted before the fold decides its
 /// join strategy (`NESTED_LOOP_TOUCHED_MAX`). The same two arms as the
-/// fold's `touched`.
+/// fold's `touched`. A zero count can still have order-only or LAND events.
 const COUNT_TOUCHED_SQL: &str = "
-SELECT count(*) FROM (
+SELECT count(*), CASE WHEN count(*) > 0 THEN true ELSE EXISTS (
+    SELECT FROM shop.nft_event WHERE network = $1 AND block_number > $2
+) END FROM (
     SELECT contract_address, token_id FROM shop.nft_event
     WHERE network = $1 AND block_number > $2
       AND kind IN ('transfer', 'issue_v1', 'name_registered', 'order_successful')
@@ -625,10 +627,7 @@ pub struct FoldCounts {
 /// holds where the session's own `plan_cache_mode` forces generic plans,
 /// which an unnamed statement would follow.
 async fn fold_settings(conn: &mut PgConnection) -> sqlx::Result<()> {
-    sqlx::query("SET LOCAL statement_timeout = '3600s'")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+    sqlx::query("SELECT set_config('statement_timeout', '3600s', true), set_config('plan_cache_mode', 'force_custom_plan', true)")
         .execute(&mut *conn)
         .await?;
     Ok(())
@@ -660,40 +659,46 @@ pub async fn fold(
         .bind(net.db_name())
         .fetch_all(&mut *tx)
         .await?;
-    if since >= 0 {
-        let touched: i64 = sqlx::query_scalar(COUNT_TOUCHED_SQL)
+    let plan = if since >= 0 {
+        let (touched, events): (i64, bool) = sqlx::query_as(COUNT_TOUCHED_SQL)
             .bind(net.db_name())
             .bind(since)
             .bind(&contracts)
             .fetch_one(&mut *tx)
             .await?;
         if touched <= NESTED_LOOP_TOUCHED_MAX {
-            sqlx::query("SET LOCAL enable_mergejoin = off")
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("SET LOCAL enable_hashjoin = off")
+            sqlx::query("SELECT set_config('enable_mergejoin', 'off', true), set_config('enable_hashjoin', 'off', true)")
                 .execute(&mut *tx)
                 .await?;
         }
-    }
-    let nfts = sqlx::query(FOLD_NFT_SQL)
-        .bind(net.db_name())
-        .bind(since)
-        .bind(&contracts)
-        .bind(ZERO_ADDRESS)
-        .bind(TWO_POW_216)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    let orders = sqlx::query(FOLD_ORDER_SQL)
-        .bind(net.db_name())
-        .bind(since)
-        .bind(ZERO_ADDRESS)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        chain_walk::FoldPlan::classify(since, !contracts.is_empty(), events)
+    } else {
+        chain_walk::FoldPlan::Rebuild
+    };
+    let (nfts, orders) = if plan == chain_walk::FoldPlan::Idle {
+        (0, 0)
+    } else {
+        let nfts = sqlx::query(FOLD_NFT_SQL)
+            .bind(net.db_name())
+            .bind(since)
+            .bind(&contracts)
+            .bind(ZERO_ADDRESS)
+            .bind(TWO_POW_216)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let orders = sqlx::query(FOLD_ORDER_SQL)
+            .bind(net.db_name())
+            .bind(since)
+            .bind(ZERO_ADDRESS)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        (nfts, orders)
+    };
+    // The book consumes its own repair queue and can lag the NFT marker.
     let legacy_orders = super::legacy_orders::fold(&mut tx, net, since).await?;
-    let land_data = if net == ChainNet::Ethereum {
+    let land_data = if net == ChainNet::Ethereum && plan != chain_walk::FoldPlan::Idle {
         fold_land_data(&mut tx, since).await?
     } else {
         0
@@ -1591,6 +1596,30 @@ pub(crate) mod tests {
             assert_eq!(format!("{:#x}", keccak256(sig)), topic, "{sig}");
         }
         assert_eq!(U256::from(1u8) << 216, U256::from_str(TWO_POW_216).unwrap());
+    }
+
+    #[tokio::test]
+    async fn idle_nft_fold_avoids_output_locks_and_rejects_a_stale_owner() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        for net in [ChainNet::Matic, ChainNet::Ethereum] {
+            let ix = NftIndex::new(net);
+            let settings = chain_walk::IndexSettings::default();
+            let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+            chain_walk::assert_idle_without_output(
+                &pool,
+                "LOCK TABLE shop.nft, shop.nft_order, shop.land_data IN ACCESS EXCLUSIVE MODE",
+                fold(&pool, net, Some(0), &owner),
+            )
+            .await;
+            let successor = chain_walk::test_owner(&pool, &ix, &settings).await;
+            assert!(fold(&pool, net, Some(0), &owner).await.is_err());
+            assert_eq!(
+                fold(&pool, net, None, &successor).await.unwrap(),
+                FoldCounts::default()
+            );
+        }
     }
 
     /// The fold's statements bounded by `block_number > since`, each with the
