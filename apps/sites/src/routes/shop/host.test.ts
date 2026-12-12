@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256 } from "viem";
+import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
@@ -98,6 +98,33 @@ describe("the managed wallet's signing seam for the Shop", () => {
     // Once: the same confirmation never signs a second time.
     await expect(request(bound, transfer(friend))).rejects.toMatchObject({ code: 4100 });
     expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("never signs an older venue's order or bid: refused on a plain request and through any intent", async () => {
+    const sign = vi.fn(async () => "0xsigned");
+    const check = vi.fn(async () => undefined);
+    const provider = managedShopProvider(ACCOUNT, sign, check);
+    const legacy = parseAbi([
+      "function createOrder(address nftAddress, uint256 assetId, uint256 priceInWei, uint256 expiresAt)",
+      "function createOrder(uint256 assetId, uint256 priceInWei, uint256 expiresAt)",
+      "function placeBid(address tokenAddress, uint256 tokenId, uint256 price, uint256 duration)",
+      "function placeBid(address tokenAddress, uint256 tokenId, uint256 price, uint256 duration, bytes fingerprint)",
+    ]);
+    const nft = "0x00000000000000000000000000000000000000c0";
+    const calls = [
+      encodeFunctionData({ abi: legacy, functionName: "createOrder", args: [nft, 42n, 10n ** 18n, 1n] }),
+      encodeFunctionData({ abi: legacy, functionName: "createOrder", args: [42n, 10n ** 18n, 1n] }),
+      encodeFunctionData({ abi: legacy, functionName: "placeBid", args: [nft, 42n, 10n ** 18n, 1n] }),
+      encodeFunctionData({ abi: legacy, functionName: "placeBid", args: [nft, 42n, 10n ** 18n, 1n, "0x"] }),
+    ];
+    // The venue's address is the page-wide check's to judge; the call alone is refused before it runs.
+    const venue = "0x00000000000000000000000000000000000000e2";
+    const request = (wallet: typeof provider, call: string) => wallet.request({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(manaMetaTx(venue, 137, call))] });
+    for (const call of calls) await expect(request(provider, call)).rejects.toMatchObject({ code: 4100 });
+    expect(check).not.toHaveBeenCalled();
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: 137, contract: nft, tokenId: 42n, to: "0x00000000000000000000000000000000000000f1" };
+    for (const call of calls) await expect(request(intentProvider(provider, confirmIntent(transfer), () => true), call)).rejects.toMatchObject({ code: 4100 });
+    expect(sign).not.toHaveBeenCalled();
   });
 
   it("checks and signs one snapshot: an object the caller changes during the check is signed as it was checked", async () => {

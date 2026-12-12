@@ -225,6 +225,9 @@ export function useUpdatePrice(session: Session | null) {
         { ...variables, address: session.address, chainId },
         {
           ...orderDeps(session, chainId),
+          // A managed session signs through the in-app wallet, which signs the new order without asking: the old one must
+          // be provably the account's own. A web3 session's browser wallet shows the new order to its user.
+          signsWithoutAsking: session.kind === 'managed',
           onSigned,
           onCancelled: terms => {
             // The old order is gone even if the new one never lands.

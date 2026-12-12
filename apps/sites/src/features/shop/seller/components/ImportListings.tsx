@@ -17,7 +17,7 @@ import { CENTS_PER_CREDIT, formatUsd, parseManaWei, usdCents } from "@shop/model
 import { shopPath } from "@shop/route-pages";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
-import { usdCentsToUsdWei } from "../../market/lib/trades";
+import { primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, ManaAmount, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
@@ -85,7 +85,7 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
           asset: { kind: "item", contract: item.contractAddress, itemId: BigInt(item.itemId ?? "0") },
           price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(price * CENTS_PER_CREDIT)) },
           beneficiary: account,
-          uses: item.available,
+          uses: primaryListingUses(item.available),
           expiresAtMs,
         });
         await importListing(item, price, {

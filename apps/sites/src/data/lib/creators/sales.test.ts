@@ -563,6 +563,8 @@ describe('updating the price', () => {
 
   it('cancels the old order, then signs and stores a new one at the new price with the same terms', async () => {
     const deps = {
+      // An email account's in-app wallet: the old order must be provably the account's own.
+      signsWithoutAsking: true,
       fetchTrade: vi.fn().mockResolvedValue(await signedByCreator(storedTrade)),
       fetchItemTradeId: vi.fn().mockResolvedValue(null),
       sendTransaction: vi.fn().mockResolvedValue('0xhash'),
@@ -612,6 +614,8 @@ describe('updating the price', () => {
 
   it('can switch the listing to MANA, keeping the same terms', async () => {
     const deps = {
+      // An email account's in-app wallet: the old order must be provably the account's own.
+      signsWithoutAsking: true,
       fetchTrade: vi.fn().mockResolvedValue(await signedByCreator(storedTrade)),
       fetchItemTradeId: vi.fn().mockResolvedValue(null),
       sendTransaction: vi.fn().mockResolvedValue('0xhash'),
@@ -647,6 +651,8 @@ describe('updating the price', () => {
 
   it('refuses an old order the account cannot be shown to have signed, before cancelling it', async () => {
     const deps = {
+      // An email account's in-app wallet: the old order must be provably the account's own.
+      signsWithoutAsking: true,
       fetchTrade: vi.fn().mockResolvedValue(storedTrade),
       fetchItemTradeId: vi.fn(),
       sendTransaction: vi.fn(),
@@ -671,8 +677,37 @@ describe('updating the price', () => {
     expect(deps.signTrade).not.toHaveBeenCalled()
   })
 
+  it("re-prices for a browser wallet without recovering the old order: a contract wallet's, say", async () => {
+    // An EIP-1271 signature (a Safe's) recovers to no key; a browser wallet shows the new order to its user anyway.
+    const contractSigned = { ...storedTrade, signer: SIGNER, signature: `0x${'00'.repeat(65)}` } as Trade
+    const deps = {
+      signsWithoutAsking: false,
+      fetchTrade: vi.fn().mockResolvedValue(contractSigned),
+      fetchItemTradeId: vi.fn(),
+      sendTransaction: vi.fn().mockResolvedValue('0xhash'),
+      waitForTransaction: vi.fn().mockResolvedValue(true),
+      fetchSignatureIndexes: vi.fn().mockResolvedValue(indexes),
+      signTrade: vi.fn().mockResolvedValue('0xsigned'),
+      createTrade: vi.fn().mockResolvedValue('trade-2')
+    }
+    const run = (signsWithoutAsking: boolean) =>
+      updatePrice(
+        { address: SIGNER, chainId: CHAIN_ID, collection, item, tradeId: 'trade-1', price: { kind: 'credits', credits: 80 } },
+        { ...deps, signsWithoutAsking }
+      )
+    await expect(run(false)).resolves.toMatchObject({ tradeId: 'trade-2' })
+    expect(deps.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(deps.signTrade).toHaveBeenCalledTimes(1)
+    // The same order, for the in-app wallet: refused before anything is cancelled.
+    await expect(run(true)).rejects.toMatchObject({ reason: 'generic' })
+    expect(deps.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(deps.signTrade).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses a sold-out item before cancelling its order', async () => {
     const deps = {
+      // An email account's in-app wallet: the old order must be provably the account's own.
+      signsWithoutAsking: true,
       fetchTrade: vi.fn(),
       fetchItemTradeId: vi.fn(),
       sendTransaction: vi.fn(),
@@ -699,6 +734,8 @@ describe('updating the price', () => {
 
   it('stops before cancelling anything when the wallet prompt is dismissed', async () => {
     const deps = {
+      // An email account's in-app wallet: the old order must be provably the account's own.
+      signsWithoutAsking: true,
       fetchTrade: vi.fn().mockResolvedValue(await signedByCreator(storedTrade)),
       fetchItemTradeId: vi.fn(),
       sendTransaction: vi.fn().mockRejectedValue({ code: 4001 }),

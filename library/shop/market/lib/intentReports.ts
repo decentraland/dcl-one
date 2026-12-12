@@ -1,11 +1,11 @@
 // Where a browser wallet's signing-intent mismatches are counted (`intentProvider.ts`). Its own module, with no
 // runtime imports, so a host can set the reporter at start-up without loading the checks.
-import type { MismatchReason, SigningIntent } from "./signingIntent";
+import type { BoundKind, MismatchReason, SigningIntent } from "./signingIntent";
 
 /** A browser wallet's mismatch, as it is reported: which operation, which typed data, which part. Never a value. */
 export interface IntentMismatchReport {
   readonly intent: SigningIntent["kind"] | "unknown";
-  readonly kind: "trade" | "transfer";
+  readonly kind: BoundKind;
   readonly reason: MismatchReason | "unconfirmed" | "spent" | "account";
 }
 

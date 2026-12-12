@@ -14,7 +14,7 @@ import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
-import { createPrimaryUsdPeggedListing, ensureMinter, usdCentsToUsdWei } from "../../market/lib/trades";
+import { createPrimaryUsdPeggedListing, ensureMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -69,7 +69,7 @@ export function PrimaryListForm({ item, chainId = settlementChainId(), onClose, 
             asset: { kind: "item", contract: item.contractAddress, itemId: BigInt(item.blockchainItemId) },
             price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(value * CENTS_PER_CREDIT)) },
             beneficiary: account ?? "",
-            uses: item.remainingSupply,
+            uses: primaryListingUses(item.remainingSupply),
             expiresAtMs,
           });
           const trade = await createPrimaryUsdPeggedListing({

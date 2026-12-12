@@ -144,6 +144,13 @@ const TRANSFERS = parseAbi([
   "function safeBatchTransferFrom(address from, address to, uint256[] tokenIds, bytes data)",
 ]);
 const TRANSFER_SELECTORS: ReadonlySet<string> = new Set(["0x23b872dd", "0x42842e0e", "0xb88d4fde", "0xf3993d11", "0x28cfbd46"]);
+// The older Polygon venues' order and bid: MarketplaceV2's `createOrder` (both overloads) and BidV2's `placeBid` (both
+// overloads). A listing or a bid, so never signed without an intent; and no intent describes them (the Shop lists and
+// bids on the off-chain marketplace), so they are never signed at all. No flow here sends them.
+const LEGACY_SELECTORS: ReadonlySet<string> = new Set(["0x6f652e1a", "0xa1ba444d", "0x81281be8", "0xac063725"]);
+
+/** Typed data signed only against an intent. `legacy`: an older venue's order or bid, which no intent signs. */
+export type BoundKind = "trade" | "transfer" | "legacy";
 
 const UINT = /^\d{1,78}$/;
 const HEX = /^0x([0-9a-fA-F]{2})*$/;
@@ -187,14 +194,20 @@ function chainSalt(chainId: number): string {
   return `0x${chainId.toString(16).padStart(64, "0")}`;
 }
 
-/** The typed data must be signed only against an intent: a `Trade`, or a meta-transaction whose call moves an NFT. */
-export function boundKind(typedData: unknown): "trade" | "transfer" | null {
+/**
+ * The typed data must be signed only against an intent: a `Trade`, a meta-transaction whose call moves an NFT, or one
+ * that places an order or a bid on an older venue (`legacy`, which no intent matches).
+ */
+export function boundKind(typedData: unknown): BoundKind | null {
   if (!isRecord(typedData)) return null;
   if (typedData.primaryType === "Trade") return "trade";
   if (typedData.primaryType === "MetaTransaction" && isRecord(typedData.message)) {
     for (const field of ["functionData", "functionSignature"]) {
       const call = typedData.message[field];
-      if (typeof call === "string" && TRANSFER_SELECTORS.has(call.slice(0, 10).toLowerCase())) return "transfer";
+      if (typeof call !== "string") continue;
+      const selector = call.slice(0, 10).toLowerCase();
+      if (TRANSFER_SELECTORS.has(selector)) return "transfer";
+      if (LEGACY_SELECTORS.has(selector)) return "legacy";
     }
   }
   return null;

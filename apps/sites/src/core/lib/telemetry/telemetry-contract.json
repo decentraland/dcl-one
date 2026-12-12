@@ -3754,6 +3754,7 @@
         "typed_kind": {
           "kind": "enum-string",
           "values": [
+            "legacy",
             "trade",
             "transfer"
           ],

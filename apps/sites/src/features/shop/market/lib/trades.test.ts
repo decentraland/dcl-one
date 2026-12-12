@@ -21,6 +21,7 @@ import { CHAIN } from "@shop/model/chain";
 import { fakeChain, fakeWallet, noWait } from "../testing";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import type { BidIntent, SigningIntent } from "@shop/market/lib/signingIntent";
 import { collectionV2, COLLECTION_V2_ABI, COUPON_MANAGER_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { executeMetaTransactionData, MetaTransactionError, metaTransactionTypedData, normalizeV, sendMetaTransaction } from "./metaTx";
@@ -37,6 +38,7 @@ import {
   isResaleTrade,
   onChainTrade,
   OFFCHAIN_MARKETPLACE_TYPES,
+  primaryListingUses,
   tradePrice,
   tradeTypedData,
   TRADE_ASSET,
@@ -157,6 +159,41 @@ describe("signing listings and bids", () => {
     expect(trade.sent[0]).toMatchObject({ assetType: TRADE_ASSET.COLLECTION_ITEM, itemId: "7" });
     expect(trade.received[0]?.beneficiary).toBe(wallet.address);
     expect(isResaleTrade(trade)).toBe(false);
+  });
+
+  it("a primary listing is confirmed with the uses it is signed with, when the screen counts none or a fraction left", async () => {
+    const reports: IntentMismatchReport[] = [];
+    setIntentMismatchReporter((report) => reports.push(report));
+    try {
+      const wallet = fakeWallet();
+      const item = { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON };
+      const expiresAtMs = NOW + 1000;
+      const confirmed = (uses: number) =>
+        confirmIntent({
+          kind: "listing",
+          account: wallet.address,
+          chainId: CHAIN.POLYGON,
+          asset: { kind: "item", contract: COLLECTION, itemId: 7n },
+          price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(150)) },
+          beneficiary: wallet.address,
+          uses,
+          expiresAtMs,
+        });
+      // What PrimaryListModal and the bulk import confirm, for a browser wallet: the signed order, and no report.
+      for (const left of [0, 2.5]) {
+        const provider = intentProvider(wallet, confirmed(primaryListingUses(left)), () => true);
+        const trade = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider, item, usdCents: 150, uses: left, expiresAtMs }, deps);
+        expect(trade.checks.uses).toBe(primaryListingUses(left));
+      }
+      expect([primaryListingUses(0), primaryListingUses(2.5), primaryListingUses(undefined)]).toEqual([1, 2, 1]);
+      expect(reports).toEqual([]);
+      // The raw count, confirmed as the screen had it, is a mismatch the browser wallet reports.
+      const provider = intentProvider(wallet, confirmed(0), () => true);
+      await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider, item, usdCents: 150, uses: 0, expiresAtMs }, deps);
+      expect(reports).toEqual([{ intent: "listing", kind: "trade", reason: "uses" }]);
+    } finally {
+      setIntentMismatchReporter(null);
+    }
   });
 
   it("a bid offers ERC20 MANA for a token or for an item", async () => {

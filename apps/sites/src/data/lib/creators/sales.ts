@@ -357,7 +357,9 @@ export async function sellItem(params: SellItemParams, deps: SellItemDeps): Prom
   try {
     const indexes = await deps.fetchSignatureIndexes(params.address, params.chainId)
     const trade = buildItemOrder(params, indexes, (deps.randomSalt ?? randomSalt)())
-    // The creator confirmed these params: the sell form's, or a new price on the terms of an order they signed.
+    // The creator confirmed these params: the sell form's, or a new price on the terms of an order they signed. Until the
+    // creators' pages build the intent from the form themselves, it mirrors the order's own params: it pins what is
+    // signed to them, not to what the screen showed.
     const signature = await deps.signTrade(trade, confirmIntent(listingIntent(params)))
     deps.onSigned?.()
     const tradeId = await deps.createTrade({ ...trade, signature })
@@ -448,6 +450,12 @@ export type UpdatePriceDeps = Omit<CancelListingDeps, 'onSigned'> &
     onSigned?: (step: 'cancel' | 'sign') => void
     /** The old listing is gone; a failure from here on leaves the item off sale. */
     onCancelled?: (terms: ListingTerms) => void
+    /**
+     * The wallet signs without asking (an email account's in-app wallet): the new order reuses the old one's payee and
+     * expiry, so they are read only from an order this account provably signed. A browser wallet shows the new order
+     * to its user, so any order the account can cancel will do (a contract wallet's included).
+     */
+    signsWithoutAsking: boolean
   }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -486,9 +494,9 @@ export async function updatePrice(params: UpdatePriceParams, deps: UpdatePriceDe
       { tradeId, contractAddress: params.collection.contractAddress!, itemId: params.item.tokenId! },
       deps
     )
-    // The new order keeps the old one's beneficiary and expiry, which the creator confirmed when they signed it: read
-    // only from an order provably theirs, before it is taken down.
-    if (!(await isTradeSignedBy(trade, params.address)))
+    // The new order keeps the old one's beneficiary and expiry, which the creator confirmed when they signed it. For a
+    // wallet that signs without asking, they are read only from an order provably theirs, before it is taken down.
+    if (deps.signsWithoutAsking && !(await isTradeSignedBy(trade, params.address)))
       throw new SellItemError('generic', `The current listing of item ${params.item.id} is not one this account signed`)
     terms = getListingTerms(trade, params.address)
     await cancelOrder(trade, { ...deps, onSigned: () => deps.onSigned?.('cancel') })

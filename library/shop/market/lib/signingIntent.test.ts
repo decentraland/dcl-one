@@ -338,6 +338,35 @@ describe("a transfer", () => {
   });
 });
 
+describe("an older venue's order or bid", () => {
+  // MarketplaceV2's createOrder and BidV2's placeBid, each overload: a listing and a bid no intent describes.
+  const LEGACY = parseAbi([
+    "function createOrder(address nftAddress, uint256 assetId, uint256 priceInWei, uint256 expiresAt)",
+    "function createOrder(uint256 assetId, uint256 priceInWei, uint256 expiresAt)",
+    "function placeBid(address tokenAddress, uint256 tokenId, uint256 price, uint256 duration)",
+    "function placeBid(address tokenAddress, uint256 tokenId, uint256 price, uint256 duration, bytes fingerprint)",
+  ]);
+  const calls = [
+    encodeFunctionData({ abi: LEGACY, functionName: "createOrder", args: [COLLECTION, 42n, 10n ** 18n, 1n] }),
+    encodeFunctionData({ abi: LEGACY, functionName: "createOrder", args: [42n, 10n ** 18n, 1n] }),
+    encodeFunctionData({ abi: LEGACY, functionName: "placeBid", args: [COLLECTION, 42n, 10n ** 18n, 1n] }),
+    encodeFunctionData({ abi: LEGACY, functionName: "placeBid", args: [COLLECTION, 42n, 10n ** 18n, 1n, "0x"] }),
+  ];
+
+  it("is bound, in either call field, and no intent signs it", () => {
+    expect(calls.map((call) => call.slice(0, 10))).toEqual(["0x6f652e1a", "0xa1ba444d", "0x81281be8", "0xac063725"]);
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND };
+    for (const call of calls) {
+      for (const field of ["functionData", "functionSignature"]) {
+        const typed = { primaryType: "MetaTransaction", message: { [field]: call } };
+        expect(boundKind(typed)).toBe("legacy");
+        refused(listing, typed);
+        refused(transfer, typed);
+      }
+    }
+  });
+});
+
 describe("boundKind", () => {
   it("names a trade and an NFT transfer, and nothing else", () => {
     expect(boundKind(listed())).toBe("trade");

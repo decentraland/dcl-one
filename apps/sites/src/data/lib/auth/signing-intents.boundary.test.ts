@@ -41,8 +41,9 @@ const SITES = "apps/sites/src";
 const SHOP = `${SITES}/features/shop`;
 
 // Where the account confirms: each turns what its screen showed into a confirmed intent. The creators' orders are
-// confirmed where they are built (sales.ts), from the sell form's values or a new price on an order the creator
-// provably signed, and bound by the hook that signs them.
+// confirmed where they are built (sales.ts) and bound by the hook that signs them. Until the creators' pages build the
+// intent from the form themselves, that intent mirrors the order's own params: it pins what is signed to them, not to
+// what the screen showed.
 const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/seller/pages/TokenSell.tsx`]: { binds: `${SHOP}/seller/pages/TokenSell.tsx` },
   [`${SHOP}/seller/components/PrimaryListModal.tsx`]: { binds: `${SHOP}/seller/components/PrimaryListModal.tsx` },
@@ -101,5 +102,17 @@ describe("signing intents", () => {
     expect(users("setIntentMismatchReporter", "library/shop/market/lib/intentReports.ts")).toEqual([`${SITES}/data/lib/auth/signing-intent-report.ts`]);
     // Installed by the app's root, so it is set on every page before any flow can sign.
     expect(users("installSigningIntentReporter", `${SITES}/data/lib/auth/signing-intent-report.ts`)).toEqual([`${SITES}/routes/root.tsx`]);
+  });
+
+  it("confirm a primary listing with the uses its builder signs", () => {
+    // The builder signs at least one whole use; a screen's raw count (none left, a fraction) would be a mismatch.
+    expect(users("primaryListingUses", `${SHOP}/market/lib/trades.ts`)).toEqual([
+      `${SHOP}/seller/components/ImportListings.tsx`,
+      `${SHOP}/seller/components/PrimaryListModal.tsx`,
+    ]);
+    for (const path of [`${SHOP}/seller/components/ImportListings.tsx`, `${SHOP}/seller/components/PrimaryListModal.tsx`]) {
+      const confirmed = FILES.get(path)!.match(/confirmIntent\(\{[\s\S]*?\}\);/)?.[0] ?? "";
+      expect(confirmed, path).toMatch(/\buses: primaryListingUses\(/);
+    }
   });
 });
