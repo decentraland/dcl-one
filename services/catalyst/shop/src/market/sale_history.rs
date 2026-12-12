@@ -49,6 +49,12 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     DEFERRED_RECEIPTS.descriptor,
 ];
 
+/// Expose the initial sample before competing for the accounting lease so
+/// a standby worker's first deferrals can contribute to the alert rate.
+pub(super) fn register_receipt_counter(net: ChainNet) {
+    DEFERRED_RECEIPTS.handle([net.db_name()]).increment(0);
+}
+
 /// The caller still holds the cursor in the transaction that changed its
 /// version. Compose only consecutive changes to the unacknowledged history.
 pub(super) async fn record_change(

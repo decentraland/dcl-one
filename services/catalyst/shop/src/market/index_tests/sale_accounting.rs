@@ -3732,6 +3732,27 @@ async fn sales_measure_publication_lag_after_the_end_witness() {
     );
 }
 
+#[test]
+fn standby_receipt_counter_exposes_zero_and_preserves_existing_deferrals() {
+    use crate::market::sale_history::{DEFERRED_RECEIPTS, register_receipt_counter};
+
+    let recorder = dcl_metrics::Registry::new(&[crate::market::SALES_METRICS])
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    dcl_metrics::with_local_recorder(&recorder, || {
+        let metric = "catalyst_index_sales_deferred_receipts_total";
+        register_receipt_counter(ChainNet::Matic);
+        let scrape = recorder.handle().render();
+        assert!(scrape.contains(&format!(r#"{metric}{{network="matic"}} 0"#)));
+        assert!(!scrape.contains(&format!(r#"{metric}{{network="ethereum"}}"#)));
+        DEFERRED_RECEIPTS.handle(["matic"]).increment(3);
+        register_receipt_counter(ChainNet::Matic);
+        let scrape = recorder.handle().render();
+        assert!(scrape.contains(&format!(r#"{metric}{{network="matic"}} 3"#)));
+    });
+}
+
 /// Run the pass on the recorder's thread and read each series from the
 /// index worker's Prometheus exposition. Absent series count as zero.
 fn measured_fold(

@@ -444,16 +444,15 @@ tests:
     interval: 1m
     input_series:
       - series: 'catalyst_index_sales_deferred_receipts_total{cluster="a",job="catalyst-index",network="matic",instance="first"}'
-        values: '48 96x4 144x4 192x19'
+        values: '0 48x4 96x4 144x21'
       - series: 'catalyst_index_sales_deferred_receipts_total{cluster="a",job="catalyst-index",network="matic",instance="second"}'
-        # The counter appears on the first deferral. At minute 15 the
-        # second worker has no prior sample, so only the first worker's
-        # increase keeps the alert pending through the handover.
-        values: '_x15 48x4 96x10'
+        # The standby exports zero until its first deferral at minute 17,
+        # six minutes after the old worker last deferred a receipt.
+        values: '0x16 48x4 96x10'
       - series: 'catalyst_index_sales_deferred_receipts_total{cluster="a",job="catalyst-index",network="ethereum",instance="first"}'
-        values: '48 96x29'
+        values: '0 48x31'
       - series: 'catalyst_index_sales_deferred_receipts_total{cluster="b",job="catalyst-index",network="matic",instance="first"}'
-        values: '48 96x29'
+        values: '0 48x31'
     alert_rule_test:
       - alertname: CatalystIndexSalesReceiptsDeferred
         eval_time: 15m
@@ -465,16 +464,16 @@ tests:
             exp_annotations:
               summary: 'Sales receipt retries on matic keep exceeding the transaction budget'
       - alertname: CatalystIndexSalesReceiptsDeferred
-        eval_time: 24m
+        eval_time: 26m
         exp_alerts:
           - exp_labels: {cluster: a, job: catalyst-index, network: matic, severity: warning, team: operators}
             exp_annotations:
               summary: 'Sales receipt retries on matic keep exceeding the transaction budget'
       - alertname: CatalystIndexSalesReceiptsDeferred
-        eval_time: 30m
+        eval_time: 32m
         exp_alerts: []
 
-  - name: first deferral creates the series and the next increase starts the alert timer
+  - name: deferral before the first scrape still needs a second increase
     interval: 1m
     input_series:
       - series: 'catalyst_index_sales_deferred_receipts_total{cluster="a",job="catalyst-index",network="matic",instance="first"}'

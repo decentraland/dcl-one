@@ -1707,6 +1707,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
             && state.settings.market.indexes.serves_mainnet(net)
             && let Some(url) = state.chain_rpc_url(net)
         {
+            super::sale_history::register_receipt_counter(net);
             let pool = state.pool.clone();
             jobs.spawn_periodic_leased(
                 format!("sale-categories-{}", net.db_name()),
