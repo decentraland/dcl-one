@@ -88,7 +88,8 @@ describe('the purchase dialog’s avatar window', () => {
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
     const stop = screen.getByRole('button', { name: 'Stop' })
-    expect(stop).toHaveAttribute('aria-pressed', 'true')
+    // named for what a press does, with no pressed state to read as "Stop, pressed"
+    expect(stop).not.toHaveAttribute('aria-pressed')
     // The button's own box and the hint's (here the mocked window's) are shut again inside the opening; the hint stands
     // over the button.
     expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [stop.getBoundingClientRect(), hint()!.getBoundingClientRect()]))
@@ -102,6 +103,7 @@ describe('the purchase dialog’s avatar window', () => {
     expect(hands(l)).toEqual([])
     fireEvent.click(stop)
     expect(opened(l)).toMatchObject({ playing: false })
+    expect(screen.getByRole('button', { name: 'Play' })).not.toHaveAttribute('aria-pressed')
     fireEvent.click(screen.getByRole('button', { name: 'Play' }))
     expect(opened(l)).toMatchObject({ playing: true })
   })
@@ -252,19 +254,56 @@ describe('the purchase dialog’s avatar window', () => {
     expect(hands(l)[1]!.hand).toEqual({ kind: 'zoom', zoom: Math.exp(0.3), anchor: 0.25 })
   })
 
-  it('sends the wheel waiting for its frame when the window moves before it', async () => {
+  it('keeps the wheel waiting for its frame through a move of the window, at the point it was asked at', async () => {
     const l = link()
     const ui = createShopOverlay(vi.fn(), l)
     await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
-    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    // Frames run only when the test says.
+    const waiting: FrameRequestCallback[] = []
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => waiting.push(callback))
+    const nextFrame = (): void => act(() => waiting.splice(0).forEach((callback) => callback(0)))
     fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 200, clientY: 314 })
     expect(hands(l)).toEqual([])
     const moved = { ...WINDOW, y: 150 }
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ ...moved, left: moved.x, top: moved.y, right: moved.x + moved.width, bottom: moved.y + moved.height, toJSON: () => null } as DOMRect)
     await act(async () => void window.dispatchEvent(new Event('resize')))
+    expect(opened(l)).toMatchObject({ rect: moved })
+    expect(hands(l)).toEqual([])
+    nextFrame()
     expect(hands(l).map((h) => h.hand)).toEqual([{ kind: 'zoom', zoom: Math.exp(0.3), anchor: 0.25 }])
+    // the next turn of the wheel is read against where the window is now
+    fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 200, clientY: 264 })
+    nextFrame()
+    const second = hands(l).at(-1)?.hand as { kind: string; zoom: number; anchor: number }
+    expect(second.kind).toBe('zoom')
+    expect(second.zoom).toBeCloseTo(Math.exp(0.6), 10)
+    // (264 - 150) / 456: against the window where it was first measured it would be (264 - 200) / 456
+    expect(second.anchor).toBe(0.25)
     frame.mockRestore()
+  })
+
+  it('keeps turning the avatar through a move of the window mid-drag', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    const id = opened(l)!.id
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
+    const root = overlayRoot()
+    fireEvent.pointerDown(root, { pointerId: 1, button: 0, clientX: 200, clientY: 400 })
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 230, clientY: 400 })
+    await waitFor(() => expect(hands(l)).toHaveLength(1))
+    // the card re-centres (a notice appears) or the page is resized while the buyer holds the avatar
+    const moved = { ...WINDOW, y: 150 }
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ ...moved, left: moved.x, top: moved.y, right: moved.x + moved.width, bottom: moved.y + moved.height, toJSON: () => null } as DOMRect)
+    await act(async () => void window.dispatchEvent(new Event('resize')))
+    expect(opened(l)).toMatchObject({ rect: moved })
+    expect(root.style.cursor).toBe('grabbing')
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 250, clientY: 400 })
+    await waitFor(() => expect(hands(l)).toHaveLength(2))
+    expect(hands(l)[1]).toMatchObject({ id, hand: { kind: 'drag', dx: 20 } })
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 250, clientY: 400 })
+    expect(root.style.cursor).toBe('grab')
   })
 
   it('draws no avatar for a cart, a NAME, or where the page has no line to the app', async () => {

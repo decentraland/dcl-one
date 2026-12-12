@@ -130,12 +130,19 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   useEffect(() => {
     if (state !== 'ready') zoom.current = 1
   }, [state])
+  // Where the window is now, read by the listeners below as they run: the window moving (a resize, the HUD's scale, the
+  // card re-centring) neither drops a drag under way nor the wheel waiting for its frame.
+  const where = useRef(rect)
+  where.current = rect
+  const measured = rect != null
   useEffect(() => {
     const root = self.current?.closest<HTMLElement>('[data-shell-dialog]')
-    if (state !== 'ready' || rect == null || root == null) return
+    if (state !== 'ready' || !measured || root == null) return
     const pane = self.current
-    const inside = (e: MouseEvent): boolean =>
-      (e.target === root || e.target === pane) && e.clientX >= rect.x && e.clientX < rect.x + rect.width && e.clientY >= rect.y && e.clientY < rect.y + rect.height
+    const inside = (e: MouseEvent): boolean => {
+      const at = where.current
+      return at != null && (e.target === root || e.target === pane) && e.clientX >= at.x && e.clientX < at.x + at.width && e.clientY >= at.y && e.clientY < at.y + at.height
+    }
     const hand = (h: ShopPreviewHand): void => link.post({ type: SHOP_PREVIEW_INPUT, v: SHOP_PREVIEW_PROTOCOL, id, hand: h })
     let drag: { pointer: number; x: number } | null = null
     // Sent at most once a frame: the drag since the last one (in screen pixels: the engine turns the avatar a degree a
@@ -181,13 +188,14 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       grab(e)
     }
     const wheel = (e: WheelEvent): void => {
-      if (!inside(e)) return
+      const at = where.current
+      if (at == null || !inside(e)) return
       e.preventDefault()
       setHandled(true)
       const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
       if (next === zoom.current) return
       zoom.current = next
-      pending.zoom = { zoom: next, anchor: (e.clientY - rect.y) / rect.height }
+      pending.zoom = { zoom: next, anchor: (e.clientY - at.y) / at.height }
       schedule()
     }
     root.addEventListener('pointerdown', down)
@@ -203,14 +211,14 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       root.removeEventListener('pointercancel', up)
       root.removeEventListener('lostpointercapture', up)
       root.removeEventListener('wheel', wheel)
-      // what is waiting for its frame goes now: the window moved (this runs again), or the dialog closed
+      // what is waiting for its frame goes now: the avatar is no longer drawn here, or the dialog closed
       if (pending.frame !== 0) {
         cancelAnimationFrame(pending.frame)
         flush()
       }
       root.style.cursor = ''
     }
-  }, [state, rect, link, id])
+  }, [state, measured, link, id])
 
   // Open once the avatar is drawn, never before: until then the app's page, not the avatar, is under the window.
   useLayoutEffect(() => {
@@ -231,7 +239,8 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
         </span>
       )}
       {state === 'ready' && emote && (
-        <button ref={button} type="button" className={styles.play} aria-pressed={playing} onClick={() => setPlaying((on) => !on)}>
+        // Named for what a press does (Stop while it plays, Play while stopped): no pressed state, which would read "Stop, pressed".
+        <button ref={button} type="button" className={styles.play} onClick={() => setPlaying((on) => !on)}>
           {playing ? 'Stop' : 'Play'}
         </button>
       )}
