@@ -269,7 +269,9 @@ fn route(logs: Vec<RpcLog>, filters: &[&Filter]) -> impl Iterator<Item = Vec<Rpc
                 count += 1;
             }
         }
-        remaining.push((Some(log), count));
+        if count != 0 {
+            remaining.push((Some(log), count));
+        }
     }
     routes.into_iter().map(move |indices| {
         indices
@@ -934,12 +936,19 @@ mod tests {
     fn each_routed_log_moves_to_its_last_recipient() {
         let only_a = filter_of(&[group(&["0xaa"], json!([["0xt1"]]))]).unwrap();
         let both = filter_of(&[group(&["0xaa", "0xbb"], json!([]))]).unwrap();
-        let input = vec![log("0xAA", "0xT1", 1), log("0xbb", "0xt2", 2)];
-        let pointers = input.iter().map(|l| l.address.as_ptr()).collect::<Vec<_>>();
-        let mut shares = route(input, &[&only_a, &both]);
-        let first = shares.next().unwrap();
-        assert_eq!(first.len(), 1);
-        assert_ne!(first[0].address.as_ptr(), pointers[0]);
+        let input = vec![
+            log("0xAA", "0xT1", 1),
+            log("0xcc", "0xt1", 2), // No recipient, between two routed payloads.
+            log("0xbb", "0xt2", 3),
+        ];
+        let pointers = [input[0].address.as_ptr(), input[2].address.as_ptr()];
+        let mut shares = route(input, &[&only_a, &only_a, &both]);
+        for _ in 0..2 {
+            let copy = shares.next().unwrap();
+            assert_eq!(copy.len(), 1);
+            assert_eq!(copy[0].address, "0xAA");
+            assert_ne!(copy[0].address.as_ptr(), pointers[0]);
+        }
         let last = shares.next().unwrap();
         assert_eq!(
             last.iter().map(|l| l.address.as_ptr()).collect::<Vec<_>>(),

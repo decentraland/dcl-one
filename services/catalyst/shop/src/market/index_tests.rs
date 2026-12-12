@@ -11574,7 +11574,37 @@ mod supervisor {
         .into();
         assert_eq!(together_calls, expected, "{together_calls:#?}");
         assert_eq!(sent, 10, "the shared walk's own requests");
-        assert_eq!(alone_calls.len(), 18, "{alone_calls:#?}");
+        let checkpoint = format!("header {}", s + 498);
+        let closing = format!("header {}", s + 1_498);
+        let one = format!("logs {}..{} x1", s + 499, s + 1_498);
+        let two = format!("logs {}..{} x2", s + 499, s + 1_498);
+        let fees = format!("logs {}..{} x5", s + 499, s + 1_498);
+        assert_eq!(
+            alone_calls,
+            [
+                // NFT reads the venue and collection in one filter.
+                checkpoint.as_str(),
+                "head",
+                "finalized",
+                &two,
+                &checkpoint,
+                &closing,
+                "head",
+                "finalized",
+                // Sales reads the collection, store and historical fees.
+                checkpoint.as_str(),
+                "head",
+                "finalized",
+                &one,
+                &one,
+                &fees,
+                &checkpoint,
+                &closing,
+                "head",
+                "finalized",
+            ],
+            "{alone_calls:#?}"
+        );
         for table in PROJECTION_TABLES {
             assert_eq!(
                 table_rows(&together.pool, table).await,
@@ -14587,6 +14617,71 @@ mod recovery {
             block_hash: None,
             transaction_hash: Some(format!("0x{:064x}", block * 1_000 + amount)),
         }
+    }
+
+    #[tokio::test]
+    async fn ethereum_brackets_the_window_and_counts_only_committed_work() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let recorder = dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let ix = ManaTransfersIndex {
+            net: ChainNet::Ethereum,
+        };
+        let event = RpcLog {
+            address: mana_transfers::contract(ix.net),
+            ..mana_log(50, ALICE, BOB, 1)
+        };
+        let bad = RpcLog {
+            data: "0x00".into(),
+            ..event.clone()
+        };
+        let chain = FakeChain::new(100, vec![bad], 1_000, 100);
+        chain.chain_id.store(1, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000), false);
+        let err = try_pass(&st, &url, &ix).await.unwrap_err();
+        assert!(format!("{err:#}").contains("invalid MANA amount width"));
+        assert!(!handle.render().contains("catalyst_index_committed_"));
+
+        *chain.logs.lock() = vec![log_json(&event)];
+        chain.calls.lock().clear();
+        assert!(pass(&st, &url, &ix).await.published);
+        assert_eq!(
+            *chain.calls.lock(),
+            [
+                "head",
+                "header 0",
+                "header 88",
+                "logs 0..88 x1",
+                "header 88",
+                "head"
+            ]
+        );
+        let scrape = handle.render();
+        for (name, expected) in [
+            ("committed_blocks_total", 89),
+            ("committed_logs_total", 1),
+            ("committed_rows_total", 1),
+            ("fold_seconds_count", 1),
+            ("publication_lag_blocks_count", 1),
+            ("publication_lag_blocks_sum", 12),
+        ] {
+            let key =
+                format!(r#"catalyst_index_{name}{{indexer="mana_transfers",network="ethereum"}} "#);
+            let value = scrape
+                .lines()
+                .find_map(|line| line.strip_prefix(&key))
+                .and_then(|n| n.parse::<u64>().ok());
+            assert_eq!(value, Some(expected), "{key} in {scrape}");
+        }
+        db.drop().await;
     }
 
     async fn rows(pool: &PgPool, table: &str) -> Vec<String> {

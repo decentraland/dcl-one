@@ -140,6 +140,25 @@ excluding held and cancelled folds. The p95 over 15 minutes is
 on successful publications. Check its sample count and cursor freshness
 together since a projection unable to publish emits no new lag samples.
 
+**Grouped routing allocations (2026-12-12).** A standalone optimized Rust
+fixture routed 10,000 logs to three filters in order. Each log had a
+lowercase address, two lowercase topics, a 256-byte data string and both
+hashes. A counting allocator measured routing after building the inputs,
+including temporary buffers and vector growth. Each filter consumed its
+own contiguous vector. The control lowercased and cloned per filter. The
+shared router normalized each key once and moved a matching payload to
+its final recipient. All three runs gave the same ordered output digests
+and allocation counts.
+
+| Matching filters per log | Control allocation calls | Shared router allocation calls |
+| --- | ---: | ---: |
+| One, rotating across three filters | 140,033 | 38 |
+| All three | 360,039 | 200,044 |
+| 60% one, 20% all three, 20% none | 162,033 | 40,038 |
+
+These counts exclude RPC decoding and SQL. They measure allocation calls,
+not peak process memory or pass latency.
+
 The index process increments `catalyst_index_fold_holds_total` by indexer, network and outcome each time a pass leaves its fold to a later one because a backfill is owed: `held` while the standing publication keeps serving, `expired` when that publication aged past the ready window and was withdrawn. `catalyst_index_nft_backfill_withdrawals_total` counts, by network, the backfill lane windows that wrote rows and so withdrew the publication until their fold.
 
 The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.
