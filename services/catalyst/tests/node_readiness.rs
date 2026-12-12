@@ -520,6 +520,8 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             if swept
                 && let Some(held) = holder().await
                 && held.0 != original
+                // The advisory locks are visible before the fence updates commit.
+                && held.1 > generation
             {
                 break held;
             }

@@ -604,6 +604,20 @@ mod tests {
                 .unwrap(),
             Decision::Full
         ));
+        // Model a later roster after the redeemed hold has aged. The SQL clock
+        // precedes the response, so subtracting the roster's monotonic age can
+        // otherwise put the sample before redemption on a busy runner.
+        let aged = sqlx::query(
+            "UPDATE social.world_admission_reservations
+             SET created_at=created_at-interval '10 seconds',
+                 redeemed_at=redeemed_at-interval '10 seconds'
+             WHERE grant_id=$1 AND redeemed_at IS NOT NULL",
+        )
+        .bind(first.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(aged.rows_affected(), 1);
         let moved = reserve_on(&pool, &world, true, &b, &empty(), 1, b"other")
             .await
             .unwrap()
