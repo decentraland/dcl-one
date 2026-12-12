@@ -606,17 +606,24 @@ pub fn apply_impulses(
     let add = |sum: &mut Option<Vector3>, push: Vector3| {
         *sum = Some(sum.unwrap_or_default() + push);
     };
+    // a split push is reported only when a scene sent it, so a scene can tell none from zero
+    let add_sent = |sum: &mut Option<Vector3>, sent: Option<Vector3>| {
+        if sent.is_some() {
+            add(sum, finite_push(sent));
+        }
+    };
 
     for (impulse, entity) in impulses {
         if !containing_scenes.contains(&entity.root) {
             continue;
         }
 
-        let legacy = finite_push(impulse.0.vector);
-        let new = finite_push(impulse.0.physics_vector);
-        add(&mut info.0.legacy_impulse, legacy);
-        add(&mut info.0.impulse, new);
-        add(&mut info.0.external_velocity, legacy + new);
+        add_sent(&mut info.0.legacy_impulse, impulse.0.vector);
+        add_sent(&mut info.0.impulse, impulse.0.physics_vector);
+        add(
+            &mut info.0.external_velocity,
+            finite_push(impulse.0.vector) + finite_push(impulse.0.physics_vector),
+        );
     }
 
     // forces are reported per frame as forces here, and as their mean over a scene's period by
@@ -626,13 +633,11 @@ pub fn apply_impulses(
             continue;
         }
 
-        let legacy = finite_push(force.0.vector);
-        let new = finite_push(force.0.physics_vector);
-        add(&mut info.0.legacy_force, legacy);
-        add(&mut info.0.force, new);
+        add_sent(&mut info.0.legacy_force, force.0.vector);
+        add_sent(&mut info.0.force, force.0.physics_vector);
         add(
             &mut info.0.external_velocity,
-            (legacy + new) * time.delta_secs(),
+            (finite_push(force.0.vector) + finite_push(force.0.physics_vector)) * time.delta_secs(),
         );
     }
 }

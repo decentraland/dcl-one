@@ -177,6 +177,18 @@ describe('Physics impulse helper system should', () => {
     expect(impulse.eventId).toBe(1)
   })
 
+  it('keep the options after an undefined magnitude', async () => {
+    const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
+
+    await tick()
+    const applyImpulse = physics.applyImpulseToPlayer as (...args: unknown[]) => void
+    applyImpulse({ x: 0, y: 3, z: 0 }, undefined, { legacy: false })
+
+    const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(impulse.vector).toBeUndefined()
+    expect(impulse.physicsVector).toEqual({ x: 0, y: 3, z: 0 })
+  })
+
   it('write a new-style impulse alone with no legacy vector', async () => {
     const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
 

@@ -46,7 +46,9 @@ export function arriveLegacy(impulse: Vector3 | undefined, meanForce: Vector3 | 
 // The engine moves the player itself: nothing legacy carries on.
 export function resetLegacy() {
   Vector3.copyFrom(Vector3.Zero(), side);
+  Vector3.copyFrom(Vector3.Zero(), force);
   lift = 0;
+  clock = 0;
   holds = held = false;
   upward = false;
 }

@@ -121,9 +121,10 @@ function initFrame() {
   }
   engineDriven = movementInfo?.requestedVelocity === undefined
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
-  // a takeover drops the legacy pushes; a missing requestedVelocity alone is not one: the engine reports none while the
-  // scene sends zero, which a push from standing still starts from
-  if (engineDriven || horizontalResync) resetLegacy();
+  // a takeover (a timed movePlayerTo, or the engine applying another velocity than ours) drops the legacy pushes; a
+  // carry with no requested velocity is not one: the engine reports none while the scene sends zero, as it does
+  // standing still, on a moving platform too
+  if (horizontalResync || engineMoveVelocity !== undefined) resetLegacy();
 }
 
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read

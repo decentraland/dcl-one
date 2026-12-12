@@ -43,7 +43,9 @@ export function magnitudeAndOptions(
   magnitudeOrOptions?: number | PushOptions,
   options?: PushOptions
 ): [number | undefined, PushOptions | undefined] {
-  return typeof magnitudeOrOptions === 'number' ? [magnitudeOrOptions, options] : [undefined, magnitudeOrOptions]
+  return typeof magnitudeOrOptions === 'number'
+    ? [magnitudeOrOptions, options]
+    : [undefined, magnitudeOrOptions ?? options]
 }
 
 /**

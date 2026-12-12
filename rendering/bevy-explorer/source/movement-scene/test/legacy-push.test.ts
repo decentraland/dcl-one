@@ -45,10 +45,12 @@ test('a legacy force of 4g climbs at the speed of its first tick, 0.6 m/s, at an
   }
 })
 
-test('a legacy force between g and 4g holds the player, drifting as the fixed tick steps around 0', () => {
+test('a legacy force between g and 4g holds the player, drifting as the fixed tick steps around 0, at any frame rate', () => {
   // 30 N climbs about 0.2 m/s, 11 N sinks about 0.29 m/s
-  assert.ok(Math.abs(rise(60, 4, undefined, up(30)) / 4 - 0.2) < 0.03)
-  assert.ok(Math.abs(rise(60, 4, undefined, up(11)) / 4 + 0.29) < 0.03)
+  for (const fps of [30, 60, 144]) {
+    assert.ok(Math.abs(rise(fps, 4, undefined, up(30)) / 4 - 0.2) < 0.03, `30 N at ${fps} fps`)
+    assert.ok(Math.abs(rise(fps, 4, undefined, up(11)) / 4 + 0.29) < 0.03, `11 N at ${fps} fps`)
+  }
 })
 
 test('a legacy force over 4g climbs at F - 4g, with no fade', () => {
@@ -86,11 +88,53 @@ test('a legacy force takes the vertical speed from the model, and gives the fall
   assert.ok(legacyHoldsGravity())
   handOver(model, 10)
   assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 1 })
-  stepLegacy(0.1, false, false)
+  stepLegacy(0.11, false, false)
   arriveLegacy(undefined, undefined)
   assert.ok(!legacyHoldsGravity())
   handOver(model, 10)
-  // -4 m/s taken, and 0.1 s of (5 - 10) m/s² on the fixed tick
+  // -4 m/s taken, and 5 fixed ticks of (5 - 10) m/s² in 0.11 s
   assert.ok(Math.abs(model.vy + 4.5) < 1e-6, `${model.vy}`)
   assert.equal(model.vg, model.vy)
+})
+
+// Travel of the legacy pushes over `seconds` on the ground at `fps`, an impulse `impulse` on the first tick and a steady
+// force `force` throughout
+function onGround(fps: number, seconds: number, impulse: Vector3 | undefined, force: Vector3 | undefined): Vector3 {
+  resetLegacy()
+  const h = 1 / fps
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  const travel = Vector3.Zero()
+  for (let i = 0; i < Math.round(seconds * fps); i++) {
+    arriveLegacy(i === 0 ? impulse : undefined, force)
+    handOver(model, 0)
+    Vector3.addToRef(travel, Vector3.scale(stepLegacy(h, true, false), h), travel)
+  }
+  return travel
+}
+
+test('on the ground a legacy impulse fades at 5.5/s and loses its vertical part, at any frame rate', () => {
+  const exact = 10 * (1 - Math.exp(-5.5)) / 5.5
+  for (const fps of [30, 60, 144]) {
+    const travel = onGround(fps, 1, Vector3.create(10, 5, 0), undefined)
+    assert.ok(Math.abs(travel.x - exact) < 1e-6, `${fps} fps: ${travel.x}`)
+    assert.equal(travel.y, 0)
+  }
+})
+
+test('on the ground a legacy force under g leaves the player standing', () => {
+  for (const fps of [30, 60, 144]) assert.equal(onGround(fps, 1, undefined, up(5)).y, 0, `${fps} fps`)
+})
+
+test('a reset drops every legacy push and the fixed tick starts again', () => {
+  // a force half a fixed tick in, an impulse, then a reset: nothing carries on, and a fresh force steps from a whole tick
+  resetLegacy()
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  arriveLegacy(Vector3.create(5, 5, 5), up(50))
+  handOver(model, 10)
+  stepLegacy(0.01, false, false)
+  resetLegacy()
+  assert.ok(!legacyHoldsGravity())
+  assert.ok(!legacyLaunches(false))
+  assert.deepEqual(stepLegacy(0.1, false, false), Vector3.Zero())
+  assert.equal(rise(50, 0.1, undefined, up(50)), (() => { resetLegacy(); return rise(50, 0.1, undefined, up(50)) })())
 })
