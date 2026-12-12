@@ -6,6 +6,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--dcl-space-8);
+  /* The catalogue card's width in the Shop grid; no token. */
   max-inline-size: 220px;
   margin-block-end: var(--dcl-space-16);
 }
@@ -24,6 +25,7 @@
 
 .results {
   box-sizing: border-box;
+  /* The search dropdown's height in Figma's search results; no token. */
   max-block-size: min(80vh, 704px);
   margin-block-start: var(--dcl-space-8);
   overflow: auto;
@@ -31,7 +33,7 @@
   padding: var(--dcl-space-8);
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-bg-surface-overlay);
-  backdrop-filter: blur(12.5px);
+  backdrop-filter: blur(12.5px); /* Figma's dropdown background blur; no token */
   box-shadow: 0 4px 8px var(--dcl-transparencies-black-40);
 }
 
