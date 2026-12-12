@@ -169,9 +169,13 @@ function triggerViolations(workflow: Workflow): string[] {
   }
   return problems
 }
-// The only workflows that may read the key. web-previews-publish.yml is the CDN reviewer publisher; it is
-// allowed before it exists on main, and it must pass the same rules as the key scan once it does.
-const KEY_READERS = ['ui-library-key-scan.yml', 'web-previews-publish.yml']
+// The only workflows that may read the key: source/UI, CDN reviewer artifacts,
+// and complete website images. Each must pass the same restricted key-job rules.
+const KEY_READERS = [
+  'ui-library-key-scan.yml',
+  'web-previews-publish.yml',
+  'sites-preview-key-scan.yml'
+]
 // Every guarded repository secret and the workflows that may read it, in any form: by name in any case, through
 // toJSON(secrets) or secrets[...], or passed on with secrets: inherit or a secrets map. No workflow reads the
 // Figma API token today, the CDN publisher included.
@@ -404,7 +408,7 @@ describe('the Figma file key secret', () => {
     )
   })
 
-  it('should be read only by the key scan and the web preview publisher it is reserved for', () => {
+  it('should be read only by the approved source and artifact scans', () => {
     const holders = workflowFiles.filter((file) => isKeyReader(load(file)))
     expect(holders).toContain('ui-library-key-scan.yml')
     for (const file of holders) expect(KEY_READERS, file).toContain(file)

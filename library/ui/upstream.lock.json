@@ -4468,7 +4468,7 @@
           ]
         },
         "library/ui/figma/test/key-step.ts": {
-          "sha256": "4e821745e8c2c09ad5cb46fb0f4c1d985f5430dda475ae03efb9be8d89d6972b",
+          "sha256": "6e25b1c39927f40c18d9c422f4e98a47fec6f384f18cd58fcd1a27346586cb92",
           "fds": null,
           "deviation": [
             "dcl-one-only",
@@ -4493,7 +4493,7 @@
           "deviation": "capture-removed"
         },
         "library/ui/figma/test/workflows.test.ts": {
-          "sha256": "c95c270dc1c3c79f8f924b8836ee57f0e89692c881b7110666012bca75667b91",
+          "sha256": "14141a5d8e3e19a08702fa6984b834e30ea326cf8d740556476ff8f9fc621673",
           "fds": null,
           "deviation": [
             "capture-removed",

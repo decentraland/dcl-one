@@ -108,6 +108,10 @@ IMAGES_INPUTS = (
     '.github/workflows/apis-sites-images.yml',
     '.github/workflows/apis-sites-compile.yml',
 )
+# Only opted-in PR previews consume the gateway and publisher inputs. Main's
+# application image publication keeps its own input contract.
+PREVIEW_INPUTS = ('infra/gateway/**', 'tooling/sites-preview*',
+                  '.github/workflows/sites-preview*.yml')
 # How the images are built and published, and what the fixed dependency hashes in infra/packages
 # follow (manifests, lockfiles, toolchain). A PR builds the images only for these; main builds
 # them for every input above. The architecture choice in apis-sites-images.yml reads a subset.
@@ -650,7 +654,7 @@ def consumer_changed(base, head, consumer):
     return bool(changed_inputs(base, head, IMAGES_INPUTS))
 
 
-def consumer_plan(event, base, head, repo):
+def consumer_plan(event, base, head, repo, preview=False):
     if event == 'workflow_dispatch':
         return {'images': False, 'reason': 'Manual Explorer run; consumers have their own manual entrypoints'}
     try:
@@ -669,7 +673,8 @@ def consumer_plan(event, base, head, repo):
             raise ValueError('Unknown image selection event')
         ensure_commit(base)
         ensure_commit(head)
-        changed = changed_inputs(base, head, IMAGES_INPUTS if event == 'push' else IMAGES_PACKAGING)
+        inputs = IMAGES_INPUTS + PREVIEW_INPUTS if preview else (IMAGES_INPUTS if event == 'push' else IMAGES_PACKAGING)
+        changed = changed_inputs(base, head, inputs)
         return {'images': bool(changed), 'reason': 'Image consumer inputs changed' if changed else 'Image consumer inputs unchanged'}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print(f'Conservative image build: {exc}')
@@ -734,7 +739,12 @@ def main():
             base = tested_base(head, event_pr_head(), args.base)
             print(f'Comparing with {base} (BASE_SHA {args.base or "unset"})')
         if args.command == 'consumer-plan':
-            write_outputs(consumer_plan(event, base, head, os.environ.get('GH_REPO', '')))
+            pr = event_pull_request() if event == 'pull_request' else {}
+            preview = (os.environ.get('SITES_PREVIEW_ENABLED') == 'true'
+                       and pr.get('state') == 'open' and not pr.get('draft')
+                       and pr.get('author_association') in ('MEMBER', 'OWNER')
+                       and (pr.get('head', {}).get('repo') or {}).get('full_name') == os.environ.get('GH_REPO'))
+            write_outputs(consumer_plan(event, base, head, os.environ.get('GH_REPO', ''), preview=preview))
             return
         if args.command == 'guards-plan':
             write_outputs(guards_plan(event, base, head))

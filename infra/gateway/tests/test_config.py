@@ -58,6 +58,18 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(cfg["trusted"], [])
         self.assertEqual(cfg["storage"], "")
 
+    def test_https_only_front_can_preserve_https_over_an_internal_http_hop(self):
+        for forced in ("", "https"):
+            cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_PUBLIC_SCHEME": forced})
+            text = gateway.render({"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []},
+                                  cfg, "/mime.types")
+            expected_default = "https" if forced else "$scheme"
+            expected_http = "https" if forced else "http"
+            self.assertIn(f"default {expected_default};", text)
+            self.assertIn(f'"1:http" {expected_http};', text)
+        with self.assertRaises(ValueError):
+            gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_PUBLIC_SCHEME": "http"})
+
     def test_operator_paths_keep_the_telemetry_dash_gate(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
         text = gateway.render({"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []},

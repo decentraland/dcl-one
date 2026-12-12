@@ -61,6 +61,8 @@ jobs:
           python3 tooling/ui_standards.py --shared-imports
           python3 tooling/ui_standards.py --kit-ceiling --base "$UI_STANDARDS_BASE"
       # ui-gallery-publish.yml runs from main only, so its script and workflow shape are tested on every pull request.
+      - name: Website preview publication guards
+        run: python3 -m unittest discover -s tooling/tests -p test_sites_preview.py -v
       - name: Test the UI gallery publisher
         if: success() || failure()
         run: python3 -m unittest discover -s tooling/tests -p test_ui_gallery_publish.py -v

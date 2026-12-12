@@ -1,0 +1,74 @@
+name: Website PR previews
+
+on:
+  workflow_run:
+    workflows: ['Website preview image scan']
+    types: [completed]
+  pull_request_target:
+    types: [closed, converted_to_draft]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'decentraland/dcl-one' && vars.SITES_PREVIEW_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_run')) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      configured: ${{ steps.prepare.outputs.configured }}
+      artifact: ${{ steps.prepare.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: python3 tooling/sites-preview.py prepare-cleared --directory "$RUNNER_TEMP/preview" --run "$SOURCE_RUN"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.prepare.outputs.artifact == 'true'
+        with:
+          name: sites-preview-input
+          overwrite: true
+          path: ${{ runner.temp }}/preview/checked/*
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  deploy:
+    needs: prepare
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.configured == 'true' &&
+      (needs.prepare.outputs.artifact == 'true' ||
+       contains(fromJSON('["pull_request_target", "schedule", "workflow_dispatch"]'), github.event_name))
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/sites-preview-deploy.yml
+    with:
+      artifact: ${{ needs.prepare.outputs.artifact == 'true' }}
+
+  tests:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tooling/tests -p test_sites_preview.py -v

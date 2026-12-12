@@ -417,6 +417,35 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+      # These artifacts contain images only. A separate main-only workflow
+      # checks them before it can assume the dedicated preview writer role.
+      - name: Build and test the preview gateway
+        if: >-
+          github.event_name == 'pull_request' && matrix.arch == 'amd64' &&
+          github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+          vars.SITES_PREVIEW_ENABLED == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(fromJSON('["MEMBER", "OWNER"]'), github.event.pull_request.author_association)
+        run: |
+          image=$(nix build .#image-gateway --no-link --print-out-paths -L)
+          docker load --input "$image"
+          python3 infra/gateway/smoke.py --revision "$GITHUB_SHA" --arch amd64
+          python3 tooling/sites-preview.py export --directory .cache/sites-preview
+      - name: Upload the tested website preview
+        if: >-
+          github.event_name == 'pull_request' && matrix.arch == 'amd64' &&
+          github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+          vars.SITES_PREVIEW_ENABLED == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(fromJSON('["MEMBER", "OWNER"]'), github.event.pull_request.author_association)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sites-preview-amd64
+          overwrite: true
+          path: .cache/sites-preview/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload the production receipt for validation
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

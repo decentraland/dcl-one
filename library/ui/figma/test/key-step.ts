@@ -90,6 +90,19 @@ export const KEY_STEP_TEMPLATES: KeyStepTemplate[] = [
       }
     ],
     data: {}
+  },
+  {
+    name: 'whole-image scan over bounded decoded chunks',
+    run: [
+      'set -o pipefail',
+      copy('git -C trusted'),
+      'git -C trusted --no-replace-objects cat-file blob "$TRUSTED_SHA:tooling/sites-preview-key-scan.mjs" > "$RUNNER_TEMP/sites-preview-key-scan.mjs"',
+      'node "$RUNNER_TEMP/sites-preview-key-scan.mjs" trusted "$RUNNER_TEMP/preview-chunks" "$TRUSTED_SHA" "$RUNNER_TEMP/key-guard.mjs" | tee "$RUNNER_TEMP/key-scan.txt"',
+      check
+    ].join('\n'),
+    checkout: 'trusted',
+    downloads: [{ path: '${{ runner.temp }}/preview-chunks', name: 'sites-preview-chunks' }],
+    data: {}
   }
 ]
 
