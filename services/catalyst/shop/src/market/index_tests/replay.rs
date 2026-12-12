@@ -275,13 +275,24 @@ impl Replay<'_> {
     }
 }
 
-/// Each pass inserts a new range of the same shape on an advancing chain.
+/// Each workload covers successive ranges of the same shape on a fresh database.
 /// The first sample includes first acquisition and binding. Later samples
 /// reuse the owner, connection pool and HTTP client. Every pass runs against
 /// a loopback server holding only the current range.
 #[tokio::test]
 #[ignore = "requires a PostgreSQL scratch cluster with pg_stat_statements preloaded"]
 async fn benchmark_committee_replay() {
+    for workload in [History::Dense, History::Empty] {
+        measure_committee(workload).await;
+    }
+}
+
+enum History {
+    Dense,
+    Empty,
+}
+
+async fn measure_committee(history: History) {
     let db = ScratchDb::create()
         .await
         .expect("set CATALYST_TEST_DATABASE_URL");
@@ -289,37 +300,54 @@ async fn benchmark_committee_replay() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let width = 4096;
+    let width = 4096_u64;
     let stride = 4;
+    let (advance_label, idle_label, per_pass, expected_members) = match history {
+        History::Dense => (
+            "advance",
+            "idle",
+            width as usize / stride,
+            vec![ALICE.to_owned()],
+        ),
+        History::Empty => ("empty_advance", "empty_idle", 0, vec![]),
+    };
     let ix = POLYGON;
     let mut from = ix.start_block();
     let replay = Replay::new(&db.pool, &ix, from, vec![], index_settings(100, 1024)).await;
     for sample in 0..11 {
         let through = from + width - 1;
         *replay.chain.head.lock() = through + ix.net().confirmations();
-        *replay.chain.logs.lock() = (from..=through)
-            .step_by(stride)
-            .map(|height| {
-                let set = !(height - from).is_multiple_of(2 * stride as u64);
-                log_json(&member_set(
-                    ix.contracts[usize::from(set)],
-                    ALICE,
-                    set,
-                    height,
-                    0,
-                ))
-            })
-            .collect();
-        let out = replay.measure(sample, "advance").await;
+        if matches!(history, History::Dense) {
+            *replay.chain.logs.lock() = (from..=through)
+                .step_by(stride)
+                .map(|height| {
+                    let set = !(height - from).is_multiple_of(2 * stride as u64);
+                    log_json(&member_set(
+                        ix.contracts[usize::from(set)],
+                        ALICE,
+                        set,
+                        height,
+                        0,
+                    ))
+                })
+                .collect();
+        }
+        let out = replay.measure(sample, advance_label).await;
         assert_eq!(out.blocks(), width as i64);
-        assert_eq!(out.rows_written, width as usize / stride);
+        assert_eq!((out.logs, out.rows_written), (per_pass, per_pass));
         replay.assert_published(through).await;
         assert_eq!(
-            members(&db.pool, ix.chain_id()).await.unwrap(),
-            Some(vec![ALICE.into()])
+            members(&db.pool, ix.chain_id()).await.unwrap().unwrap(),
+            expected_members
         );
-        let idle = replay.measure(sample, "idle").await;
+        let idle = replay.measure(sample, idle_label).await;
         assert_eq!((idle.blocks(), idle.logs, idle.rows_written), (0, 0, 0));
+        replay.assert_published(through).await;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.committee_event")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, ((sample + 1) * per_pass) as i64);
         from = through + 1;
     }
     db.drop().await;
