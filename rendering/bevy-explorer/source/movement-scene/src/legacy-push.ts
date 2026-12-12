@@ -28,6 +28,8 @@ const side = Vector3.Zero();
 var lift = 0;
 var holds = false; // `lift` carries the vertical speed
 var held = false; // ... and did on the previous tick, which handOver reads
+var jumpRises = false; // ... while the model's own jump rises: `lift` takes only the force, the model its gravity
+var modelGravity = false; // the model keeps its gravity this tick (legacyHoldsGravity), so `lift` takes none
 var clock = 0; // s since the last fixed tick
 const force = Vector3.Zero();
 var upward = false; // an upward impulse arrived this tick
@@ -49,7 +51,7 @@ export function resetLegacy() {
   Vector3.copyFrom(Vector3.Zero(), force);
   lift = 0;
   clock = 0;
-  holds = held = false;
+  holds = held = jumpRises = modelGravity = false;
   upward = false;
 }
 
@@ -63,9 +65,12 @@ export function legacyLaunches(gliding: boolean): boolean {
   return upward || (holds && (lift > 0 || force.y * forceScale(gliding) >= G));
 }
 
-// `lift` carries the vertical speed this tick: the model runs without gravity.
-export function legacyHoldsGravity(): boolean {
-  return holds;
+// `lift` carries the vertical speed this tick: the model runs without gravity. Not while the model's own jump rises,
+// which keeps its gravity (and its held-key extension) with the force on top, nor on the ground while `lift` is at rest.
+export function legacyHoldsGravity(s: { vy: number }, grounded: boolean): boolean {
+  const carries = holds && !(s.vy > 0) && !(grounded && lift <= 0);
+  modelGravity = !carries;
+  return carries;
 }
 
 // The legacy vertical speed, on top of the model's.
@@ -76,8 +81,10 @@ export function legacyVerticalSpeed(): number {
 type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number };
 
 // Before the model's tick: an upward impulse stops the fall (the model's and `lift`'s) and, near the ground, gives the
-// jumps back; when `lift` starts to carry the vertical speed it takes the model's, and when it stops the model takes
-// the fall it is left with.
+// jumps back. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
+// rises in the model, under its gravity, while `lift` adds the force: together they slow at 4g - F, or less while the
+// jump key is held, as gravity and the force would on one speed. When `lift` stops, the model takes the fall it is left
+// with.
 export function handOver(s: ModelSpeeds, groundDistance: number) {
   if (upward) {
     s.vy = Math.max(0, s.vy);
@@ -86,11 +93,21 @@ export function handOver(s: ModelSpeeds, groundDistance: number) {
     lift = Math.max(0, lift);
     if (groundDistance <= LEGACY_JUMP_RESET_DISTANCE) s.jumpCount = 0;
   }
-  if (holds && !held) {
-    lift = s.vy + s.ve;
-    s.vy = s.vg = s.ve = 0;
-  } else if (!holds && held) {
-    s.vy = s.vg = Math.min(0, lift);
+  const rises = holds && s.vy > 0;
+  // a jump sets the vertical speed: it replaces what `lift` carried
+  if (rises && !jumpRises) lift = 0;
+  jumpRises = rises;
+  if (holds) {
+    lift += s.ve;
+    s.ve = 0;
+    if (!jumpRises) {
+      lift += s.vy;
+      s.vy = s.vg = 0;
+    }
+  } else if (held) {
+    const fall = Math.min(0, lift);
+    s.vy += fall;
+    s.vg += fall;
     lift = 0;
   }
   held = holds;
@@ -118,12 +135,13 @@ export function stepLegacy(h: number, grounded: boolean, gliding: boolean): Vect
       clock = (clock + h) % LEGACY_TICK;
     } else {
       if (grounded) lift = Math.max(0, lift);
-      liftTravel = tickLift(F, gliding && !grounded, h);
+      liftTravel = tickLift(F, gliding && !grounded, !modelGravity, h);
     }
     holds = force.y !== 0 || lift > 0;
   } else {
     clock = (clock + h) % LEGACY_TICK;
   }
+  modelGravity = false;
 
   out.x = x.dy / h;
   out.y = (y.dy + liftTravel) / h;
@@ -140,8 +158,9 @@ function capSide() {
   if (speed > MAX_EXTERNAL_SPEED) Vector3.scaleToRef(side, MAX_EXTERNAL_SPEED / speed, side);
 }
 
-// `lift` over `h` on the fixed tick: it holds between ticks and steps at each one. Returns the height moved.
-function tickLift(F: number, gliding: boolean, h: number): number {
+// `lift` over `h` on the fixed tick: it holds between ticks and steps at each one, under the force and, with `gravity`,
+// gravity. Returns the height moved.
+function tickLift(F: number, gliding: boolean, gravity: boolean, h: number): number {
   let dy = 0, left = h;
   while (left > 1e-9) {
     const toTick = LEGACY_TICK - clock;
@@ -153,7 +172,7 @@ function tickLift(F: number, gliding: boolean, h: number): number {
     dy += lift * toTick;
     left -= toTick;
     clock = 0;
-    lift += (F - G * (lift > 0 ? LEGACY_RISE_GRAVITY : 1)) * LEGACY_TICK;
+    lift += (F - (gravity ? G * (lift > 0 ? LEGACY_RISE_GRAVITY : 1) : 0)) * LEGACY_TICK;
     if (gliding) lift = Math.max(lift, -glidingFallingSpeed);
   }
   return dy;

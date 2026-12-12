@@ -47,7 +47,7 @@ export function updateVerticalVelocity() {
   if (snap > 0) setGrounded(true);
   updateSlope(!grounded && !stepping && !pushLaunched ? steepAngle : 0);
   // while a legacy force carries the vertical speed, the model runs without gravity (legacy-push.ts)
-  applyJumpAndGravity(legacyHoldsGravity());
+  applyJumpAndGravity(legacyHoldsGravity(vstate, grounded));
   // pushed upward: off the ground for this tick's horizontal move, and until the push ends
   if (pushLaunched) setGrounded(false);
   if (!grounded || jumpStartHeight !== undefined) {

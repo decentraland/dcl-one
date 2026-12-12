@@ -1962,10 +1962,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     force takes the vertical speed over from the physical model until the rise it gave ends:
     stepped on a fixed 50 Hz tick, the speed gains F − g per second while it does not rise and
     F − 4g while it rises, with no fade; gliding, the force is 1.5 times as strong and the speed
-    falls no faster than the sink speed. The fixed tick is what makes a force between g and 4g
-    hold the player with unity-explorer's slow drift (30 N climbs about 0.2 m/s, 11 N sinks about
-    0.29 m/s). The drift depends on the speed and the tick phase the force starts from, so it is
-    stepped rather than computed. In the native client, boosters and rings from the ground, while
+    falls no faster than the sink speed. A jump made while such a force acts rises in the physical
+    model, under its own gravity and held-key extension, with the force added, as unity-explorer
+    adds the force to the gravity a jump rises against: under a near-zero force it peaks as it
+    would alone, and let go under F it peaks at v0² / (2 (4g − F)). Held, it peaks about 3% lower
+    than unity-explorer's rule gives, as the force's speed left once the jump's own rise ends
+    slows at 4g without the held key's halving. The fixed tick is what makes a force between g and
+    4g hold the player with unity-explorer's slow drift (30 N climbs about 0.2 m/s, 11 N sinks
+    about 0.29 m/s). The drift depends on the speed and the tick phase the force starts from, so
+    it is stepped rather than computed. In the native client, boosters and rings from the ground,
+    while
     gliding and while falling land within 0.5 m of unity-explorer's recorded runs; a shove against
     a pillar goes about 1.9 m further, as unity-explorer keeps the player grounded an extra tick
     on the pillar's edge.

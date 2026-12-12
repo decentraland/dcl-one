@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { arriveLegacy, handOver, legacyHoldsGravity, legacyLaunches, resetLegacy, stepLegacy } from '../src/legacy-push'
 import { initParameters } from '../src/parameters'
+import { beginTick } from '../src/clock'
+import { initialVState, vadvance, VState } from '../src/vertical'
 
 // the default locomotion: the glider sinks at 1 m/s
 initParameters(undefined, undefined)
@@ -18,6 +20,7 @@ function rise(fps: number, seconds: number, impulse: Vector3 | undefined, force:
   let y = 0
   for (let i = 0; i < Math.round(seconds * fps); i++) {
     arriveLegacy(i === 0 ? impulse : undefined, force)
+    legacyHoldsGravity(model, false)
     handOver(model, 10)
     y += stepLegacy(h, false, gliding).y * h
   }
@@ -85,12 +88,12 @@ test('a legacy force takes the vertical speed from the model, and gives the fall
   resetLegacy()
   const model = { vy: -5, vg: -5, ve: 1, jumpCount: 1 }
   arriveLegacy(undefined, up(5))
-  assert.ok(legacyHoldsGravity())
+  assert.ok(legacyHoldsGravity(model, false))
   handOver(model, 10)
   assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 1 })
   stepLegacy(0.11, false, false)
   arriveLegacy(undefined, undefined)
-  assert.ok(!legacyHoldsGravity())
+  assert.ok(!legacyHoldsGravity(model, false))
   handOver(model, 10)
   // -4 m/s taken, and 5 fixed ticks of (5 - 10) m/s² in 0.11 s
   assert.ok(Math.abs(model.vy + 4.5) < 1e-6, `${model.vy}`)
@@ -133,8 +136,59 @@ test('a reset drops every legacy push and the fixed tick starts again', () => {
   handOver(model, 10)
   stepLegacy(0.01, false, false)
   resetLegacy()
-  assert.ok(!legacyHoldsGravity())
+  assert.ok(!legacyHoldsGravity(model, false))
   assert.ok(!legacyLaunches(false))
   assert.deepEqual(stepLegacy(0.1, false, false), Vector3.Zero())
   assert.equal(rise(50, 0.1, undefined, up(50)), (() => { resetLegacy(); return rise(50, 0.1, undefined, up(50)) })())
+})
+
+// Peak height of a jump from the ground under a steady legacy force `F` (none if undefined) at `fps`, the key held
+// for `holdKey` s, run as the scene runs it: the legacy pushes arrive, decide the model's gravity and take their part of
+// the speed, the vertical model steps, then the legacy pushes step. The key is pressed on the first tick and the jump
+// leaves the ground on the second.
+function jumpPeak(fps: number, F: number | undefined, holdKey: number): number {
+  resetLegacy()
+  const h = 1 / fps
+  const s: VState = initialVState()
+  let ground = true, legacyY = 0, top = 0
+  for (let i = 0; i < Math.round(2 * fps); i++) {
+    beginTick(h, h)
+    s.launched = false
+    s.airLaunched = false
+    arriveLegacy(undefined, F === undefined ? undefined : up(F))
+    const noGravity = legacyHoldsGravity(s, ground)
+    handOver(s, ground ? 0 : 10)
+    vadvance(s, i * h < holdKey, false, ground, noGravity, h)
+    if (i === 0) s.triggerT = s.t
+    if (s.launched) ground = false
+    legacyY += stepLegacy(h, ground, false).y * h
+    top = Math.max(top, s.y + legacyY)
+  }
+  return top
+}
+
+test('a jump under a near-zero legacy force peaks where the jump alone does, held or not, at any frame rate', () => {
+  for (const fps of [30, 60, 144]) {
+    for (const holdKey of [0, 1]) {
+      const alone = jumpPeak(fps, undefined, holdKey)
+      const pushed = jumpPeak(fps, 1e-6, holdKey)
+      assert.ok(Math.abs(pushed - alone) < 1e-3, `${fps} fps, key held ${holdKey} s: ${pushed} against ${alone}`)
+    }
+  }
+})
+
+test('a jump under a legacy force rises against 4g - F, or 2g - F while the key holds the jump', () => {
+  // under 5 N, less than g so the player stands until the jump: the 1 m jump launches at v0 = sqrt(2 * 1 * 4g); let go,
+  // it peaks at v0² / (2 (4g - F)); held, it slows at 2g - F for the hold time, then at 4g - F. Held, it peaks about 3%
+  // lower: once the model's jump stops rising, the force's speed slows at 4g without the held key's halving. At 30 fps
+  // the fixed tick and the launch frame take about 0.05 m more
+  const F = 5, v0 = Math.sqrt(2 * 1 * 40), T = 0.52
+  const v1 = v0 - (20 - F) * T
+  const held = v0 * T - 0.5 * (20 - F) * T * T + v1 * v1 / (2 * (40 - F))
+  for (const fps of [30, 60, 144]) {
+    const free = jumpPeak(fps, F, 0)
+    assert.ok(Math.abs(free - v0 * v0 / (2 * (40 - F))) < 0.05, `let go, ${fps} fps: ${free}`)
+    const kept = jumpPeak(fps, F, 1)
+    assert.ok(kept < held && kept > held - 0.15, `held, ${fps} fps: ${kept} against ${held}`)
+  }
 })
