@@ -1571,8 +1571,8 @@ pub trait ChainIndex: Send + Sync {
     /// walk's collection set and pending contracts) after a pass failed past
     /// it: the next pass reloads it from the database.
     fn abandon(&self) {}
-    /// The start of a pass that does not run [`ChainIndex::lanes`] (a shared
-    /// walk): what the index keeps in memory is reloaded, as lanes does first.
+    /// Clear per-pass caches before a solo walk runs its backfills or a
+    /// shared walk builds its first filters. Later windows reuse the cache.
     fn begin_pass(&self) {}
     /// After each window's rows and cursor advance committed, in every walk:
     /// a test holds a commit's return here. Test builds only.
@@ -2513,6 +2513,7 @@ async fn walk(
         .filter(|_| cur.last_block >= cur.start_block)
         .map(|h| casts::to_u64(cur.last_block).map(|b| (b, h)))
         .transpose()?;
+    ix.begin_pass();
     let spent = match ix
         .lanes(pool, source, anchor, total, &mut chunk, owner, durable)
         .await

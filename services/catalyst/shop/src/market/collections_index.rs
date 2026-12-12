@@ -696,26 +696,6 @@ impl ChainIndex for CollectionsIndex {
         self.reset();
     }
 
-    /// Every pass alone starts here: the hints the gate just read are read
-    /// again (a shared walk does it in `begin_pass`).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the trait's signature: the pass's source, anchor, budget, chunk, owner and cursor"
-    )]
-    async fn lanes(
-        &self,
-        _pool: &PgPool,
-        _source: &dyn chain_walk::LogSource,
-        _anchor: (u64, i64),
-        _budget: usize,
-        _chunk: &mut usize,
-        _owner: &Owner,
-        _cursor: Option<(u64, &str)>,
-    ) -> anyhow::Result<chain_walk::Spent> {
-        self.reset();
-        Ok(chain_walk::Spent::default())
-    }
-
     async fn groups(
         &self,
         pool: &PgPool,

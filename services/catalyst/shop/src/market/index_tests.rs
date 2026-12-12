@@ -6150,6 +6150,7 @@ async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
             .execute(pool)
             .await
             .unwrap();
+            ix.begin_pass();
             ix.lanes(pool, source, (0, 0), 100, &mut 1, owner, None)
                 .await
                 .unwrap();

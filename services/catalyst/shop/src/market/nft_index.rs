@@ -1363,7 +1363,6 @@ impl ChainIndex for NftIndex {
         owner: &chain_walk::Owner,
         cursor: Option<(u64, &str)>,
     ) -> anyhow::Result<chain_walk::Spent> {
-        self.reset();
         // The private legacy order build spends a bounded share of this
         // pass. A restart resumes at the last committed step.
         let deadline = std::time::Instant::now() + LEGACY_BOOK_REBUILD_PER_PASS;
