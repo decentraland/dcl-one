@@ -129,7 +129,6 @@ describe('ShopEthereumReview', () => {
       spender="the Marketplace"
       price={120n * MANA}
       fee={{ likely: micro(1200), max: micro(3800) }}
-      balance={{ mana: 150n * MANA, eth: micro(21000) }}
       steps={['approve', 'buy']}
       onConfirm={noop}
       onClose={noop}
@@ -143,7 +142,8 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('LAND · sold on Ethereum')
     expect(box).toHaveTextContent('Price120 MANA')
     expect(box).toHaveTextContent('Network feeabout 0.0012 ETHup to 0.0038 · Authorize MANA + Buy')
-    expect(box).toHaveTextContent('After this purchase30 MANA · about 0.0198 ETH')
+    // The balances after it read as one more sum to check, so the confirmation leaves them out.
+    expect(box).not.toHaveTextContent('After this purchase')
     expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace take the 120 MANA (once).')
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
     expect(box).toHaveTextContent('confirming here sends both from your email account.')
@@ -175,7 +175,6 @@ describe('ShopEthereumReview', () => {
     render(review())
     expect(screen.getByText('Price').tagName).toBe('DT')
     expect(screen.getByText('Network fee').tagName).toBe('DT')
-    expect(screen.getByText('After this purchase').tagName).toBe('DT')
     const price = screen.getByText('Price').nextElementSibling as HTMLElement
     expect(price.tagName).toBe('DD')
     expect(price).toHaveTextContent('120 MANA')
@@ -338,6 +337,53 @@ describe('ShopEthereumSend', () => {
     expect(onConfirmFee).not.toHaveBeenCalled()
   })
 
+  it('should warn when the ETH no longer covers the new fee, and offer Buy ETH', () => {
+    const onBuyEth = vi.fn()
+    const short = {
+      kind: 'fee-moved',
+      steps: [{ step: 'buy', state: 'waiting' }],
+      confirmedMax: micro(3800),
+      fee: { likely: micro(1600), max: micro(5100) },
+      ethBalance: micro(4000)
+    } as const
+    const { rerender } = render(<ShopEthereumSend state={short} onConfirmFee={noop} onBuyEth={onBuyEth} onClose={noop} />)
+    const warning = screen.getByText('You need more ETH for the new fee.').closest('[data-tone]') as HTMLElement
+    expect(warning).toHaveAttribute('data-tone', 'warning')
+    fireEvent.click(within(warning).getByRole('button', { name: 'Buy ETH' }))
+    expect(onBuyEth).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
+    rerender(<ShopEthereumSend state={short} onConfirmFee={noop} onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Buy ETH' })).toBeNull()
+    rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={noop} onBuyEth={onBuyEth} onClose={noop} />)
+    expect(screen.queryByText('You need more ETH for the new fee.')).toBeNull()
+  })
+
+  it('should end on the purchase complete, with what each step cost', () => {
+    const onClose = vi.fn()
+    render(
+      <ShopEthereumSend
+        state={{
+          kind: 'complete',
+          name: 'Cyberpunk Estate North',
+          steps: [
+            { step: 'approve', state: 'confirmed', fee: micro(800) },
+            { step: 'buy', state: 'confirmed', fee: micro(1100) }
+          ]
+        }}
+        txUrl="https://etherscan.io/tx/0x4"
+        onClose={onClose}
+      />
+    )
+    expect(screen.getByRole('dialog', { name: 'Purchase complete' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Cyberpunk Estate North is now in your account.')
+    const send = screen.getByTestId('ethereum-send')
+    expect(send).toHaveTextContent('MANA authorizedfee paid · 0.0008 ETH')
+    expect(send).toHaveTextContent('Boughtfee paid · 0.0011 ETH')
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0x4')
+    fireEvent.click(within(send).getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   it('should read a balance that covers the new fee as covering it', () => {
     render(
       <ShopEthereumSend
@@ -425,7 +471,9 @@ describe('ShopEthereumSend', () => {
     rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onClose={noop} />)
     expect(screen.getByRole('status')).toBe(status)
     expect(status).toHaveTextContent("Ethereum hasn't confirmed your purchase yet.")
-    expect(status).toBeInTheDocument()
+    rerender(<ShopEthereumSend state={{ kind: 'complete', name: 'Pixel Cap', steps: [] }} onClose={noop} />)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('Pixel Cap is now in your account.')
   })
 
   it('should offer no new try while Ethereum has not confirmed it', () => {
@@ -434,7 +482,8 @@ describe('ShopEthereumSend', () => {
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent('It can still go through: check Etherscan before trying again.')
     expect(screen.getByRole('link', { name: 'View on Etherscan' })).toBeInTheDocument()
     const buttons = within(screen.getByTestId('ethereum-send')).getAllByRole('button')
-    expect(buttons.map((button) => button.textContent)).toEqual(['Close'])
+    // "Done", not a second "Close": the title bar's close already has that name.
+    expect(buttons.map((button) => button.textContent)).toEqual(['Done'])
     fireEvent.click(buttons[0])
     expect(onClose).toHaveBeenCalledOnce()
   })

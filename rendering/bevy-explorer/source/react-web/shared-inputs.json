@@ -19424,11 +19424,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "4192216175c1a865dd5cf932ad8e58f5fe8158b4fd4a8691a5978fc1d27294ca"
+      "sha256": "c56776f9dde2fccfe3c96c7cfe1283c6060eac09f987d0e85541101cd175860c"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "808a83579d2b3c0a43abf6fcff6d9bd41d089ab517561f27333a44db945e1c45"
+      "sha256": "b0771064a4f2e3e3b9dd0e437226ec13b9f3c02289709320ae5ab12a4d3fa698"
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.module.css",
@@ -67222,6 +67222,36 @@
     },
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
       "to": "library/ui/apps/shop/shopEthereumFunds.ts",
       "kind": "native:runtime"
     },
@@ -67233,6 +67263,21 @@
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
       "to": "library/ui/apps/shop/shopEthereumFunds.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
       "kind": "test:runtime"
     },
     {

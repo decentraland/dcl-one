@@ -1,14 +1,17 @@
 // A purchase an account pays on Ethereum from its own address, once confirmed: its transactions on their way, the fee
 // that rose past what was confirmed before a step was sent (what the steps before it cost), a purchase that didn't go
-// through (what each step cost), and one Ethereum hasn't confirmed yet (no new try from here: it can still go through). On the web modal with its title bar,
-// in the Buy MANA dialog's look.
+// through (what each step cost), one Ethereum hasn't confirmed yet (no new try from here: it can still go through), and
+// the purchase complete. On the web modal with its title bar, in the Buy MANA dialog's look.
 import type { ReactNode, RefObject } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralExternalLink, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import type { ShopEthereumStep } from './ShopEthereumReview'
+import illustrationError from './assets/modal/illustration-error.png'
+import illustrationSuccess from './assets/modal/illustration-success.png'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -41,6 +44,8 @@ export type ShopEthereumSendState =
   | { kind: 'failed'; reason: 'reverted' | 'rejected' | 'dropped'; steps: readonly ShopEthereumSentStep[] }
   /** Ethereum hasn't confirmed it yet, and it can still go through. */
   | { kind: 'unconfirmed' }
+  /** Every step went through: `name` is the account's now. The steps say what each cost. */
+  | { kind: 'complete'; name: string; steps: readonly ShopEthereumSentStep[] }
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -50,6 +55,8 @@ export type ShopEthereumSendProps = {
   onConfirmFee?: () => void
   /** `fee-moved` only, while the new fee is being confirmed: the button shows it, and nothing is confirmed twice. */
   busy?: boolean
+  /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
+  onBuyEth?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
   usd?: ShopEthereumUsd
   onClose(): void
@@ -60,7 +67,8 @@ const TITLE = {
   sending: 'Purchase in progress',
   'fee-moved': 'The network fee went up',
   failed: "The purchase didn't go through",
-  unconfirmed: 'Not confirmed yet'
+  unconfirmed: 'Not confirmed yet',
+  complete: 'Purchase complete'
 } as const
 
 const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered' } as const
@@ -132,10 +140,16 @@ function Status({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   )
 }
 
-function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
-  const close = (
-    <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
-      Close
+/** The design system's modal illustration, as the Buy MANA dialog ends with it. */
+function Illustration({ src }: { src: string }) {
+  return <img className={dialog.illustration} src={src} alt="" width={60} height={60} />
+}
+
+function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
+  // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
+  const done = (variant: 'primary' | 'secondary') => (
+    <Button size="lg" variant={variant} className={dialog.wide} onClick={onClose}>
+      Done
     </Button>
   )
   if (state.kind === 'sending') {
@@ -155,7 +169,7 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
     )
   }
   if (state.kind === 'fee-moved') {
-    const done = state.steps.some((step) => step.state === 'confirmed')
+    const sentSome = state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance)
@@ -163,11 +177,11 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
     return (
       <>
         <Status>
-          {done
+          {sentSome
             ? 'Ethereum got busier before we sent the rest of your purchase, and its fee rose past what you confirmed. Nothing else was sent.'
             : 'Ethereum got busier before we sent your purchase, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.'}
         </Status>
-        {done ? <Steps steps={state.steps} /> : null}
+        {sentSome ? <Steps steps={state.steps} /> : null}
         <dl className={dialog.box}>
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>You confirmed</dt>
@@ -189,11 +203,24 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
             </dd>
           </div>
         </dl>
+        {short ? (
+          <Alert
+            tone="warning"
+            action={
+              onBuyEth ? (
+                <Button size="sm" variant="secondary" onClick={onBuyEth}>
+                  Buy ETH
+                </Button>
+              ) : undefined
+            }
+          >
+            You need more ETH for the new fee.
+          </Alert>
+        ) : null}
         <div className={dialog.action}>
           <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={busy || !onConfirmFee || short}>
             Confirm the new fee
           </Button>
-          {short ? <p className={dialog.footnote}>You need more ETH for the new fee.</p> : null}
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
             Cancel
           </Button>
@@ -211,12 +238,24 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
       .join(' ')
     return (
       <>
-        <Status>{failedLead(state.reason, charged)}</Status>
+        <Status icon={<Illustration src={illustrationError} />}>{failedLead(state.reason, charged)}</Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <Explorer txUrl={txUrl} />
-          {close}
+          {done('secondary')}
+        </div>
+      </>
+    )
+  }
+  if (state.kind === 'complete') {
+    return (
+      <>
+        <Status icon={<Illustration src={illustrationSuccess} />}>{state.name} is now in your account.</Status>
+        {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
+        <div className={dialog.action}>
+          <Explorer txUrl={txUrl} />
+          {done('primary')}
         </div>
       </>
     )
@@ -228,18 +267,18 @@ function Body({ state, txUrl, onConfirmFee, busy, usd, onClose }: Omit<ShopEther
       </Status>
       <div className={dialog.action}>
         <Explorer txUrl={txUrl} />
-        {close}
+        {done('secondary')}
       </div>
     </>
   )
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
   return (
     <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
-        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} usd={usd} onClose={onClose} />
+        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} onBuyEth={onBuyEth} usd={usd} onClose={onClose} />
       </div>
     </Modal>
   )

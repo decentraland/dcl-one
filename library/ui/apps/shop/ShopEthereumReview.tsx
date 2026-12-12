@@ -1,14 +1,14 @@
 // The confirmation of a purchase an account pays on Ethereum from its own address: the item, its price, the network fee
-// (about, and the most it can be), each in USD beside it when a rate is given, the balances after it, and the
-// transactions it sends. Confirming here is what sends
-// them: there is no wallet pop-up after it. On the web modal with its title bar, in the Buy MANA dialog's look.
+// (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
+// Confirming here is what sends them: there is no wallet pop-up after it. On the web modal with its title bar, in the
+// Buy MANA dialog's look.
 import type { RefObject } from 'react'
 import { Button } from '../../components/Button/Button'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import { Modal } from '../../components/Modal/Modal'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
-import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
+import { formatManaPrice, type ManaWei } from '../../../shop/model/money'
 import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
@@ -32,8 +32,6 @@ export type ShopEthereumReviewProps = {
   price: bigint
   /** ETH wei, every step together. */
   fee: { likely: bigint; max: bigint }
-  /** The account's MANA and ETH on Ethereum now, in wei. */
-  balance: { mana: bigint; eth: bigint }
   steps: readonly ShopEthereumStep[]
   /** MANA/USD and ETH/USD: the price and the fee show about what they are in USD. */
   usd?: ShopEthereumUsd
@@ -46,10 +44,6 @@ export type ShopEthereumReviewProps = {
 
 const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register' } as const
 
-function cut(wei: bigint): string {
-  return formatMana((wei > 0n ? wei : 0n) as ManaWei, { group: true, decimals: 2 })
-}
-
 function stepText(step: ShopEthereumStep, { spender, price, kind: shown }: { spender: string; price: string; kind: string }): string {
   // "LAND" and "NAME" keep their capitals in a sentence; "Wearable" doesn't.
   const kind = shown === shown.toUpperCase() ? shown : shown.toLowerCase()
@@ -59,7 +53,7 @@ function stepText(step: ShopEthereumStep, { spender, price, kind: shown }: { spe
 }
 
 /** The last look at a purchase on Ethereum before it is sent. */
-export function ShopEthereumReview({ item, spender, price, fee, balance, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
+export function ShopEthereumReview({ item, spender, price, fee, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
   const shownPrice = formatManaPrice(price as ManaWei)
   const priceUsd = formatUsdAbout(price, usd?.mana)
   const feeUsd = formatUsdAbout(fee.likely, usd?.eth)
@@ -96,13 +90,6 @@ export function ShopEthereumReview({ item, spender, price, fee, balance, steps, 
                 up to {formatEth(fee.max, 'up')}
                 {several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}
               </span>
-            </dd>
-          </div>
-          <div className={dialog.row}>
-            <dt className={dialog.rowLabel}>After this purchase</dt>
-            <dd className={`${dialog.rowValue} ${dialog.figure}`}>
-              <ManaAmount amount={cut(balance.mana - price)} network="ethereum" iconSize={16} /> · about{' '}
-              {formatEth(balance.eth > fee.likely ? balance.eth - fee.likely : 0n, 'down')} ETH
             </dd>
           </div>
         </dl>
