@@ -7720,7 +7720,7 @@ publication under `missing_publication`. The reasons are `epoch_change`,
 `boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
 the new publication.
 
-`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker.
+`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker. A late collection provably created above the marker's block withholds no read. Above means a `backfill_from_block` above it for a watch (for a changed key, both its current and covered backfill), or, for a collection without a watch, a `proxy_created` factory event above it while the collections cursor is neither quarantined nor diverged; a creation time alone withholds. The read takes the marker's block and those collections in one statement, and compares the marker's late count with the covered set. The pass still waits for every intake; the pass that covers the collection appends its sales and keeps the generation and published state. A watch's backfill is a lower bound on creation, so a collection the factory log places above the marker withholds again if its watch's backfill is at or below it. Reads count refusals in `catalyst_shop_sales_admission_refusals_total`.
 
 The sales publication identifies each asset by network, transaction hash, zero-based venue execution ordinal in that transaction, and zero-based asset ordinal in the execution. The execution ordinal counts raw successful orders, accepted bids, marketplace trades, distinct store Bought logs and NAME purchases by log order, before catalogue checks. Store Issue and transfer logs do not increment it. Re-inclusion preserves the relative order even when the transaction moves to a different block or its first log index changes. Adding a venue to this set requires a new publication version.
 
@@ -10840,6 +10840,9 @@ missing. The fold compares the network's earliest `created_at` in the set,
 the first entry of `nft_watch_missing_created_idx` (network, `created_at`),
 with that time: one probe whatever the set holds, instead of an anti-join
 over every collection.
+A read admitting a publication probes the first 16 for a factory creation
+above the marker's block (`collection_event_created_idx`); one without it,
+or a seventeenth, withholds.
 
 Statement triggers on both tables keep the set equal to that anti-join at
 every commit, whichever binary writes:
@@ -10902,6 +10905,9 @@ at every commit, whichever binary writes, so the read probes a few rows:
     probe. Its predicate is `nft_index::BACKFILL_PENDING_SQL` over the late
     collections, and the read writes the same text.
   - A network without its state row withholds.
+  - The read bounds the owed probe and the changed keys by the marker's
+    block, in the statement that reads the marker (see the sales
+    publication paragraph).
   - The sales pass reads the count, the owed flag, the earliest changed block
     and the changed keys (`address/current/covered`, in address order) in one
     statement, so its bare pooled connection reads them in one snapshot.

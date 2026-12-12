@@ -1483,6 +1483,8 @@ timings, with no schema or writer changes.
 
 `catalyst_shop_activity_partial_sales_total{reason}` counts each activity response that omitted sales once. The reasons are `busy` for an exhausted seller permit, `snapshot` for a failed publication read, `read` for a failed role query, and `disabled` when the process does not serve the sales index. Both roles share one publication.
 
+`catalyst_shop_sales_admission_refusals_total{network,reason}` counts each time a read refused a network's sales publication (`sale_fold::published`, the sales snapshot and the latest-sale networks). The reasons are `no_publication`; `inputs` when an accounting cursor is not ready; `publication_moved` when the marker changed between the read's statements; `backfill_state` for a network without its state row; `changed`, `owed` and `undiscovered` for a late collection's intake at or below the marker's block (a collection provably above it is not counted); `store_issue`, `factory` and `store_lines` for Polygon store coverage; `unpublished`; `history` when an input changed since the publication; `late_count` when the covered late collections differ from the marker's count; and `stale` past the freshness deadline.
+
 A PostgreSQL 17 fixture held one million synthetic sales across Ethereum and Polygon, plus 32,000 sales for a single seller. The account plan used 40,004 published account totals and the creator plan included 9,900 mints. Timings are SQL execution times from local `EXPLAIN (ANALYZE, BUFFERS)`, measured with the publication present. The request statement budget is 10 seconds.
 
 | Read | Execution time |

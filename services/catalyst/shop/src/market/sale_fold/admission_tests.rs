@@ -46,6 +46,74 @@ FROM pending CROSS JOIN proof";
 
 type OldBackfill = (i64, Option<i64>, Vec<String>, bool);
 type Store = (bool, Option<i64>, Option<i64>);
+type Admission = (Option<i64>, Option<i64>, Option<i64>, i64, bool, bool);
+
+/// Marker heights the admission is compared at, around the walk's backfills
+/// (below 90) and factory creations (below 120).
+const MARKERS: [i64; 5] = [-1, 30, 60, 89, 130];
+
+async fn admission(pool: &PgPool, network: &str, marker: i64) -> Admission {
+    sqlx::query_as(sqlx::AssertSqlSafe(super::admission_backfill_sql()))
+        .bind(network)
+        .bind(marker)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn undiscovered(pool: &PgPool, network: &str) -> bool {
+    sqlx::query_scalar(super::UNDISCOVERED_SQL)
+        .bind(network)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The owed and undiscovered collections at or below `$2`, from the
+/// watches and the catalogue themselves: owed with a backfill at or below it,
+/// and undiscovered without a factory creation above it.
+async fn above_oracle(pool: &PgPool, network: &str, marker: i64) -> (bool, bool) {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT FROM shop.nft_contract WHERE network = $1 AND backfill_from_block <= $2 \
+                        AND (refold_owed OR ({}))), \
+                EXISTS (SELECT FROM shop.collections c JOIN shop.chain_cursor n ON n.network = c.network AND n.indexer = 'nft' \
+                        WHERE c.network = $1 AND c.created_at <= n.last_block_time \
+                          AND NOT EXISTS (SELECT FROM shop.nft_contract k WHERE k.network = c.network \
+                                          AND k.contract_address = c.contract_address) \
+                          AND NOT coalesce((SELECT min(e.block_number) FROM shop.collection_event e \
+                               WHERE e.network = c.network AND e.contract_address = c.contract_address \
+                                 AND e.kind = 'proxy_created' AND EXISTS (SELECT FROM shop.chain_cursor f \
+                                   WHERE f.indexer = 'collections' AND f.network = c.network \
+                                     AND f.quarantined_at IS NULL AND f.diverged_at IS NULL)) > $2, false))",
+        super::super::nft_index::BACKFILL_PENDING_SQL
+    )))
+    .bind(network)
+    .bind(marker)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The nft walks' last block times, so the catalogue's collections created
+/// by then without a watch are undiscovered, and healthy collections cursors.
+async fn nft_cursors(pool: &PgPool, time: i64) {
+    run(
+        pool,
+        &format!(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, last_block_time) \
+             VALUES ('nft', 'matic', 1, 1, true, 137, {time}), ('nft', 'ethereum', 1, 1, true, 1, {time}) \
+             ON CONFLICT (indexer, network) DO UPDATE SET last_block_time = EXCLUDED.last_block_time"
+        ),
+    )
+    .await;
+    run(
+        pool,
+        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id) \
+         VALUES ('collections', 'matic', 1, 1, true, 137), ('collections', 'ethereum', 1, 1, true, 1) \
+         ON CONFLICT (indexer, network) DO NOTHING",
+    )
+    .await;
+}
 
 /// Both networks' backfill reads and the store coverage at `cutoffs`, old
 /// and new, asserted equal. The admission form answers the old statement's
@@ -70,17 +138,27 @@ async fn compare(pool: &PgPool, step: &str, cutoffs: &[i64]) -> Vec<OldBackfill>
             (Some(old.0), old.1, old.2.clone(), old.3),
             "{step}: the pass's tuple on {network}"
         );
-        let admission: (Option<i64>, bool, bool) =
-            sqlx::query_as(sqlx::AssertSqlSafe(super::admission_backfill_sql()))
-                .bind(network)
-                .fetch_one(pool)
-                .await
-                .unwrap();
+        let added: i64 = old.2.iter().map(|c| super::added(c)).sum();
         assert_eq!(
-            admission,
-            (Some(old.0), !old.2.is_empty(), old.3),
-            "{step}: the admission on {network}"
+            admission(pool, network, i64::MAX).await,
+            (
+                None,
+                Some(old.0),
+                old.1,
+                added,
+                old.3,
+                undiscovered(pool, network).await
+            ),
+            "{step}: the admission on {network} with no marker bound"
         );
+        for marker in MARKERS {
+            let (.., owed, undiscovered) = admission(pool, network, marker).await;
+            assert_eq!(
+                (owed, undiscovered),
+                above_oracle(pool, network, marker).await,
+                "{step}: the admission on {network} through {marker}"
+            );
+        }
         olds.push(old);
     }
     for &cutoff in cutoffs {
@@ -201,8 +279,9 @@ async fn the_kept_state_answers_as_the_old_statements_through_random_writes() {
         return;
     };
     proof(&pool, 50).await;
+    nft_cursors(&pool, 600).await;
     let mut walk = Walk(0x9e37_79b9_7f4a_7c15);
-    let mut seen = [0usize; 4];
+    let mut seen = [0usize; 5];
     for step in 0..2_000 {
         let net = if walk.chance(50) { "matic" } else { "ethereum" };
         let a = address(1 + walk.below(10));
@@ -357,6 +436,7 @@ async fn the_kept_state_answers_as_the_old_statements_through_random_writes() {
         seen[1] += usize::from(olds.iter().any(|o| !o.2.is_empty()));
         seen[2] += usize::from(olds.iter().any(|o| o.3));
         seen[3] += usize::from(olds.iter().any(|o| o.0 > 0));
+        seen[4] += usize::from(undiscovered(&pool, "matic").await);
     }
     // The walk reached each state the reads distinguish.
     assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
@@ -468,6 +548,173 @@ async fn directed_cases_answer_as_the_old_statements() {
     );
 }
 
+/// The admission through block 50 at each stage of an intake: what it
+/// answers for collections above the marker, at or below it, and swapped.
+#[tokio::test]
+async fn an_intake_above_the_marker_is_told_from_one_at_or_below_it() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    nft_cursors(&pool, 600).await;
+    let m = 50;
+    let at = |pool: PgPool| async move { admission(&pool, "matic", m).await };
+    let (x, y, w1, w2) = (address(0x81), address(0x82), address(0x83), address(0x84));
+    // (marker, late, first changed, net added, owed, undiscovered)
+    assert_eq!(
+        at(pool.clone()).await,
+        (None, Some(0), None, 0, false, false)
+    );
+
+    // Undiscovered: a creation time alone, then a factory creation at the
+    // marker, then above it, then a second creation at or below it.
+    run(&pool, &collection("matic", &x, 137, 500)).await;
+    assert!(at(pool.clone()).await.5, "a time alone withholds");
+    let creation = |block: i64, log: i64| {
+        format!(
+            "INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address) \
+             VALUES ('matic', {block}, {log}, 500, 'proxy_created', '{x}')"
+        )
+    };
+    run(&pool, &creation(m, 0)).await;
+    assert!(at(pool.clone()).await.5, "created at the marker");
+    run(
+        &pool,
+        &format!("DELETE FROM shop.collection_event WHERE contract_address = '{x}'"),
+    )
+    .await;
+    run(&pool, &creation(m + 1, 0)).await;
+    assert!(!at(pool.clone()).await.5, "created above the marker");
+    for (state, on, off) in [
+        (
+            "quarantined",
+            "quarantined_at = timezone('UTC', now()), quarantine_reason = 'test'",
+            "quarantined_at = NULL, quarantine_reason = NULL",
+        ),
+        (
+            "diverged",
+            "diverged_at = timezone('UTC', now())",
+            "diverged_at = NULL",
+        ),
+    ] {
+        let set = |v: &str| {
+            format!(
+                "UPDATE shop.chain_cursor SET {v} WHERE indexer = 'collections' AND network = 'matic'"
+            )
+        };
+        run(&pool, &set(on)).await;
+        assert!(at(pool.clone()).await.5, "a collections cursor {state}");
+        run(&pool, &set(off)).await;
+    }
+    run(&pool, &creation(m - 10, 1)).await;
+    assert!(
+        at(pool.clone()).await.5,
+        "a creation at or below the marker"
+    );
+    run(&pool, &format!("DELETE FROM shop.collection_event WHERE contract_address = '{x}' AND block_number < {m}")).await;
+    assert!(
+        admission(&pool, "matic", m + 1).await.5,
+        "the same creation at a later marker"
+    );
+
+    // Owed: the watch lands with a backfill above the marker; at or below it
+    // it withholds as owed and as changed.
+    let watch = |a: &str, from: i64, to: &str| {
+        format!(
+            "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block, backfilled_to_block) \
+             VALUES ('matic', '{a}', 100, {from}, {to}) \
+             ON CONFLICT (network, contract_address) DO UPDATE SET backfill_from_block = EXCLUDED.backfill_from_block, \
+             backfilled_to_block = EXCLUDED.backfilled_to_block"
+        )
+    };
+    // A backfill estimate at or below the marker withholds, whatever the
+    // factory log says.
+    run(&pool, &watch(&x, m - 5, "NULL")).await;
+    assert_eq!(
+        at(pool.clone()).await,
+        (None, Some(1), Some(m - 5), 1, true, false)
+    );
+    run(&pool, &watch(&x, m + 1, "NULL")).await;
+    assert_eq!(
+        at(pool.clone()).await,
+        (None, Some(1), Some(m + 1), 1, false, false)
+    );
+    assert!(
+        admission(&pool, "matic", m + 1).await.4,
+        "owed at a later marker"
+    );
+    // Changed: backfilled, not yet covered.
+    run(&pool, &watch(&x, m + 1, "99")).await;
+    assert_eq!(
+        at(pool.clone()).await,
+        (None, Some(1), Some(m + 1), 1, false, false)
+    );
+    // Covered: nothing pending.
+    run(
+        &pool,
+        &format!(
+            "INSERT INTO shop.sale_covered_collection VALUES ('matic', '{x}', {})",
+            m + 1
+        ),
+    )
+    .await;
+    assert_eq!(
+        at(pool.clone()).await,
+        (None, Some(1), None, 0, false, false)
+    );
+
+    // A late collection at or below the marker.
+    run(&pool, &watch(&y, m - 10, "NULL")).await;
+    let below = at(pool.clone()).await;
+    assert_eq!((below.2, below.4), (Some(m - 10), true));
+    run(
+        &pool,
+        &format!("DELETE FROM shop.nft_contract WHERE contract_address = '{y}'"),
+    )
+    .await;
+
+    // A covered row and a watch swapped, the count equal: at or below the
+    // marker the earliest change withholds; above it the net is zero.
+    for (old, new) in [(m - 20, m + 5), (m + 3, m + 5)] {
+        run(&pool, &format!("DELETE FROM shop.sale_covered_collection WHERE contract_address IN ('{w1}', '{w2}')")).await;
+        run(
+            &pool,
+            &format!("DELETE FROM shop.nft_contract WHERE contract_address IN ('{w1}', '{w2}')"),
+        )
+        .await;
+        run(&pool, &watch(&w1, old, "99")).await;
+        run(
+            &pool,
+            &format!("INSERT INTO shop.sale_covered_collection VALUES ('matic', '{w1}', {old})"),
+        )
+        .await;
+        run(
+            &pool,
+            &format!(
+                "BEGIN; DELETE FROM shop.nft_contract WHERE contract_address = '{w1}'; {}; COMMIT",
+                watch(&w2, new, "99")
+            ),
+        )
+        .await;
+        let swapped = at(pool.clone()).await;
+        assert_eq!(
+            (swapped.1, swapped.2, swapped.3),
+            (Some(2), Some(old), 0),
+            "{old}/{new}"
+        );
+    }
+    // A removal above the marker is counted out.
+    run(
+        &pool,
+        &format!("DELETE FROM shop.nft_contract WHERE contract_address = '{w2}'"),
+    )
+    .await;
+    let removed = at(pool.clone()).await;
+    assert_eq!(
+        (removed.1, removed.2, removed.3),
+        (Some(1), Some(m + 3), -1)
+    );
+}
+
 /// A network without its state row withholds: the admission's count is
 /// NULL, never the 0 Ethereum's publication records.
 #[tokio::test]
@@ -476,12 +723,7 @@ async fn a_missing_state_row_withholds() {
         return;
     };
     for network in ["ethereum", "matic"] {
-        let (late, _, _): (Option<i64>, bool, bool) =
-            sqlx::query_as(sqlx::AssertSqlSafe(super::admission_backfill_sql()))
-                .bind(network)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (_, late, ..) = admission(&pool, network, 0).await;
         assert_eq!(late, Some(0), "{network}: seeded");
     }
     run(
@@ -489,12 +731,7 @@ async fn a_missing_state_row_withholds() {
         "DELETE FROM shop.sale_backfill_state WHERE network = 'ethereum'",
     )
     .await;
-    let (late, _, _): (Option<i64>, bool, bool) =
-        sqlx::query_as(sqlx::AssertSqlSafe(super::admission_backfill_sql()))
-            .bind("ethereum")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let (_, late, ..) = admission(&pool, "ethereum", 0).await;
     assert_eq!(late, None);
     let (late, ..): (Option<i64>, bool, Option<i64>, Vec<String>) =
         sqlx::query_as(sqlx::AssertSqlSafe(super::pass_backfill_sql()))
@@ -505,27 +742,60 @@ async fn a_missing_state_row_withholds() {
     assert_eq!(late, None);
 }
 
-/// The admission's owed probe is served by `nft_contract_backfill_owed_idx`:
-/// its predicate and `BACKFILL_PENDING_SQL` stay one text.
+/// The admission's probes are index-backed: the owed one by
+/// `nft_contract_backfill_owed_idx` (its predicate and `BACKFILL_PENDING_SQL`
+/// stay one text), the undiscovered ones by the set's creation-time index and
+/// the factory log's creation index, the changed keys by their keys.
 #[tokio::test]
-async fn the_owed_probe_uses_its_partial_index() {
+async fn the_admission_probes_use_their_indexes() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
     };
     let mut c = pool.acquire().await.unwrap();
     run_on(&mut c, "SET enable_seqscan = off").await;
-    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN SELECT {}",
-        super::backfill_owed_sql().replace("$1", "'matic'")
+    for bound in ["", " AND backfill_from_block <= 7"] {
+        let plan = explain(
+            &mut c,
+            &format!("SELECT {}", super::backfill_owed_sql(bound)),
+        )
+        .await;
+        assert!(
+            plan.contains("nft_contract_backfill_owed_idx"),
+            "{bound}: {plan}"
+        );
+    }
+    let plan = explain(&mut c, &super::admission_backfill_sql()).await;
+    for index in [
+        "nft_contract_backfill_owed_idx",
+        "nft_watch_missing_created_idx",
+        "sale_backfill_change_pkey",
+        "nft_contract_pkey",
+        "sale_covered_collection_pkey",
+    ] {
+        assert!(plan.contains(index), "{index}: {plan}");
+    }
+    // Either index of the factory log keyed by address serves its creation.
+    assert!(
+        [
+            "collection_event_created_idx",
+            "collection_event_replay_idx"
+        ]
+        .iter()
+        .any(|index| plan.contains(index)),
+        "{plan}"
+    );
+    assert!(!plan.contains("Seq Scan"), "{plan}");
+}
+
+async fn explain(c: &mut sqlx::PgConnection, sql: &str) -> String {
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN {}",
+        sql.replace("$1", "'matic'").replace("$2", "7::bigint")
     )))
-    .fetch_all(&mut *c)
+    .fetch_all(c)
     .await
     .unwrap();
-    assert!(
-        plan.iter()
-            .any(|l| l.contains("nft_contract_backfill_owed_idx")),
-        "{plan:#?}"
-    );
+    rows.join("\n")
 }
 
 async fn run_on(c: &mut sqlx::PgConnection, sql: &str) {

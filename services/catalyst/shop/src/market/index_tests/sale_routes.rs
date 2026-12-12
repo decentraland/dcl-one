@@ -3019,6 +3019,240 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     db.drop().await;
 }
 
+/// A collection created above the published marker's block: sales reads
+/// stay served through its whole intake, the covering pass included (capped
+/// short of the inputs here), and take its sale at the next publication. A
+/// rewind of an input during the intake still withholds.
+#[tokio::test]
+async fn sales_reads_stay_served_while_a_collection_above_the_marker_is_taken_in() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Ethereum;
+    let m = nft_index::deployments::Deployments::mainnet(net).start + 75;
+    let tip = m + 110;
+    let chain = FakeChain::new(m + 14, vec![], 1000, 10);
+    chain.chain_id.store(1, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let mut settings = index_settings(100, 10);
+    settings.sales_enabled = true;
+    let state = state_over(db.pool.clone(), &url, settings, false);
+    let app = market_router(state.clone());
+    let rpc = Rpc::at(&state.http, &url);
+    let (b, x) = (m as i64, "0x00000000000000000000000000000000000000c7");
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor
+            (indexer,network,chain_id,start_block,last_block,last_block_hash,last_block_time,full_history,
+             folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+         SELECT indexer,'ethereum',1,1,$1,$2,1700000000,true,$1,timezone('UTC',now()),$3,$1,0
+         FROM unnest(ARRAY['nft','sales','trade_events']) AS indexer",
+    )
+    .bind(b)
+    .bind(chain.hash_of(m))
+    .bind(sale_history::VERSION)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor (indexer, network, chain_id, start_block, last_block, full_history)
+         VALUES ('collections', 'ethereum', 1, 1, 1, true)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let market = nft_index::deployments::Deployments::mainnet(net).markets[0].0;
+    let order = |at: i64, contract: &'static str, tx: i64| {
+        sqlx::query(
+            "INSERT INTO shop.nft_event
+                (network,block_number,log_index,block_time,kind,emitter,contract_address,
+                 token_id,from_address,to_address,amount,tx_hash)
+             VALUES ('ethereum',$1,1,1700000000,'order_successful',$2,$3,1,$4,$5,1000,$6)",
+        )
+        .bind(at)
+        .bind(market)
+        .bind(contract)
+        .bind(ALICE)
+        .bind(BOB)
+        .bind(format!("0x{tx:064x}"))
+    };
+    order(b - 10, LAND_REGISTRY_MAINNET, 91)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    let publication = || async {
+        sqlx::query_as::<_, (i64, uuid::Uuid, Option<chrono::NaiveDateTime>)>(
+            "SELECT block_number, generation, published_at FROM shop.sale_publication WHERE network = 'ethereum'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let (published, generation, stamp) = publication().await;
+    assert_eq!(published, b);
+    let total = |contract: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, page) = get_json(
+                &app,
+                &format!("/v1/sales?network=ETHEREUM&contractAddress={contract}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            page["total"].as_i64().unwrap()
+        }
+    };
+    assert_eq!(total(LAND_REGISTRY_MAINNET).await, 1);
+
+    // The inputs advance past a collection created at `m + 3`, whose sale is
+    // at `m + 5`, among 97 blocks of NAME purchases that cap the next window.
+    *chain.head.lock() = tip + 12;
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,last_block_time=1700000600,
+         sale_verified_through=$1,folded_at=timezone('UTC',now())",
+    )
+    .bind(tip as i64)
+    .bind(chain.hash_of(tip))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.name_purchase(venue,block_number,log_index,block_time,caller,beneficiary,price,name,tx_hash)
+        SELECT $1,$2::bigint+i,1,172800,$3,$3,1,'name-'||i,'0x'||lpad(to_hex(i),64,'0') FROM generate_series(6,102) i")
+        .bind(crate::market::ethereum_sales::BURNING_NAME_CONTROLLER).bind(b).bind(ALICE).execute(&db.pool).await.unwrap();
+    order(b + 5, x, 92).execute(&db.pool).await.unwrap();
+    let served = |stage: &'static str| {
+        let app = app.clone();
+        let pool = db.pool.clone();
+        async move {
+            let (status, page) = get_json(&app, "/v1/sales?network=ETHEREUM").await;
+            assert_eq!(status, StatusCode::OK, "{stage}: {page}");
+            let mut conn = pool.acquire().await.unwrap();
+            assert_eq!(
+                sale_fold::last_sale_networks(&mut conn, &[ChainNet::Ethereum], chrono::Utc::now())
+                    .await
+                    .unwrap(),
+                vec![ChainNet::Ethereum],
+                "{stage}"
+            );
+        }
+    };
+    let withheld = |stage: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, page) = get_json(&app, "/v1/sales?network=ETHEREUM").await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{stage}: {page}");
+        }
+    };
+
+    // Undiscovered: the catalogue row's time alone withholds; the factory
+    // log's creation above the marker does not. The pass waits.
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed,
+             is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at)
+         VALUES ('ethereum', $1, 1, 'c', $1, $1, 'urn:c', true, true, false, 1700000300, 0, 0, timezone('UTC', now()))",
+    )
+    .bind(x)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    withheld("undiscovered by time").await;
+    sqlx::query(
+        "INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address)
+         VALUES ('ethereum', $1, 0, 1700000300, 'proxy_created', $2)",
+    )
+    .bind(b + 3)
+    .bind(x)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    served("undiscovered, created above the marker").await;
+    // The collections walk rewound below the creation, then a diverged one.
+    let creation: i64 = sqlx::query_scalar(
+        "DELETE FROM shop.collection_event WHERE contract_address = $1 AND kind = 'proxy_created' RETURNING block_number",
+    )
+    .bind(x)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    withheld("the creation rewound").await;
+    sqlx::query(
+        "INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address)
+         VALUES ('ethereum', $1, 0, 1700000300, 'proxy_created', $2)",
+    )
+    .bind(creation)
+    .bind(x)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let diverged = |at: &'static str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.chain_cursor SET diverged_at = {at} WHERE indexer = 'collections' AND network = 'ethereum'"
+        )))
+    };
+    diverged("timezone('UTC', now())")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    withheld("the collections cursor diverged").await;
+    diverged("NULL").execute(&db.pool).await.unwrap();
+    served("the creation restored").await;
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(publication().await.0, b, "the pass waits for the intake");
+
+    // Owed: the watch lands, its backfill above the marker.
+    sqlx::query(
+        "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block)
+         VALUES ('ethereum', $1, $2, $3)",
+    )
+    .bind(x)
+    .bind(b + 8)
+    .bind(b + 3)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    served("owed").await;
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(publication().await.0, b, "the pass waits for the backfill");
+    // A rewind's revision on an input withholds whatever the intake.
+    let revision = |delta: i64| {
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET sale_history_revision = sale_history_revision + $1
+             WHERE network = 'ethereum' AND indexer = 'nft'",
+        )
+        .bind(delta)
+    };
+    revision(1).execute(&db.pool).await.unwrap();
+    withheld("an input rewound during the intake").await;
+    revision(-1).execute(&db.pool).await.unwrap();
+
+    // Changed: backfilled, not covered yet; the late count differs.
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = $2 WHERE contract_address = $1",
+    )
+    .bind(x)
+    .bind(b + 7)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    served("changed").await;
+
+    // The covering pass stops short of the inputs, stays published and keeps
+    // the generation.
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    served("covered, capped").await;
+    let (capped, kept, kept_stamp) = publication().await;
+    assert!(capped > b + 5 && capped < tip as i64, "{capped}");
+    assert_eq!(kept, generation);
+    assert!(kept_stamp >= stamp, "still published");
+    assert_eq!(total(x).await, 1);
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(publication().await.0, tip as i64);
+    served("caught up").await;
+    assert_eq!(total(x).await, 1);
+    assert_eq!(total(LAND_REGISTRY_MAINNET).await, 1);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn collector_week_ranks_the_window_and_counts_history_only_on_active_networks() {
     use crate::market::rankings::{AnalyticsTimeframe, get_timestamp_from_timeframe};

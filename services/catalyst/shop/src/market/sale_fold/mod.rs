@@ -1,5 +1,7 @@
 //! The common sales prefix. Check each walk's history identity before
 //! publishing. A normal advance preserves its identity and covered prefix.
+//! A late collection provably created above the marker's block withholds no
+//! read; the pass still waits for its intake and then appends its sales.
 #[cfg(test)]
 mod admission_tests;
 mod creators;
@@ -21,6 +23,18 @@ use crate::chain_index::rpc::Rpc;
 
 // The input decoder version is independent of how public sales are derived.
 pub(super) const PUBLICATION_VERSION: i32 = 5;
+
+const ADMISSION_REFUSALS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_sales_admission_refusals_total",
+    "Sales reads refused a network's publication, by the check that refused it.",
+    Some(dcl_metrics::Unit::Count),
+    &["network", "reason"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[ADMISSION_REFUSALS.descriptor];
+
+/// Why a read refuses a publication, or why the pass waits: a label of
+/// `catalyst_shop_sales_admission_refusals_total`.
+type Refusal = &'static str;
 
 fn venue_query(
     net: ChainNet,
@@ -95,6 +109,9 @@ struct Inputs {
     factory: Option<FactoryProof>,
     rows: Vec<Input>,
     late_collections: i64,
+    /// The late collections the last publication covered: the count less
+    /// the changed keys added, plus those removed.
+    covered_collections: i64,
     first_backfill: Option<i64>,
     collection_changes: Vec<String>,
     /// The lowest folded block of `rows`.
@@ -188,13 +205,36 @@ impl Inputs {
     }
 
     fn covers(&self, marker: &Marker) -> bool {
+        self.same_inputs(marker)
+            && marker.late_collections == self.late_collections
+            && self.collection_changes.is_empty()
+    }
+
+    fn same_inputs(&self, marker: &Marker) -> bool {
         matches!(marker.input_version, 1..=PUBLICATION_VERSION)
             && marker.input_epochs.starts_with(&self.epochs())
             && marker.input_revisions.starts_with(&self.revisions())
-            && marker.late_collections == self.late_collections
-            && self.collection_changes.is_empty()
             && marker.block_number <= self.common
     }
+
+    /// `covers`, except that late collections whose every change is above the
+    /// marker's block leave the history through it as it is.
+    fn covers_through(&self, marker: &Marker) -> bool {
+        self.same_inputs(marker)
+            && marker.late_collections == self.covered_collections
+            && self
+                .first_backfill
+                .is_none_or(|first| first > marker.block_number)
+    }
+}
+
+/// The net count of late collections a changed key `address/current/covered`
+/// adds: 1 for an addition, -1 for a removal.
+fn added(change: &str) -> i64 {
+    let mut parts = change.rsplitn(3, '/');
+    let covered = parts.next() != Some("-");
+    let current = parts.next() != Some("-");
+    i64::from(current) - i64::from(covered)
 }
 
 #[derive(FromRow, PartialEq, Eq)]
@@ -228,34 +268,57 @@ async fn marker(c: &mut PgConnection, net: ChainNet) -> Result<Option<Marker>, s
         .await
 }
 
-/// Who reads the inputs: a read's admission, which withholds on any change to
-/// a late collection's backfill, or the pass, which needs the changes.
+/// Who reads the inputs: a read's admission of the publication through the
+/// given block, which withholds on a late collection's intake at or below it,
+/// or the pass, which waits for every intake and needs the changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reader {
-    Admission,
+    Admission(i64),
     Pass,
 }
 
 /// A late collection (a watch with a `backfill_from_block`) still owed a
-/// backfill or a refold, as `nft_contract_backfill_owed_idx`'s predicate.
-fn backfill_owed_sql() -> String {
+/// backfill or a refold, as `nft_contract_backfill_owed_idx`'s predicate,
+/// with `bound` added to it.
+fn backfill_owed_sql(bound: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM shop.nft_contract WHERE network = $1 AND backfill_from_block IS NOT NULL \
-         AND (refold_owed OR ({})))",
+         AND (refold_owed OR ({})){bound})",
         super::nft_index::BACKFILL_PENDING_SQL
     )
 }
 
-/// The admission's backfill check: the late collections' count, whether any
-/// key's current backfill differs from the covered one, and whether one is
-/// owed. Three one-row probes of state the triggers keep exact
-/// (`shop.sale_backfill_state`, `shop.sale_backfill_change`); the count is
-/// NULL when the network has no state row.
+/// Undiscovered collections the admission probes before it withholds.
+const UNDISCOVERED_PROBES: i64 = 16;
+
+/// The admission's backfill check through `$2`, with the marker's block in
+/// the same snapshot: (marker block, late count, earliest changed backfill or
+/// -1 if unknown, net added, owed at or below `$2`, undiscovered at or below
+/// `$2`). Only a factory creation from a healthy collections cursor puts an
+/// undiscovered collection above `$2`.
 fn admission_backfill_sql() -> String {
     format!(
-        "SELECT (SELECT late_collections FROM shop.sale_backfill_state WHERE network = $1), \
-             EXISTS (SELECT 1 FROM shop.sale_backfill_change WHERE network = $1), {}",
-        backfill_owed_sql()
+        "SELECT (SELECT block_number FROM shop.sale_publication WHERE network = $1), \
+             (SELECT late_collections FROM shop.sale_backfill_state WHERE network = $1), d.first, d.added, {owed}, \
+             (SELECT count(*) > {probes} OR coalesce(bool_or(NOT coalesce(u.created > $2, false)), false) \
+              FROM (SELECT (SELECT min(e.block_number) FROM shop.collection_event e WHERE e.network = m.network \
+                            AND e.contract_address = m.contract_address AND e.kind = 'proxy_created' \
+                            AND EXISTS (SELECT FROM shop.chain_cursor f WHERE f.indexer = 'collections' \
+                                        AND f.network = m.network AND f.quarantined_at IS NULL \
+                                        AND f.diverged_at IS NULL)) AS created \
+                    FROM shop.nft_watch_missing m WHERE m.network = $1 \
+                      AND m.created_at <= (SELECT n.last_block_time FROM shop.chain_cursor n \
+                                           WHERE n.indexer = 'nft' AND n.network = $1) \
+                    ORDER BY m.created_at LIMIT {probes} + 1) u) \
+         FROM (SELECT min(coalesce(least(k.backfill_from_block, s.backfill_from_block), -1)) AS first, \
+                      count(k.backfill_from_block) - count(s.backfill_from_block) AS added \
+               FROM shop.sale_backfill_change c \
+               LEFT JOIN shop.nft_contract k ON k.network = c.network AND k.contract_address = c.contract_address \
+                    AND k.backfill_from_block IS NOT NULL \
+               LEFT JOIN shop.sale_covered_collection s ON s.network = c.network AND s.contract_address = c.contract_address \
+               WHERE c.network = $1) d",
+        owed = backfill_owed_sql(" AND backfill_from_block <= $2"),
+        probes = UNDISCOVERED_PROBES,
     )
 }
 
@@ -275,7 +338,7 @@ fn pass_backfill_sql() -> String {
                     AND k.backfill_from_block IS NOT NULL \
                LEFT JOIN shop.sale_covered_collection s ON s.network = c.network AND s.contract_address = c.contract_address \
                WHERE c.network = $1) d",
-        backfill_owed_sql()
+        backfill_owed_sql("")
     )
 }
 
@@ -285,7 +348,7 @@ async fn inputs(
     now: DateTime<Utc>,
     through: Option<i64>,
     reader: Reader,
-) -> anyhow::Result<Option<Inputs>> {
+) -> anyhow::Result<Result<Inputs, Refusal>> {
     let rows: Vec<Input> = sqlx::query_as(include_str!("inputs.sql"))
         .bind(net.db_name())
         .bind(net.chain_id())
@@ -309,26 +372,37 @@ async fn inputs(
         .map(|r| r.indexer.as_str())
         .eq(sale_history::INPUTS)
     {
-        return Ok(None);
+        return Ok(Err("inputs"));
     }
     let Some(common) = rows.iter().map(|r| r.folded_block).min() else {
-        return Ok(None);
+        return Ok(Err("inputs"));
     };
     // The late collections and the covered ones, kept by the triggers of
     // `shop.nft_contract` and `shop.sale_covered_collection`. A network
     // without its state row withholds.
-    let (late_collections, first_backfill, collection_changes, owed) = match reader {
-        Reader::Admission => {
-            let (late, changed, owed): (Option<i64>, bool, bool) =
+    let (late, covered, first_backfill, collection_changes, owed, undiscovered) = match reader {
+        Reader::Admission(through) => {
+            type Row = (Option<i64>, Option<i64>, Option<i64>, i64, bool, bool);
+            let (marker, late, first, added, owed, undiscovered): Row =
                 sqlx::query_as(sqlx::AssertSqlSafe(admission_backfill_sql()))
                     .bind(net.db_name())
+                    .bind(through)
                     .fetch_one(&mut *c)
                     .await?;
-            // A changed backfill fails `covers`: only the pass reads which.
-            if changed {
-                return Ok(None);
+            if marker != Some(through) {
+                return Ok(Err("publication_moved"));
             }
-            (late, None, Vec::new(), owed)
+            if first.is_some_and(|first| first <= through) {
+                return Ok(Err("changed"));
+            }
+            (
+                late,
+                late.map(|l| l - added),
+                first,
+                Vec::new(),
+                owed,
+                undiscovered,
+            )
         }
         Reader::Pass => {
             let (late, owed, first, changes): (Option<i64>, bool, Option<i64>, Vec<String>) =
@@ -336,26 +410,35 @@ async fn inputs(
                     .bind(net.db_name())
                     .fetch_one(&mut *c)
                     .await?;
-            (late, first, changes, owed)
+            // A collection created by the nft walk's last block time that the
+            // walk has no watch for (`shop.nft_watch_missing`, kept exact by
+            // triggers): one probe of its (network, created_at) index.
+            let undiscovered: bool = sqlx::query_scalar(UNDISCOVERED_SQL)
+                .bind(net.db_name())
+                .fetch_one(&mut *c)
+                .await?;
+            let added: i64 = changes.iter().map(|c| added(c)).sum();
+            (
+                late,
+                late.map(|l| l - added),
+                first,
+                changes,
+                owed,
+                undiscovered,
+            )
         }
     };
-    let Some(late_collections) = late_collections else {
-        return Ok(None);
+    let (Some(late_collections), Some(covered_collections)) = (late, covered) else {
+        return Ok(Err("backfill_state"));
     };
-    // A collection created by the nft walk's last block time that the walk
-    // has no watch for: the set triggers keep exact at every commit
-    // (`shop.nft_watch_missing`). Its earliest creation time is the first
-    // entry of its (network, created_at) index, so the read is one probe
-    // whatever the set holds, not a probe of every collection for its watch.
-    let undiscovered: bool = sqlx::query_scalar(UNDISCOVERED_SQL)
-        .bind(net.db_name())
-        .fetch_one(&mut *c)
-        .await?;
     // A Bought line outside the current catalogue may name a late genuine
     // collection. Only a complete factory walk through that purchase can
     // distinguish it from an unrelated address.
-    if owed || undiscovered {
-        return Ok(None);
+    if owed {
+        return Ok(Err("owed"));
+    }
+    if undiscovered {
+        return Ok(Err("undiscovered"));
     }
     let factory = if net == ChainNet::Matic {
         let (needs_issue, first, last): (bool, Option<i64>, Option<i64>) =
@@ -365,7 +448,7 @@ async fn inputs(
                 .fetch_one(&mut *c)
                 .await?;
         if needs_issue {
-            return Ok(None);
+            return Ok(Err("store_issue"));
         }
         if let (Some(first), Some(last)) = (first, last) {
             let proof:Option<FactoryProof>=sqlx::query_as("SELECT last_block,last_block_hash AS hash,
@@ -377,13 +460,13 @@ async fn inputs(
                 .bind(casts::to_i64(super::collections_index::START_BLOCK)?).bind(last).bind(now.naive_utc()).bind(first)
                 .fetch_optional(&mut *c).await?;
             let Some(proof) = proof else {
-                return Ok(None);
+                return Ok(Err("factory"));
             };
             if rows
                 .iter()
                 .any(|r| r.last_block == proof.last_block && r.hash != proof.hash)
             {
-                return Ok(None);
+                return Ok(Err("factory"));
             }
             Some(proof)
         } else {
@@ -392,10 +475,11 @@ async fn inputs(
     } else {
         None
     };
-    Ok(Some(Inputs {
+    Ok(Ok(Inputs {
         factory,
         rows,
         late_collections,
+        covered_collections,
         first_backfill,
         collection_changes,
         common,
@@ -477,39 +561,60 @@ pub(super) async fn page_snapshot(
     }))
 }
 
-/// `net`'s publication on `c` when it is valid at `now`, with the instant
-/// its inputs keep it fresh until.
+/// `net`'s publication on `c` when it is valid and fresh at `now`, with the
+/// instant its inputs keep it fresh until. A refusal is counted by reason.
 async fn valid(
     c: &mut PgConnection,
     net: ChainNet,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Option<(Marker, DateTime<Utc>)>> {
+    let admitted = admit(c, net, now).await?;
+    if let Err(reason) = admitted {
+        ADMISSION_REFUSALS
+            .handle([net.db_name(), reason])
+            .increment(1);
+    }
+    Ok(admitted.ok())
+}
+
+async fn admit(
+    c: &mut PgConnection,
+    net: ChainNet,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Result<(Marker, DateTime<Utc>), Refusal>> {
     let Some(marker) = marker(c, net).await? else {
-        return Ok(None);
+        return Ok(Err("no_publication"));
     };
-    let Some(inputs) = inputs(c, net, now, Some(marker.block_number), Reader::Admission).await?
-    else {
-        return Ok(None);
+    let through = marker.block_number;
+    let inputs = match inputs(c, net, now, Some(through), Reader::Admission(through)).await? {
+        Ok(inputs) => inputs,
+        Err(reason) => return Ok(Err(reason)),
     };
     let Some(at) = marker.published_at else {
-        return Ok(None);
+        return Ok(Err("unpublished"));
     };
-    if marker.input_version != PUBLICATION_VERSION
-        || inputs.factory.is_some()
-        || !inputs.covers(&marker)
-        || at > now.naive_utc()
-    {
-        return Ok(None);
+    if inputs.factory.is_some() {
+        return Ok(Err("store_lines"));
+    }
+    if marker.input_version != PUBLICATION_VERSION || !inputs.same_inputs(&marker) {
+        return Ok(Err("history"));
+    }
+    if !inputs.covers_through(&marker) {
+        return Ok(Err("late_count"));
+    }
+    if at > now.naive_utc() {
+        return Ok(Err("unpublished"));
     }
     let earliest = inputs
         .rows
         .iter()
         .map(|r| r.folded_at)
         .fold(at, std::cmp::min);
-    Ok(Some((
-        marker,
-        earliest.and_utc() + chain_walk::READY_WINDOW,
-    )))
+    let fresh_until = earliest.and_utc() + chain_walk::READY_WINDOW;
+    if now > fresh_until {
+        return Ok(Err("stale"));
+    }
+    Ok(Ok((marker, fresh_until)))
 }
 
 /// `net`'s publication as a read on `c` may take it at `now`.
@@ -709,7 +814,7 @@ pub(super) async fn rollups(
 
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
     let mut c = pool.acquire().await?;
-    let Some(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
+    let Ok(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
         return Ok(());
     };
     let previous = marker(&mut c, net).await?;
@@ -766,6 +871,12 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         }
     }
     let same_history = prefix.is_ok() && previous.as_ref().is_some_and(|m| start.covers(m));
+    // Only late collections above the marker changed: this pass appends their
+    // sales and replaces nothing it published.
+    let appended = !same_history
+        && previous
+            .as_ref()
+            .is_some_and(|m| prefix == Ok(m.block_number) && start.covers_through(m));
     let from = prefix.unwrap_or(initial).max(initial);
     let preserved_marker = previous
         .as_ref()
@@ -963,7 +1074,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     let head = rpc.head_block().await?;
     let previously_published = previous
         .as_ref()
-        .filter(|_| same_history)
+        .filter(|_| same_history || appended)
         .and_then(|m| m.published_at);
     let published_at = if (to == start.common || previously_published.is_some())
         && head >= to_block
@@ -987,6 +1098,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     );
     let end = inputs(&mut tx, net, Utc::now(), Some(start.common), Reader::Pass)
         .await?
+        .ok()
         .context("sales inputs withdrawn during fold")?;
     ensure!(
         start.epochs() == end.epochs()
@@ -1048,7 +1160,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     }
     // Cached reads may lag an append by their TTL. Changes within that
     // prefix and a newly restored publication invalidate those results.
-    let replace_generation = !same_history
+    let replace_generation = (!same_history && !appended)
         || upgrading_prices
         || upgrading_sellers
         || corrected_creators
