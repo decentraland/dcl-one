@@ -74,4 +74,9 @@ export type MiscEvents = {
     own: boolean;
     source: "fallback" | "live";
   };
+  signing_intent_mismatch: {
+    intent_kind: "bid" | "listing" | "transfer" | "unknown";
+    reason: "account" | "allowedRoot" | "call" | "checks" | "contract" | "domain" | "expiration" | "externalChecks" | "from" | "kind" | "message" | "received" | "sent" | "spent" | "types" | "unconfirmed" | "uses";
+    typed_kind: "legacy" | "trade" | "transfer";
+  };
 };

@@ -12,6 +12,7 @@ import {
   FriendEntry,
   ItemLabel,
   ItemThumb,
+  ManaAmount,
   Modal,
   ModalActions,
   ModalBackdrop,
@@ -1316,6 +1317,30 @@ export const feedbackEntries: GalleryEntry[] = [
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'ManaAmount',
+    group: 'Feedback',
+    summary: 'A MANA amount with its network mark: Ethereum or Polygon.',
+    components: ['ManaAmount'],
+    examples: [
+      {
+        id: 'networks',
+        title: 'Ethereum and Polygon, the unit hidden and shown',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.row}>
+              <ManaAmount amount="1,250.50" />
+              <ManaAmount amount="1,250.50" network="polygon" />
+            </div>
+            <div className={layout.row}>
+              <ManaAmount amount="12.00" unit="visible" />
+              <ManaAmount amount="12.00" network="polygon" unit="visible" iconSize={24} />
+            </div>
           </div>
         )
       }

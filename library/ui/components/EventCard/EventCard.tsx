@@ -32,12 +32,23 @@ export type EventCardCreator = {
 export type EventCardTime = { label: string; dateTime?: string }
 
 type EventCardPresentation =
-  | { variant?: 'small' | 'day'; appearance?: never }
+  | {
+      variant?: 'small'
+      appearance?: never
+      /**
+       * Where a small card's cover sits: after the text (`end`, the default: the design's `size=small`)
+       * or before it (`start`: `size=small-mobile`, the phone's day list). The text stays first in
+       * reading order either way.
+       */
+      coverPosition?: 'start' | 'end'
+    }
+  | { variant: 'day'; appearance?: never; coverPosition?: never }
   | {
       variant: 'day'
       /** Use the Live Now surface without claiming that the card is an active event. */
       appearance: 'live'
       live?: false
+      coverPosition?: never
     }
 
 /** Someone going to the event, shown as a face beside the count. */
@@ -154,6 +165,7 @@ function WebCard({
 function DetailCard({
   variant = 'small',
   appearance,
+  coverPosition = 'end',
   title,
   href,
   onOpen,
@@ -210,6 +222,7 @@ function DetailCard({
         className={[
           styles.card,
           styles.small,
+          coverPosition === 'start' ? styles.coverStart : undefined,
           live ? styles.isLive : undefined,
           reminderSurface ? styles.reminderSurface : undefined,
           hasActions ? styles.hasActions : undefined

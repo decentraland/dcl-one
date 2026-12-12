@@ -349,6 +349,32 @@ describe('DateRangeDropdown', () => {
   })
 })
 
+describe('when a single-day dropdown excludes today', () => {
+  it('should disable Today and commit the chosen date immediately', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(
+      <DateRangeDropdown
+        selection="day"
+        today="2026-10-25"
+        todayLabel="Today"
+        min="2026-10-26"
+        value="2026-10-26"
+        locale="en-US"
+        triggerLabel="Event dates"
+        onSelect={onSelect}
+      />
+    )
+    const trigger = screen.getByRole('button', { name: 'Event dates' })
+    await user.click(trigger)
+    expect(screen.getByRole('button', { name: 'Today' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Tuesday, October 27, 2026' }))
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('2026-10-27')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+})
+
 describe('formatDateRange', () => {
   const range = (start: string, end: string) => formatDateRange({ start, end }, 'es')
 
