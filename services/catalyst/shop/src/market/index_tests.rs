@@ -5270,14 +5270,17 @@ async fn the_pinned_requests_hold_with_a_stalled_shadow() {
     drop(stop);
 }
 
-/// Whether `ready` holds within `secs` seconds, checked every 10 ms.
-async fn within(secs: u64, ready: impl Fn() -> bool) -> bool {
+async fn within<Fut: std::future::Future<Output = bool>>(
+    secs: u64,
+    interval_ms: u64,
+    mut ready: impl FnMut() -> Fut,
+) -> bool {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
-    while !ready() {
+    while !ready().await {
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
     }
     true
 }
@@ -5332,14 +5335,17 @@ async fn polygon_head_and_finalized_reads_are_in_flight_together() {
     let heads_held = |n: usize| chain.heads_waiting.load(Ordering::SeqCst) == n;
     let drive = async {
         assert!(
-            within(30, || heads_held(1)).await,
+            within(30, 10, || async { heads_held(1) }).await,
             "the pass start's head read"
         );
-        let at_start = within(5, || finalized_sent() >= 1).await;
+        let at_start = within(5, 10, || async { finalized_sent() >= 1 }).await;
         gate.add_permits(1);
-        assert!(within(30, || heads_held(2)).await, "the close's head read");
+        assert!(
+            within(30, 10, || async { heads_held(2) }).await,
+            "the close's head read"
+        );
         let held = nft_cursor(&db.pool, ChainNet::Matic).await;
-        let in_close = within(5, || finalized_sent() >= 2).await;
+        let in_close = within(5, 10, || async { finalized_sent() >= 2 }).await;
         *chain.head_gate.lock() = None;
         gate.add_permits(1_000);
         (at_start, held, in_close)
@@ -5429,7 +5435,7 @@ async fn polygon_head_failure_with_stalled_finalized_preserves_the_cursor() {
     let mut pass = std::pin::pin!(try_pass(&st, &url, &ix));
     tokio::select! {
         result = &mut pass => panic!("pass finished before finalized answered: {result:?}"),
-        arrived = within(10, || {
+        arrived = within(10, 10, || async {
             chain.head_reads_left.load(Ordering::SeqCst) < 0
                 && chain.calls.lock()[mark..].iter().any(|tag| tag == "finalized")
         }) => assert!(arrived, "both head and finalized requests arrived"),
@@ -11198,19 +11204,12 @@ mod supervisor {
         }
     }
 
-    async fn eventually<F, Fut>(what: &str, mut check: F)
+    async fn eventually<F, Fut>(what: &str, check: F)
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !check().await {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting: {what}"
-            );
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        assert!(within(20, 25, check).await, "timed out waiting: {what}");
     }
 
     async fn cursor(pool: &PgPool, indexer: &str, net: ChainNet) -> Option<chain_walk::Cursor> {
@@ -11698,7 +11697,7 @@ mod supervisor {
         let nft = NftIndex::new(ChainNet::Matic);
         pass(&st_alone, &url, &nft).await;
         pass(&st_alone, &url, &POLYGON_SALES).await;
-        let alone_calls = chain.calls.lock()[mark..].to_vec();
+        let alone_calls = heads_in_either_order(&chain.calls.lock()[mark..]);
 
         let at = chain_group::Checkpoint::of(
             &chain_walk::cursor(&together.pool, INDEXER_NFT, ChainNet::Matic)
