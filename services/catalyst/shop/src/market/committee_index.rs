@@ -9,7 +9,7 @@
 use anyhow::{Context, ensure};
 use sqlx::PgConnection;
 
-use super::chain_walk::{ChainIndex, ChainNet, INDEXER_COMMITTEE, event_column, topic_address};
+use super::chain_walk::{ChainIndex, ChainNet, INDEXER_COMMITTEE, event_column};
 use super::event_index::{EventIndex, EventRow, StoredEvent};
 
 /// `keccak256("MemberSet(address,bool)")`.
@@ -52,6 +52,15 @@ pub struct MemberSet {
     is_member: bool,
 }
 
+fn abi_word(value: &str) -> anyhow::Result<[u8; 32]> {
+    let mut word = [0; 32];
+    hex::decode_to_slice(
+        value.strip_prefix("0x").context("missing ABI prefix")?,
+        &mut word,
+    )?;
+    Ok(word)
+}
+
 impl StoredEvent for MemberSet {
     const INDEXER: &'static str = INDEXER_COMMITTEE;
     const NETWORK: ChainNet = ChainNet::Matic;
@@ -61,14 +70,15 @@ impl StoredEvent for MemberSet {
         let [member] = indexed else {
             anyhow::bail!("invalid MemberSet topics");
         };
-        let member = topic_address(member).context("invalid member topic")?;
-        let data = hex::decode(data.strip_prefix("0x").context("data prefix")?)?;
+        let member = abi_word(member).context("invalid member topic")?;
+        ensure!(member[..12] == [0; 12], "nonzero member address padding");
+        let data = abi_word(data).context("invalid MemberSet value")?;
         ensure!(
-            data.len() == 32 && data[..31].iter().all(|b| *b == 0) && data[31] <= 1,
+            data[..31] == [0; 31] && data[31] <= 1,
             "invalid MemberSet value"
         );
         Ok(Self {
-            member,
+            member: alloy_primitives::hex::encode_prefixed(&member[12..]),
             is_member: data[31] == 1,
         })
     }
@@ -210,6 +220,30 @@ mod tests {
     }
 
     #[test]
+    fn member_topics_require_a_zero_padded_abi_address() {
+        let data = format!("0x{:064x}", 1);
+        let address = "AbCd".repeat(10);
+        let valid = format!("0x{address:0>64}");
+        let decoded = MemberSet::decode(std::slice::from_ref(&valid), &data).unwrap();
+        assert_eq!(
+            decoded.member,
+            format!("0x{}", address.to_ascii_lowercase())
+        );
+
+        for malformed in [
+            // The multibyte character straddles the address boundary.
+            format!("0x{}é{}", "0".repeat(23), "a".repeat(39)),
+            format!("0x{:024x}{address}", 1),
+            format!("0x{}g", "0".repeat(63)),
+            format!("0x{}", "0".repeat(62)),
+            format!("0x{}", "0".repeat(66)),
+            valid[2..].to_owned(),
+        ] {
+            assert!(MemberSet::decode(&[malformed], &data).is_err());
+        }
+    }
+
+    #[test]
     fn a_row_requires_the_signature_position_and_verified_block_time() {
         let member = "0x00000000000000000000000000000000000000aa";
         let event = log(POLYGON.contracts[0], member, 1);
@@ -259,6 +293,16 @@ mod tests {
         ];
         let times = HashMap::from([(100, 1), (101, 2), (103, 3)]);
         let mut tx = db.pool.begin().await.unwrap();
+        // A malformed second topic must leave even the first grant unwritten.
+        // Retrying on the same transaction must insert all five events.
+        let mut malformed = logs[1].clone();
+        malformed.topics[1].replace_range(2..3, "1");
+        assert!(
+            POLYGON
+                .write(&mut tx, &[logs[0].clone(), malformed], &times)
+                .await
+                .is_err()
+        );
         assert_eq!(POLYGON.write(&mut tx, &logs, &times).await.unwrap(), 5);
         tx.commit().await.unwrap();
 

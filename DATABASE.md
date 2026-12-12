@@ -9276,6 +9276,13 @@ and deletes the suffix on a reorg. A window with no matching logs advances
 the cursor without inserting into `shop.committee_event`. The rows stay on
 `matic` and the cursor's `chain_id` tells the chains apart.
 
+A `MemberSet` address topic must encode a 32-byte word with twelve leading
+zero bytes. The writer rejects a malformed window before inserting any rows.
+Stored events contain only the decoded address. If a source supplied malformed
+topics that may have entered published history, correct the source and follow
+the Rebuild procedure above for `committee` on `matic`. A rebuild withdraws
+publication until the walk catches up.
+
 When Polygon is in scope, including the default two-network
 request, `GET /v1/accounts` returns HTTP 503 `committee-index` if its
 committee gate is disabled or lacks a fresh fold covering the published sales
