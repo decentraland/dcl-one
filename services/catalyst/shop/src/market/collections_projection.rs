@@ -27,7 +27,7 @@
 //! network from the whole log, in one transaction, so a reader sees the old
 //! rows or the new ones.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alloy_primitives::U256;
 use serde_json::{Value, json};
@@ -53,6 +53,11 @@ pub const CATALOGUE_LOCK: i32 = 0x636f_6c6c;
 
 /// Rows per insert statement.
 const ROWS_PER_STATEMENT: usize = 1_000;
+
+/// Recheck even a complete catalogue for rows lost outside the projection.
+/// The generation advances in the publication transaction, so a failed
+/// audit is due again after rollback, including across a restart.
+const RECONCILE_EVERY: i64 = 64;
 
 const KINDS: [&str; 14] = [
     KIND_PROXY_CREATED,
@@ -185,8 +190,8 @@ pub async fn project_in(
     .bind(net.db_name())
     .execute(&mut *conn)
     .await?;
-    let through: Option<i64> = sqlx::query_scalar(
-        "SELECT projected_through FROM shop.collection_projection WHERE network = $1 FOR UPDATE",
+    let (through, pending, generation): (Option<i64>, i32, i64) = sqlx::query_as(
+        "SELECT projected_through, pending, generation FROM shop.collection_projection WHERE network = $1 FOR UPDATE",
     )
     .bind(net.db_name())
     .fetch_one(&mut *conn)
@@ -197,7 +202,8 @@ pub async fn project_in(
             super::collections_v1::project_in(&mut *conn, through, upto).await?
         }
         (_, Some(through)) if through <= upto => {
-            advance(&mut *conn, net, chain, through, upto).await?
+            let reconcile = pending != 0 || generation % RECONCILE_EVERY == 0;
+            advance(&mut *conn, net, chain, through, upto, reconcile).await?
         }
         _ => rebuild(&mut *conn, net, chain, upto).await?,
     };
@@ -486,6 +492,7 @@ async fn advance(
     chain: i64,
     through: i64,
     upto: i64,
+    reconcile: bool,
 ) -> anyhow::Result<Projected> {
     let rows = sqlx::query(concat!(
             "SELECT ",
@@ -503,20 +510,26 @@ async fn advance(
         let e = event_of(row);
         fresh.entry(e.contract_address.clone()).or_default().push(e);
     }
-    // Walked collections without a row: created since, or still waiting
-    // for their creation read.
-    let unprojected: BTreeSet<String> = sqlx::query_scalar(
-        "SELECT e.contract_address FROM shop.collection_event e \
-         WHERE e.network = $1 AND e.kind = 'proxy_created' AND e.block_number <= $2 \
-           AND NOT EXISTS (SELECT 1 FROM shop.collections c \
-                           WHERE c.network = $1 AND c.contract_address = e.contract_address)",
-    )
-    .bind(net.db_name())
-    .bind(upto)
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .collect();
+    // A complete projection owns every creation through its height. Newly
+    // created contracts arrive in fresh. If they have no row, the load
+    // below falls back to replay. A pending projection can also complete
+    // on a late seed with no new event, so always reconcile it.
+    let unprojected: BTreeSet<String> = if reconcile {
+        sqlx::query_scalar(
+            "SELECT e.contract_address FROM shop.collection_event e \
+             WHERE e.network = $1 AND e.kind = 'proxy_created' AND e.block_number <= $2 \
+               AND NOT EXISTS (SELECT 1 FROM shop.collections c \
+                               WHERE c.network = $1 AND c.contract_address = e.contract_address)",
+        )
+        .bind(net.db_name())
+        .bind(upto)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        BTreeSet::new()
+    };
     let touched: Vec<String> = fresh
         .keys()
         .filter(|c| !unprojected.contains(*c))
@@ -525,10 +538,9 @@ async fn advance(
     let stamp = Stamp::of(net, chain)?;
     let mut stored = load(conn, net, &touched, stamp).await?;
     let mut written = Vec::new();
-    // What each resumed collection of `written` upserts, at its index (`None`:
-    // every row). The collections folded again from their creation, appended
-    // to `written` past these, upsert every row too.
-    let mut changes = Vec::new();
+    // Only resumed rows with a matching stamp may skip writes. Replays
+    // and stamp changes always write every row.
+    let mut changes = HashMap::new();
     let mut again: Vec<String> = unprojected.into_iter().collect();
     for contract in touched {
         let Some(Stored {
@@ -549,7 +561,9 @@ async fn advance(
             Ok(rows) => {
                 // Rows dated by another chain or testnet proof than this
                 // write's are written whole, so the stamp is this write's.
-                changes.push(stamped.then(|| changed(&(collection, items), &rows)));
+                if stamped {
+                    changes.insert(contract, changed(&(collection, items), &rows));
+                }
                 written.push(rows);
             }
             Err(_) => again.push(contract),
@@ -572,13 +586,13 @@ async fn advance(
         .collect();
     // The prune keeps every row of `written`; only what changed is upserted.
     let mut upserts = Upserts::default();
-    for (i, (collection, items)) in written.iter().enumerate() {
-        let change = changes.get(i).and_then(Option::as_ref);
-        if change.is_none_or(|(changed, _)| *changed) {
+    for (collection, items) in &written {
+        let change = changes.get(&collection.contract_address);
+        if change.is_none_or(|delta| delta.collection) {
             upserts.collections.push(collection);
         }
-        for (j, item) in items.iter().enumerate() {
-            if change.is_none_or(|(_, changed)| changed[j]) {
+        for item in items {
+            if change.is_none_or(|delta| delta.items.contains(&item.item_id)) {
                 upserts.items.push((&collection.contract_address, item));
             }
         }
@@ -587,22 +601,23 @@ async fn advance(
     Ok(out)
 }
 
-/// Whether a resumed collection writes its row, and each of its items (in
-/// the resumed rows' order): the ones whose values differ from `before`'s,
-/// or that `before` lacks.
-fn changed(
-    before: &(CollectionRow, Vec<ItemRow>),
-    after: &(CollectionRow, Vec<ItemRow>),
-) -> (bool, Vec<bool>) {
+/// Rows to upsert in a resumed collection, independent of iteration order.
+struct Delta {
+    collection: bool,
+    items: HashSet<U256>,
+}
+
+fn changed(before: &(CollectionRow, Vec<ItemRow>), after: &(CollectionRow, Vec<ItemRow>)) -> Delta {
     let was: HashMap<U256, &ItemRow> = before.1.iter().map(|i| (i.item_id, i)).collect();
-    (
-        before.0 != after.0,
-        after
+    Delta {
+        collection: before.0 != after.0,
+        items: after
             .1
             .iter()
-            .map(|i| was.get(&i.item_id) != Some(&i))
+            .filter(|i| was.get(&i.item_id) != Some(i))
+            .map(|i| i.item_id)
             .collect(),
-    )
+    }
 }
 
 /// The chain a write dates its rows with ([`write`]): the walked chain, and
@@ -831,12 +846,8 @@ async fn write_upserting(
     }
     let Stamp { chain_id, verified } = Stamp::of(net, chain)?;
     let mirrored_at = now_utc();
-    let collections: Vec<Value> = upserts
-        .collections
-        .iter()
-        .map(|c| collection_record(c))
-        .collect();
-    for chunk in collections.chunks(ROWS_PER_STATEMENT) {
+    for chunk in upserts.collections.chunks(ROWS_PER_STATEMENT) {
+        let records = chunk.iter().map(|c| collection_record(c)).collect();
         sqlx::query(
             "INSERT INTO shop.collections \
                  (network, contract_address, chain_id, name, symbol, creator, owner, urn, is_completed, is_approved, \
@@ -864,7 +875,7 @@ async fn write_upserting(
         .bind(net.db_name())
         .bind(chain_id)
         .bind(mirrored_at)
-        .bind(Value::Array(chunk.to_vec()))
+        .bind(Value::Array(records))
         .bind(verified)
         .execute(&mut *conn)
         .await?;
@@ -900,17 +911,16 @@ async fn write_upserting(
         None => prune,
     };
     prune.execute(&mut *conn).await?;
-    let items: Vec<Value> = upserts
-        .items
-        .iter()
-        .map(|(contract, i)| item_record(contract, i))
-        .collect();
-    for chunk in items.chunks(ROWS_PER_STATEMENT) {
+    for chunk in upserts.items.chunks(ROWS_PER_STATEMENT) {
+        let records = chunk
+            .iter()
+            .map(|(contract, i)| item_record(contract, i))
+            .collect();
         sqlx::query(include_str!("collections_projection_upsert_items.sql"))
             .bind(net.db_name())
             .bind(chain_id)
             .bind(mirrored_at)
-            .bind(Value::Array(chunk.to_vec()))
+            .bind(Value::Array(records))
             .bind(verified)
             .execute(&mut *conn)
             .await?;
@@ -1362,6 +1372,139 @@ mod tests {
             tx_hash: None,
             ..e.clone()
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_reassigns_urns_across_statement_boundaries() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        let chain = NET.chain_id();
+        let mut tx = pool.begin().await.unwrap();
+        let stored = load(
+            &mut tx,
+            NET,
+            &[CREATED.to_owned()],
+            Stamp::of(NET, chain).unwrap(),
+        )
+        .await
+        .unwrap()
+        .remove(CREATED)
+        .unwrap();
+        let mut rows = [(
+            stored.collection,
+            (0..=ROWS_PER_STATEMENT)
+                .map(|n| ItemRow {
+                    item_id: U256::from(n),
+                    urn: format!("urn:chunk:{n}"),
+                    ..stored.items[0].clone()
+                })
+                .collect::<Vec<_>>(),
+        )];
+        write(&mut tx, NET, chain, &rows, Some(&[CREATED]))
+            .await
+            .unwrap();
+        let (head, tail) = rows[0].1.split_at_mut(ROWS_PER_STATEMENT);
+        std::mem::swap(&mut head[0].urn, &mut tail[0].urn);
+        write(&mut tx, NET, chain, &rows, Some(&[CREATED]))
+            .await
+            .unwrap();
+        let actual: Vec<String> = sqlx::query_scalar(
+            "SELECT urn FROM shop.items WHERE network='matic' AND contract_address=$1 ORDER BY item_id",
+        )
+        .bind(CREATED)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            actual,
+            rows[0].1.iter().map(|i| i.urn.as_str()).collect::<Vec<_>>()
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fresh_creations_wait_for_their_seed_and_resume_without_new_events() {
+        let Some((pool, owner)) = setup(false).await else {
+            return;
+        };
+        let before = logged().iter().map(|e| e.block_number).min().unwrap() - 1;
+        let empty = project(&pool, &owner, NET, NET.chain_id(), before)
+            .await
+            .unwrap();
+        assert!(empty.rebuilt);
+        assert_eq!((empty.collections, empty.waiting), (0, 0));
+        let upto = 97_895_000;
+        let mut tx = pool.begin().await.unwrap();
+        let waiting = project_in(&mut tx, NET, NET.chain_id(), upto)
+            .await
+            .unwrap();
+        assert!(!waiting.rebuilt);
+        assert_eq!(waiting.waiting, 1);
+        // The walk refuses this publication. Retrying the identical height
+        // reads the same creation again after the seed arrives.
+        tx.rollback().await.unwrap();
+        assert_eq!(marker(&pool).await, (true, Some(before)));
+        proven(&pool, &[seed()]).await;
+        let ready = project(&pool, &owner, NET, NET.chain_id(), upto)
+            .await
+            .unwrap();
+        assert_eq!(
+            (ready.rebuilt, ready.replayed, ready.waiting),
+            (false, 1, 0)
+        );
+        let resumed = catalogue(&pool).await;
+        assert_eq!(resumed.1.len(), 2);
+        let mut conn = pool.acquire().await.unwrap();
+        invalidate(&mut conn, NET).await.unwrap();
+        drop(conn);
+        project(&pool, &owner, NET, NET.chain_id(), upto)
+            .await
+            .unwrap();
+        assert_eq!(catalogue(&pool).await, resumed);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_restores_a_missing_contract_on_an_idle_publication() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        let upto = 97_895_000;
+        project(&pool, &owner, NET, NET.chain_id(), upto)
+            .await
+            .unwrap();
+        let original = catalogue(&pool).await;
+        sqlx::query("DELETE FROM shop.collections WHERE network='matic' AND contract_address=$1")
+            .bind(CREATED)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Even a chain with no new block advances the generation. The first
+        // publication built the catalogue at generation one.
+        for generation in 1..RECONCILE_EVERY {
+            let quiet = project(&pool, &owner, NET, NET.chain_id(), upto)
+                .await
+                .unwrap();
+            assert_eq!(quiet.collections, 0, "generation {generation}");
+        }
+        assert_eq!(completeness(&pool).await, (0, RECONCILE_EVERY));
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            project_in(&mut tx, NET, NET.chain_id(), upto)
+                .await
+                .unwrap()
+                .replayed,
+            1
+        );
+        tx.rollback().await.unwrap();
+        let repaired = project(&pool, &owner, NET, NET.chain_id(), upto)
+            .await
+            .unwrap();
+        assert_eq!(repaired.replayed, 1);
+        assert_eq!(catalogue(&pool).await, original);
     }
 
     #[tokio::test]

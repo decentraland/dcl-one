@@ -1282,9 +1282,22 @@ A publication that resumes a collection from the stored rows (`collections_proje
 
 A mint no longer rewrites the collection row. Before, 84 % of the rewritten item rows at 100 items, and 98 % at 1,000, were not HOT updates, so each added an entry to every `shop.items` index. The item offer journal gets one row per mint either way: the trigger's `WHEN` already dropped the unchanged rows. The catalogue lock and the cursor row are held for the whole publication, so their hold time is the time column. The time after still grows with the collection's size, because the fold reads and resumes every item of a touched collection; only the write is cut. At the deployment's 5.6 items per mint the gain is the 1-to-10-item rows of the table, about 1 ms and a few KB per mint; it grows with the size of the collections minted. An approval change or a creatorship transfer still rewrites every item it changes.
 
-Unchanged: the check for walked collections without a row runs on every publication. At 6,200 collections and 5.6 million logged events it reads about 6,250 buffers, 4.5 to 5.5 ms warm and 72 to 152 ms with cold shared buffers.
-
 **To measure after the deploy:** the item upsert's rows per call in `pg_stat_statements`, taken as a difference over a day and set against the day's mints; on resumes it approaches the number of item rows the events change.
+
+### Incremental collection discovery and bounded JSON batches (2026-12-12)
+
+The full check for walked collections missing from the catalogue read about 6,250 buffers at 6,200 collections and 5.6 million logged events. It took 4.5 to 5.5 ms warm and 72 to 152 ms with cold shared buffers. A complete Polygon projection runs that check every 64 committed generations. A pending projection still runs it each time. A touched collection without a row is always replayed.
+
+The table compares scanning every publication and copying each JSON chunk with incremental discovery and serializing only the current chunk. Local PostgreSQL 18.7, warm database, debug test builds. The fixture used the Polygon collection log, a proven seed, and 6,200 additional matched creation and collection rows. The single mint changed the supply of item 0 in the two-item fixture. The large write used 2,500 distinct items copied from that collection. Each trial rolled back to the same input. Projection timings cover `project_in` in an open transaction, including the catalogue lock and the marker update. The write timing covers `write` alone. All exclude commit.
+
+| Median across three runs per build | Before | After |
+| --- | ---: | ---: |
+| Quiet projection | 2.436 ms | 0.621 ms |
+| One mint | 2.760 ms | 1.229 ms |
+| Full 2,500-item write | 184.3 ms | 192.1 ms |
+| Peak test process RSS | 55.0 MiB | 43.6 MiB |
+
+Each run used 21 timed quiet and mint trials after three warmups and seven large writes after three warmups. The times are medians of those run medians. Runs alternated in pairs on a dedicated cluster, with other builds on the host. Peak RSS from macOS `/usr/bin/time -l` covers the entire test process. The full write traded lower memory for a slightly higher observed median, with overlapping run ranges (165–212 and 188–197 ms). Under concurrent database tests the full-write medians were 225 and 250 ms and peak RSS was 55.0 and 44.8 MiB. No write latency improvement is claimed. The quiet and mint measurements cover ordinary generations between audits. Include reconciliation passes when comparing production p95 and p99 publication times, and check the anti-join call count against committed generations in `pg_stat_statements`.
 
 ## Sales coverage of collections without an NFT watch (2026-12-06)
 
