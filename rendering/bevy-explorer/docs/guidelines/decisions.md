@@ -1966,9 +1966,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     builds no speed the player never moves at. A jump made while such a force acts rises in the
     physical model, under its own gravity and held-key extension, with the force added, as
     unity-explorer adds the force to the gravity a jump rises against: under a near-zero force it
-    peaks as it would alone, and let go under F it peaks at v0² / (2 (4g − F)). Held, it peaks
-    about 3% lower than unity-explorer's rule gives, as the force's speed left once the jump's own
-    rise ends slows at 4g without the held key's halving. The fixed tick is what makes a force
+    peaks as it would alone, and let go under F it peaks at v0² / (2 (4g − F)). The jump sets the
+    vertical speed, as unity-explorer's does: it replaces the speed the force had built, up or
+    down, and the force adds to it from the jump's own tick. Held, it peaks up to about 3% lower
+    than unity-explorer's rule gives, as the force's speed left once the jump's own rise ends
+    slows at 4g without the held key's halving. The fixed tick is what makes a force
     between g and 4g hold the player with unity-explorer's slow drift (30 N climbs about 0.2 m/s,
     11 N sinks about 0.29 m/s). The drift depends on the speed and the tick phase the force starts
     from, so it is stepped rather than computed. In the native client, boosters and rings from the

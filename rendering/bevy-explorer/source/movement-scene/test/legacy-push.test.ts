@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
-import { arriveLegacy, handOver, legacyHoldsGravity, legacyLaunches, resetLegacy, stepLegacy } from '../src/legacy-push'
+import {
+  arriveLegacy, handOver, legacyHoldsGravity, legacyLaunches, legacyVerticalSpeed, resetLegacy, stepLegacy
+} from '../src/legacy-push'
 import { initParameters } from '../src/parameters'
 import { beginTick } from '../src/clock'
 import { initialVState, vadvance, VState } from '../src/vertical'
@@ -180,14 +182,14 @@ test('a jump under a near-zero legacy force peaks where the jump alone does, hel
 test('a jump under a legacy force rises against 4g - F, or 2g - F while the key holds the jump', () => {
   // under 5 N, less than g so the player stands until the jump: the 1 m jump launches at v0 = sqrt(2 * 1 * 4g); let go,
   // it peaks at v0² / (2 (4g - F)); held, it slows at 2g - F for the hold time, then at 4g - F. Held, it peaks about 3%
-  // lower: once the model's jump stops rising, the force's speed slows at 4g without the held key's halving. At 30 fps
-  // the fixed tick and the launch frame take about 0.05 m more
+  // lower: once the model's jump stops rising, the force's speed slows at 4g without the held key's halving. The fixed
+  // tick moves the peak by about 0.02 m, differently at each frame rate
   const F = 5, v0 = Math.sqrt(2 * 1 * 40), T = 0.52
   const v1 = v0 - (20 - F) * T
   const held = v0 * T - 0.5 * (20 - F) * T * T + v1 * v1 / (2 * (40 - F))
   for (const fps of [30, 60, 144]) {
     const free = jumpPeak(fps, F, 0)
-    assert.ok(Math.abs(free - v0 * v0 / (2 * (40 - F))) < 0.05, `let go, ${fps} fps: ${free}`)
+    assert.ok(Math.abs(free - v0 * v0 / (2 * (40 - F))) < 0.03, `let go, ${fps} fps: ${free}`)
     const kept = jumpPeak(fps, F, 1)
     assert.ok(kept < held && kept > held - 0.15, `held, ${fps} fps: ${kept} against ${held}`)
   }
@@ -208,4 +210,78 @@ test('a legacy force over 4g builds no speed past the cap on the speed sent', ()
     if (i * h >= 5 && v > 0) rising += h
   }
   assert.ok(Math.abs(rising - 50 / 40) < 0.05, `rose ${rising} s after the force`)
+})
+
+test('a jump launched under a legacy force keeps that tick\'s force, and replaces the speed the force had built', () => {
+  // in the air, a 30 N force builds 0.4 m/s on its first tick
+  resetLegacy()
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 1 }
+  arriveLegacy(undefined, up(30))
+  legacyHoldsGravity(model, false)
+  handOver(model, 10)
+  stepLegacy(0.02, false, false)
+  assert.ok(Math.abs(legacyVerticalSpeed() - 0.4) < 1e-9)
+  // the model's step launches an air jump: the jump replaces the 0.4 m/s, and the tick adds the force alone, the model's
+  // jump slowing under its own gravity
+  arriveLegacy(undefined, up(30))
+  legacyHoldsGravity(model, false)
+  handOver(model, 10)
+  model.vy = 8
+  stepLegacy(0.02, false, false)
+  assert.ok(Math.abs(legacyVerticalSpeed() - 0.6) < 1e-9, `${legacyVerticalSpeed()}`)
+  // the next tick finds the jump rising and leaves both speeds alone
+  arriveLegacy(undefined, up(30))
+  assert.ok(!legacyHoldsGravity(model, false))
+  handOver(model, 10)
+  assert.equal(model.vy, 8)
+  assert.ok(Math.abs(legacyVerticalSpeed() - 0.6) < 1e-9)
+})
+
+test('a zero-length tick leaves no gravity decision behind for the next one', () => {
+  // standing under 5 N the model keeps gravity; after a zero-length tick an engine-driven tick, which decides nothing,
+  // steps the force against gravity in the air: (5 - 10) * 0.02
+  resetLegacy()
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  arriveLegacy(undefined, up(5))
+  assert.ok(!legacyHoldsGravity(model, true))
+  handOver(model, 0)
+  stepLegacy(0, true, false)
+  arriveLegacy(undefined, up(5))
+  handOver(model, 10)
+  stepLegacy(0.02, false, false)
+  assert.ok(Math.abs(legacyVerticalSpeed() + 0.1) < 1e-9, `${legacyVerticalSpeed()}`)
+})
+
+// Height a standing player rises over `seconds` under a steady legacy force `F` at `fps`, run as the scene runs it: a
+// force that lifts the player ungrounds it before the legacy pushes step, and the ground stops a fall
+function stand(fps: number, seconds: number, F: number): number {
+  resetLegacy()
+  const h = 1 / fps
+  const s: VState = initialVState()
+  let ground = true, y = 0
+  for (let i = 0; i < Math.round(seconds * fps); i++) {
+    beginTick(h, h)
+    arriveLegacy(undefined, up(F))
+    const launched = legacyLaunches(false)
+    const noGravity = legacyHoldsGravity(s, ground)
+    handOver(s, ground ? 0 : 10)
+    vadvance(s, false, false, ground, noGravity, h)
+    if (launched) ground = false
+    y += stepLegacy(h, ground, false).y * h
+    if (y <= 0) {
+      y = 0
+      ground = true
+    }
+  }
+  return y
+}
+
+test('a standing player under a legacy force of g or more rises as from rest in the air: g holds it, 30 N drifts up', () => {
+  for (const fps of [30, 60, 144]) {
+    assert.ok(Math.abs(stand(fps, 2, 10)) < 1e-9, `g at ${fps} fps: ${stand(fps, 2, 10)}`)
+    for (const F of [10, 30]) {
+      const y = stand(fps, 2, F), air = rise(fps, 2, undefined, up(F))
+      assert.ok(Math.abs(y - air) < 1e-9, `${F} N at ${fps} fps: ${y} against ${air}`)
+    }
+  }
 })

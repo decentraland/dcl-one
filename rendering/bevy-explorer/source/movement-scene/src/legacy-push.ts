@@ -30,6 +30,7 @@ var holds = false; // `lift` carries the vertical speed
 var held = false; // ... and did on the previous tick, which handOver reads
 var jumpRises = false; // ... while the model's own jump rises: `lift` takes only the force, the model its gravity
 var modelGravity = false; // the model keeps its gravity this tick (legacyHoldsGravity), so `lift` takes none
+var model: { vy: number } | undefined; // the model's speeds, from handOver: stepLegacy finds a jump launched on its tick
 var clock = 0; // s since the last fixed tick
 const force = Vector3.Zero();
 var upward = false; // an upward impulse arrived this tick
@@ -52,6 +53,7 @@ export function resetLegacy() {
   lift = 0;
   clock = 0;
   holds = held = jumpRises = modelGravity = false;
+  model = undefined;
   upward = false;
 }
 
@@ -66,9 +68,10 @@ export function legacyLaunches(gliding: boolean): boolean {
 }
 
 // `lift` carries the vertical speed this tick: the model runs without gravity. Not while the model's own jump rises,
-// which keeps its gravity (and its held-key extension) with the force on top, nor on the ground while `lift` is at rest.
+// which keeps its gravity (and its held-key extension) with the force on top, nor on the ground while `lift` is at rest
+// under a force too weak to lift the player.
 export function legacyHoldsGravity(s: { vy: number }, grounded: boolean): boolean {
-  const carries = holds && !(s.vy > 0) && !(grounded && lift <= 0);
+  const carries = holds && !(s.vy > 0) && !(grounded && lift <= 0 && force.y < G);
   modelGravity = !carries;
   return carries;
 }
@@ -86,6 +89,7 @@ type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number };
 // jump key is held, as gravity and the force would on one speed. When `lift` stops, the model takes the fall it is left
 // with.
 export function handOver(s: ModelSpeeds, groundDistance: number) {
+  model = s;
   if (upward) {
     s.vy = Math.max(0, s.vy);
     s.vg = Math.max(0, s.vg);
@@ -116,6 +120,8 @@ export function handOver(s: ModelSpeeds, groundDistance: number) {
 // Steps the legacy pushes over the tick `h`, after the models: returns their mean velocity over it, which the reply adds.
 export function stepLegacy(h: number, grounded: boolean, gliding: boolean): Vector3 {
   const out = Vector3.Zero();
+  let gravity = !modelGravity;
+  modelGravity = false;
   if (h <= 0) return out;
   const k = forceScale(gliding && !grounded);
   const drag = grounded ? LEGACY_DRAG + LEGACY_GROUND_FRICTION : LEGACY_DRAG;
@@ -130,18 +136,24 @@ export function stepLegacy(h: number, grounded: boolean, gliding: boolean): Vect
   let liftTravel = 0;
   if (holds) {
     const F = force.y * k;
+    // a jump launched on this tick sets the vertical speed, replacing what `lift` carried: from this tick on `lift` takes
+    // only the force, and the model the gravity
+    if (!jumpRises && model !== undefined && model.vy > 0) {
+      lift = 0;
+      jumpRises = true;
+      gravity = false;
+    }
     if (grounded && lift <= 0 && F < G) {
       lift = 0;
       clock = (clock + h) % LEGACY_TICK;
     } else {
       if (grounded) lift = Math.max(0, lift);
-      liftTravel = tickLift(F, gliding && !grounded, !modelGravity, h);
+      liftTravel = tickLift(F, gliding && !grounded, gravity, h);
     }
     holds = force.y !== 0 || lift > 0;
   } else {
     clock = (clock + h) % LEGACY_TICK;
   }
-  modelGravity = false;
 
   out.x = x.dy / h;
   out.y = (y.dy + liftTravel) / h;
