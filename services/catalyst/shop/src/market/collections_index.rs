@@ -2491,6 +2491,8 @@ async fn read_chunk(
 /// Release the save's locks before the caller defers failed rows. Dropping
 /// a transaction only queues its rollback, so SKIP LOCKED on a second
 /// connection could skip the very rows we need to defer.
+/// If rollback fails, the session may still hold locks. Any rows skipped
+/// during deferral remain due for a later attempt.
 async fn finish_save<T>(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     result: anyhow::Result<T>,
