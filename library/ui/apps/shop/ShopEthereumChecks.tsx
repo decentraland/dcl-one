@@ -1,7 +1,7 @@
 // What an account needs before it pays on Ethereum from its own address: MANA on Ethereum for the price and ETH for the
 // network fee, each ready, short (with the button that gets more) or not checked (with Try again). Continue only when
 // both are ready. On the web modal with its title bar, in the Buy MANA dialog's look (ShopBuyManaDialog).
-import { useLayoutEffect, useRef, type FocusEvent, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type FocusEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
@@ -27,22 +27,31 @@ export type ShopEthereumChecksProps = {
   returnFocusRef?: RefObject<HTMLElement | null>
 }
 
-type RowProps = { icon: ReactNode; label: string; check: ShopEthereumCheck | null; buy?: { label: string; onClick: () => void }; onRetry(): void }
+type RowProps = {
+  icon: ReactNode
+  label: string
+  check: ShopEthereumCheck | null
+  buy?: { label: string; onClick: () => void }
+  onRetry(): void
+  /**
+   * The row whose button (Try again, Buy MANA, Buy ETH) last took the keyboard focus, one for the dialog: focusing a
+   * row's button makes that row the owner. Moving the focus to an element clears it; the button going away, or the
+   * window losing the focus, doesn't, as those leave the focus nowhere instead of somewhere.
+   */
+  focusOwner: MutableRefObject<string | null>
+}
 
-function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
+function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
   const text = useRef<HTMLSpanElement>(null)
-  // Whether the row's button (Try again, Buy MANA, Buy ETH) holds the keyboard focus. Moving it elsewhere clears this;
-  // the button going away doesn't, as its removal leaves the focus nowhere instead of somewhere.
-  const held = useRef(false)
   const acts = check !== null && (check.state === 'unknown' || (check.state === 'short' && buy !== undefined))
   useLayoutEffect(() => {
-    if (acts || !held.current) return
-    held.current = false
+    if (acts || focusOwner.current !== label) return
+    focusOwner.current = null
     // Only focus that fell out with the button: a balance read again while the focus is elsewhere, such as in the Buy
     // MANA dialog, leaves it there.
     const active = document.activeElement
     if (active === null || active === document.body) text.current?.focus()
-  }, [acts])
+  }, [acts, focusOwner, label])
   let status: ReactNode = null
   // The row's text already says it is checking (it is announced): the spinner only shows it.
   if (check === null) status = <Spinner variant="thick" size={20} aria-hidden />
@@ -83,10 +92,10 @@ function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
         <span
           className={styles.checkStatus}
           onFocus={() => {
-            held.current = true
+            focusOwner.current = label
           }}
           onBlur={(event: FocusEvent) => {
-            if (event.relatedTarget !== null) held.current = false
+            if (event.relatedTarget !== null && focusOwner.current === label) focusOwner.current = null
           }}
         >
           {status}
@@ -99,6 +108,7 @@ function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
 /** The checks before a purchase on Ethereum, and the way on once both are ready. */
 export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
+  const focusOwner = useRef<string | null>(null)
   return (
     <Modal layout="titled" title="Buy on Ethereum" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-checks">
@@ -113,6 +123,7 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             check={checks?.mana ?? null}
             buy={onBuyMana ? { label: 'Buy MANA', onClick: onBuyMana } : undefined}
             onRetry={onRetry}
+            focusOwner={focusOwner}
           />
           <CheckRow
             icon={<GeneralEthereum size={24} aria-hidden="true" focusable="false" />}
@@ -120,6 +131,7 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             check={checks?.eth ?? null}
             buy={onBuyEth ? { label: 'Buy ETH', onClick: onBuyEth } : undefined}
             onRetry={onRetry}
+            focusOwner={focusOwner}
           />
         </ul>
         <div className={dialog.action}>

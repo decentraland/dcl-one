@@ -158,6 +158,28 @@ describe('ShopEthereumChecks', () => {
       expect(document.activeElement).toBe(rowText('MANA on Ethereum'))
     })
 
+    it('should give the focus back to the row whose button last held it', () => {
+      const onRetry = vi.fn()
+      const both = funds({
+        mana: { needed: 120n * MANA, balance: 40n * MANA },
+        eth: { likelyFee: micro(1200), maxFee: micro(3800), balance: null }
+      })
+      const view = (state: ShopEthereumFunds | 'checking') => (
+        <ShopEthereumChecks subject="This item" funds={state} onContinue={noop} onBuyMana={noop} onRetry={onRetry} onClose={noop} />
+      )
+      const { rerender } = render(view(both))
+      const buy = within(row('MANA on Ethereum')).getByRole('button', { name: 'Buy MANA' })
+      buy.focus()
+      // Back to the page, naming no element: the MANA row stays the last to have held it, until another row takes it.
+      buy.blur()
+      const retry = within(row('ETH for the network fee')).getByRole('button', { name: 'Try again' })
+      retry.focus()
+      fireEvent.click(retry)
+      expect(onRetry).toHaveBeenCalledOnce()
+      rerender(view('checking'))
+      expect(document.activeElement).toBe(rowText('ETH for the network fee'))
+    })
+
     it('should not take the focus when no button of its held it', () => {
       const { rerender } = render(checks(funds({ mana: { needed: 120n * MANA, balance: null } })))
       expect(document.activeElement).toBe(document.body)
