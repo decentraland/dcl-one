@@ -593,12 +593,16 @@ pub(crate) async fn refresh_at(
 }
 
 /// Records an idle pass of this version (`refreshed_at`), which an older
-/// version's refresh reads before it stands down; answers `idle`.
+/// version's refresh reads before it stands down; answers `idle`. Only once
+/// the last record is `trade_listing::HEARTBEAT_EVERY` old: a fresher one
+/// matches no row, and a pass that consumed nothing writes nothing.
 async fn record_idle(conn: &mut PgConnection) -> sqlx::Result<&'static str> {
     sqlx::query(
-        "UPDATE shop.item_offer_state SET refreshed_at = timezone('UTC', clock_timestamp()) WHERE version = $1",
+        "UPDATE shop.item_offer_state SET refreshed_at = timezone('UTC', clock_timestamp()) \
+         WHERE version = $1 AND refreshed_at < timezone('UTC', clock_timestamp()) - make_interval(secs => $2)",
     )
     .bind(VERSION)
+    .bind(super::trade_listing::HEARTBEAT_EVERY.as_secs_f64())
     .execute(conn)
     .await?;
     Ok("idle")

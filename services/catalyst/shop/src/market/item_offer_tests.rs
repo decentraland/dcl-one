@@ -1339,6 +1339,76 @@ async fn an_older_version_stands_down() {
     fx.drop().await;
 }
 
+/// An idle refresh whose version recorded a pass less than
+/// `HEARTBEAT_EVERY` ago writes nothing: `refreshed_at` and the state row's
+/// version stay. One whose record is older records itself, and a newer
+/// version whose record is older than the interval but within
+/// `NEWER_STALE_AFTER` still stands this one down.
+#[tokio::test]
+async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
+    let Some(fx) = Fx::new("itemofferheartbeat").await else {
+        return;
+    };
+    fx.item("matic", POLY, 0, CREATOR, true).await;
+    fx.item_order("matic", POLY, 0, CREATOR, 2, USD).await;
+    fx.settle().await;
+    let state = || async {
+        sqlx::query_as::<_, (NaiveDateTime, String, String)>(
+            "SELECT refreshed_at, xmin::text, ctid::text FROM shop.item_offer_state",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+    };
+    let heartbeat = trade_listing::HEARTBEAT_EVERY.as_secs_f64();
+
+    fx.sql("UPDATE shop.item_offer_state SET refreshed_at = refreshed_at - interval '10 seconds'")
+        .await;
+    let before = state().await;
+    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    assert_eq!(state().await, before, "a fresh heartbeat is not rewritten");
+
+    fx.sql(&format!(
+        "UPDATE shop.item_offer_state SET refreshed_at = refreshed_at - make_interval(secs => {})",
+        heartbeat + 5.0
+    ))
+    .await;
+    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    let quiet: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - refreshed_at)::float8 \
+         FROM shop.item_offer_state",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(quiet < 5.0, "the idle pass recorded itself: {quiet} s ago");
+
+    fx.sql(&format!(
+        "UPDATE shop.item_offer_state SET version = {}, \
+             refreshed_at = timezone('UTC', clock_timestamp()) - make_interval(secs => {})",
+        item_offer::VERSION + 1,
+        heartbeat * 1.5
+    ))
+    .await;
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown, "a newer refresh");
+    fx.sql(&format!(
+        "UPDATE shop.item_offer_state SET version = {}; \
+         UPDATE shop.trade_listing_state SET predicate_version = {}, \
+             drained_at = timezone('UTC', clock_timestamp()) - make_interval(secs => {}) \
+         WHERE network = 'matic'",
+        item_offer::VERSION,
+        trade_listing::PREDICATE_VERSION + 1,
+        heartbeat * 1.5
+    ))
+    .await;
+    assert_eq!(
+        fx.refresh().await,
+        Refreshed::StoodDown,
+        "a newer legs drain"
+    );
+    fx.drop().await;
+}
+
 /// Two refreshes on skewed clocks: the later one's lower cutoff never moves
 /// the published cutoff back, and its decision, a superset, is still
 /// served exactly through the reader's clock.

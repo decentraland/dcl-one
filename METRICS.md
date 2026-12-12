@@ -1106,6 +1106,36 @@ The triggers' buffers are their nested statements', as auto_explain logs them. E
 - With a fold every 60 s, the table holds the folded row and, most of the time, no delta. A day under a held xmin horizon adds about one page.
 - `catalyst_shop_trades_count_folded_deltas_total` measures the rate once deployed: the rows each fold deletes, but the one that held the counts.
 
+### Idle passes of the index drain jobs (2026-12-12)
+
+The trade listing legs drain (one pass per network) and the LAND and item offer refreshes run every second, and each pass that found nothing to do rewrote its state row (`drained_at` / `refreshed_at`) in a transaction of its own. The sale-categories job, every 2 seconds per network, inserted the empty-contract cursor row and locked it `FOR UPDATE` in two transactions on every pass. Now an idle drain or refresh records itself only once its record is `HEARTBEAT_EVERY` (60 s) old, which keeps the stand-down rule's 600 s window, and an idle sale-categories pass opens no transaction (DATABASE.md, "Shop open-trade listing legs", "Historical marketplace sale inputs", and the LAND and item offers sections).
+
+**Before,** on the proof-of-concept deployment, from two statistics snapshots 3,613 s apart (02:27:50 to 03:28:04 UTC, 2026-12-12), scaled to one hour. The database runs with `synchronous_commit = on`, so each transaction that takes an xid flushes WAL at commit.
+
+| Counter | Over the 3,613 s | Per hour |
+| --- | ---: | ---: |
+| `shop.trade_listing_state` updates (`n_tup_upd`, two network rows) | 7,122 | 7,096 |
+| `shop.land_listing_state` updates | 3,584 | 3,571 |
+| `shop.item_offer_state` updates | 3,582 | 3,569 |
+| transaction ids (`next_xid`), whole database | 68,699 | 68,444 |
+| commits (`xact_commit`), whole database | 416,564 | 415,015 |
+| WAL (`pg_stat_wal.wal_bytes`), whole database | 103.7 MB | 103.3 MB |
+
+The three state tables took about one update a second per row, 14,236 an hour, each in a transaction of its own. The last three rows count everything the database ran, not these jobs alone. The sale-categories passes show in no update counter: they took row locks, not updates.
+
+**After,** local, synthetic: PostgreSQL 18 otherwise idle, with `synchronous_commit = on`. Each job ran alone at its production cadence for 300 s of real time, every pass idle. xids from `pg_current_snapshot()`, WAL from `pg_current_wal_insert_lsn()`:
+
+| Job | xids per 5 min, before / after | WAL bytes per 5 min, before / after |
+| --- | ---: | ---: |
+| trade listing legs (2 networks) | 599 / 10 | 129,128 / 4,240 |
+| LAND offer refresh | 303 / 5 | 68,608 / 4,008 |
+| item offer refresh | 303 / 5 | 72,280 / 3,968 |
+| sale categories (2 networks) | 596 / 0 | 61,096 / 2,600 |
+
+A 300 s window with no pass wrote 2,576 bytes, so an idle sale-categories pass writes nothing. What remains is one heartbeat per state row a minute. The heartbeat updates were HOT on both sides, and `xact_commit` barely moved: idle passes still commit, read-only.
+
+**To measure after the deploy:** the same two snapshots an hour apart. `n_tup_upd` of each state table should fall to about 60 an hour per row (`shop.trade_listing_state` about 120, for its two rows) while the jobs are idle, and `next_xid` should fall by the heartbeats removed plus the sale-categories passes' xids.
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero
