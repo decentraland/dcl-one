@@ -535,10 +535,11 @@ describe("carousel pointer lifecycle", () => {
       expect(dots.parentElement?.parentElement?.contains(pillArrow("Next"))).toBe(true);
     });
 
-    it("should page Catch the Vibe's clips with the pill", () => {
+    it("should page Catch the Vibe's clips with the dots, without the pill's arrows", () => {
       clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
       renderVibe();
-      fireEvent.click(pillArrow("Next"));
+      expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Slide 2" }));
       expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
     });
 

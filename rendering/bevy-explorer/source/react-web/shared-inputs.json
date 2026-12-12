@@ -9489,6 +9489,10 @@
           "kind": "regular"
         },
         {
+          "name": "VideoCard.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "VideoCard.tsx",
           "kind": "regular"
         },
@@ -21084,7 +21088,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "fcb6192fd91e5286f3ebce90c57d500db57467d9d76d1b8417972a01d1b719b0"
+      "sha256": "193ecb380c410606eff14cd4888c4deb5dc9fd0948dfa3269affba8def022dfa"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -21108,7 +21112,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/VideoCard.tsx",
-      "sha256": "1baa887bd62037a55c6d36e1f5d8d69d70f1f901d30b91663af706e4d6fc6199"
+      "sha256": "cfb0751f2be25af2f5c5fcd8ecf6cf61173ee60a0306376e23f0400106f42c6a"
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.module.css",

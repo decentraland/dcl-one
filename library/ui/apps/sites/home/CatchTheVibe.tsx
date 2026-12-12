@@ -45,6 +45,7 @@ function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTh
         getKey={(item) => item.id}
         labelledBy={titleId}
         labels={carouselLabels}
+        pagination="dots"
         renderSlide={(item, peek) => (
           <VideoCard
             key={item.id}
