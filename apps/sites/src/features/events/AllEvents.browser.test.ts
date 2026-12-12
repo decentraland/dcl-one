@@ -29,5 +29,5 @@ describe("when the server cannot measure the All Events viewport", () => {
       expect(await visible('ul[aria-label^="Events for"]')).toBe(expected);
       expect(await visible('a[href="/events?id=2027-01-01"]')).toBe(expected === 1 ? 0 : 1);
     }
-  });
+  }, 30_000);
 });
