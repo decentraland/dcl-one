@@ -37,16 +37,23 @@ function writtenSignatures(): { path: string; item: AbiFunction }[] {
   return found;
 }
 
+/** The registry's contract on `chainId`, or null where the registry has no deployment of it. */
+function deployedOn(name: ContractName, chainId: number): ReturnType<typeof getContract> | null {
+  try {
+    return getContract(name, chainId);
+  } catch {
+    return null;
+  }
+}
+
 /** Every function of the registry's ABIs, on every chain it is deployed to. */
 function registryFunctions(): { path: string; item: AbiFunction }[] {
   return Object.values(ContractName).flatMap((name) =>
     CHAINS.flatMap((chainId) => {
-      try {
-        const abi = getContract(name, chainId).abi as readonly { type: string }[];
-        return (abi.filter((item) => item.type === "function") as AbiFunction[]).map((item) => ({ path: `registry ${name}`, item }));
-      } catch {
-        return [];
-      }
+      const contract = deployedOn(name, chainId);
+      if (!contract) return [];
+      const abi = contract.abi as readonly { type: string }[];
+      return (abi.filter((item) => item.type === "function") as AbiFunction[]).map((item) => ({ path: `registry ${name}`, item }));
     }),
   );
 }
