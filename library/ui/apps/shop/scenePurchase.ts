@@ -7,7 +7,8 @@
 // the first. When the shell answers with an earlier purchase of the item that is still settling, not one
 // this request opened, the request is `dismissed` at once: following it would hold every scene's next
 // request until that purchase settles, with its view already closed.
-// openItemPurchase opens the same dialog for a HUD surface (the passport's BUY), and follows it only to its Go to backpack.
+// openItemPurchase opens the same dialog for a HUD surface (the passport's BUY), and follows it only to its Go to backpack:
+// through a purchase started again from the dialog, and no longer once it ends without that step or the surface goes.
 
 import { onShellMessage, shellRequest } from '@explorer-core/lib/shell'
 import { isShellError, ShellError } from '@explorer-core/lib/shellReply'
@@ -101,10 +102,12 @@ export function purchaseSceneItem(item: { contract: string; itemId: string }, sh
 }
 
 /** How opening a purchase for a HUD surface went: the shell's dialog took it (`opened`), another purchase holds the
- *  dialog (`busy`), or the shell would not take it or did not answer (`unavailable`). */
+ *  dialog or an earlier one of the item is still settling (`busy`), or the shell would not take it or did not answer
+ *  (`unavailable`). */
 export type ItemPurchaseOpening = 'opened' | 'busy' | 'unavailable'
 
-/** The operation a HUD surface opened and follows to its Go to backpack, until it opens the next one. */
+/** The operation a HUD surface opened and follows to its Go to backpack: until it ends without the step, the surface
+ *  goes, or the surface opens the next one. `operation` moves to the one that carries the purchase on when it restarts. */
 let followed: { operation: string; stop: () => void } | null = null
 
 /** Whether a HUD surface follows `operation`'s Go to backpack itself (openItemPurchase), so the Shop's page leaves it. */
@@ -116,24 +119,29 @@ export function followedByHud(operation: string): boolean {
  * Opens the shell's purchase dialog for one unit of `item`, paid in Credits, over whatever the player is looking at (the
  * passport's BUY), as the in-world Shop's BUY opens it. Resolves once the shell answers: the dialog takes it from there.
  * `input` is how BUY was pressed: the dialog rings its first focus only for the keyboard. `onBackpack` runs on the
- * purchase's Go to backpack, which the Shop's page (mounted only once the Shop has opened) then leaves alone.
+ * purchase's Go to backpack, which the Shop's page (mounted only once the Shop has opened) then leaves alone, while
+ * `signal` (the surface's life) lasts.
  */
 export async function openItemPurchase(
   item: { contract: string; itemId: string },
   input?: 'pointer' | 'keyboard',
   onBackpack?: () => void,
+  signal?: AbortSignal,
   shell: SceneShell = { request: shellRequest, listen: onShellMessage }
 ): Promise<ItemPurchaseOpening> {
-  const request: ShopBuyRequest = {
-    v: SHOP_PROTOCOL,
-    items: [{ contract: item.contract.toLowerCase(), itemId: item.itemId, quantity: 1 }],
-    method: 'credits',
-    ...(input ? { input } : {})
-  }
+  const wanted = { contract: item.contract.toLowerCase(), itemId: item.itemId, quantity: 1 }
+  const request: ShopBuyRequest = { v: SHOP_PROTOCOL, items: [wanted], method: 'credits', ...(input ? { input } : {}) }
   try {
     const answer = await shell.request<ShopOperation>(SHOP_METHODS.buy, request, BUY_TIMEOUT_MS)
-    if (answer?.v !== SHOP_PROTOCOL) throw new Error(`the shell answered shop protocol ${String(answer?.v)}`)
-    if (onBackpack != null && typeof answer.operation === 'string') follow(answer.operation, onBackpack, shell)
+    const opened = answer != null && typeof answer === 'object' ? parseOperationEvent({ ...answer, type: SHOP_EVENT }) : null
+    if (opened == null) throw new Error(`the shell answered no purchase it can read (shop protocol ${String(answer?.v)})`)
+    // The shell's answer must be a purchase of this item, and nothing else.
+    const [line, ...others] = opened.items
+    if (line === undefined || others.length > 0 || line.contract !== wanted.contract || line.itemId !== wanted.itemId) throw new Error('the shell answered with a purchase of something else')
+    // A purchase this BUY opened starts in review; anything else is an earlier one of the item, still settling, whose
+    // view has closed: nothing opened, and its Go to backpack stays the Shop's.
+    if (opened.state !== 'reviewing') return 'busy'
+    if (onBackpack != null && signal?.aborted !== true) follow(opened.operation, onBackpack, shell, signal)
     return 'opened'
   } catch (e) {
     // A shell from before coded refusals says busy in words only.
@@ -143,15 +151,34 @@ export async function openItemPurchase(
   }
 }
 
-/** Hears `operation`'s Go to backpack once. It stays followed after that, so a later event repeating the step is still
- *  not the Shop's; the next purchase a HUD surface opens takes its place. */
-function follow(operation: string, onBackpack: () => void, shell: SceneShell): void {
+/**
+ * Hears `operation`'s Go to backpack once. It stays followed after that, so a later event repeating the step is still not
+ * the Shop's; the next purchase a HUD surface opens takes its place. A purchase started again from its dialog is followed
+ * on in the operation that carries it on. One that ends without the step (cancelled, or failed, with nothing to carry
+ * it on), or a surface gone (`signal`), is no longer followed: its Go to backpack, if any, is the Shop's.
+ */
+function follow(operation: string, onBackpack: () => void, shell: SceneShell, signal?: AbortSignal): void {
   followed?.stop()
-  const stop = shell.listen(SHOP_EVENT, (message) => {
+  const own = { operation, stop: (): void => {} }
+  const end = (): void => {
+    own.stop()
+    if (followed === own) followed = null
+  }
+  const stopListening = shell.listen(SHOP_EVENT, (message) => {
     const event = parseOperationEvent(message)
-    if (event?.operation !== operation || event.next !== 'backpack') return
-    stop()
-    onBackpack()
+    if (event?.operation !== own.operation) return
+    if (event.next === 'backpack') {
+      own.stop()
+      onBackpack()
+    } else if (event.state === 'cancelled' || event.state === 'failed') {
+      if (event.name === undefined && event.restartedAs !== undefined) own.operation = event.restartedAs
+      else end()
+    }
   })
-  followed = { operation, stop }
+  own.stop = () => {
+    stopListening()
+    signal?.removeEventListener('abort', end)
+  }
+  followed = own
+  signal?.addEventListener('abort', end, { once: true })
 }

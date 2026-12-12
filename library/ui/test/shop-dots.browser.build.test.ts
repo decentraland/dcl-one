@@ -88,7 +88,7 @@ type Pager = {
   label: string | null
   height: number | null
   fill: string | null
-  arrows: { size: number[]; visibility: string; opacity: string }[]
+  arrows: { size: number[]; visibility: string; opacity: string; pointerEvents: string }[]
 }
 
 /** A Shop Home carousel's pagination-carrousel: its page dots in the controls' pill under the cards, and the pill's arrows. */
@@ -118,7 +118,7 @@ function measurePager(selector: string) {
       fill: pill ? getComputedStyle(pill).backgroundColor : null,
       arrows: pill ? [...pill.querySelectorAll(':scope > button')].map(arrow => {
         const style = getComputedStyle(arrow)
-        return { size: [css(rect(arrow).width), css(rect(arrow).height)], visibility: style.visibility, opacity: style.opacity }
+        return { size: [css(rect(arrow).width), css(rect(arrow).height)], visibility: style.visibility, opacity: style.opacity, pointerEvents: style.pointerEvents }
       }) : []
     }
   })()`)
@@ -146,8 +146,22 @@ async function hover(selector: string | null) {
 }
 
 const OUTFITS = '#shop [aria-labelledby="shop-home-outfits"] > div'
-const AT_REST = { visibility: 'hidden', opacity: '0' }
-const SHOWN = { size: [28, 28], visibility: 'visible', opacity: '1' }
+// Hidden at rest but still in the Tab order (never visibility: hidden), and taking no press.
+const AT_REST = { visibility: 'visible', opacity: '0', pointerEvents: 'none' }
+const SHOWN = { size: [28, 28], visibility: 'visible', opacity: '1', pointerEvents: 'auto' }
+
+/** Presses Tab, or Shift+Tab with `back`, and lets the controls' fade end. */
+async function tab(back = false) {
+  for (const type of ['keyDown', 'keyUp'] as const)
+    await browser.session.send('Input.dispatchKeyEvent', {
+      type,
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+      modifiers: back ? 8 : 0
+    })
+  await browser.evaluate('new Promise(resolve => setTimeout(resolve, 250))')
+}
 
 describe('when Shop Home draws its carousels in the scaled HUD', () => {
   it.each([
@@ -252,15 +266,48 @@ describe('when Shop Home draws its carousels in the scaled HUD', () => {
           visible: true,
           outline: `solid 2px ${focus.expected}`
         })
-        expect((await measurePager(OUTFITS)).arrows.map((arrow) => arrow.visibility)).toEqual([
-          'visible',
-          'visible'
+        expect((await measurePager(OUTFITS)).arrows.map((arrow) => arrow.opacity)).toEqual([
+          '1',
+          '1'
         ])
       } finally {
         await browser.session.send('Emulation.setEmulatedMedia', { features: [] })
       }
     }
   )
+
+  it('should reach the hidden Next from outside the rail with Shift+Tab, showing the controls, and Tab out past it', async () => {
+    await open('wide', 1280, 720)
+    await hover(null)
+    // What Tab reaches right after the Outfits rail's Next: focused, the rail holds no focus and its controls rest.
+    const after = await browser.evaluate<string | null>(`(() => {
+      const next = document.querySelector(${JSON.stringify(OUTFITS)}).querySelector('button[aria-label="Next outfits"]')
+      const all = [...document.querySelectorAll('a[href], button:not(:disabled), input, [tabindex]:not([tabindex="-1"])')]
+      const following = all.slice(all.indexOf(next) + 1)[0]
+      if (!next || !following) return null
+      following.setAttribute('data-after-outfits', '')
+      following.focus()
+      return following.outerHTML.slice(0, 80)
+    })()`)
+    expect(after).not.toBeNull()
+    expect((await measurePager(OUTFITS)).arrows).toEqual([
+      expect.objectContaining(AT_REST),
+      expect.objectContaining(AT_REST)
+    ])
+    await tab(true)
+    expect(
+      await browser.evaluate<string | null>(
+        `document.activeElement?.closest(${JSON.stringify(OUTFITS)}) ? document.activeElement.getAttribute('aria-label') : null`
+      )
+    ).toBe('Next outfits')
+    expect((await measurePager(OUTFITS)).arrows.map((arrow) => arrow.opacity)).toEqual(['1', '1'])
+    await tab()
+    expect(
+      await browser.evaluate<boolean>(
+        `document.activeElement?.hasAttribute('data-after-outfits') === true`
+      )
+    ).toBe(true)
+  })
 
   it('should page Trending and New with the same pagination-carrousel', async () => {
     await open('wide', 1280, 720)

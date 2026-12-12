@@ -362,7 +362,7 @@ const ADMIT_TRIES = 20
 /** How long a part's unkept receipt waits before it is tried again. */
 const RECEIPT_RETRY_MS = 5_000
 /** What an operation holds only on the page running it: never written to storage (keep), and kept when storage is read again. */
-const PAGE_ONLY_KEYS = ['store', 'watching', 'unwatchWallet', 'input', 'release', 'foreign', 'expiredSince', 'checkout', 'manaRetry', 'manaSending', 'manaShown', 'receiptUnkept', 'receiptRetry'] as const satisfies readonly Exclude<keyof Operation, keyof OperationRecord>[]
+const PAGE_ONLY_KEYS = ['store', 'watching', 'unwatchWallet', 'input', 'release', 'foreign', 'expiredSince', 'checkout', 'manaRetry', 'manaSending', 'manaShown', 'receiptUnkept', 'receiptRetry', 'restartedAs'] as const satisfies readonly Exclude<keyof Operation, keyof OperationRecord>[]
 // Every field an operation has beyond its record is listed above, or this fails to compile, so none is written to storage unseen.
 const PAGE_ONLY_COMPLETE: [Exclude<Exclude<keyof Operation, keyof OperationRecord>, (typeof PAGE_ONLY_KEYS)[number]>] extends [never] ? true : never = true
 void PAGE_ONLY_COMPLETE
@@ -839,6 +839,8 @@ export type Operation = OperationRecord & {
   receiptUnkept?: boolean
   /** A try of its receipt is waiting. */
   receiptRetry?: boolean
+  /** Ended because the buyer started it again from its dialog (TRY AGAIN, a changed price): the operation that carries it on. */
+  restartedAs?: string
 }
 
 /** A part of a cart's plan, run by its own operation for a known buyer. */
@@ -890,7 +892,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       ...(op.cart && !op.cartSplit ? { cart: true as const } : {}),
       ...(receipt ? { cartReceipt: receipt } : {}),
       ...(op.next ? { next: op.next } : {}),
-      ...(op.txHash !== undefined ? { txHash: op.txHash } : {})
+      ...(op.txHash !== undefined ? { txHash: op.txHash } : {}),
+      ...(op.restartedAs ? { restartedAs: op.restartedAs } : {})
     }
   }
   /**
@@ -1844,9 +1847,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (!canRestart(op)) return
     op.unwatchWallet?.()
     op.unwatchWallet = undefined
+    // Its end names the operation that carries it on, so whoever follows the purchase (the passport's BUY) keeps following it.
+    const id = svc.newId()
+    op.restartedAs = id
     move(op, ended)
     starting = true
-    void claimOperation(req, signedIn()?.buyer ?? null)
+    void claimOperation(req, signedIn()?.buyer ?? null, req.items, id)
       .then((fresh) => {
         fresh.input = op.input
         registerOperation(fresh, req, op)
@@ -1888,6 +1894,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // Hide the old operation's terminal state from analytics only once the continuation is bound.
     op.unwatchWallet = undefined
     analytics.requote(op)
+    op.restartedAs = fresh.id
     move(op, 'cancelled')
     fresh.input = op.input
     registerOperation(fresh, req, op)
