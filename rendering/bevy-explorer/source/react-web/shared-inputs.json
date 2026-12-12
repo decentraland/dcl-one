@@ -21364,7 +21364,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/useShareMenu.ts",
-      "sha256": "031397cf0c3d01fdae38f5c67be507ff601a77328b99a3975f594ef94080f2e2"
+      "sha256": "7c4a3da585ef9381f07fc2280eee9e3e047080d3bb7b6b74931492ca14ab4e42"
     },
     {
       "path": "library/ui/apps/sites/social/CommunityDetail.module.css",
@@ -21732,7 +21732,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "0fb9e6e8006d1e47b927389a28fa13c13e6c643d1c4c6bcdd7d2bc510de67363"
+      "sha256": "e1c4ca0cb6e09cbb84cdaa3d6a05ee297b25421aa502ca1f68ff6e7e9a09a024"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
