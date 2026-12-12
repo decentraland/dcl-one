@@ -30,7 +30,7 @@ const enter = async () => {
 const until = (ready: string) =>
   browser.evaluate(`(async () => {
     for (let n = 0; n < 250 && !(${ready}); n++) await new Promise((resolve) => setTimeout(resolve, 20))
-    if (!(${ready})) throw new Error('the page never reached the expected state')
+    if (!(${ready})) throw new Error('the page never reached ' + ${JSON.stringify(ready)})
   })()`)
 
 type Focus = { name: string | null; tag: string; whole: boolean; page: string | null }
@@ -73,7 +73,13 @@ beforeEach(async () => {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
   })
   await browser.session.navigate(browser.origin)
-})
+  await until(
+    `document.querySelector('[aria-current="true"]')?.getAttribute('aria-label') === 'Page 1 of 3'`
+  )
+  await browser.evaluate(
+    'document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))'
+  )
+}, 30_000)
 
 describe('when the keyboard tabs through Upcoming on a phone, two cards a page', () => {
   it('should show each card whole, mark its page, and reach the dots after the last card', async () => {
