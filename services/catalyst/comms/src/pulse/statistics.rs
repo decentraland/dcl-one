@@ -235,6 +235,7 @@ impl Statistics {
             peers: self.peers.values().cloned().collect(),
             islands: self.islands.clone(),
             discovery: self.discovery.clone(),
+            ..Snapshot::default()
         }
     }
     pub fn topology(&mut self, bytes: Vec<u8>) {
@@ -250,11 +251,49 @@ impl Statistics {
         }
     }
 }
+/// What a member record's JSON adds to its wallet and realm text: the field names, the three
+/// position values as `u64` bits (up to 20 digits each), the parcel pair, the timestamp and the
+/// separators, at their widest. A typical record encodes to about 190 bytes in all, so this is
+/// an upper bound on the fixed part. The wallet and realm text, the escaping a realm needs, the
+/// separators of a removal and the change's own wrapper are counted on top, so the budget is
+/// not below the encoded size (`a_members_change_is_never_sized_below_its_encoding`).
+const MEMBER_JSON_OVERHEAD: usize = 176;
+/// The `Change::Members` wrapper: its tag, `taken_at_ms` and the two list brackets.
+const MEMBERS_CHANGE_OVERHEAD: usize = 96;
+
+/// The length of `realm` as a JSON string body: quotes and backslashes take two bytes, other
+/// control characters six, everything else its UTF-8 length.
+fn json_len(realm: &str) -> usize {
+    realm
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' => 2,
+            c if c < ' ' => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
 fn change_bytes(change: &Change) -> usize {
     match change {
         Change::Peer(peer) => peer.address.len() + 64,
         Change::Remove(address) => address.len(),
         Change::Islands(bytes) | Change::Discovery(bytes) => bytes.len(),
+        Change::Members {
+            upserts, removes, ..
+        } => {
+            MEMBERS_CHANGE_OVERHEAD
+                + upserts
+                    .iter()
+                    .map(|member| {
+                        member.wallet.len()
+                            + member.realm.as_ref().map_or(0, |realm| json_len(realm))
+                            + MEMBER_JSON_OVERHEAD
+                    })
+                    .sum::<usize>()
+                // A removal is a quoted string and a separator.
+                + removes.iter().map(|wallet| json_len(wallet) + 3).sum::<usize>()
+        }
     }
 }
 #[cfg(test)]
@@ -265,6 +304,32 @@ fn change_bytes(change: &Change) -> usize {
 mod tests {
     use super::*;
     use crate::protocol::bus::statistics::Event;
+    #[test]
+    fn a_members_change_is_never_sized_below_its_encoding() {
+        let worst = |wallet: &str, realm: Option<&str>| crate::protocol::bus::statistics::Member {
+            wallet: wallet.into(),
+            realm: realm.map(Into::into),
+            position: [f64::MIN, -1e300, f64::MAX],
+            parcel: Some((i32::MIN, i32::MIN)),
+            updated_ms: i64::MIN,
+        };
+        let wallet = "0x00000000000000000000000000000000000000a1";
+        for realm in [None, Some("main"), Some("\u{1}\"\\\u{1F600}")] {
+            let change = Change::Members {
+                taken_at_ms: i64::MIN,
+                upserts: vec![worst(wallet, realm)],
+                removes: vec![wallet.into(), wallet.into()],
+            };
+            let encoded = serde_json::to_vec(&change).unwrap().len();
+            assert!(change_bytes(&change) >= encoded, "{realm:?}");
+        }
+        let empty = Change::Members {
+            taken_at_ms: i64::MIN,
+            upserts: vec![],
+            removes: vec![],
+        };
+        assert!(change_bytes(&empty) >= serde_json::to_vec(&empty).unwrap().len());
+    }
     #[test]
     fn draining_changes_releases_bytes_while_the_backlog_stays_nonempty() {
         let mut stats = Statistics::default();
@@ -851,7 +916,8 @@ mod tests {
             Snapshot {
                 peers: vec![],
                 islands: vec![1, 2, 3],
-                discovery: vec![4, 5]
+                discovery: vec![4, 5],
+                ..Default::default()
             }
         );
     }
