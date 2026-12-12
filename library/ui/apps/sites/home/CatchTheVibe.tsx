@@ -65,6 +65,7 @@ function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTh
             as="div"
             enabled={layout === 'narrow' && !peek}
             fallbackAvatar={avatarFace}
+            hoverPreview={false}
           />
         )}
       />

@@ -21097,7 +21097,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "6cc269033c9d3d960ed7eea90e918c9794f0927c71b7d1c995b51621865b63e9"
+      "sha256": "291edb7a6f69cd0462c60ee982b91929387d0cad1c13d6f602adae8082627d0f"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -22541,7 +22541,7 @@
     },
     {
       "path": "library/ui/components/VideoCard/VideoCard.tsx",
-      "sha256": "601d9bd96de19e543cb69b0963f6112534d2986892c1d45c79566437c83e6cbe"
+      "sha256": "e331a5a22b0335e5969491b75e2c24fac3dc6df9bdcc753c57fc050b24f86649"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",

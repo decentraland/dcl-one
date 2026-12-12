@@ -87,4 +87,71 @@ describe('VideoCard', () => {
       expect(screen.getByRole('button', { name: /^(Mute|Unmute)$/ }).getAttribute('aria-label')).not.toBe(before)
     })
   })
+
+  describe('when a desktop mouse hovers the card', () => {
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('should play the clip muted, and go back to the poster when the mouse leaves', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse' }))
+      expect(card.getAttribute('data-state')).toBe('playing')
+      expect(container.querySelector('video')!.muted).toBe(true)
+      expect(screen.getByRole('button', { name: 'Unmute' })).toBeTruthy()
+      act(() => {
+        fireEvent.pointerLeave(card, { pointerType: 'mouse' })
+      })
+      expect(card.getAttribute('data-state')).toBe('default')
+    })
+
+    it('should keep playing after the mouse leaves once the viewer turned the sound on', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
+      act(() => {
+        fireEvent.pointerLeave(card, { pointerType: 'mouse' })
+      })
+      expect(card.getAttribute('data-state')).toBe('playing')
+      expect(container.querySelector('video')!.muted).toBe(false)
+    })
+
+    it('should not play when the mouse arrives with a button held, as at the end of a carousel drag', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse', buttons: 1 }))
+      expect(card.getAttribute('data-state')).toBe('default')
+    })
+
+    it('should not play on hover in a carousel slide, which turns hover preview off', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" hoverPreview={false} />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse' }))
+      expect(card.getAttribute('data-state')).toBe('default')
+    })
+
+    it('should not play from a touch, which needs a tap', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'touch' }))
+      expect(card.getAttribute('data-state')).toBe('default')
+    })
+  })
+
+  describe('when the browser has no hover (a phone) or prefers reduced motion', () => {
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('should not play on hover', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse' }))
+      expect(card.getAttribute('data-state')).toBe('default')
+    })
+  })
 })

@@ -33,9 +33,17 @@ export type VideoCardProps = {
   enabled?: boolean
   /** The avatar shown when the creator has none. */
   fallbackAvatar?: string
+  /**
+   * Whether hovering with a desktop mouse previews the clip, muted. Defaults to `true`; a carousel slide passes
+   * `false`, since a slide moves under a resting pointer and playback there is a tap.
+   */
+  hoverPreview?: boolean
 }
 
 type Playback = 'default' | 'loading' | 'playing' | 'paused'
+
+/** A mouse that hovers, without reduced motion: hovering previews the clip, muted. */
+const HOVER_PREVIEW = '(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
 
 function timeLabel(seconds: number) {
   const whole = Math.floor(seconds)
@@ -43,14 +51,24 @@ function timeLabel(seconds: number) {
 }
 
 /**
- * Figma's video-card: a clip that never autoplays. It plays inside the card when the viewer presses play, with
- * a scrubber, the time and a sound toggle while it plays or is paused.
+ * Figma's video-card: a looping clip that plays inside the card, with a scrubber, the time and a sound toggle while
+ * it plays or is paused. On a desktop mouse, hovering plays it muted (an owner decision over Figma's "never
+ * autoplays"); a press plays it with sound, and on touch only a tap plays it.
  */
-export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallbackAvatar }: VideoCardProps) {
+export function VideoCard({
+  item,
+  labels,
+  as: Root = 'li',
+  enabled = true,
+  fallbackAvatar,
+  hoverPreview = true
+}: VideoCardProps) {
   const video = useRef<HTMLVideoElement>(null)
   const playRequest = useRef(0)
   const wanted = useRef(false)
   const hasPlayed = useRef(false)
+  // True while the clip plays as a hover preview the viewer has not taken over (click, sound or seek).
+  const preview = useRef(false)
   const [state, setState] = useState<Playback>('default')
   const [muted, setMuted] = useState(true)
   const [duration, setDuration] = useState(0)
@@ -58,6 +76,7 @@ export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallb
   const active = state === 'playing' || state === 'loading'
 
   const stop = useCallback(() => {
+    preview.current = false
     ++playRequest.current
     wanted.current = false
     hasPlayed.current = false
@@ -103,19 +122,12 @@ export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallb
     }
   }, [stop])
 
-  const toggle = async () => {
+  const play = async (withSound: boolean) => {
     const media = video.current
     if (!media || !enabled) return
     const intent = ++playRequest.current
-    if (wanted.current) {
-      wanted.current = false
-      media.pause()
-      setState(hasPlayed.current ? 'paused' : 'default')
-      return
-    }
     wanted.current = true
-    // An explicit resume keeps the volume the viewer chose.
-    media.muted = state === 'paused' && muted
+    media.muted = !withSound
     setMuted(media.muted)
     setState('loading')
     try {
@@ -145,9 +157,39 @@ export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallb
     }
   }
 
+  const toggle = () => {
+    const media = video.current
+    if (!media || !enabled) return
+    preview.current = false
+    if (wanted.current) {
+      ++playRequest.current
+      wanted.current = false
+      media.pause()
+      setState(hasPlayed.current ? 'paused' : 'default')
+      return
+    }
+    // A press starts the clip with sound; a resume keeps the volume the viewer chose.
+    void play(state === 'paused' ? !muted : true)
+  }
+
+  // Desktop hover previews the clip muted; leaving the card ends a preview the viewer did not take over.
+  const startPreview = () => {
+    if (!hoverPreview || !enabled || wanted.current || state !== 'default') return
+    if (typeof window.matchMedia !== 'function' || !window.matchMedia(HOVER_PREVIEW).matches) return
+    preview.current = true
+    void play(false)
+  }
+  const endPreview = () => {
+    if (preview.current) {
+      preview.current = false
+      stop()
+    }
+  }
+
   const toggleMute = () => {
     const media = video.current
     if (!media) return
+    preview.current = false
     media.muted = !media.muted
     setMuted(media.muted)
   }
@@ -155,6 +197,7 @@ export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallb
   const seek = (time: number) => {
     const media = video.current
     if (!media || !duration || !Number.isFinite(time)) return
+    preview.current = false
     media.currentTime = time
     setPosition(time)
   }
@@ -164,7 +207,18 @@ export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallb
   const clock = `${timeLabel(position)} / ${timeLabel(duration)}`
   const AudioIcon = muted ? GeneralAudioOff : GeneralAudioOn
   return (
-    <Root className={styles.root} data-state={state} data-playing={active}>
+    <Root
+      className={styles.root}
+      data-state={state}
+      data-playing={active}
+      onPointerEnter={(event) => {
+        // A drag that ends over the next clip (a carousel swipe) does not preview it.
+        if (event.pointerType === 'mouse' && event.buttons === 0) startPreview()
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === 'mouse') endPreview()
+      }}
+    >
       <div className={styles.media}>
         <img className={styles.poster} src={item.image} alt="" loading="lazy" width={680} height={383} />
         <video
@@ -201,7 +255,7 @@ export function VideoCard({ item, labels, as: Root = 'li', enabled = true, fallb
           aria-pressed={active}
           aria-busy={state === 'loading' || undefined}
           aria-label={`${active ? labels.pause : labels.play}: ${item.creator.name}`}
-          onClick={() => void toggle()}
+          onClick={toggle}
         >
           {state === 'loading' ? (
             <Spinner className={styles.spinner} variant="dark" label={labels.loading} />
