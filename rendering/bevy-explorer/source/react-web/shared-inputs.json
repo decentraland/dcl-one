@@ -12898,6 +12898,10 @@
       "path": "library/ui/components/VideoCard",
       "entries": [
         {
+          "name": "VideoCard.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "VideoCard.module.css",
           "kind": "regular"
         },
