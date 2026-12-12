@@ -243,13 +243,13 @@ export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undef
 }
 
 /**
- * Whether the signed trade's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so
- * its signed USD price is held to the USD price the buyer reviewed (the Credits quote, the offer's, or the MANA quote's
- * `usdCents`). With none of them (an older node), only the trade the line names (`named`) settles: one found for a line
- * that names no trade is stale.
+ * Whether the signed trade's price is the one the buyer reviewed: a MANA price the MANA quote (paid with Credits alone,
+ * the offer's). A USD-pegged listing's MANA is only fixed at settlement, so its signed USD price is held to the USD price
+ * the buyer reviewed (the Credits quote, the offer's, or the MANA quote's `usdCents`). With none of them (an older node),
+ * only the trade the line names (`named`) settles: one found for a line that names no trade is stale.
  */
-function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
-  return listingPriceMatches(listingPriceOf(trade), coupon?.discount, quote, usdQuote, named);
+function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, offer: PurchaseOffer, quote: Quote, named: boolean): boolean {
+  return listingPriceMatches(listingPriceOf(trade), coupon?.discount, quote, offerQuote(offer, "credits"), offerQuote(offer, "mana"), named);
 }
 
 /**
@@ -282,7 +282,7 @@ export async function resolveLine(
     if (!storeSellsLine(key, line.asset)) return { status: "stale", lineId: line.id, detail: "settles elsewhere" };
     const live = await resolvers.store(line);
     if (!live || live.available < quantity) return { status: "gone", lineId: line.id };
-    if (!storePriceMatches(BigInt(live.priceWei), quote)) return { status: "stale", lineId: line.id, detail: "store price moved" };
+    if (!storePriceMatches(BigInt(live.priceWei), quote, offerQuote(offer, "mana"))) return { status: "stale", lineId: line.id, detail: "store price moved" };
     return { status: "buyable", resolved: { ...base, acquisition: "store", priceWei: live.priceWei, available: live.available } };
   }
 
@@ -305,7 +305,7 @@ export async function resolveLine(
     // coupon swapped or lowered since the offer would otherwise settle at a price the buyer never saw.
     if (!sameCoupon(coupon, offer.coupon)) return { status: "stale", lineId: line.id, detail: "the sale changed" };
   }
-  if (!tradePriceMatches(trade, coupon, quote, offerQuote(offer, "credits"), !!line.listing.tradeId)) return { status: "stale", lineId: line.id, detail: "price moved" };
+  if (!tradePriceMatches(trade, coupon, offer, quote, !!line.listing.tradeId)) return { status: "stale", lineId: line.id, detail: "price moved" };
   return { status: "buyable", resolved: { ...base, acquisition: "trade", trade, ...(coupon ? { coupon } : {}) } };
 }
 

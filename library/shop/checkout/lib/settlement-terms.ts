@@ -47,13 +47,32 @@ function usdReference(quote: Quote, usdQuote: Quote | null): UsdCents | null {
 }
 
 /**
- * Whether a listing's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so its
- * signed USD price is held to the USD price the buyer reviewed (`usdReference`): paid either way, it settles at it. With
- * no USD price on the offer (an older node), nothing holds its price but the trade itself: only the trade the line names
- * (`named`, known by its id) can be its price. A wallet's signer, which can't tell which trade it holds, passes
- * `named: false`, so it signs no USD-pegged listing it has no USD price for.
+ * The MANA quote a price set in MANA (a mint's, a listing's) is held to: the line's own when it is paid in MANA; paid with
+ * Credits alone, whose quote is in USD, the offer's MANA quote (`manaQuote`). Null when the offer carries none: settlement
+ * then settles the store's or the named trade's price as before, and a wallet's signer, which can't tell what it holds,
+ * signs nothing.
  */
-export function listingPriceMatches(price: ListingPrice | undefined, discountPpm: number | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
+export function manaPriceQuote(quote: Quote, manaQuote: Quote | null): Quote | null {
+  if (quote.method === "mana") return quote;
+  return manaQuote?.method === "mana" ? manaQuote : null;
+}
+
+/**
+ * Whether a listing's price is the one the buyer reviewed. A MANA price is held to the MANA quote (`manaPriceQuote`). A
+ * USD-pegged listing's MANA is only fixed at settlement, so its signed USD price is held to the USD price the buyer
+ * reviewed (`usdReference`): paid either way, it settles at it. With no USD price on the offer (an older node), nothing
+ * holds its price but the trade itself: only the trade the line names (`named`, known by its id) can be its price. A
+ * wallet's signer, which can't tell which trade it holds, passes `named: false`, so it signs no USD-pegged listing it has
+ * no USD price for.
+ */
+export function listingPriceMatches(
+  price: ListingPrice | undefined,
+  discountPpm: number | undefined,
+  quote: Quote,
+  usdQuote: Quote | null,
+  manaQuote: Quote | null,
+  named: boolean,
+): boolean {
   if (!price || !price.amount) return false;
   if (price.assetType === ASSET_TYPE.USD_PEGGED_MANA) {
     const reference = usdReference(quote, usdQuote);
@@ -62,9 +81,9 @@ export function listingPriceMatches(price: ListingPrice | undefined, discountPpm
     const expected = discountPpm === undefined ? usdCents(list) : discountedCents(usdCents(list), discountPpm);
     return expected === reference;
   }
-  if (quote.method === "credits") return true;
   if (price.assetType !== ASSET_TYPE.ERC20) return true;
-  return listingManaPrice(price, discountPpm) === quote.amount;
+  const held = manaPriceQuote(quote, manaQuote);
+  return held === null || (held.method === "mana" && listingManaPrice(price, discountPpm) === held.amount);
 }
 
 /** A coupon carries the economics the offer was priced with: its contract and its discount. */
@@ -72,7 +91,12 @@ export function couponTermsMatch(coupon: { couponAddress: string; discountPpm: n
   return !!priced && coupon.couponAddress.toLowerCase() === priced.couponAddress.toLowerCase() && coupon.discountPpm === priced.discountPpm;
 }
 
-/** A mint paid in MANA settles at the MANA quote; paid with Credits, at what the store asks (the credit bounds it). */
-export function storePriceMatches(priceWei: bigint, quote: Quote): boolean {
-  return quote.method !== "mana" || priceWei === quote.amount;
+/**
+ * Whether a mint's price is the one the buyer reviewed: the MANA quote it is held to (`manaPriceQuote`), paid in MANA or
+ * with Credits alone. Nothing else bounds what Credits pay for it: the CreditsManager spends what the store's call costs,
+ * and the store only checks that price against the item's current one.
+ */
+export function storePriceMatches(priceWei: bigint, quote: Quote, manaQuote: Quote | null): boolean {
+  const held = manaPriceQuote(quote, manaQuote);
+  return held === null || (held.method === "mana" && priceWei === held.amount);
 }

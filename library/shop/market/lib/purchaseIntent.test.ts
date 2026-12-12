@@ -158,6 +158,7 @@ function mint(over: Partial<PurchaseUnit> = {}): PurchaseUnit {
     method,
     quote: method === "credits" ? credits(120) : mana(PRICE),
     usdQuote: credits(120),
+    manaQuote: mana(PRICE),
     coupon: null,
     bundle: false,
     manaFromWallet: 0n,
@@ -174,6 +175,7 @@ function resale(over: Partial<PurchaseUnit> = {}): PurchaseUnit {
     method,
     quote: method === "credits" ? credits(120) : mana(PRICE),
     usdQuote: credits(120),
+    manaQuote: mana(PRICE),
     coupon: null,
     bundle: false,
     manaFromWallet: 0n,
@@ -264,7 +266,7 @@ describe("a purchase paid with Credits", () => {
     expect(outcome(intent, metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address, { trailing: "00" })))).toBe("call");
     expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([listing()]), MARKET.address, { trailing: "00" })))).toBe("call");
     expect(outcome(purchase([resale({ method: "mana" })]), metaTx(MARKET, `${accept([listing()])}00` as Hex))).toBe("call");
-    const discounted = resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 } });
+    const discounted = resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 }, manaQuote: mana(PRICE - (PRICE * 100_000n) / 1_000_000n) });
     const longTerms = `${encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }], [1n, 100_000n, ROOT])}${"00".repeat(32)}` as Hex;
     expect(outcome(purchase([discounted]), metaTx(MANAGER, useCredits(acceptWithCoupon([listing()], [coupon({ data: longTerms })]), MARKET.address)))).toBe("call");
     expect(outcome(purchase([discounted]), metaTx(MANAGER, useCredits(acceptWithCoupon([listing()], [coupon()]), MARKET.address)))).toEqual([0]);
@@ -284,6 +286,33 @@ describe("a purchase paid with Credits", () => {
     expect(outcome(purchase([split, other]), metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address, { maxUncreditedValue: 2n * gap })))).toBe("credits");
     // A split's sale is held to its MANA price.
     expect(outcome(purchase([split]), metaTx(MANAGER, useCredits(storeBuy([{ price: PRICE + 1n }]), STORE.address, { maxUncreditedValue: gap })))).toBe("units");
+  });
+
+  it("holds a listing paid with Credits alone to the offer's MANA quote, after its coupon, whichever trade it is", () => {
+    // Another trade of the item at the same price signs (the accepted residual: the same item, at the same price); at
+    // another price it doesn't.
+    const sameItem = (value: bigint) => ({ ...listing({ received: [{ assetType: 1n, contractAddress: MANA, value }] }), signature: `0x${"33".repeat(65)}` as Hex });
+    expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([sameItem(PRICE)]), MARKET.address)))).toEqual([0]);
+    expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([sameItem(2n * PRICE)]), MARKET.address)))).toBe("units");
+    // With a coupon, the price after it: a MANA quote that isn't the discounted price refuses.
+    const discount = { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 };
+    const off = PRICE - (PRICE * 100_000n) / 1_000_000n;
+    const settle = useCredits(acceptWithCoupon([listing()], [coupon()]), MARKET.address);
+    expect(outcome(purchase([resale({ coupon: discount, manaQuote: mana(off) })]), metaTx(MANAGER, settle))).toEqual([0]);
+    expect(outcome(purchase([resale({ coupon: discount, manaQuote: mana(PRICE) })]), metaTx(MANAGER, settle))).toBe("units");
+    expect(outcome(purchase([resale({ coupon: discount, manaQuote: mana(off - 1n) })]), metaTx(MANAGER, settle))).toBe("units");
+  });
+
+  it("holds a mint paid with Credits alone to the offer's MANA quote, and refuses one without", () => {
+    expect(outcome(purchase([mint()]), metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address)))).toEqual([0]);
+    expect(outcome(purchase([mint()]), metaTx(MANAGER, useCredits(storeBuy([{ price: PRICE + 1n }]), STORE.address)))).toBe("units");
+    expect(outcome(purchase([mint({ manaQuote: null })]), metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address)))).toBe("units");
+  });
+
+  it("bounds what Credits pay by the prices it holds, not by the credit's ceiling: a credit sized above them signs", () => {
+    // The CreditsManager spends what the call costs; the node sizes a credit above it on purpose.
+    expect(outcome(purchase([mint()]), metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address, { maxCreditedValue: 2n * PRICE })))).toEqual([0]);
+    expect(outcome(purchase([mint()]), metaTx(MANAGER, useCredits(storeBuy([{ price: 2n * PRICE }]), STORE.address, { maxCreditedValue: 2n * PRICE })))).toBe("units");
   });
 
   it("refuses a node's signature over the call: only a NAME's route carries one", () => {
@@ -315,10 +344,15 @@ describe("a purchase paid with Credits", () => {
 
 describe("a listing bought", () => {
   it("signs the price the offer quoted: MANA exactly, a USD price to its Credits quote", () => {
-    // Credits alone: the credit bounds a MANA price; a USD price is held to the Credits quote.
+    // Credits alone: a MANA price is held to the offer's MANA quote (the Credits quote is in USD), and refused with none;
+    // a USD price is held to the Credits quote, MANA quote or not.
     expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([listing()]), MARKET.address)))).toEqual([0]);
+    const pricier = listing({ received: [{ assetType: 1n, contractAddress: MANA, value: PRICE + 1n }] });
+    expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([pricier]), MARKET.address)))).toBe("units");
+    expect(outcome(purchase([resale({ manaQuote: null })]), metaTx(MANAGER, useCredits(accept([listing()]), MARKET.address)))).toBe("units");
     const usd = listing({ received: [{ assetType: 2n, contractAddress: MANA, value: 12n * 10n ** 17n }] });
     expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([usd]), MARKET.address)))).toEqual([0]);
+    expect(outcome(purchase([resale({ manaQuote: null })]), metaTx(MANAGER, useCredits(accept([usd]), MARKET.address)))).toEqual([0]);
     expect(outcome(purchase([resale({ quote: credits(121) })]), metaTx(MANAGER, useCredits(accept([usd]), MARKET.address)))).toBe("units");
     // MANA: the exact amount; a USD price against the offer's Credits quote, or with none, the MANA quote's own USD price.
     expect(outcome(purchase([resale({ method: "mana" })]), metaTx(MARKET, accept([listing()])))).toEqual([0]);
@@ -464,6 +498,8 @@ describe("a purchase intent", () => {
       purchase([mint({ method: "split", quote: mana(PRICE), manaFromWallet: 0n })]),
       purchase([resale({ method: "mana", quote: manaAt(PRICE, 0) })]),
       purchase([resale({ method: "mana", quote: manaAt(PRICE, 1.5) })]),
+      purchase([mint({ manaQuote: credits(120) })]),
+      purchase([mint({ manaQuote: mana(0n) })]),
     ];
     for (const intent of bad) expect(outcome(intent, typed)).toBe("intent");
   });

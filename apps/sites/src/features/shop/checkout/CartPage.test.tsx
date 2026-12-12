@@ -1750,6 +1750,24 @@ describe("an email account's cart, signed through its in-app wallet only against
     expect(demo.relay.posts).toHaveLength(1);
   });
 
+  for (const session of ["web3", "web2"] as const) {
+    it(`a mint re-priced since the review, paid with Credits, stops at settlement before any wallet is asked (${session})`, async () => {
+      // The store asks 2.4 MANA for the Hat its Credits offer was quoted at 2.3 MANA for.
+      const store = vi.fn(async () => ({ priceWei: (2_400n * 10n ** 15n).toString(), available: 10 }));
+      let signBound = vi.fn();
+      const { demo } = renderCart({ session, lines: [MIXED![0]!], resolvers: { store } }, (d) => {
+        if (session === "web2") signBound = bind(d);
+      });
+      await clickWhenEnabled(confirmButton);
+      await waitFor(() => expect(store).toHaveBeenCalled());
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+      expect(signBound).not.toHaveBeenCalled();
+      expect(purchaseSignedByWallet(demo)).toBe(false);
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+  }
+
   it("Resume: the interrupted checkout's own groups, which a fresh confirmation could not pay", async () => {
     const session = { kind: "web2", account: BOOK.buyer } as const;
     const demo = createDemo({

@@ -38,6 +38,7 @@ export function purchaseUnits(group: ReviewedGroup, split?: ReviewedSplit): Purc
       method,
       quote,
       usdQuote: offerQuote(offer, "credits"),
+      manaQuote: offerQuote(offer, "mana"),
       coupon: offer.coupon ? { couponAddress: offer.coupon.couponAddress.toLowerCase(), discountPpm: offer.coupon.discountPpm } : null,
       bundle: offer.bundle,
       manaFromWallet: both ? split.manaWei : 0n,

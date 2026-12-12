@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
-import { BOOK, creatorOrder, storeMint, wearableResale, web2 } from "@shop/payment/fixtures";
+import { BOOK, creatorOrder, storeMint, storePrice, wearableResale, web2 } from "@shop/payment/fixtures";
 import { chainContracts } from "../chain/contracts";
 import { purchaseIntent, purchaseUnits } from "./intent";
 
@@ -28,6 +28,14 @@ describe("the units a reviewed group confirms", () => {
     const units = purchaseUnits({ key: keyOf(offer, "credits"), priced: [{ line: lineFor(offer, "a", { quantity: 3 }), offer }] });
     expect(units).toHaveLength(3);
     expect(units[0]).toMatchObject({ venue: "store", contract: BOOK.store.contract.toLowerCase(), asset: { kind: "item", itemId: 7n }, method: "credits", quote: { method: "credits" }, manaFromWallet: 0n });
+  });
+
+  it("carry the offer's MANA quote, which holds a MANA price that Credits alone pay", () => {
+    const offer = storeMint(session);
+    const [unit] = purchaseUnits({ key: keyOf(offer, "credits"), priced: [{ line: lineFor(offer, "a"), offer }] });
+    expect(unit!.manaQuote).toEqual({ method: "mana", amount: storePrice("wearable") });
+    const credited = { ...offer, quotes: offer.quotes.filter((q) => q.method === "credits") };
+    expect(purchaseUnits({ key: keyOf(offer, "credits"), priced: [{ line: lineFor(offer, "a"), offer: credited }] })[0]!.manaQuote).toBeNull();
   });
 
   it("are one for a token line, whatever its quantity says: a token settles once", () => {

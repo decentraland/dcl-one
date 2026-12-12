@@ -22,7 +22,7 @@ import type { ChainId } from "../../model/chain";
 import type { Quote } from "../../model/settlement";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI } from "../../checkout/chain/abi";
 import { createShopContracts, type ContractInfo, type MetaTxStyle } from "../../checkout/chain/contracts";
-import { listingPriceMatches, RATE_DISCOUNT, storePriceMatches } from "../../checkout/lib/settlement-terms";
+import { listingPriceMatches, manaPriceQuote, RATE_DISCOUNT, storePriceMatches } from "../../checkout/lib/settlement-terms";
 import {
   ADDRESS,
   ASSET_TYPE,
@@ -62,6 +62,11 @@ export type PurchaseUnit = {
    * MANA quote's own USD price (`usdCents`) does; with neither, such a listing is refused.
    */
   usdQuote: Quote | null;
+  /**
+   * The offer's MANA quote, which holds what Credits alone pay for a price set in MANA (a mint's, or a listing's): their
+   * Credits quote is in USD and says nothing of it. With none, such a unit is refused.
+   */
+  manaQuote: Quote | null;
   /** The coupon the offer was priced with: settled with exactly it (`acceptWithCoupon`), or with none (`accept`). */
   coupon: { couponAddress: string; discountPpm: number } | null;
   /** Several items in one listing: `asset` is one of them, and the rest go to the account too. */
@@ -250,6 +255,9 @@ function sameAsset(asset: OnChainAsset, unit: IntentAsset): boolean {
 /** Whether `item` is `unit`, settled at its terms and to `account`, paid the way the call pays (`credited`). */
 function fits(item: Settled, unit: PurchaseUnit, credited: boolean, chainId: ChainId, account: string): boolean {
   if (credited ? unit.method === "mana" : unit.method !== "mana") return false;
+  // What a price set in MANA is held to (settlement's rule): the MANA quote, the offer's when Credits alone pay. The
+  // signer can't tell which trade or store price it holds, so with none it signs nothing.
+  const manaHeld = manaPriceQuote(unit.quote, unit.manaQuote) !== null;
   if (item.venue !== unit.venue || item.contract !== unit.contract.toLowerCase()) return false;
   if (item.venue === "store") {
     return (
@@ -257,7 +265,8 @@ function fits(item: Settled, unit: PurchaseUnit, credited: boolean, chainId: Cha
       item.collection === unit.asset.contract.toLowerCase() &&
       item.itemId === unit.asset.itemId &&
       item.beneficiary === account &&
-      storePriceMatches(item.price, unit.quote)
+      manaHeld &&
+      storePriceMatches(item.price, unit.quote, unit.manaQuote)
     );
   }
   const { trade, coupon } = item;
@@ -278,9 +287,11 @@ function fits(item: Settled, unit: PurchaseUnit, credited: boolean, chainId: Cha
   const [price] = trade.received as [OnChainAsset];
   const mana = BOOK.chainContracts(chainId)?.mana.address;
   if ((price.assetType !== ASSET_TYPE.ERC20 && price.assetType !== ASSET_TYPE.USD_PEGGED_MANA) || lower(price.contractAddress) !== mana || !emptyBytes(price.extra)) return false;
-  // Settlement's own rule: a USD price holds against the USD price the buyer reviewed. The check can't tell which trade a
-  // line named, so with no USD price to hold it to, it refuses (`named: false`).
-  return listingPriceMatches({ assetType: Number(price.assetType), amount: price.value.toString() }, unit.coupon?.discountPpm, unit.quote, unit.usdQuote, false);
+  // Settlement's own rule: a MANA price holds against the MANA quote, a USD price against the USD price the buyer
+  // reviewed. The check can't tell which trade a line named, so with no price to hold it to, it refuses (`named: false`).
+  if (price.assetType === ASSET_TYPE.ERC20 && !manaHeld) return false;
+  const listing = { assetType: Number(price.assetType), amount: price.value.toString() };
+  return listingPriceMatches(listing, unit.coupon?.discountPpm, unit.quote, unit.usdQuote, unit.manaQuote, false);
 }
 
 /**
@@ -319,7 +330,7 @@ const isId = (value: unknown): boolean => typeof value === "bigint" && value >= 
 /** A unit a call can be held to: its venue, item, method, quotes and coupon each well formed and consistent. */
 function wellFormedUnit(unit: PurchaseUnit): boolean {
   if (!isRecord(unit) || (unit.venue !== "store" && unit.venue !== "market") || !isAddress(unit.contract)) return false;
-  const { asset, quote, usdQuote, coupon } = unit;
+  const { asset, quote, usdQuote, manaQuote, coupon } = unit;
   if (!isRecord(asset) || !isAddress(asset.contract)) return false;
   if (asset.kind === "token" ? !isId(asset.tokenId) : asset.kind !== "item" || !isId(asset.itemId)) return false;
   // The store mints items, and with no coupon.
@@ -328,6 +339,7 @@ function wellFormedUnit(unit: PurchaseUnit): boolean {
   if (quote.method === "mana" && quote.usdCents !== undefined && (!Number.isSafeInteger(quote.usdCents) || quote.usdCents <= 0)) return false;
   if (unit.method !== "credits" && unit.method !== "mana" && unit.method !== "split") return false;
   if (usdQuote !== null && (!isRecord(usdQuote) || usdQuote.method !== "credits")) return false;
+  if (manaQuote !== null && (!isRecord(manaQuote) || manaQuote.method !== "mana" || typeof manaQuote.amount !== "bigint" || manaQuote.amount <= 0n)) return false;
   if (coupon !== null) {
     if (!isRecord(coupon) || !isAddress(coupon.couponAddress)) return false;
     if (!Number.isSafeInteger(coupon.discountPpm) || coupon.discountPpm <= 0 || coupon.discountPpm >= PPM) return false;

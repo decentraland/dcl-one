@@ -9,6 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
+import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
 import {
@@ -23,6 +24,7 @@ import {
   parcelResale,
   rental,
   storeMint,
+  storePrice,
   wearableResale,
   web2,
   web3,
@@ -314,6 +316,27 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     const repriced = resolvers({ store: async () => ({ priceWei: "1", available: 10 }) });
     mint.method = "mana";
     expect((await resolveLine(mint, storeMint(session), session, BOOK.buyer, repriced)).status).toBe("stale");
+  });
+
+  it("a line paid with Credits alone is held to its offer's MANA quote for a MANA price, whichever wallet signs it", async () => {
+    for (const who of [web3(), web2()]) {
+      // A mint: the store asks the price its offer quoted in MANA, or it moved since the review.
+      const offer = storeMint(who);
+      const mint = { ...cartWith([{ offer, name: "Hat" }]).lines[0]!, method: "credits" as const };
+      const asks = (priceWei: bigint) => resolvers({ store: async () => ({ priceWei: priceWei.toString(), available: 10 }) });
+      expect(await resolveLine(mint, offer, who, BOOK.buyer, asks(storePrice("wearable")))).toMatchObject({ status: "buyable" });
+      expect(await resolveLine(mint, offer, who, BOOK.buyer, asks(storePrice("wearable") + 1n))).toEqual({ status: "stale", lineId: mint.id, detail: "store price moved" });
+      // An offer with no MANA quote settles what the store asks, as before; a wallet's signer refuses it itself.
+      const creditsOnly: PurchaseOffer = { ...offer, quotes: offer.quotes.filter((q) => q.method === "credits") };
+      expect(await resolveLine(mint, creditsOnly, who, BOOK.buyer, asks(storePrice("wearable") + 1n))).toMatchObject({ status: "buyable" });
+      // A listing priced in MANA: its signed price against the offer's MANA quote, the trade named or not.
+      const quoted = creatorOrder(who);
+      const atMana = (wei: bigint): PurchaseOffer => ({ ...quoted, quotes: quoted.quotes.map((q) => (q.method === "mana" ? { method: "mana" as const, amount: wei as ManaWei } : q)) });
+      const listing = creatorTrade({ received: [{ assetType: ASSET_TYPE.ERC20, contractAddress: BOOK.mana, amount: (23n * 10n ** 17n).toString(), extra: "0x", beneficiary: BOOK.creator }] });
+      const line = { ...cartWith([{ offer: quoted, tradeId: "trade-creator-1", name: "Order" }]).lines[0]!, method: "credits" as const };
+      expect(await resolveLine(line, atMana(23n * 10n ** 17n), who, BOOK.buyer, resolvers({ trade: async () => listing }))).toMatchObject({ status: "buyable" });
+      expect(await resolveLine(line, atMana(22n * 10n ** 17n), who, BOOK.buyer, resolvers({ trade: async () => listing }))).toEqual({ status: "stale", lineId: line.id, detail: "price moved" });
+    }
   });
 
   it("a coupon line settles with the coupon the offer was priced with, or goes stale", async () => {
@@ -1074,9 +1097,12 @@ describe("a credits group of one unit paid with Credits and MANA together", () =
   /** A harness whose node signs `credit(share)` for the Credits part, and the split terms the buyer confirmed. */
   async function splitHarness(opts: { credit?: (share: bigint) => bigint; confirmed?: (gap: bigint) => bigint; relay?: "ok" | "refuse" } = {}) {
     let price = 0n;
-    // A creator listing priced in MANA itself (a USD-pegged one has no split): 2.3 MANA.
+    // A creator listing priced in MANA itself (a USD-pegged one has no split): 2.3 MANA, the MANA its offer quotes.
     const listing = creatorTrade({ received: [{ assetType: ASSET_TYPE.ERC20, contractAddress: BOOK.mana, amount: (23n * 10n ** 17n).toString(), extra: "0x", beneficiary: BOOK.creator }] });
+    const quoted = creatorOrder(web3());
+    const offer = { ...quoted, quotes: quoted.quotes.map((q) => (q.method === "mana" ? { method: "mana" as const, amount: (23n * 10n ** 17n) as ManaWei } : q)) };
     const h = await harness({
+      offer,
       relay: opts.relay,
       resolvers: { trade: async () => listing },
       handlers: {

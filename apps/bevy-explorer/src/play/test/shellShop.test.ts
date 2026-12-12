@@ -10,7 +10,7 @@ import type { CheckoutDeps, GroupResult } from '@dcl/one-ui/apps/shop/checkout/p
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { GroupProgress } from '@shop/model/purchase'
-import { BOOK, creatorOrder, ITEM, storeMint } from '@shop/payment/fixtures'
+import { BOOK, creatorOrder, ITEM, storeMint, storePrice } from '@shop/payment/fixtures'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { SHOP_BUSY, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopNamesMode, type ShopOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { claimLock, createShellShop, creditRecordOutcome, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices, type ShellShopWallet } from '../shell/shop/purchase'
@@ -369,11 +369,11 @@ describe('the shell purchase', () => {
     expect(t.events.every((e) => e.type === SHOP_EVENT && e.v === SHOP_PROTOCOL)).toBe(true)
   })
 
-  it('signs, through an in-app wallet, the confirmed item and no other', async () => {
-    // The Credits call for a mint of `itemId`, as the rail hands it to the wallet: the CreditsManager's meta-transaction.
-    const typed = (itemId: bigint) => {
+  it('signs, through an in-app wallet, the confirmed item at its price and no other', async () => {
+    // The Credits call for a mint of `itemId` at `priceWei`, as the rail hands it to the wallet: the CreditsManager's meta-transaction.
+    const typed = (itemId: bigint, priceWei: bigint = storePrice('wearable')) => {
       const manager = chainContracts(137)!.creditsManager!
-      const args = buildStoreUseCreditsArgs(BOOK.store.contract, [{ collection: CONTRACT, itemId: String(itemId), priceWei: (10n ** 18n).toString() }], BUYER, [{ id: '0x01', amount: '1000', availableAmount: '1000', expiresAt: '2000000000', signature: '0x5151' } as never], '1000')
+      const args = buildStoreUseCreditsArgs(BOOK.store.contract, [{ collection: CONTRACT, itemId: String(itemId), priceWei: priceWei.toString() }], BUYER, [{ id: '0x01', amount: '1000', availableAmount: '1000', expiresAt: '2000000000', signature: '0x5151' } as never], '1000')
       return {
         types: { EIP712Domain: [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }, { name: 'verifyingContract', type: 'address' }, { name: 'salt', type: 'bytes32' }], MetaTransaction: [{ name: 'nonce', type: 'uint256' }, { name: 'from', type: 'address' }, { name: 'functionData', type: 'bytes' }] },
         domain: { name: manager.name, version: manager.version, verifyingContract: manager.address, salt: `0x${(137).toString(16).padStart(64, '0')}` },
@@ -384,8 +384,9 @@ describe('the shell purchase', () => {
     const signed: unknown[] = []
     const t = setup({
       run: async (deps) => {
-        const sign = (itemId: bigint) => deps.ctx.provider.request({ method: 'eth_signTypedData_v4', params: [BUYER, JSON.stringify(typed(itemId))] }).catch((e: Error) => e)
-        signed.push(await sign(8n), await sign(ITEM))
+        const sign = (itemId: bigint, priceWei?: bigint) => deps.ctx.provider.request({ method: 'eth_signTypedData_v4', params: [BUYER, JSON.stringify(typed(itemId, priceWei))] }).catch((e: Error) => e)
+        // Another item; the confirmed item at a price above the one shown; then the confirmed item as shown.
+        signed.push(await sign(8n), await sign(ITEM, storePrice('wearable') + 1n), await sign(ITEM))
         return { status: 'confirmed', txHash: TX }
       },
     })
@@ -395,7 +396,8 @@ describe('the shell purchase', () => {
     ;(await t.until('confirm')).handlers.onConfirm?.()
     await t.until('success')
     expect(signed[0]).toMatchObject({ message: "This isn't what you confirmed, so nothing was signed." })
-    expect(signed[1]).toBe(`0x${'11'.repeat(64)}1b`)
+    expect(signed[1]).toMatchObject({ message: "This isn't what you confirmed, so nothing was signed." })
+    expect(signed[2]).toBe(`0x${'11'.repeat(64)}1b`)
     expect(signBound).toHaveBeenCalledTimes(1)
     expect(t.provider.requests.some((r) => r.method === 'eth_signTypedData_v4')).toBe(false)
   })

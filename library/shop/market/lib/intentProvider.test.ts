@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI } from "../../checkout/chain/abi";
 import { createShopContracts } from "../../checkout/chain/contracts";
 import { CHAIN } from "../../model/chain";
-import type { UsdCents } from "../../model/money";
+import type { ManaWei, UsdCents } from "../../model/money";
 import { ReviewEndedError } from "../../model/review";
 import { latestOffChainMarketplace, manaToken } from "./contracts";
 import { confirmIntent, intentProvider, IntentRefusedError, registerBoundSigner, type RequestProvider } from "./intentProvider";
@@ -321,6 +321,7 @@ describe("a purchase bound to its units", () => {
     method: "credits",
     quote: { method: "credits", quoted: 120 as UsdCents },
     usdQuote: null,
+    manaQuote: { method: "mana", amount: PRICE as ManaWei },
     coupon: null,
     bundle: false,
     manaFromWallet: 0n,
