@@ -569,6 +569,13 @@
   :where(.hud)[data-size='dialog']:is(:disabled, [data-disabled]) {
     opacity: 0.4;
   }
+  /* Its see-through black (the design's secondary-dark) turns black under the pointer and while pressed. */
+  :where(.hud)[data-size='dialog'][data-variant='dark']:is(:hover, :active):not(
+      :disabled,
+      [data-disabled]
+    ) {
+    background: var(--dcl-neutrals-black);
+  }
 
   /* a page's CTA beside a field (the Shop's CLAIM NAME): 52px, semibold caps, 24px each side */
   :where(.hud)[data-size='cta'] {

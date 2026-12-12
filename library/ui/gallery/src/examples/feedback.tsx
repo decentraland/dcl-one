@@ -50,6 +50,7 @@ import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
+import bare from './bareModal.module.css'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
 const rarityTagRarities: RarityTagRarity[] = [
@@ -80,7 +81,8 @@ const tagVariants: TagVariant[] = [
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'layout'> & {
+  layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string
   /** Action labels, the main one last; each closes the dialog. */
@@ -146,13 +148,50 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
             <Button
               key={label}
               size="md"
-              variant={index === actions.length - 1 ? 'primary' : 'secondary'}
+              variant={index === actions.length - 1 ? 'primary' : 'dark'}
               onClick={close}
             >
               {label}
             </Button>
           ))}
         />
+      ) : null}
+    </>
+  )
+}
+
+// A bare dialog draws nothing of its own: the caller's scrim and card, as the Play host's shell dialogs draw theirs.
+// Here the card is the Explorer modal (ModalCard's `explorer` look), dismissed by its buttons or Escape.
+function BareModalDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open bare dialog
+      </Button>
+      {open ? (
+        <Modal layout="bare" title="Leave this scene?" onClose={close} closeOnBackdrop={false}>
+          <div aria-hidden="true" className={bare.scrim} />
+          <div className={bare.stage}>
+            <ModalCard look="explorer" ariaLabel="Leave this scene?">
+              <div className={bare.content}>
+                <p className={bare.title}>Leave this scene?</p>
+                <p className={`${textClasses.bodyMd} ${bare.text}`}>
+                  You will return to Genesis Plaza.
+                </p>
+                <div className={bare.buttons}>
+                  <Button size="lg" variant="dark" onClick={close}>
+                    Stay
+                  </Button>
+                  <Button size="lg" className={bare.main} onClick={close}>
+                    Leave
+                  </Button>
+                </div>
+              </div>
+            </ModalCard>
+          </div>
+        </Modal>
       ) : null}
     </>
   )
@@ -678,6 +717,12 @@ export const feedbackEntries: GalleryEntry[] = [
             </p>
           </ModalDemo>
         )
+      },
+      {
+        id: 'bare',
+        title:
+          'Bare layout: no parts of its own, the caller draws the scrim and the panel (the Play shell dialogs)',
+        render: () => <BareModalDemo />
       },
       {
         id: 'titled',

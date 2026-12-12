@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
 import { ModalActions, ModalBackdrop, ModalCard, ModalShell, ModalTitle } from './ModalCard'
 
 describe('ModalCard', () => {
@@ -33,6 +36,60 @@ describe('ModalCard', () => {
   })
 })
 
+describe('when a ModalCard has the explorer look', () => {
+  it('should size itself from its stylesheet, not the HUD card width', () => {
+    render(
+      <ModalCard look="explorer" ariaLabel="Leave this scene?">
+        body
+      </ModalCard>
+    )
+    const card = screen.getByRole('dialog', { name: 'Leave this scene?' })
+    expect(card).toHaveAttribute('data-look', 'explorer')
+    expect(card.style.width).toBe('')
+  })
+
+  it('should still take a width the caller gives', () => {
+    render(
+      <ModalCard look="explorer" width={720} ariaLabel="Wide">
+        body
+      </ModalCard>
+    )
+    expect(screen.getByRole('dialog', { name: 'Wide' }).style.width).toBe('720px')
+  })
+
+  it('should leave the HUD look as it was', () => {
+    render(<ModalCard ariaLabel="Plain">body</ModalCard>)
+    expect(screen.getByRole('dialog', { name: 'Plain' })).not.toHaveAttribute('data-look')
+  })
+})
+
+describe('when a ModalCard is inside the shared Modal', () => {
+  const inside = { portal: null, register: () => () => {} }
+
+  it('should be a named group, the shared dialog being the modal one', () => {
+    render(
+      <ModalPortalContext.Provider value={inside}>
+        <ModalCard ariaLabel="Send Gift to Alice">body</ModalCard>
+      </ModalPortalContext.Provider>
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Send Gift to Alice' })).not.toHaveAttribute('aria-modal')
+  })
+
+  it('should keep an alert dialog an alert dialog, without aria-modal', () => {
+    render(
+      <ModalPortalContext.Provider value={inside}>
+        <ModalCard ariaLabel="Something Went Wrong" role="alertdialog">
+          body
+        </ModalCard>
+      </ModalPortalContext.Provider>
+    )
+    expect(screen.getByRole('alertdialog', { name: 'Something Went Wrong' })).not.toHaveAttribute(
+      'aria-modal'
+    )
+  })
+})
+
 describe('ModalTitle', () => {
   it('should draw the title and subtitle with no buttons when it has no handlers', () => {
     render(<ModalTitle title="Report" subtitle="Tell us more" />)
@@ -48,6 +105,11 @@ describe('ModalTitle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it("should close with the design's thick cross", () => {
+    render(<ModalTitle title="Report" onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveAttribute('data-variant', 'thick')
   })
 
   it('should hide its icon from assistive technology', () => {
@@ -241,5 +303,18 @@ describe('ModalBackdrop', () => {
     const backdrop = screen.getByTestId('backdrop')
     expect(backdrop.children).toHaveLength(1)
     expect(backdrop.firstElementChild).toHaveTextContent(long.trim())
+  })
+})
+
+describe('the ModalCard surface', () => {
+  const sheet = readFileSync(join(__dirname, 'ModalCard.module.css'), 'utf8')
+  const card = /\n {2}\.card \{([^}]*)\}/.exec(sheet)?.[1] ?? ''
+
+  it("should be the Explorer modal's glow on Brand/Purple Dark for every look, with 24px corners", () => {
+    expect(card).toMatch(/radial-gradient\(\s*62% 45% at 92% -12%/)
+    expect(card).toMatch(/radial-gradient\(\s*85% 30% at 50% 112%/)
+    expect(card).toContain('var(--dcl-bg-surface-brand)')
+    expect(card).toContain('border-radius: var(--dcl-radius-xl)')
+    expect(card).not.toContain('linear-gradient')
   })
 })

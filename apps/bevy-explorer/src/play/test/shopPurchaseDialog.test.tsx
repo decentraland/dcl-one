@@ -716,6 +716,12 @@ describe('the purchase dialog', () => {
   })
 })
 
+/** The shell dialog's scrim and stage, the page around the panel a press outside lands on. */
+function shellLayers(): [HTMLElement, HTMLElement] {
+  const scrim = document.querySelector<HTMLElement>('dialog [aria-hidden="true"]')!
+  return [scrim, scrim.nextElementSibling as HTMLElement]
+}
+
 describe('the purchase dialog over the app', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -781,11 +787,13 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'insufficient', items: [item], balance: 0, need: 20 }, { onClose, onBuyCredits: vi.fn() }))
-    fireEvent.pointerDown(screen.getByRole('dialog'))
-    fireEvent.click(screen.getByRole('dialog'))
+    // Inside the shell's dialog, the panel is a named group
+    const dialog = screen.getByRole('group', { name: 'Insufficient Funds' })
+    fireEvent.pointerDown(dialog)
+    fireEvent.click(dialog)
     expect(onClose).not.toHaveBeenCalled()
-    const dialog = screen.getByRole('dialog')
     const stage = dialog.parentElement as HTMLElement
+    expect(shellLayers()[1]).toBe(stage)
     // A drag between the dialog and the page, either way, clicks their common parent (the stage), but isn't outside
     fireEvent.pointerDown(dialog)
     fireEvent.pointerUp(stage)
@@ -808,9 +816,11 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
-    fireEvent.pointerDown(screen.getByRole('dialog').parentElement as HTMLElement)
-    fireEvent.pointerUp(screen.getByRole('dialog').parentElement as HTMLElement)
-    fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
+    for (const layer of shellLayers()) {
+      fireEvent.pointerDown(layer)
+      fireEvent.pointerUp(layer)
+      fireEvent.click(layer)
+    }
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -818,14 +828,14 @@ describe('the purchase dialog over the app', () => {
     const ui = createTopUpOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
-    const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
-    for (const layer of overlay.children) {
+    const layers = shellLayers()
+    for (const layer of layers) {
       fireEvent.pointerDown(layer)
       fireEvent.pointerUp(layer)
       fireEvent.click(layer)
     }
     expect(onClose).not.toHaveBeenCalled()
-    fireEvent.keyDown(overlay, { key: 'Escape' })
+    fireEvent.keyDown(layers[1], { key: 'Escape' })
     expect(onClose).toHaveBeenCalledOnce()
   })
 

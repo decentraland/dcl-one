@@ -19,3 +19,8 @@ export function useModalEscape(open: boolean, dismiss: () => void) {
   }, [modal, open])
   return modal
 }
+
+/** Whether this renders inside the shared Modal, whose dialog is then the modal one: a card inside it is not. */
+export function useInsideModal(): boolean {
+  return useContext(ModalPortalContext) !== null
+}
