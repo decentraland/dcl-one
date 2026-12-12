@@ -1525,7 +1525,7 @@ describe("an email account's purchase, signed only against what the buyer confir
     // The refusal is the bound wallet's own, for the call it was asked to sign.
     const refusals: unknown[] = [];
     const bound = deps.ctx.provider;
-    const provider = { request: (args: { method: string; params?: unknown }) => bound.request(args).catch((error: unknown) => Promise.reject(refusals.push(error) && error)) };
+    const provider = { request: (args: Parameters<typeof bound.request>[0]) => bound.request(args).catch((error: unknown) => Promise.reject(refusals.push(error) && error)) };
     expect(await runGroup({ ...deps, ctx: { ...deps.ctx, provider } }, h.group, h.resolved)).toMatchObject({ status: "failed" });
     expect(refusals.some((error) => error instanceof IntentRefusedError)).toBe(true);
     expect(signBound).not.toHaveBeenCalled();
@@ -1590,7 +1590,9 @@ describe("an email account's purchase, signed only against what the buyer confir
       discountType: 1,
       discount: 100_000,
       root: `0x${"00".repeat(32)}`,
+      collections: [],
       signature: `0x${"bb".repeat(65)}`,
+      used: 0,
       proof: [],
     } as ListingCoupon;
     expect(live.couponAddress.toLowerCase()).not.toBe(live.couponManager.toLowerCase());
