@@ -107,6 +107,21 @@ const ACCEPT_WITH_COUPON_SELECTOR = toFunctionSelector(ACCEPT_WITH_COUPON);
 /** The calls that buy: each is signed only against a purchase (or a NAME) the account confirmed, wherever it is sent. */
 export const PURCHASE_SELECTORS: ReadonlySet<string> = new Set([USE_CREDITS_SELECTOR, STORE_BUY_SELECTOR, ACCEPT_SELECTOR, ACCEPT_WITH_COUPON_SELECTOR]);
 
+/**
+ * The external calls the CreditsManager runs without reading `customExternalCallSignature`. It routes on the target
+ * first (`_handlePreExecution`): the CollectionStore takes `buy`, an allowed marketplace `accept` or `acceptWithCoupon`,
+ * and the legacy marketplace `executeOrder`, each settled by checks of its own. Only every other target takes the custom
+ * path, where the node's signature over the sender, the chain, the manager and the whole external call is checked. So a
+ * route the node signed is never one of these (`safeExecuteOrder` is refused alongside, as no route uses it).
+ */
+const VENUE_SELECTORS: ReadonlySet<string> = new Set([
+  STORE_BUY_SELECTOR,
+  ACCEPT_SELECTOR,
+  ACCEPT_WITH_COUPON_SELECTOR,
+  toFunctionSelector("function executeOrder(address nftAddress, uint256 assetId, uint256 price)"),
+  toFunctionSelector("function safeExecuteOrder(address nftAddress, uint256 assetId, uint256 price, bytes fingerprint)"),
+]);
+
 // The CollectionManager's `createCollection`, and the CollectionManager on each chain the creators publish on
 // (Sites' contract registry; its test holds these to it).
 const CREATE_COLLECTION_SELECTOR = "0x35a629c2";
@@ -395,6 +410,8 @@ export function checkName(intent: NameIntent, typed: Record<string, unknown>): v
   if (args.credits.length !== 1 || args.creditsSignatures.length !== 1) mismatch("credits");
   if (args.maxCreditedValue !== intent.priceWei || args.maxUncreditedValue > intent.manaWei) mismatch("credits");
   if (emptyBytes(lower(args.customExternalCallSignature))) mismatch("credits");
+  // The route is a call the manager checks the node's signature for: the custom path, never a venue call.
+  if (VENUE_SELECTORS.has(lower(args.externalCall.selector))) mismatch("call");
 }
 
 /**

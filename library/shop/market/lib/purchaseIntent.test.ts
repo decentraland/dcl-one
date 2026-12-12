@@ -489,6 +489,33 @@ describe("a NAME bought with Credits", () => {
     expect(outcome(name(), metaTx(MANAGER, storeBuy([{}])))).toBe("call");
   });
 
+  it("refuses a store or marketplace call as its route, whatever sits in the custom signature", () => {
+    // The manager settles these by the venue's own checks, not by the node's signature, so a NAME's route is never one.
+    const legacy = BOOK.legacyMarketplace!.address;
+    const executeOrder = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nftAddress, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [COLLECTION, 42n, PRICE] });
+    const safeExecuteOrder = encodeFunctionData({
+      abi: parseAbi(["function safeExecuteOrder(address nftAddress, uint256 assetId, uint256 price, bytes fingerprint)"]),
+      functionName: "safeExecuteOrder",
+      args: [COLLECTION, 42n, PRICE, "0x"],
+    });
+    const venues: [Hex, string][] = [
+      [storeBuy([{ beneficiary: ATTACKER }]), STORE.address],
+      [accept([listing()]), MARKET.address],
+      [accept([listing()]), OLDER_MARKET.address],
+      [acceptWithCoupon([listing()], [coupon()]), MARKET.address],
+      [executeOrder, legacy],
+      [safeExecuteOrder, legacy],
+    ];
+    for (const [call, target] of venues) {
+      for (const custom of [`0x${"01".repeat(65)}` as Hex, SIGNED, "0x01" as Hex]) {
+        expect(outcome(name(), metaTx(MANAGER, useCredits(call, target, { custom })))).toBe("call");
+        expect(outcome(name({ manaWei: 5n }), metaTx(MANAGER, useCredits(call, target, { custom, maxUncreditedValue: 5n })))).toBe("call");
+      }
+    }
+    // The route the node signed, on a target that takes the custom path, still signs.
+    expect(outcome(name(), route())).toEqual([]);
+  });
+
   it("is refused when it can't hold a call", () => {
     for (const bad of [name({ priceWei: 0n }), name({ manaWei: -1n }), name({ manaWei: PRICE + 1n }), name({ account: "someone" }), name({ manager: "nope" })]) {
       expect(outcome(bad, route())).toBe("intent");
