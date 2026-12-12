@@ -1,0 +1,104 @@
+//! The timing core of remote avatar playback: every remote avatar plays its received states on
+//! the Pulse server's clock, a target delay behind the newest one.
+//!
+//! - [`ClockFloor`](clock::ClockFloor) (one per Pulse clock epoch, shared by every avatar; one
+//!   per avatar for states without a receipt, on their sender's clock) estimates the offset of
+//!   local time from server time as the lower envelope of receive time minus server time over
+//!   recent regular deltas.
+//! - [`DelayController`](delay::DelayController) (one per avatar) measures how long each segment
+//!   between two deltas takes to arrive in full, keeps the target delay at a quantile of that,
+//!   and moves the avatar's playhead toward `now − offset − delay` by time dilation.
+//! - [`SampleBuffer`](buffer::SampleBuffer) (one per avatar) keeps its received states in
+//!   server-time order and resolves them into the points of its path.
+//! - [`PoseSampler`](curve::PoseSampler) (one per avatar) reads that path at the playhead and
+//!   hides corrections of the path under an offset that decays.
+//! - [`StateSampler`](state::StateSampler) (one per avatar) steps the movement state (grounded,
+//!   the announced jump, air jump or glide, the take-off) as the playhead passes the points, and
+//!   reads the sender's gait blend at the playhead.
+//!
+//! Plain arithmetic on seconds and vectors, no ECS: the receiver systems own the samples and
+//! call in.
+
+use bevy::math::Vec3;
+
+pub(crate) mod buffer;
+pub(crate) mod clock;
+pub(crate) mod curve;
+pub(crate) mod delay;
+pub(crate) mod state;
+
+/// Why a sample was sent. Only a regular delta is stamped close to its send time; every other
+/// kind can carry the server time of an older state (a standing player's full state can be
+/// seconds old), so its receive time minus server time says nothing about the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SampleKind {
+    /// A delta in the regular stream.
+    Delta,
+    /// A delta the server sent reliably to answer a resync request.
+    ResyncReply,
+    /// A full state: a first sighting in view, a tier promotion, a recovery.
+    Full,
+    Teleport,
+    Join,
+    /// A held delta applied once a full state supplied its baseline.
+    Replay,
+}
+
+impl SampleKind {
+    /// Whether the position is exact rather than quantized: a full state, a teleport and a join
+    /// carry the position itself, not a delta on a grid.
+    fn exact_position(self) -> bool {
+        matches!(
+            self,
+            SampleKind::Full | SampleKind::Teleport | SampleKind::Join
+        )
+    }
+}
+
+/// The body pose of one received avatar state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Pose {
+    pub(crate) position: Vec3,
+    /// The sender's velocity, m/s. `None` where the server sends none (the far tier) or the one
+    /// it holds is stale.
+    pub(crate) velocity: Option<Vec3>,
+    /// Heading about +Y, radians.
+    pub(crate) yaw: f32,
+    pub(crate) grounded: bool,
+    /// The sender's jump count as sent: a change is a jump impulse, an edge of the path.
+    pub(crate) jump_count: u32,
+    pub(crate) announced: state::Announced,
+    /// The sender's `movement_blend`, 0 to 3 over idle, walk, jog and run. `None` where the
+    /// server sends none (the far tier).
+    pub(crate) movement_blend: Option<f32>,
+    /// Half the quantization step of the position on each axis: the true position lies within
+    /// `position ± half_step`. Zero for an exact position.
+    pub(crate) half_step: Vec3,
+}
+
+/// The timing of one received avatar state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sample {
+    /// Server time of the state, seconds: the Pulse `server_tick`, unwrapped.
+    pub(crate) server_secs: f64,
+    /// Local real time of the frame that decoded it, seconds. Real, not virtual, time: the
+    /// network does not pause or clamp its frame delta.
+    pub(crate) received_secs: f64,
+    pub(crate) kind: SampleKind,
+    /// Bumped on every Pulse reconnect or server change: server times of different epochs are
+    /// not comparable.
+    pub(crate) clock_epoch: u32,
+    pub(crate) pose: Pose,
+}
+
+impl Sample {
+    /// Whether the sample may feed the clock floor and the delay statistics.
+    fn feeds_statistics(&self) -> bool {
+        self.kind == SampleKind::Delta
+    }
+}
+
+/// `angle` brought into `[−π, π)`, radians.
+fn wrap_angle(angle: f32) -> f32 {
+    (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}

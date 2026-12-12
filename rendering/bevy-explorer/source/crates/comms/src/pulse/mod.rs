@@ -29,6 +29,7 @@ use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
 pub mod grant;
 pub(crate) mod movement_pacing;
+pub use movement_pacing::REST_SPEED;
 pub mod pacing;
 pub mod plugin;
 pub mod reconnect;
@@ -193,6 +194,8 @@ pub enum PulseEvent {
         /// magnitude — deltas milliseconds apart round to the same value, and the receiver's
         /// strictly-newer gate then discards the later one as a stale duplicate.
         timestamp: f64,
+        /// How and when the state came in.
+        receipt: PulseReceipt,
     },
     /// Subject entered the interest set (or connected). Establishes the subject↔wallet alias.
     Joined {
@@ -233,6 +236,49 @@ pub enum PulseEvent {
     },
     /// A sequence gap was detected — transmit this reliably so the server replays full state.
     Resync(pulse::ResyncRequest),
+}
+
+/// Why a Pulse movement state reached this client. Only a regular delta left the server close to
+/// its `server_tick`; every other kind can carry the tick of an older state, so its arrival says
+/// nothing about the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PulseSampleKind {
+    /// A delta in the regular stream.
+    Delta,
+    /// A delta the server sent reliably to answer a `Resync`: a gap's or a probe's.
+    ResyncReply,
+    /// A full state: a refresh, a recovery, an emote event's state.
+    Full,
+    Teleport,
+    /// A first sighting, or a held subject announced again on returning to its realm.
+    Join,
+    /// A held delta applied once a full state or a resync reply supplied its baseline: its tick
+    /// is older than its arrival.
+    Replay,
+}
+
+/// How and when a Pulse movement state came in, for the receiver's playback clock. Kept beside
+/// the movement, never on the wire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PulseReceipt {
+    pub kind: PulseSampleKind,
+    /// The subject's sequence the state is at.
+    pub seq: u32,
+    /// Changes with every connection: the server ticks of two epochs are not comparable.
+    pub clock_epoch: u32,
+    /// When the transport read the message that carried the state (see
+    /// [`transport::PulseInbound`]).
+    pub received_at: Instant,
+}
+
+impl PulseReceipt {
+    /// [`Self::received_at`] on the scale of `real`'s `elapsed`: seconds since its first update,
+    /// which comes after its startup by however long the app took to build.
+    pub fn received_secs(&self, real: &bevy::time::Time<bevy::time::Real>) -> f64 {
+        self.received_at
+            .saturating_duration_since(real.first_update().unwrap_or(real.startup()))
+            .as_secs_f64()
+    }
 }
 
 /// The local emote as last started, kept whether or not anything is sent, for the next handshake's
@@ -285,10 +331,31 @@ struct Subject {
     /// A displaced update can still be newer than the state we recover. Remember its destination
     /// so recovery requests it after the nearest missing link has been supplied.
     latest_pending_seq: u32,
+    /// When a [`PulseDecoder::probe_at`] request went out, while no state has come in since: the next delta
+    /// within [`PROBE_REPLY_WINDOW`], if it came reliably, is its reply. A full state answers it
+    /// too, newer or not.
+    probed_at: Option<Instant>,
+    /// When the last probe for the subject went ([`PulseDecoder::probe_sent`]), and the sequence
+    /// it asked from: a silence is probed once, and probes of one subject go
+    /// [`PROBE_MIN_GAP`] apart.
+    last_probe: Option<(Instant, u32)>,
+    /// When the transport read the message that carried the subject's newest state.
+    heard_at: Instant,
 }
 
 const RESYNC_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RESYNC_RETRY_MAX: Duration = Duration::from_secs(5);
+/// How long after a probe a delta is still taken as its reply: as long as a gap's request waits
+/// at most before it is asked again. A later delta is the regular stream resuming.
+const PROBE_REPLY_WINDOW: Duration = RESYNC_RETRY_MAX;
+/// The shortest time between two probes of one subject.
+const PROBE_MIN_GAP: Duration = Duration::from_secs(1);
+/// How long a silence of the whole connection holds a probe back. While nothing has come from
+/// anyone since a subject's newest state, its silence may be the connection stalling rather than
+/// a lost delta: its deltas then arrive late, and a probe answered after them asks again from the
+/// sequence they reached. A connection that stays silent this long has nothing more on its way,
+/// and the probe goes: with one subject in view, that is the only silence there is.
+const LINK_SILENCE_HOLD: Duration = Duration::from_secs(1);
 
 struct ResyncRetry {
     retry_at: Instant,
@@ -504,15 +571,24 @@ pub struct PulseDecoder {
     /// queue or an unanswered request cannot leave a stopped peer stranded. No entry outlives
     /// its subject.
     pending_resync: HashMap<u32, ResyncRetry>,
-    /// Time of the message currently handled by `handle_at`; helpers use it to schedule
-    /// initial recovery. The connection pump passes its own time to `retry_resyncs`.
+    /// The decoder's clock while it handles a message: helpers schedule initial recovery and
+    /// time probe replies from it. The connection pump passes its own time to `retry_resyncs`.
     resync_now: Instant,
+    /// When the transport read the message being handled: the receive time of the states it
+    /// carries, and nothing else. Scheduling from it would make a message read long before its
+    /// drain retry its first `Resync` at once.
+    received_at: Instant,
+    /// The message being handled came on the reliable stream, as a probe's reply does.
+    received_reliable: bool,
     next_resync_order: u64,
     /// Server ticks are `u32` milliseconds since the Pulse server started, so they roll over after
     /// ~49.7 days of server uptime. The newest raw tick seen, and the number of milliseconds to
     /// add to it (a multiple of 2^32) to keep the emitted timestamps monotonic across rollovers.
     newest_tick: Option<u32>,
     tick_epoch_ms: u64,
+    /// Bumped by [`Self::reset`], which every new connection follows; the session keeps this
+    /// decoder across them all, so a server change is a new connection too.
+    clock_epoch: u32,
 }
 
 impl PulseDecoder {
@@ -523,13 +599,18 @@ impl PulseDecoder {
             wallets: HashMap::new(),
             pending_resync: HashMap::new(),
             resync_now: Instant::now(),
+            received_at: Instant::now(),
+            received_reliable: false,
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
+            clock_epoch: 0,
         }
     }
 
     /// Decode one server message, advancing per-subject state and emitting downstream events.
+    /// Received now, as a datagram: the connection pump hands the transport's own stamp and
+    /// channel to [`Self::handle_received`].
     pub fn handle(&mut self, msg: pulse::ServerMessage) -> Vec<PulseEvent> {
         self.handle_at(msg, Instant::now())
     }
@@ -537,7 +618,22 @@ impl PulseDecoder {
     /// [`Self::handle`] at `now` on the connection's monotonic clock, which schedules any resync
     /// the message starts, for a caller that keeps its own clock.
     pub fn handle_at(&mut self, msg: pulse::ServerMessage, now: Instant) -> Vec<PulseEvent> {
+        self.handle_received(msg, now, now, false)
+    }
+
+    /// [`Self::handle_at`] for a message the transport read at `received_at`, which only the
+    /// receipts of its states carry, off the reliable stream or as a datagram: only a delta that
+    /// came reliably answers a probe.
+    pub fn handle_received(
+        &mut self,
+        msg: pulse::ServerMessage,
+        now: Instant,
+        received_at: Instant,
+        reliable: bool,
+    ) -> Vec<PulseEvent> {
         self.resync_now = now;
+        self.received_at = received_at;
+        self.received_reliable = reliable;
         use pulse::server_message::Message;
 
         let Some(message) = msg.message else {
@@ -646,6 +742,9 @@ impl PulseDecoder {
                 emote: EmoteTrack::default(),
                 pending_delta: None,
                 latest_pending_seq: full.sequence,
+                probed_at: None,
+                last_probe: None,
+                heard_at: self.received_at,
             },
         );
         self.pending_resync.remove(&full.subject_id);
@@ -670,6 +769,7 @@ impl PulseDecoder {
                 // wallet's avatar entity through the Pulse departure.
                 teleport: held_wallet != Some(address),
                 timestamp: joined_at,
+                receipt: self.receipt(PulseSampleKind::Join, full.sequence, self.received_at),
             },
         ]);
         // The avatar may be playing the replaced subject's emote, and this one has none yet.
@@ -724,6 +824,8 @@ impl PulseDecoder {
             return Vec::new();
         };
 
+        // A silent subject's server answers a probe with its current state, at the sequence held.
+        subject.probed_at = None;
         let previous_seq = subject.last_seq;
         let newer = match kind {
             FullKind::Refresh | FullKind::Teleport(_) => sequence > subject.last_seq,
@@ -736,6 +838,7 @@ impl PulseDecoder {
         subject.baseline = SubjectState::from_player_state(&state);
         subject.last_seq = sequence;
         subject.last_tick = server_tick;
+        subject.heard_at = self.received_at;
         let teleport = matches!(kind, FullKind::Teleport(_));
         // Only a teleport carries one, and only then can it differ.
         let changed_realm = match kind {
@@ -749,10 +852,18 @@ impl PulseDecoder {
         let realm = subject.realm.clone();
         let replayed = subject.replay_pending_delta();
         let tick = subject.last_tick;
+        let seq = subject.last_seq;
         if subject.last_seq > previous_seq {
             self.pending_resync.remove(&subject_id);
         }
         let movement = self.to_movement_for(subject_id, replayed);
+        // A teleport stays one when a held delta lands on it: the discontinuity matters more
+        // than the age of the delta's tick.
+        let sample_kind = match (teleport, replayed) {
+            (true, _) => PulseSampleKind::Teleport,
+            (false, true) => PulseSampleKind::Replay,
+            (false, false) => PulseSampleKind::Full,
+        };
         // Entering a realm is announced like a first sighting: an observer there filtered out
         // whatever it was sent while the subject was elsewhere, and the server won't re-announce a
         // subject it already has in view.
@@ -766,6 +877,7 @@ impl PulseDecoder {
             realm,
             teleport,
             timestamp: self.tick_secs(tick),
+            receipt: self.receipt(sample_kind, seq, self.received_at),
         });
         events.extend(self.resync_buffered_delta(subject_id));
         events
@@ -858,11 +970,29 @@ impl PulseDecoder {
             return self.request_resync(delta.subject_id, known_seq);
         }
 
-        // Back on track, whether this is the next in line or the reply to the resync.
-        self.pending_resync.remove(&delta.subject_id);
+        // Back on track, whether this is the next in line or the reply to the resync. Taken as
+        // the reply while a request is out, or while a recent probe is out and it came reliably:
+        // either way it did not come in the regular stream. The regular stream's deltas come as
+        // datagrams, so one late for this subject alone, arriving after the probe went, stays
+        // regular.
+        let now = self.resync_now;
+        let probed = subject
+            .probed_at
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW)
+            && self.received_reliable;
+        let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
         subject.apply_delta(&delta);
-        subject.replay_pending_delta();
+        subject.heard_at = self.received_at;
+        let sample_kind = if subject.replay_pending_delta() {
+            PulseSampleKind::Replay
+        } else if answers_resync {
+            PulseSampleKind::ResyncReply
+        } else {
+            PulseSampleKind::Delta
+        };
         let tick = subject.last_tick;
+        let seq = subject.last_seq;
         let address = subject.wallet;
         let realm = subject.realm.clone();
         let movement = self.to_movement_for(delta.subject_id, true);
@@ -872,6 +1002,7 @@ impl PulseDecoder {
             realm,
             teleport: false,
             timestamp: self.tick_secs(tick),
+            receipt: self.receipt(sample_kind, seq, self.received_at),
         }];
         events.extend(self.resync_buffered_delta(delta.subject_id));
         events
@@ -955,6 +1086,67 @@ impl PulseDecoder {
         })]
     }
 
+    /// One `Resync` for `wallet`'s subject from the state held, to learn whether a silent subject
+    /// has a newer state the unreliable stream lost: the server answers with a delta when it has
+    /// one, sent reliably, and that delta, if within [`PROBE_REPLY_WINDOW`], comes out as a
+    /// [`PulseSampleKind::ResyncReply`]; otherwise with its current full state. No retry is
+    /// scheduled: unlike a gap, nothing is known to be missing.
+    ///
+    /// `seq` is the sequence of the newest state the caller holds. `None` when:
+    /// - the wallet is not held, or a recovery request is already out for it;
+    /// - a newer state came in after `seq`, which ends the silence;
+    /// - the silence at this sequence was probed already, or the subject's last probe went less
+    ///   than [`PROBE_MIN_GAP`] ago;
+    /// - nothing has come from anyone since the subject's newest state, for less than
+    ///   [`LINK_SILENCE_HOLD`].
+    ///
+    /// `now` reads the clock `handle_at` is given. Nothing is recorded until the caller sent the
+    /// request ([`Self::probe_sent`]).
+    pub fn probe_at(
+        &self,
+        wallet: Address,
+        seq: u32,
+        now: Instant,
+    ) -> Option<pulse::ResyncRequest> {
+        let subject_id = *self.wallets.get(&wallet)?;
+        let subject = self.subjects.get(&subject_id)?;
+        let asked = subject.last_probe.is_some_and(|(at, asked_seq)| {
+            asked_seq == subject.last_seq || now.saturating_duration_since(at) < PROBE_MIN_GAP
+        });
+        let link_silent = self.received_at <= subject.heard_at
+            && now.saturating_duration_since(subject.heard_at) < LINK_SILENCE_HOLD;
+        if subject.last_seq != seq
+            || asked
+            || link_silent
+            || self.pending_resync.contains_key(&subject_id)
+        {
+            return None;
+        }
+        Some(pulse::ResyncRequest {
+            subject_id,
+            known_seq: subject.last_seq,
+        })
+    }
+
+    /// A [`Self::probe_at`] request went out at `now`: its reply is awaited, and the silence it asked
+    /// about is not asked about again.
+    pub fn probe_sent(&mut self, subject_id: u32, now: Instant) {
+        if let Some(subject) = self.subjects.get_mut(&subject_id) {
+            subject.probed_at = Some(now);
+            subject.last_probe = Some((now, subject.last_seq));
+        }
+    }
+
+    /// The receipt of a state of `kind` at `seq`, read by the transport at `received_at`.
+    fn receipt(&self, kind: PulseSampleKind, seq: u32, received_at: Instant) -> PulseReceipt {
+        PulseReceipt {
+            kind,
+            seq,
+            clock_epoch: self.clock_epoch,
+            received_at,
+        }
+    }
+
     fn on_profile(&mut self, subject_id: u32, version: i32) -> Vec<PulseEvent> {
         match self.subjects.get_mut(&subject_id) {
             Some(subject) => {
@@ -983,10 +1175,12 @@ impl PulseDecoder {
     /// are its own, so nothing from the previous connection can be trusted — least of all the
     /// promise that a `PlayerLeft` would have arrived for anyone who left while the link was down.
     /// Nor is any resync still waiting on its answer: that request went to the connection that is
-    /// gone, and the new one has to be able to ask again.
+    /// gone, and the new one has to be able to ask again. A new clock epoch starts: the next
+    /// connection's server need not be this one, nor its ticks comparable.
     pub fn reset(&mut self) -> Vec<Address> {
         self.subjects.clear();
         self.pending_resync.clear();
+        self.clock_epoch = self.clock_epoch.wrapping_add(1);
         let mut wallets: Vec<Address> = self.wallets.drain().map(|(wallet, _)| wallet).collect();
         wallets.sort_unstable();
         wallets
@@ -1010,12 +1204,15 @@ impl PulseDecoder {
             .collect();
         ids.sort_unstable();
 
+        // Nothing was read: the states are held ones, announced again now.
+        let now = Instant::now();
         let mut events = Vec::with_capacity(ids.len() * 2);
         for id in ids {
             let subject = &self.subjects[&id];
             let address = subject.wallet;
             let realm = subject.realm.clone();
             let last_tick = subject.last_tick;
+            let seq = subject.last_seq;
             let movement = self.to_movement(&subject.baseline);
             events.push(self.joined_event(id, &movement));
             events.push(PulseEvent::Movement {
@@ -1024,6 +1221,7 @@ impl PulseDecoder {
                 realm,
                 teleport: true,
                 timestamp: self.tick_secs(last_tick),
+                receipt: self.receipt(PulseSampleKind::Join, seq, now),
             });
         }
         events

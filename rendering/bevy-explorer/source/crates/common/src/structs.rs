@@ -118,6 +118,11 @@ pub struct PlayerModifiers {
     pub locomotion_scenes: Vec<Entity>,
 }
 
+/// On the primary player: a debug tool hides its avatar, as a scene's avatar modifier area does.
+/// `user_input` reads it with the player's other visibility.
+#[derive(Component, Debug, Default)]
+pub struct HidePlayerAvatar;
+
 #[derive(Clone, Debug)]
 pub struct ActiveAvatarArea {
     pub entity: Entity,
@@ -619,6 +624,11 @@ impl CameraOverride {
         }
     }
 }
+
+/// On the primary camera: a debug tool holds the view, over any scene's camera. While it is on,
+/// the camera mode areas write it as [`PrimaryCamera::scene_override`] in place of a scene's.
+#[derive(Component, Clone, Debug)]
+pub struct CameraHold(pub CameraOverride);
 
 impl Default for PrimaryCamera {
     fn default() -> Self {
@@ -2725,15 +2735,15 @@ pub enum MoveKind {
     Jog,
     Run,
     Jump,
-    /// In-air second jump. Set on foreign avatars when the incoming rfc4::Movement
-    /// reports jump_count >= 2 and there's no scene-driven animation to take
+    /// In-air second jump. Set on foreign avatars while the state at their playhead
+    /// has jump_count >= 2 in the air and there's no scene-driven animation to take
     /// precedence; the velocity picker emits the `double_jump` emote for it.
     DoubleJump,
     Falling,
     LongFalling,
-    /// Gliding state. Set on foreign avatars when rfc4::Movement.glide_state is
-    /// OPENING_PROP or GLIDING and there's no scene-driven animation; the
-    /// velocity picker emits the `glide` emote.
+    /// Gliding state. Set on foreign avatars while the state at their playhead has
+    /// glide_state OPENING_PROP or GLIDING, or CLOSING_PROP in the air, and there's no
+    /// scene-driven animation; the velocity picker emits the `glide` emote.
     Glide,
     Emote,
 }

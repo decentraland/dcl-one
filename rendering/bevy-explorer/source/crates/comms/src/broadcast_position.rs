@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use common::{
     dynamics::landed,
     movement_clip::ClipMotion,
+    sets::PostUpdateSets,
     structs::{
         AvatarDynamicState, HeadSync, LocomotionSpeeds, MoveKind, PointAtSync, PrimaryUser,
         SceneDrivenAnim, SceneDrivenAnimationRequest,
@@ -19,7 +20,7 @@ use crate::{
     anim_announce::{Announcement, ClipAnnouncer},
     broadcast, broadcast_to,
     movement_animation::{wire_animation, JumpCount},
-    pulse::movement_pacing::{Change, MovementPacer},
+    pulse::movement_pacing::{Change, MovementPacer, REST_SPEED},
     BroadcastTarget,
 };
 
@@ -29,7 +30,12 @@ pub struct BroadcastPositionPlugin;
 
 impl Plugin for BroadcastPositionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, broadcast_position);
+        // The player's movement writes its pose and velocity in `PostUpdate`; once they have
+        // propagated, the frame goes out with that pose, velocity and time stamp, of one frame.
+        app.add_systems(
+            PostUpdate,
+            broadcast_position.in_set(PostUpdateSets::Broadcast),
+        );
     }
 }
 
@@ -40,6 +46,13 @@ const ANIM_URN_KEEPALIVE: f64 = 1.0;
 // Three degrees exceeds one 7-bit Pulse angle step (360 / 127 degrees). A smaller
 // turn can still cross a wire step. It travels with the next movement or keepalive packet.
 const HEAD_SYNC_EPSILON_DEG: f32 = 3.0;
+// A move since the last send of at least this, in metres, goes out at the next regular slot: half
+// the Pulse position step (16 m in 255 steps, 6.3 cm), so a pose that crosses a step on the wire
+// goes out with it rather than with the keepalive.
+const POSITION_DEAD_ZONE_M: f32 = 0.03;
+// A change of velocity since the last send of at least this, in m/s, goes out at the next regular
+// slot, so the slow tail of a stop is sent rather than left to the keepalive.
+const VELOCITY_DEAD_ZONE: f32 = 0.05;
 
 #[derive(Default)]
 struct LastAnim {
@@ -172,9 +185,10 @@ impl PositionSender {
         // ride the next regular slot. The latch above already holds the most recent seek.
         let last_position = &self.last_position;
         let velocity_change = (dynamics.velocity - last_position.2).length();
-        let moved = (translation - last_position.0).length_squared() >= 0.01
+        let moved = (translation - last_position.0).length_squared()
+            >= POSITION_DEAD_ZONE_M * POSITION_DEAD_ZONE_M
             || rotation != last_position.1
-            || velocity_change >= 0.1
+            || velocity_change >= VELOCITY_DEAD_ZONE
             || last_anim.pending_seek.is_some()
             || last_anim.announcer.repeat_pending()
             || head_changed
@@ -306,7 +320,8 @@ impl PositionSender {
         self.last_position = (translation, rotation, dynamics.velocity);
         self.last_head_sync = head_sync;
         self.last_point_at = point_at;
-        self.pacer.record_send(time);
+        self.pacer
+            .record_send(time, dynamics.velocity.length() < REST_SPEED);
         Some(Outgoing {
             movement,
             scene_driven_animation,
@@ -315,6 +330,7 @@ impl PositionSender {
     }
 }
 
+/// Sends the local player's frame, at the end of the frame, when the pacing lets it go.
 fn broadcast_position(
     player: Query<
         (
@@ -415,8 +431,10 @@ fn broadcast_position(
 }
 
 #[cfg(test)]
-mod tests {
-    use bevy::time::TimePlugin;
+pub(crate) mod tests {
+    use std::time::Duration;
+
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::SceneDrivenAnimationRequest;
     use prost::Message as _;
     use tokio::sync::mpsc;
@@ -462,6 +480,135 @@ mod tests {
                 _ => None,
             })
             .expect("the scene animation goes out")
+    }
+
+    /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,
+    /// before the transforms propagate. Frames last 100 ms, so each one has a regular slot. The
+    /// send set runs after the propagation, as `scene_runner` configures it.
+    pub(crate) fn app_moving_the_player() -> App {
+        let mut app = App::new();
+        app.add_plugins((TimePlugin, TransformPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .configure_sets(
+                PostUpdate,
+                PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
+            )
+            .init_resource::<Wallet>()
+            .add_plugins(BroadcastPositionPlugin)
+            .add_systems(
+                PostUpdate,
+                move_the_player.before(TransformSystem::TransformPropagate),
+            );
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            Transform::default(),
+            AvatarDynamicState::default(),
+        ));
+        app
+    }
+
+    /// Puts the player at x = the number of the frame.
+    fn move_the_player(
+        mut player: Query<&mut Transform, With<PrimaryUser>>,
+        mut frame: Local<f32>,
+    ) {
+        *frame += 1.0;
+        for mut transform in &mut player {
+            transform.translation.x = *frame;
+        }
+    }
+
+    /// A frame goes out with the pose the player's movement wrote in that frame, not the frame
+    /// before's: the pose, the velocity and the time stamp are of one frame.
+    #[test]
+    fn a_sent_frame_carries_the_pose_of_its_own_frame() {
+        let mut app = app_moving_the_player();
+        let context = app.world_mut().spawn_empty().id();
+        let (sender, mut out) = mpsc::channel(16);
+        app.world_mut().spawn(Transport {
+            transport_type: TransportType::Archipelago,
+            sender,
+            control: None,
+            context,
+        });
+        let mut sent = 0;
+        for frame in 1..=10 {
+            app.update();
+            let positions: Vec<rfc4::Position> = std::iter::from_fn(|| out.try_recv().ok())
+                .filter_map(|message| message.message.to_rfc4())
+                .filter_map(|bytes| rfc4::Packet::decode(bytes.as_slice()).ok())
+                .filter_map(|packet| match packet.message {
+                    Some(rfc4::packet::Message::Position(position)) => Some(position),
+                    _ => None,
+                })
+                .collect();
+            for position in &positions {
+                assert_eq!(position.position_x, frame as f32, "frame {frame}");
+            }
+            sent += positions.len();
+        }
+        assert!(sent >= 9, "{sent} of 10 frames went out");
+    }
+
+    /// Whether the sender sends at `time` a player `x` m east, moving east at `speed` m/s.
+    fn sends(sender: &mut PositionSender, time: f64, x: f32, speed: f32) -> bool {
+        let dynamics = AvatarDynamicState {
+            velocity: Vec3::X * speed,
+            ..Default::default()
+        };
+        sender
+            .frame(
+                PlayerFrame {
+                    time,
+                    translation: Vec3::X * x,
+                    rotation: Quat::IDENTITY,
+                    dynamics: &dynamics,
+                    scene_anim: None,
+                    head_sync: HeadSync::default(),
+                    point_at: PointAtSync::default(),
+                    speeds: LocomotionSpeeds::default(),
+                },
+                || None,
+            )
+            .is_some()
+    }
+
+    /// a move of 4 cm or a creep of 0.07 m/s goes out at the next regular slot, not with the
+    /// keepalive a second later; 2 cm does not
+    #[test]
+    fn a_small_move_or_a_slow_creep_goes_out_at_the_next_slot() {
+        let mut sender = PositionSender::default();
+        assert!(sends(&mut sender, 0.0, 0.0, 0.0));
+        assert!(sends(&mut sender, 0.2, 0.04, 0.0));
+        assert!(!sends(&mut sender, 0.4, 0.06, 0.0));
+        assert!(sends(&mut sender, 0.6, 0.06, 0.07));
+    }
+
+    /// a walk that stops sends the rest again 0.1, 0.3 and 0.7 s after the stop, then the
+    /// keepalive a second after the last repeat
+    #[test]
+    fn a_stop_goes_out_again_then_the_keepalive() {
+        let mut sender = PositionSender::default();
+        for step in 0..5 {
+            let time = step as f64 * 0.1;
+            assert!(sends(&mut sender, time, 1.5 * time as f32, 1.5), "{time}");
+        }
+        assert!(sends(&mut sender, 0.5, 0.7, 0.0), "the stop");
+        let mut sent = Vec::new();
+        let mut time = 0.5;
+        for _ in 0..120 {
+            time += 1.0 / 60.0;
+            if sends(&mut sender, time, 0.7, 0.0) {
+                sent.push(time);
+            }
+        }
+        let expected = [0.6, 0.8, 1.2, 2.2];
+        assert_eq!(sent.len(), expected.len(), "{sent:?}");
+        for (at, due) in sent.iter().zip(expected) {
+            assert!((at - due).abs() < 1e-6, "{sent:?}");
+        }
     }
 
     /// a transition time no `Duration` holds goes out as one that does, so another player's

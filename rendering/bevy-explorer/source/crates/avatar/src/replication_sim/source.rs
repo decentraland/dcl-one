@@ -353,6 +353,24 @@ impl Scenario {
         })
     }
 
+    /// C1: jog north from the first frame for 4 s, stop and stand 1.5 s. Every other scenario
+    /// stands first, sending nothing past the join; here the observer's receiver starts on a
+    /// player already moving.
+    pub fn jog_from_the_start() -> Self {
+        Self::record("C1 jog from the first frame", 5.5, |t| Input {
+            want: Self::north_between(t, 0.0, 4.0, JOG),
+            ..Default::default()
+        })
+    }
+
+    /// C2: walk north from the first frame for 4 s, stop and stand 1.5 s.
+    pub fn walk_from_the_start() -> Self {
+        Self::record("C2 walk from the first frame", 5.5, |t| Input {
+            want: Self::north_between(t, 0.0, 4.0, WALK),
+            ..Default::default()
+        })
+    }
+
     /// S21: stand 10 s.
     pub fn stand() -> Self {
         Self::record("S21 stand 10 s", 10.0, |_| Input::default())

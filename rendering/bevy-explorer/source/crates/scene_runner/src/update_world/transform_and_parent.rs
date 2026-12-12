@@ -60,6 +60,11 @@ impl Plugin for TransformAndParentPlugin {
             PostUpdate,
             PostUpdateSets::CameraFit.after(CameraUpdateSystem),
         );
+        // the player's frame goes out once this frame's pose has propagated
+        app.configure_sets(
+            PostUpdate,
+            PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
+        );
 
         app.add_crdt_lww_interface::<DclTransformAndParent>(
             SceneComponentId::TRANSFORM,

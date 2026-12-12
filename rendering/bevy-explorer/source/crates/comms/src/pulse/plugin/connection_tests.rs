@@ -7,7 +7,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use super::*;
 use crate::profile::UserProfile;
 use crate::pulse::from_movement;
-use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels};
+use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels, PulseInbound};
 use crate::{Broadcast, Emote, NetworkMessageRecipient};
 
 const HOME: &str = "home";
@@ -409,11 +409,23 @@ impl Harness {
 
     /// The server sends `message`.
     fn receive(&self, message: pulse::server_message::Message) {
+        self.receive_read_at(message, Instant::now());
+    }
+
+    /// The server sends `message`, and the driver reads it at `read_at`.
+    fn receive_read_at(&self, message: pulse::server_message::Message, read_at: Instant) {
         let bytes = pulse::ServerMessage {
             message: Some(message),
         }
         .encode_to_vec();
-        self.driver.inbound.try_send(bytes).unwrap();
+        self.driver
+            .inbound
+            .try_send(PulseInbound {
+                bytes,
+                received_at: read_at,
+                reliable: true,
+            })
+            .unwrap();
     }
 
     /// The driver reports `status`.
@@ -479,6 +491,59 @@ fn a_drop_reports_every_held_peer_as_left() {
 
     assert_eq!(harness.left(), [address(W1), address(W2)]);
     assert_eq!(respawn_at(harness.session()), Some(23.0));
+}
+
+/// A movement is received when the driver read it off the transport, not when a later frame
+/// drains the queue: a frame this client spends elsewhere is not network lateness.
+#[test]
+fn a_movement_is_received_when_the_driver_read_it() {
+    let mut harness = Harness::established(10.0);
+    let read_at = Instant::now()
+        .checked_sub(Duration::from_millis(250))
+        .unwrap();
+    harness.receive_read_at(joined(1, W1), read_at);
+    harness.pump_at(10.5);
+
+    let receipts: Vec<_> = std::iter::from_fn(|| harness.updates.try_recv().ok())
+        .filter_map(|update| match update {
+            NetworkUpdate::Player(PlayerUpdate {
+                message: PlayerMessage::Movement { receipt, .. },
+                ..
+            }) => Some(receipt),
+            _ => None,
+        })
+        .collect();
+    let [Some(receipt)] = receipts.as_slice() else {
+        panic!("{receipts:?}")
+    };
+    assert_eq!(receipt.received_at, read_at);
+    assert_eq!(receipt.kind, crate::pulse::PulseSampleKind::Join);
+}
+
+/// A message read well before its drain is received when it was read, but the `Resync` its gap
+/// asks for waits its retry delay from the drain: the pump's retry pass right after sends nothing.
+#[test]
+fn a_gap_read_long_before_its_drain_asks_once() {
+    let mut harness = Harness::established(10.0);
+    let read_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    harness.receive_read_at(joined(42, W1), read_at);
+    harness.receive_read_at(
+        pulse::server_message::Message::PlayerStateDelta(pulse::PlayerStateDeltaTier0 {
+            subject_id: 42,
+            baseline_seq: 1,
+            new_seq: 2,
+            ..default()
+        }),
+        read_at,
+    );
+    harness.pump_at(10.5);
+
+    let resyncs = harness
+        .sent()
+        .into_iter()
+        .filter(|(_, message)| matches!(message, pulse::client_message::Message::Resync(_)))
+        .count();
+    assert_eq!(resyncs, 1);
 }
 
 /// A Pulse server that restarts closes every client with GRACEFUL.
@@ -2271,4 +2336,282 @@ fn a_granted_l_shaped_world_scene_is_announced_exactly() {
 /// The grant the session carried into its handshake.
 fn granted_at_dial(harness: &Harness) -> pulse::SceneListenerGrant {
     harness.session().grant_carried.clone().unwrap().1
+}
+
+/// Raise `probes` at the sequence each wallet joined at and run [`send_silence_probes`] once.
+fn raise_probes(harness: &mut Harness, probes: &[&str]) {
+    harness.world.init_resource::<Events<SilenceProbe>>();
+    harness.world.init_resource::<SilenceProbeBudget>();
+    for wallet in probes {
+        harness.world.send_event(SilenceProbe {
+            address: address(wallet),
+            seq: 0,
+        });
+    }
+    harness.world.run_system_once(send_silence_probes).unwrap();
+}
+
+/// `wallet` joined as `subject_id`, read at `at`.
+fn join_at(harness: &mut Harness, subject_id: u32, wallet: &str, at: Instant) {
+    harness.session_mut().decoder.handle_at(
+        pulse::ServerMessage {
+            message: Some(joined(subject_id, wallet)),
+        },
+        at,
+    );
+}
+
+/// The `n`th of the wallets [`many_joined`] joins.
+fn nth_wallet(n: usize) -> String {
+    format!("0x{:040x}", n + 1)
+}
+
+/// The probe of each wallet at the sequence it joined at.
+fn probes_of(wallets: &[String]) -> Vec<SilenceProbe> {
+    wallets
+        .iter()
+        .map(|wallet| SilenceProbe {
+            address: address(wallet),
+            seq: 0,
+        })
+        .collect()
+}
+
+/// The subjects the resync requests among `sent` ask for.
+fn resynced(sent: &[Sent]) -> Vec<u32> {
+    sent.iter()
+        .map(|(kind, message)| match message {
+            pulse::client_message::Message::Resync(request) if *kind == FrameKind::Control => {
+                request.subject_id
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A silence probe goes out as one `Resync` from the sequence held, for a held wallet only, and
+/// only on an established connection.
+#[test]
+fn a_silence_probe_sends_one_resync_from_the_sequence_held() {
+    let mut harness = Harness::player(Connection::Established);
+    join_at(
+        &mut harness,
+        42,
+        W1,
+        Instant::now() - Duration::from_secs(2),
+    );
+    raise_probes(&mut harness, &[W1, W2]);
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::Resync(request))] = sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(
+        *request,
+        pulse::ResyncRequest {
+            subject_id: 42,
+            known_seq: 0,
+        }
+    );
+    // nothing is scheduled to ask again
+    assert!(harness.session().decoder.pending_resync.is_empty());
+
+    let mut harness = Harness::player(Connection::Down { respawn_at: 100.0 });
+    join_at(
+        &mut harness,
+        42,
+        W1,
+        Instant::now() - Duration::from_secs(2),
+    );
+    raise_probes(&mut harness, &[W1]);
+    assert!(harness.sent().is_empty());
+}
+
+/// The whole probes `budget` holds at `now`.
+fn probe_tokens(budget: &SilenceProbeBudget, now: f64) -> usize {
+    let mut bucket = budget.0;
+    (0..).take_while(|_| bucket.try_spend(now)).count()
+}
+
+/// A probe the link refuses leaves no trace: the decoder and the budget count it only once sent,
+/// so the same silence goes on the next try.
+#[test]
+fn a_probe_the_link_refuses_goes_on_the_next_try() {
+    let mut harness = Harness::player(Connection::Established);
+    let (link, driver) = transport::pulse_channels(1);
+    harness.session_mut().link = Some(link);
+    harness.driver = driver;
+    let start = Instant::now();
+    join_at(&mut harness, 42, W1, start);
+    assert!(harness
+        .session_mut()
+        .link
+        .as_mut()
+        .unwrap()
+        .send(PulseFrame {
+            bytes: Vec::new(),
+            reliability: PulseReliability::Reliable,
+            kind: FrameKind::Control,
+        }));
+    let now = start + Duration::from_secs(2);
+    let mut budget = SilenceProbeBudget::default();
+    let probes = probes_of(&[W1.to_owned()]);
+    send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+    assert_eq!(probe_tokens(&budget, 0.0), SILENCE_PROBES_PER_SECOND);
+    harness.driver.outbound.try_recv().unwrap();
+
+    send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+    assert_eq!(resynced(&harness.sent()), [42]);
+    assert_eq!(probe_tokens(&budget, 0.0), SILENCE_PROBES_PER_SECOND - 1);
+}
+
+/// Fifteen avatars go silent at once: ten probes go at once, the other five as the budget refills
+/// at ten a second, and none twice.
+#[test]
+fn silence_probes_go_ten_a_second() {
+    let mut harness = Harness::player(Connection::Established);
+    let start = Instant::now();
+    let wallets: Vec<String> = (0..15).map(nth_wallet).collect();
+    for (n, wallet) in wallets.iter().enumerate() {
+        join_at(&mut harness, 100 + n as u32, wallet, start);
+    }
+    let probes = probes_of(&wallets);
+    let mut budget = SilenceProbeBudget::default();
+    let mut send_at = |harness: &mut Harness, secs: f64| {
+        let now = start + Duration::from_secs_f64(secs);
+        send_probes(&mut harness.session_mut(), &probes, &mut budget, now, secs);
+        resynced(&harness.sent())
+    };
+    let first = send_at(&mut harness, 2.0);
+    assert_eq!(first.len(), SILENCE_PROBES_PER_SECOND, "{first:?}");
+    assert!(send_at(&mut harness, 2.05).is_empty());
+    let second = send_at(&mut harness, 2.3);
+    assert_eq!(second.len(), 3, "{second:?}");
+    let third = send_at(&mut harness, 2.5);
+    assert_eq!(third.len(), 2, "{third:?}");
+    let mut all: Vec<u32> = first.into_iter().chain(second).chain(third).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 15);
+    assert!(send_at(&mut harness, 10.0).is_empty());
+}
+
+/// An app that moves the player every frame, with an established Pulse player session whose
+/// outbox both drains take, as the plugin runs them, and the driver's end of its link.
+fn app_sending_the_player() -> (App, PulseDriverChannels) {
+    let mut app = crate::broadcast_position::tests::app_moving_the_player();
+    let (sink, _updates) = mpsc::channel(64);
+    let (sender, outbox) = mpsc::channel(8);
+    let routing = app
+        .world_mut()
+        .spawn((
+            Transport {
+                transport_type: TransportType::Pulse,
+                sender,
+                control: None,
+                context: Entity::PLACEHOLDER,
+            },
+            PulseOutbox(outbox),
+            PulseSink(sink.clone()),
+        ))
+        .id();
+    let (mut session, driver) = session_with_link(PulseRole::Player(PlayerRole {
+        context: Entity::PLACEHOLDER,
+        sink,
+        routing_transport: Some(routing),
+        routing_realm: Some(HOME.to_owned()),
+        replay_pending: false,
+    }));
+    session.state = Connection::Established;
+    app.insert_resource(session)
+        .insert_resource(realm(HOME))
+        .add_event::<PlayerTeleported>();
+    // The drain in `Update`, as the plugin runs it.
+    app.add_systems(Update, drain_pulse_outbox);
+    send_at_end_of_frame(&mut app);
+    (app, driver)
+}
+
+/// The player's movement goes to the server in the frame it was taken in: the frame
+/// `broadcast_position` sends at the end of a frame is drained in that frame, not the next.
+#[test]
+fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
+    let (mut app, mut driver) = app_sending_the_player();
+    for frame in 1..=5 {
+        app.update();
+        let inputs = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+            .filter(|sent| sent.kind == FrameKind::Input)
+            .count();
+        assert_eq!(inputs, 1, "frame {frame}");
+    }
+}
+
+/// A teleport owed since the player left the grid goes, on re-entry, from where the player stands
+/// at the end of that frame, as the movement after it does: not from the frame before's pose.
+#[test]
+fn a_teleport_on_reentry_goes_from_this_frames_pose() {
+    let (mut app, mut driver) = app_sending_the_player();
+    let parcel = |x: f32| {
+        PulseParcelGrid::default()
+            .encode_to_parcel(Vec3::new(x, 0.0, 0.0))
+            .unwrap()
+            .0
+    };
+    assert_ne!(parcel(15.0), parcel(16.0));
+    // frames 1 to 15 put the player at x = 1 to 15
+    for _ in 1..16 {
+        app.update();
+    }
+    while driver.outbound.try_recv().is_ok() {}
+    app.world_mut().resource_mut::<PulseSession>().teleport_owed = true;
+    // frame 16 puts it at x = 16, in the next parcel
+    app.update();
+    let teleported: Vec<i32> = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+        .filter(|sent| sent.kind == FrameKind::Teleport)
+        .filter_map(|sent| {
+            match pulse::ClientMessage::decode(sent.bytes.as_slice())
+                .ok()?
+                .message?
+            {
+                pulse::client_message::Message::Teleport(teleport) => Some(teleport.parcel_index),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(teleported, [parcel(16.0)]);
+}
+
+/// A teleport made in `Update`, even after the drain there, goes to the server in its own frame and
+/// ahead of that frame's movement, which already stands at the new position: peers snap to it
+/// rather than glide.
+#[test]
+fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
+    let (mut app, mut driver) = app_sending_the_player();
+    app.add_systems(
+        Update,
+        (|mut teleports: EventWriter<PlayerTeleported>, mut frame: Local<u32>| {
+            *frame += 1;
+            if *frame == 3 {
+                teleports.write(PlayerTeleported {
+                    position: standing_in(3),
+                });
+            }
+        })
+        .after(drain_pulse_outbox),
+    );
+    for frame in 1..=5 {
+        app.update();
+        let kinds: Vec<_> = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+            .map(|sent| sent.kind)
+            .collect();
+        if frame == 3 {
+            assert_eq!(
+                kinds,
+                [FrameKind::Teleport, FrameKind::Input],
+                "frame {frame}"
+            );
+        } else {
+            assert_eq!(kinds, [FrameKind::Input], "frame {frame}");
+        }
+    }
 }

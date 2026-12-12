@@ -2099,3 +2099,337 @@ fn an_emote_start_before_the_join_does_not_lower_the_delta_lifetime_floor() {
         171.0,
     );
 }
+
+/// The receipt of the one movement in `events`.
+fn only_receipt(events: &[PulseEvent]) -> PulseReceipt {
+    let receipts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PulseEvent::Movement { receipt, .. } => Some(*receipt),
+            _ => None,
+        })
+        .collect();
+    let [receipt] = receipts.as_slice() else {
+        panic!("expected exactly one Movement: {events:?}")
+    };
+    *receipt
+}
+
+/// A delta that answers a `Resync`, a gap's or a probe's, left the server reliably and late, so
+/// its arrival says nothing about the regular stream; the deltas around it are regular.
+#[test]
+fn a_delta_answering_a_resync_is_marked_as_its_reply() {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0)));
+    let kind_and_seq = |events: Vec<PulseEvent>| {
+        let receipt = only_receipt(&events);
+        (receipt.kind, receipt.seq)
+    };
+
+    let events = decoder.handle(delta(SUBJECT, 5, 6, 1100, 4.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 6));
+
+    // a gap, and the reply to its resync
+    let events = decoder.handle(delta(SUBJECT, 7, 8, 1300, 5.0));
+    assert!(is_one_resync(&events, SUBJECT, 6), "{events:?}");
+    let events = decoder.handle(delta(SUBJECT, 6, 9, 1400, 6.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::ResyncReply, 9));
+    let events = decoder.handle(delta(SUBJECT, 9, 10, 1500, 7.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 10));
+
+    // a probe, and its reply
+    let probed = Instant::now() + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 10, probed).is_some());
+    let events = reliably(&mut decoder, delta(SUBJECT, 10, 11, 1600, 8.0), probed);
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::ResyncReply, 11));
+    let events = decoder.handle(delta(SUBJECT, 11, 12, 1700, 9.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 12));
+}
+
+/// A subject that was really still gets the probe answered with its current state at the sequence
+/// held. That answer settles the probe, so the delta of its next start is a regular one.
+#[test]
+fn a_probe_answered_with_the_state_held_leaves_the_next_delta_regular() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    let events = decoder.handle_at(player_state_full(5, 1100, 1.0), probed);
+    assert!(events.is_empty(), "{events:?}");
+
+    let at = probed + Duration::from_secs(1);
+    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 5, 6, 1200, 4.0), at));
+    assert_eq!((receipt.kind, receipt.seq), (PulseSampleKind::Delta, 6));
+}
+
+/// A probe's reply comes within the window a gap's request waits; a delta later than that is the
+/// subject moving again, whatever became of the probe.
+#[test]
+fn a_delta_long_after_a_probe_is_regular() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    let at = probed + PROBE_REPLY_WINDOW + Duration::from_millis(1);
+    let receipt = only_receipt(&reliably(&mut decoder, delta(SUBJECT, 5, 6, 1200, 4.0), at));
+    assert_eq!(receipt.kind, PulseSampleKind::Delta);
+
+    // inside the window it is the reply
+    let probed = at + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 6, probed).is_some());
+    let reply_at = probed + PROBE_REPLY_WINDOW;
+    let receipt = only_receipt(&reliably(
+        &mut decoder,
+        delta(SUBJECT, 6, 7, 1300, 5.0),
+        reply_at,
+    ));
+    assert_eq!(receipt.kind, PulseSampleKind::ResyncReply);
+}
+
+/// The subject's own regular delta, late for it alone, can arrive after its probe went and before
+/// the reply. It came as a datagram, in the regular stream, so it stays regular and feeds the
+/// clock floor and the delay statistics; the reply comes reliably.
+#[test]
+fn a_regular_delta_arriving_after_a_probe_is_no_reply() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    let late = probed + Duration::from_millis(50);
+    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 5, 6, 1200, 4.0), late));
+    assert_eq!((receipt.kind, receipt.seq), (PulseSampleKind::Delta, 6));
+
+    let probed = late + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 6, probed).is_some());
+    let reply = reliably(&mut decoder, delta(SUBJECT, 6, 7, 1300, 5.0), probed);
+    let receipt = only_receipt(&reply);
+    assert_eq!(
+        (receipt.kind, receipt.seq),
+        (PulseSampleKind::ResyncReply, 7)
+    );
+}
+
+/// `message` handled at `at`, read off the reliable stream as a resync's answer is.
+fn reliably(
+    decoder: &mut PulseDecoder,
+    message: pulse::ServerMessage,
+    at: Instant,
+) -> Vec<PulseEvent> {
+    decoder.handle_received(message, at, at, true)
+}
+
+/// A probe asks once and leaves nothing to retry: `retry_resyncs` keeps only subjects with a
+/// state still missing, and asserts as much.
+#[test]
+fn a_probe_sends_one_resync_and_schedules_no_retry() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert_eq!(
+        send_probe(&mut decoder, 5, probed),
+        Some(pulse::ResyncRequest {
+            subject_id: SUBJECT,
+            known_seq: 5,
+        })
+    );
+    assert!(decoder.pending_resync.is_empty());
+    for seconds in [1, 5, 60] {
+        let events = decoder.retry_resyncs(now + Duration::from_secs(seconds));
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    // nothing for a wallet not held, nor beside a gap's own request
+    let later = probed + Duration::from_secs(10);
+    assert_eq!(decoder.probe_at(Address::repeat_byte(0x09), 5, later), None);
+    let events = decoder.handle_at(delta(SUBJECT, 7, 8, 1300, 5.0), probed);
+    assert!(is_one_resync(&events, SUBJECT, 5), "{events:?}");
+    assert_eq!(decoder.probe_at(wallet(), 5, later), None);
+}
+
+/// A gap's request out for a subject never probed keeps the probe back: its answer brings the
+/// state either way.
+#[test]
+fn a_gap_request_out_holds_back_the_probe_of_a_subject_never_probed() {
+    let now = Instant::now();
+    let at = |secs: f64| now + Duration::from_secs_f64(secs);
+    let mut decoder = decoder_with_two(now);
+    let events = decoder.handle_at(delta(SUBJECT, 7, 8, 1300, 5.0), at(0.1));
+    assert!(is_one_resync(&events, SUBJECT, 5), "{events:?}");
+
+    assert_eq!(decoder.probe_at(wallet(), 5, at(5.0)), None);
+}
+
+/// [`PulseDecoder::probe_at`] for `wallet()` at `seq` and `at`, recorded as sent when it goes.
+fn send_probe(decoder: &mut PulseDecoder, seq: u32, at: Instant) -> Option<pulse::ResyncRequest> {
+    let request = decoder.probe_at(wallet(), seq, at)?;
+    decoder.probe_sent(request.subject_id, at);
+    Some(request)
+}
+
+/// Another subject in view, whose messages keep the connection from silence.
+const OTHER_SUBJECT: u32 = 43;
+
+/// The decoder with `wallet()` at sequence 5 and [`OTHER_SUBJECT`] at 1, both joined at `now`.
+fn decoder_with_two(now: Instant) -> PulseDecoder {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.handle_at(
+        server_msg(joined_in_realm(
+            OTHER_SUBJECT,
+            "0x0000000000000000000000000000000000000002",
+            "",
+            (4.0, 2.0, 3.0),
+        )),
+        now,
+    );
+    decoder
+}
+
+/// The probe of a silence goes once, and nothing counts until it was sent; the next silence of
+/// the subject is probed a second after the last probe at the earliest.
+#[test]
+fn a_silence_is_probed_once_and_a_subject_at_most_once_a_second() {
+    let now = Instant::now();
+    let at = |secs: f64| now + Duration::from_secs_f64(secs);
+    let mut decoder = decoder_with_two(now);
+    decoder.handle_at(delta(OTHER_SUBJECT, 1, 2, 1100, 4.0), at(0.1));
+
+    // asked for and not sent: asked for again
+    assert!(decoder.probe_at(wallet(), 5, at(0.3)).is_some());
+    assert!(send_probe(&mut decoder, 5, at(0.3)).is_some());
+    assert_eq!(decoder.probe_at(wallet(), 5, at(5.0)), None);
+
+    // a new silence half a second later waits for the second to pass
+    decoder.handle_at(delta(SUBJECT, 5, 6, 1500, 5.0), at(0.5));
+    decoder.handle_at(delta(OTHER_SUBJECT, 2, 3, 1600, 4.0), at(0.6));
+    assert_eq!(decoder.probe_at(wallet(), 6, at(0.9)), None);
+    assert!(decoder.probe_at(wallet(), 6, at(1.3)).is_some());
+}
+
+/// A probe raised from a state a newer one has since replaced is dropped: the newer state ended
+/// that silence.
+#[test]
+fn a_probe_from_a_replaced_state_is_dropped() {
+    let now = Instant::now();
+    let at = |secs: f64| now + Duration::from_secs_f64(secs);
+    let mut decoder = decoder_with_two(now);
+    decoder.handle_at(delta(SUBJECT, 5, 6, 1100, 5.0), at(0.1));
+    decoder.handle_at(delta(OTHER_SUBJECT, 1, 2, 1200, 4.0), at(0.2));
+    assert_eq!(decoder.probe_at(wallet(), 5, at(0.5)), None);
+    assert!(decoder.probe_at(wallet(), 6, at(0.5)).is_some());
+}
+
+/// While nothing at all has come in since a subject's newest state, its silence may be the
+/// connection stalling, and its probe waits: a message of any kind from anyone since lets it go,
+/// and so does a silence of the whole connection past [`LINK_SILENCE_HOLD`].
+#[test]
+fn a_probe_waits_while_the_whole_connection_is_silent() {
+    let now = Instant::now();
+    let at = |secs: f64| now + Duration::from_secs_f64(secs);
+    let mut decoder = decoder_with_two(now);
+    decoder.handle_at(delta(SUBJECT, 5, 6, 1100, 5.0), at(0.1));
+
+    assert_eq!(decoder.probe_at(wallet(), 6, at(0.5)), None);
+    let held = 0.1 + LINK_SILENCE_HOLD.as_secs_f64();
+    assert_eq!(decoder.probe_at(wallet(), 6, at(held - 0.01)), None);
+    assert!(decoder.probe_at(wallet(), 6, at(held)).is_some());
+
+    // the other subject's profile version is news on the connection
+    decoder.handle_at(
+        server_msg(
+            pulse::server_message::Message::PlayerProfileVersionAnnounced(
+                pulse::PlayerProfileVersionsAnnounced {
+                    subject_id: OTHER_SUBJECT,
+                    version: 4,
+                },
+            ),
+        ),
+        at(0.55),
+    );
+    assert!(decoder.probe_at(wallet(), 6, at(0.6)).is_some());
+}
+
+/// A newer full state is the subject's newest state as a delta is: the whole connection silent
+/// since holds its probe back.
+#[test]
+fn a_probe_waits_while_the_whole_connection_is_silent_after_a_full_state() {
+    let now = Instant::now();
+    let at = |secs: f64| now + Duration::from_secs_f64(secs);
+    let mut decoder = decoder_with_two(now);
+    decoder.handle_at(player_state_full(6, 1100, 5.0), at(0.1));
+
+    assert_eq!(decoder.probe_at(wallet(), 6, at(0.5)), None);
+    let held = 0.1 + LINK_SILENCE_HOLD.as_secs_f64();
+    assert!(decoder.probe_at(wallet(), 6, at(held)).is_some());
+}
+
+/// A stall holds every delta back and lets them through at once. A probe made during it would be
+/// answered from the sequence before them and ask again from the sequence they reached; none
+/// goes, and the burst brings no request.
+#[test]
+fn a_stalled_connection_is_not_probed_and_its_burst_asks_for_nothing() {
+    let now = Instant::now();
+    let at = |secs: f64| now + Duration::from_secs_f64(secs);
+    let mut decoder = decoder_with_two(now);
+    decoder.handle_at(delta(SUBJECT, 5, 6, 1100, 5.0), at(0.1));
+    decoder.handle_at(delta(OTHER_SUBJECT, 1, 2, 1100, 4.0), at(0.1));
+
+    // half a second of nothing from anyone
+    assert_eq!(decoder.probe_at(wallet(), 6, at(0.45)), None);
+    let mut events = Vec::new();
+    for seq in 7..12 {
+        let tick = 1100 + 100 * (seq - 6);
+        events.extend(decoder.handle_at(delta(SUBJECT, seq - 1, seq, tick, 5.0), at(0.6)));
+        events
+            .extend(decoder.handle_at(delta(OTHER_SUBJECT, seq - 5, seq - 4, tick, 4.0), at(0.6)));
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, PulseEvent::Resync(_))),
+        "{events:?}"
+    );
+    assert!(decoder.pending_resync.is_empty());
+}
+
+/// A receipt's time reads on the scale of `Time<Real>::elapsed`, which starts at the first update,
+/// not at the clock's creation: an app that takes seconds to build must not have every state read
+/// that much later than it was.
+#[test]
+fn a_receipt_reads_on_the_real_clocks_elapsed_scale() {
+    let startup = Instant::now();
+    let mut real = bevy::time::Time::<bevy::time::Real>::new(startup);
+    real.update_with_instant(startup + Duration::from_secs(3));
+    real.update_with_instant(startup + Duration::from_millis(3500));
+    let receipt = PulseReceipt {
+        kind: PulseSampleKind::Delta,
+        seq: 1,
+        clock_epoch: 0,
+        received_at: startup + Duration::from_millis(3400),
+    };
+    assert_eq!(real.elapsed_secs_f64(), 0.5);
+    assert!((receipt.received_secs(&real) - 0.4).abs() < 1e-9);
+}
+
+/// Every new connection follows a reset, and its server ticks are not comparable with the last
+/// one's: the states it brings carry a new clock epoch, shared by all of them.
+#[test]
+fn a_reset_starts_a_new_clock_epoch() {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    let before = only_receipt(&decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0))));
+
+    decoder.reset();
+
+    let rejoined = only_receipt(&decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0))));
+    let next = only_receipt(&decoder.handle(delta(SUBJECT, 5, 6, 1100, 4.0)));
+    assert_ne!(rejoined.clock_epoch, before.clock_epoch);
+    assert_eq!(next.clock_epoch, rejoined.clock_epoch);
+}

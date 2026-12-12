@@ -1,9 +1,19 @@
 //! How closely the observer's avatar follows the source's, from a [`Recording`] alone.
 //!
-//! The observer shows the source late, so the two are compared after a shift: the latency `L` is
-//! the shift that best lines the observer's positions up with the source's while it moves (the
-//! smallest median distance over shifts up to [`MAX_LATENCY`]). Every other measure compares the
-//! observer at `t` with the source at `t - L`.
+//! The observer shows the source late, and by how much changes as a receiver runs: it starts long
+//! and eases in. Two clocks keep the shape of the path apart from its lag:
+//! - the latency `L`, the run's summary: the one shift that best lines the observer's positions up
+//!   with the source's while it moves (the smallest median distance over shifts up to
+//!   [`MAX_LATENCY`]);
+//! - the playhead: each observer frame's own source time ([`Sample::t_play`]), from the receiver;
+//!   `t - L` for a receiver without one.
+//!
+//! The position and facing errors compare each frame with the source at its playhead, so a lag
+//! that eases is no error of shape; the position error at the one shift `L` is kept beside them,
+//! and the lag itself is measured second by second. The velocity jumps compare each frame's change
+//! of velocity with the source's own at its playhead, and the jump peaks with the source's over
+//! the same stretch of playheads. The jerk and clip measures compare the observer at `t` with the
+//! source at `t - L`.
 //!
 //! The clip measures compare the observer's clips with a reference: the shifted source's clip
 //! selections played on the observer's own frames by the same clip player stand-in ([`Crossfade`]),
@@ -45,32 +55,58 @@ const JERK_STEP: f32 = 0.3;
 const JERK_DEVIATION: f32 = 0.125;
 /// A frame's turn off the source's own turn by more than this, degrees.
 const JERK_TURN: f32 = 45.0;
+/// The lag is measured in windows this long, seconds.
+const WINDOW: f64 = 1.0;
+/// A frame's velocity jump is its change of horizontal velocity over this, seconds: about the
+/// shortest time over which a change of speed shows.
+const VELOCITY_WINDOW: f64 = 0.1;
+/// Each velocity of a velocity jump is taken over this, seconds.
+const VELOCITY_SPAN: f64 = 0.05;
 /// A take-off of the source, a jump or an air jump: its vertical speed grows upward by more than
 /// this from one frame to the next, m/s. Gravity only slows a climb, and the glider's brake and a
 /// landing leave it at zero or below.
 const TAKE_OFF: f32 = 2.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Metrics {
-    /// The observer's lag behind the source, ms.
+    /// The observer's lag behind the source, ms: the one shift `L` that lines the run up best.
     pub latency_ms: f64,
     /// `latency_ms` less the Pulse path's mean network delay over both hops, ms: the sender's
     /// spacing of its sends, the wait for the server's tick, and the receiver's own buffering and
     /// interpolation. `None` when the source never moves; not a number when it moves but the
     /// observer shows too little of that, as when it places the avatar late.
     pub latency_past_network_ms: Option<f64>,
-    /// Distance between the observer and the shifted source, cm.
+    /// The observer's lag in each second of the run from its start, ms: the median of its frames'
+    /// lags behind their playheads. Not a number for a second without one, as from a receiver
+    /// without a playhead.
+    pub lag_windows_ms: Vec<f64>,
+    /// Distance between the observer and the source at its playhead: the error of the path's
+    /// shape, cm.
     pub pos_p50_cm: f32,
     pub pos_p95_cm: f32,
     pub pos_max_cm: f32,
-    /// Difference of facing, degrees.
+    /// Distance between the observer and the source at the one shift `L`, cm: a lag that changes
+    /// over the run counts here as an error of position.
+    pub pos_p95_at_latency_cm: f32,
+    /// Difference of facing from the source's at the playhead, degrees.
     pub yaw_p95_deg: f32,
-    /// Difference of the highest point reached, cm, from the shifted source's at the observer's
-    /// frames: the worst of the source's rises, each from its start to the next one's, so an air
-    /// jump's first apex counts as well as its second.
+    /// Difference of the highest point reached, cm, from the source's at the observer's frames'
+    /// playheads: the worst of the source's rises, each from its start to the next one's, so an
+    /// air jump's first apex counts as well as its second.
     pub peak_cm: f32,
     /// Frames whose step, velocity change or turn no smooth motion makes.
     pub jerks: usize,
+    /// How far each frame's change of horizontal velocity over [`VELOCITY_WINDOW`] is off the
+    /// source's own over the same time at its playhead, m/s.
+    pub velocity_jump_p99: f32,
+    pub velocity_jump_max: f32,
+    /// Frames whose playhead jumped to its goal instead of easing to it, counted over every
+    /// observer frame, the ones before the receiver settles included.
+    pub hard_resets: usize,
+    /// Share of the frames with a playhead whose pose ran past the newest state received, counted
+    /// over the frames after the receiver settles only; not a number for a receiver without a
+    /// playhead.
+    pub extrapolating: f32,
     /// Share of frames whose dominant clip is the reference's, away from its clip changes.
     pub clip_match: f32,
     /// Total variation distance between the observer's clip weights and the reference's.
@@ -104,6 +140,87 @@ fn source_pos(source: &[Sample], t: f64) -> Vec3 {
         (None, Some(b)) => b.pos,
         (None, None) => Vec3::ZERO,
     }
+}
+
+/// The source's facing at `t`, between its frames the shorter way round.
+fn source_yaw(source: &[Sample], t: f64) -> f32 {
+    let i = source.partition_point(|s| s.t <= t);
+    match (i.checked_sub(1).map(|i| &source[i]), source.get(i)) {
+        (Some(a), Some(b)) => {
+            let turn = angle_deg(b.yaw, a.yaw).to_radians();
+            a.yaw + turn * ((t - a.t) / (b.t - a.t)) as f32
+        }
+        (Some(a), None) => a.yaw,
+        (None, Some(b)) => b.yaw,
+        (None, None) => 0.0,
+    }
+}
+
+/// The position at `t` of a path known at the frames `times`, `at(i)` being its position at frame
+/// `i`: between frames in a straight line, as a renderer draws it.
+fn along(times: &[f64], at: impl Fn(usize) -> Vec3, t: f64) -> Vec3 {
+    let i = times.partition_point(|s| *s <= t);
+    match (i.checked_sub(1), (i < times.len()).then_some(i)) {
+        (Some(a), Some(b)) => at(a).lerp(at(b), ((t - times[a]) / (times[b] - times[a])) as f32),
+        (Some(a), None) => at(a),
+        (None, Some(b)) => at(b),
+        (None, None) => Vec3::ZERO,
+    }
+}
+
+/// The change of horizontal velocity over [`VELOCITY_WINDOW`] about `t` of the path `pos` draws,
+/// each velocity taken over [`VELOCITY_SPAN`].
+fn velocity_change(pos: impl Fn(f64) -> Vec3, t: f64) -> Vec3 {
+    let velocity = |t: f64| {
+        let d = pos(t + VELOCITY_SPAN / 2.0) - pos(t - VELOCITY_SPAN / 2.0);
+        Vec3::new(d.x, 0.0, d.z) / VELOCITY_SPAN as f32
+    };
+    velocity(t + VELOCITY_WINDOW / 2.0) - velocity(t - VELOCITY_WINDOW / 2.0)
+}
+
+/// The shift, seconds, that lines `frames` of the observer up best with the source while it moves,
+/// with the median distance there; `None` with fewer than ten moving frames at every shift.
+fn best_shift(source: &[Sample], frames: &[&Sample]) -> Option<(f64, f32)> {
+    let mut best: Option<(f64, f32)> = None;
+    for step in 0..=(MAX_LATENCY / LATENCY_STEP) as usize {
+        let shift = step as f64 * LATENCY_STEP;
+        let mut gaps: Vec<f32> = frames
+            .iter()
+            .filter(|o| source_speed(source, o.t - shift) >= MOVING)
+            .map(|o| (o.pos - source_pos(source, o.t - shift)).length())
+            .collect();
+        if gaps.len() < 10 {
+            continue;
+        }
+        let median = quantile(&mut gaps, 0.5);
+        if best.is_none_or(|(_, b)| median < b) {
+            best = Some((shift, median));
+        }
+    }
+    best
+}
+
+/// The observer's lag in each [`WINDOW`] of the run from its start, ms: the median lag of the
+/// window's frames behind their playheads. Not a number for a window with none: a shift found
+/// within one second lines up a standing or slowing avatar as well with a moment far from its own.
+fn lag_windows(observer: &[Sample]) -> Vec<f64> {
+    let Some(last) = observer.last() else {
+        return Vec::new();
+    };
+    (0..=(last.t / WINDOW) as usize)
+        .map(|window| {
+            let mut lags: Vec<f32> = observer
+                .iter()
+                .filter(|o| (o.t / WINDOW) as usize == window)
+                .filter_map(|o| Some(((o.t - o.t_play?) * 1000.0) as f32))
+                .collect();
+            if lags.is_empty() {
+                f64::NAN
+            } else {
+                f64::from(quantile(&mut lags, 0.5))
+            }
+        })
+        .collect()
 }
 
 /// The source's frame at `t`: the last at or before it.
@@ -182,23 +299,10 @@ pub fn measure(recording: &Recording) -> Metrics {
     let observer = &recording.observer[settled..];
 
     // the latency: the shift that lines up the moving stretches best
-    let mut best: Option<(f64, f32)> = None;
-    for step in 0..=(MAX_LATENCY / LATENCY_STEP) as usize {
-        let shift = step as f64 * LATENCY_STEP;
-        let mut gaps: Vec<f32> = observer
-            .iter()
-            .filter(|o| source_speed(source, o.t - shift) >= MOVING)
-            .map(|o| (o.pos - source_pos(source, o.t - shift)).length())
-            .collect();
-        if gaps.len() < 10 {
-            continue;
-        }
-        let median = quantile(&mut gaps, 0.5);
-        if best.is_none_or(|(_, b)| median < b) {
-            best = Some((shift, median));
-        }
-    }
+    let best = best_shift(source, &observer.iter().collect::<Vec<_>>());
     let latency = best.map_or(recording.path_delay, |(shift, _)| shift);
+    // each frame's source time: its playhead's, else the one shift's
+    let at = |o: &Sample| o.t_play.unwrap_or(o.t - latency);
 
     // the clip shares on the observer's frames, its own and the reference's, from its first frame
     let all = &recording.observer;
@@ -211,14 +315,15 @@ pub fn measure(recording: &Recording) -> Metrics {
     let (observed, reference) = (&observed[settled..], &reference[settled..]);
 
     let mut pos = Vec::new();
+    let mut pos_at_latency = Vec::new();
     let mut yaw = Vec::new();
     let mut weights = Vec::new();
     let (mut matched, mut compared) = (0usize, 0usize);
     let source_changes = changes(&times, reference);
     for (i, o) in observer.iter().enumerate() {
-        let s_t = o.t - latency;
-        pos.push((o.pos - source_pos(source, s_t)).length() * 100.0);
-        yaw.push(angle_deg(o.yaw, source_at(source, s_t).yaw).abs());
+        pos.push((o.pos - source_pos(source, at(o))).length() * 100.0);
+        pos_at_latency.push((o.pos - source_pos(source, o.t - latency)).length() * 100.0);
+        yaw.push(angle_deg(o.yaw, source_yaw(source, at(o))).abs());
         weights.push(weights_distance(&observed[i], &reference[i]));
         let near_change = source_changes
             .iter()
@@ -280,13 +385,53 @@ pub fn measure(recording: &Recording) -> Metrics {
             (observed - own).length() > JERK_DEVIATION
         });
         let source_turn =
-            source_at(source, w[1].t - latency).yaw - source_at(source, w[0].t - latency).yaw;
+            source_yaw(source, w[1].t - latency) - source_yaw(source, w[0].t - latency);
         let turned = angle_deg(w[1].yaw - w[0].yaw, source_turn).abs() > JERK_TURN;
         jerks += usize::from(jumped || lurched || turned);
     }
 
+    // each frame's change of velocity over a tenth of a second against the source's own, both drawn
+    // at the observer's frames; the source is read at this frame's playhead shift held for the
+    // whole window, so only the frame rate's own steps and the source's own changes of pace cancel:
+    // a jump of the playhead moves the observer's path alone and counts, as does a receiver's
+    // change of pace
+    let reach = (VELOCITY_WINDOW + VELOCITY_SPAN) / 2.0;
+    let mut velocity_jumps: Vec<f32> = match (times.first(), times.last()) {
+        (Some(first), Some(last)) => observer
+            .iter()
+            .filter(|o| o.t - reach >= *first && o.t + reach <= *last)
+            .map(|o| {
+                let shift = o.t - at(o);
+                let observed = velocity_change(|t| along(&times, |j| observer[j].pos, t), o.t);
+                let own = velocity_change(
+                    |t| along(&times, |j| source_pos(source, times[j] - shift), t),
+                    o.t,
+                );
+                (observed - own).length()
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    // the playback's own account of itself, from a receiver that gives one
+    let hard_resets = recording
+        .observer
+        .iter()
+        .filter(|o| o.playback.is_some_and(|p| p.hard_reset))
+        .count();
+    let extrapolated: Vec<bool> = observer
+        .iter()
+        .filter_map(|o| o.playback?.extrapolating)
+        .collect();
+    let extrapolating = if extrapolated.is_empty() {
+        f32::NAN
+    } else {
+        extrapolated.iter().filter(|e| **e).count() as f32 / extrapolated.len() as f32
+    };
+
     // each rise of the source, from its take-off to the next one's, and the observer's frames over
-    // the same stretch, shifted: the highest points of the two compared, worst first
+    // the same stretch at their playheads: the highest points of the two compared, worst first.
+    // The frames before the first take-off hold no rise; they count only in a run without one.
     let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
     let rises: Vec<f64> = source
         .windows(3)
@@ -296,14 +441,18 @@ pub fn measure(recording: &Recording) -> Metrics {
         })
         .map(|w| w[1].t)
         .collect();
-    let stretch = |o: &Sample| rises.partition_point(|start| *start <= o.t - latency);
+    let first_rise = usize::from(!rises.is_empty());
     let mut peaks: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
     for o in observer {
+        let stretch = rises.partition_point(|start| *start <= at(o));
+        if stretch < first_rise {
+            continue;
+        }
         let (observed, own) = peaks
-            .entry(stretch(o))
+            .entry(stretch)
             .or_insert((f32::NEG_INFINITY, f32::NEG_INFINITY));
         *observed = observed.max(o.pos.y);
-        *own = own.max(shifted(o.t).y);
+        *own = own.max(source_pos(source, at(o)).y);
     }
     let peak_cm = peaks
         .values()
@@ -319,12 +468,18 @@ pub fn measure(recording: &Recording) -> Metrics {
             None if source_moves => Some(f64::NAN),
             None => None,
         },
+        lag_windows_ms: lag_windows(&recording.observer),
         pos_p50_cm: quantile(&mut pos, 0.5),
         pos_p95_cm: quantile(&mut pos, 0.95),
         pos_max_cm: quantile(&mut pos, 1.0),
+        pos_p95_at_latency_cm: quantile(&mut pos_at_latency, 0.95),
         yaw_p95_deg: quantile(&mut yaw, 0.95),
         peak_cm,
         jerks,
+        velocity_jump_p99: quantile(&mut velocity_jumps, 0.99),
+        velocity_jump_max: quantile(&mut velocity_jumps, 1.0),
+        hard_resets,
+        extrapolating,
         clip_match: if compared == 0 {
             f32::NAN
         } else {
@@ -351,6 +506,8 @@ mod tests {
             pos: Vec3::new(0.0, 0.0, -4.0 * moving),
             yaw: 0.0,
             selection: Some((clip, 0.0)),
+            t_play: None,
+            playback: None,
         }
     }
 
@@ -385,6 +542,111 @@ mod tests {
         assert_eq!(m.extra_changes, 0, "{m:?}");
         assert!(m.anim_offset_ms.abs() <= 10.0, "{m:?}");
         assert!(m.clip_match > 0.99, "{m:?}");
+    }
+
+    /// A jog north at 6 m/s from 1 s to 4.5 s.
+    fn jog_at(t: f64) -> Sample {
+        let moving = (t.clamp(1.0, 4.5) - 1.0) as f32;
+        Sample {
+            pos: Vec3::new(0.0, 0.0, -6.0 * moving),
+            ..run_at(t)
+        }
+    }
+
+    /// The lag of a receiver starting cold: 300 ms until 1.5 s, then easing at 6% of real time
+    /// down to 100 ms.
+    fn easing_lag(t: f64) -> f64 {
+        (0.3 - 0.06 * (t - 1.5).max(0.0)).max(0.1)
+    }
+
+    /// an observer that plays the source exactly at its playhead, whose lag eases as a cold
+    /// receiver's does, draws the path's shape exactly; the one shift over the run calls the eased
+    /// lag tens of centimetres of error, and the lag by second shows it ease
+    #[test]
+    fn a_lag_that_eases_is_no_error_of_shape() {
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.5, jog_at),
+            observer: samples(60.0, 0.3, 5.5, |t| {
+                let played = t - easing_lag(t);
+                Sample {
+                    t,
+                    t_play: Some(played),
+                    ..jog_at(played)
+                }
+            }),
+            path_delay: 0.02,
+        };
+        let m = measure(&recording);
+        assert!(m.pos_p95_cm <= 5.0, "{m:?}");
+        assert!(m.pos_p95_at_latency_cm > 40.0, "{m:?}");
+        assert!((100.0..=300.0).contains(&m.latency_ms), "{m:?}");
+        let windows = &m.lag_windows_ms;
+        assert_eq!(windows.len(), 6, "{m:?}");
+        assert!((windows[0] - 300.0).abs() <= 1.0, "{m:?}");
+        assert!((windows[3] - 180.0).abs() <= 1.0, "{m:?}");
+        assert!((windows[5] - 100.0).abs() <= 1.0, "{m:?}");
+        assert!(windows.windows(2).all(|w| w[1] <= w[0]), "{m:?}");
+    }
+
+    /// A source turning on the spot at 10 rad/s, its facing kept within half a turn of north, so
+    /// it wraps.
+    fn spin_at(t: f64) -> Sample {
+        use std::f32::consts::{PI, TAU};
+        Sample {
+            pos: Vec3::ZERO,
+            yaw: (10.0 * t as f32 + PI).rem_euclid(TAU) - PI,
+            ..run_at(t)
+        }
+    }
+
+    /// an observer that turns exactly as the source does, between the source's frames as well as
+    /// on them, faces no error and makes no jerk: the source turns between its frames too, the
+    /// shorter way round where its facing wraps
+    #[test]
+    fn the_source_turns_between_its_frames() {
+        for fps in [30.0, 144.0] {
+            let m = measure(&Recording {
+                source: samples(60.0, 0.0, 3.0, spin_at),
+                observer: samples(fps, 0.2, 3.0, |t| Sample {
+                    t,
+                    t_play: Some(t - 0.12),
+                    ..spin_at(t - 0.12)
+                }),
+                path_delay: 0.12,
+            });
+            assert!(m.yaw_p95_deg < 0.5, "{fps} fps: {m:?}");
+            assert_eq!(m.jerks, 0, "{fps} fps: {m:?}");
+        }
+    }
+
+    /// a copy that shows a run exactly makes no velocity jump at any frame rate, while one whose
+    /// speed steps up by 0.5 m/s at once makes one of 0.5 m/s
+    #[test]
+    fn a_step_of_speed_is_a_velocity_jump() {
+        for fps in [30.0, 60.0, 144.0] {
+            let source = samples(60.0, 0.0, 3.5, run_at);
+            let copy = |t: f64| Sample {
+                t,
+                t_play: Some(t - 0.12),
+                ..run_at(t - 0.12)
+            };
+            let m = measure(&Recording {
+                source: source.clone(),
+                observer: samples(fps, 0.2, 3.5, copy),
+                path_delay: 0.02,
+            });
+            assert!(m.velocity_jump_max < 0.01, "{fps} fps: {m:?}");
+            let m = measure(&Recording {
+                source,
+                observer: samples(fps, 0.2, 3.5, |t| {
+                    let mut s = copy(t);
+                    s.pos.z -= 0.5 * (t - 2.5).max(0.0) as f32;
+                    s
+                }),
+                path_delay: 0.02,
+            });
+            assert!((m.velocity_jump_max - 0.5).abs() < 0.02, "{fps} fps: {m:?}");
+        }
     }
 
     /// The run with an air jump's instant take-off at 2 s, 12.6 m/s up.
@@ -462,6 +724,56 @@ mod tests {
         let m = measure(&recording);
         assert!((m.latency_ms - 120.0).abs() <= 5.0, "{m:?}");
         assert!((m.peak_cm - 20.0).abs() <= 2.0, "{m:?}");
+    }
+
+    /// A jog north at 6 m/s from 1 s to 4.5 s with a jump at 3 s: 80 cm up, landing at 3.8 s.
+    fn jog_jump_at(t: f64) -> Sample {
+        let mut s = jog_at(t);
+        let up = (t - 3.0).max(0.0) as f32;
+        s.pos.y = (4.0 * up - 5.0 * up * up).max(0.0);
+        s
+    }
+
+    /// an observer that plays the source exactly at its playhead, 300 ms late but 260 ms over the
+    /// jump, reaches the source's apex: its take-off, 40 ms earlier than the one shift over the
+    /// run, is not a rise before the source's
+    #[test]
+    fn a_shorter_lag_over_a_jump_is_no_error_of_its_peak() {
+        let lag = |t: f64| if (2.9..4.0).contains(&t) { 0.26 } else { 0.30 };
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.0, jog_jump_at),
+            observer: samples(60.0, 0.2, 5.0, |t| Sample {
+                t,
+                t_play: Some(t - lag(t)),
+                ..jog_jump_at(t - lag(t))
+            }),
+            path_delay: 0.0,
+        };
+        let m = measure(&recording);
+        assert!((m.latency_ms - 300.0).abs() <= 5.0, "{m:?}");
+        assert!(m.peak_cm < 1.0, "{m:?}");
+    }
+
+    /// an observer that leaves the ground 50 ms before the source at its playhead and reaches the
+    /// same apex has no error of its peak: the rise before the take-off is an error of position
+    #[test]
+    fn an_early_take_off_to_the_same_apex_is_no_error_of_its_peak() {
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.0, jog_jump_at),
+            observer: samples(60.0, 0.2, 5.0, |t| {
+                let t_play = t - 0.3;
+                Sample {
+                    t,
+                    t_play: Some(t_play),
+                    pos: jog_at(t_play).pos.with_y(jog_jump_at(t_play + 0.05).pos.y),
+                    ..jog_at(t_play)
+                }
+            }),
+            path_delay: 0.0,
+        };
+        let m = measure(&recording);
+        assert!(m.pos_max_cm > 15.0, "{m:?}");
+        assert!(m.peak_cm < 1.0, "{m:?}");
     }
 
     /// an observer that stops 0.5 m short and plays the clip late shows both
