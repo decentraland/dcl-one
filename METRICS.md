@@ -250,6 +250,37 @@ keys over one, on the development database. The first fold after the
 upgrade revisits every seller-less bid at or below the walk, and every open
 bid with a later acceptance, once, as each pass did before.
 
+## Comparing historical Shop log sources
+
+`catalyst shop compare-sources` reports `totals.rpc_reads` and
+`totals.portal_reads`. Each has a `calls` count and cumulative `elapsed_us`
+measured with a monotonic clock. One call covers a logical window read.
+RPC reads include header checks and timestamp enrichment. Portal reads
+include paging and rate limiter waits. Both include failed reads and
+retries to reach a common end. Setup, database filter selection and local
+comparison are outside the timers. Use `sends` for HTTP counts. A portal's
+upstream calls and a provider's billing units are invisible to this client.
+
+For a repeatable comparison, use the same chain, range, projection, window
+size and filter fingerprints. Check that the verdict is `equal` and the
+expected logs are present before comparing times. A shortened page can
+force the comparator to read an RPC prefix again, so the two sides' costs
+are coupled. The command does not change production routing.
+
+The loopback fixture reads Polygon blocks 101–400 with three MANA transfers
+and a 100-block window. Each case reports the median of five runs after one
+warm-up. Both returned the same three transfers. These numbers measure
+fixture behavior. Live network latency, provider cost and publication time
+require separate measurements.
+
+| Portal page limit | RPC requests | Portal pages | RPC window time | Portal window time |
+| --- | ---: | ---: | ---: | ---: |
+| Full window | 15 | 3 | 1.792 ms | 4.024 ms |
+| 10 blocks | 31 | 30 | 4.130 ms | 63.673 ms |
+
+From `services/catalyst` with `CATALYST_TEST_DATABASE_URL` pointing to a disposable PostgreSQL cluster, run
+`cargo test --locked -p catalyst-shop --features test-support --lib benchmark_source_windows -- --ignored --nocapture`.
+
 ## Marketplace legacy book publication
 
 Local PostgreSQL 17.6 held 1M synthetic Matic shadow rows and 1,000
