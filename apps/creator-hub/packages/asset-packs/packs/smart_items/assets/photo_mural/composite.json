@@ -437,7 +437,7 @@
               {
                 "type": "call_script_method",
                 "name": "Reset",
-                "jsonPayload": "{\"scriptPath\":\"assets/custom/photo_mural/photoMural.ts\",\"methodName\":\"resetPhotos\",\"params\":{}}"
+                "jsonPayload": "{\"scriptPath\":\"{assetPath}/photoMural.ts\",\"methodName\":\"resetPhotos\",\"params\":{}}"
               }
             ]
           }
