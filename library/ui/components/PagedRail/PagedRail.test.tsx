@@ -140,7 +140,8 @@ describe('PagedRail', () => {
     })
 
     it('should leave the browser scroll when the page holds more cards than the viewport shows', async () => {
-      // Three 100px cards a page with 10px gaps in a 210px viewport: card 3 starts at 220px, past page 1's view.
+      // Three 100px cards a page with 10px gaps in a 210px viewport: page 2 starts at 330px and its card 6 at 550px,
+      // past that page's view, so only the guard keeps the browser's scroll.
       layout(100, 210, 1090)
       const calls = scrolling(880)
       await renderSettled(
@@ -148,7 +149,7 @@ describe('PagedRail', () => {
           {focusables(9)}
         </PagedRail>
       )
-      focusCard('Card 3', true)
+      focusCard('Card 6', true)
       expect(calls).toEqual([])
     })
 
