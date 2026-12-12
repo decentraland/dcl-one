@@ -82,6 +82,9 @@ export type AppSettings = {
   // `/upload-assets` can be tested before merge. The toggle is shown and honored ONLY in
   // non-production builds (`!import.meta.env.PROD`); a production release ignores it entirely.
   useDevAssetCatalog?: boolean;
+  // Experimental: the scene editor's terrain tool. Off when absent; shown and honored only in
+  // non-production builds, like the rest of the Experimental tab.
+  experimentalTerrain?: boolean;
   // Run the app against dcl.dev (the `dcl-one` environment) instead of production, as
   // `--env=dcl-one` does. Read once at startup (`applyEnvSetting`), so a change needs a restart;
   // an `--env` launch argument wins over it. Not in DEFAULT_CONFIG: absent reads as off.

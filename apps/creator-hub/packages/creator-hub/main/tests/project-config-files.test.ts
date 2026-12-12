@@ -76,13 +76,15 @@ describe('ensureEditorFilesNotDeployed', () => {
   const dclignore = () => fs.readFileSync(path.join(dir, '.dclignore'), 'utf8');
   const block = '# Editor and agent files, never part of the deployed scene\n';
 
-  describe('when the scene has a .dclignore that names neither editor file', () => {
-    it('should append both under the comment, keeping the creator’s lines', () => {
+  describe('when the scene has a .dclignore that names none of the editor files', () => {
+    it('should append them under the comment, keeping the creator’s lines', () => {
       fs.writeFileSync(path.join(dir, '.dclignore'), '.*\n*.md');
 
       ensureEditorFilesNotDeployed(dir);
 
-      expect(dclignore()).toBe(`.*\n*.md\n${block}cursor.config\ncursorignore\n`);
+      expect(dclignore()).toBe(
+        `.*\n*.md\n${block}cursor.config\ncursorignore\nassets/terrain/src\n`,
+      );
     });
   });
 
@@ -94,18 +96,19 @@ describe('ensureEditorFilesNotDeployed', () => {
 
         ensureEditorFilesNotDeployed(dir);
 
-        expect(dclignore()).toBe(`${line}\r\n${block}cursorignore\n`);
+        expect(dclignore()).toBe(`${line}\r\n${block}cursorignore\nassets/terrain/src\n`);
       },
     );
   });
 
-  describe('when the .dclignore already names both', () => {
+  describe('when the .dclignore already names all of them', () => {
     it('should not touch the file', () => {
-      fs.writeFileSync(path.join(dir, '.dclignore'), 'cursorignore\ncursor.config\n');
+      const all = 'cursorignore\ncursor.config\n/assets/terrain/src\n';
+      fs.writeFileSync(path.join(dir, '.dclignore'), all);
 
       ensureEditorFilesNotDeployed(dir);
 
-      expect(dclignore()).toBe('cursorignore\ncursor.config\n');
+      expect(dclignore()).toBe(all);
     });
   });
 
@@ -114,7 +117,7 @@ describe('ensureEditorFilesNotDeployed', () => {
       ensureEditorFilesNotDeployed(dir);
 
       expect(dclignore()).toBe(
-        `${DEFAULT_DCLIGNORE.join('\n')}\n${block}cursor.config\ncursorignore\n`,
+        `${DEFAULT_DCLIGNORE.join('\n')}\n${block}cursor.config\ncursorignore\nassets/terrain/src\n`,
       );
     });
   });

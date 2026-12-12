@@ -222,6 +222,11 @@ export interface ForwardEditBridge {
    * re-`new_entity` → no id collision) and replays placeholder/visibility/pickable/
    * animation overrides so they survive the reload. */
   reconcileAfterReload(): void;
+  /** Draw an entity with another model file, or with null its own again, without
+   * touching the scene: an editor tool's live preview. */
+  setGltfOverride(entity: Entity, src: string | null): void;
+  /** Hide entities for an editor tool, on top of the editor's own visibility rules. */
+  setToolHidden(entities: Entity[], hidden: boolean): void;
 }
 
 export function createForwardEditBridge(options: ForwardEditBridgeOptions): ForwardEditBridge {
@@ -398,7 +403,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         | { value?: boolean }
         | null
         | undefined;
-      const hidden = !!hideValue?.value || hiddenCameraAttachments.has(entity);
+      const hidden =
+        !!hideValue?.value || hiddenCameraAttachments.has(entity) || toolHidden.has(entity);
       const runtime = runtimeVisibility.get(entity);
       if (!hidden) runtimeVisibility.delete(entity);
       await ensureInstantiated(entity);
@@ -422,6 +428,20 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // model back, colliders included. A Pause changes nothing: the invisible wall
   // stays invisible and keeps blocking the player.
   const GLTF_CONTAINER = 'core::GltfContainer';
+  // An editor tool's preview model per entity (setGltfOverride), and entities it hides.
+  const gltfOverrides = new Map<Entity, string>();
+  const toolHidden = new Set<Entity>();
+  const forwardGltf = (entity: Entity) => {
+    const gltf = context.getForwardableComponent(GLTF_CONTAINER) as {
+      getOrNull?: (e: Entity) => unknown;
+    } | null;
+    const current = gltf?.getOrNull?.(entity);
+    if (current == null && !gltfOverrides.has(entity)) return;
+    enqueue(entity, async () => {
+      await ensureInstantiated(entity);
+      await forwardSet(entity, 'GltfContainer', current ?? {});
+    });
+  };
   // Whether the engine may hold placeholder GLTFs that the next Play must swap out.
   let placeholdersShown = false;
   const shownPlaceholderSrc = (entity: Entity, stopped = isStopped()): string | null => {
@@ -571,9 +591,34 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   };
 
   const forgetEntity = (entity: Entity) => {
+    dropGltf(entity);
     instantiated.delete(entity);
+    emptied.delete(entity);
     hiddenCameraAttachments.delete(entity);
     runtimeVisibility.delete(entity);
+  };
+
+  // Entities the editor tore down by deleting their components (a delete, or the undo
+  // of an add), kept alive and empty in the engine. The engine never creates an id it
+  // deleted again (`new_entity` answers "Collision"), and an undo restores the entity
+  // at the same id, so a `delete_entity` here left the restored entity invisible until
+  // the scene reloaded (#1460 needs only that nothing of it stays drawn or pickable).
+  const emptied = new Set<Entity>();
+  /** What the editor itself may have drawn on an entity beyond its forwarded
+   * components: a placeholder model, a pick collider, a visibility override. */
+  const EDITOR_DRAWN = ['GltfContainer', 'MeshCollider', 'VisibilityComponent'];
+  const emptyEntity = (entity: Entity) => {
+    dropGltf(entity);
+    hiddenCameraAttachments.delete(entity);
+    runtimeVisibility.delete(entity);
+    if (!instantiated.has(entity)) return; // the engine never had it
+    emptied.add(entity);
+    enqueue(entity, async () => {
+      for (const name of EDITOR_DRAWN) {
+        // A component the entity lacks answers with an error: nothing to remove.
+        await send('delete_component', [String(entity), name]).catch(() => undefined);
+      }
+    });
   };
 
   // Scene lighting (SCENE_LIGHTING_COMPONENTS on the root entity): while the scene
@@ -773,6 +818,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       // entity"). Editing an existing entity never writes Name, so this only fires
       // for genuinely new entities.
       if (op === CrdtMessageType.PUT_COMPONENT && component.componentName === NAME_COMPONENT) {
+        emptied.delete(entity); // an undo refills the empty engine entity
         enqueue(entity, async () => {
           await ensureInstantiated(entity);
           for (const [ecsName, engineName] of Object.entries(ENGINE_COMPONENT_NAMES)) {
@@ -804,8 +850,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       const isEntityTeardown =
         op === CrdtMessageType.DELETE_COMPONENT && component.componentName === NAME_COMPONENT;
       if (isEntityTeardown) {
-        forgetEntity(entity);
-        fire(`delete_entity ${entity}`, 'delete_entity', [String(entity)]);
+        emptyEntity(entity);
         return;
       }
 
@@ -855,6 +900,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       }
 
       if (op === CrdtMessageType.DELETE_COMPONENT) {
+        if (engineName === 'GltfContainer') dropGltf(entity);
         fire(`delete_component ${entity} ${engineName}`, 'delete_component', [
           String(entity),
           engineName,
@@ -897,18 +943,26 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
    * (its `src` points at a project file the engine must be able to resolve). */
   async function forwardSet(entity: Entity, engineName: string, current: unknown): Promise<void> {
     let payload = current;
+    let servable = true;
+    let gltfSrc: string | undefined;
     if (engineName === 'GltfContainer') {
       // #1373: in the EDITOR, force all visible meshes to be pointer-pickable so a
       // model without an authored pointer collider can still be clicked to select
       // it (matching Babylon, where every visible mesh is pickable). CL_POINTER is
       // bit 1; OR it into visibleMeshesCollisionMask. Editor-only — the CRDT keeps
       // the authored mask, so preview/live collision is unchanged.
-      const g = (current ?? {}) as { visibleMeshesCollisionMask?: number; src?: string };
+      const authored = (current ?? {}) as { visibleMeshesCollisionMask?: number; src?: string };
+      const override = gltfOverrides.get(entity);
+      const g = override === undefined ? authored : { ...authored, src: override };
       payload = {
         ...g,
         visibleMeshesCollisionMask: (g.visibleMeshesCollisionMask ?? 0) | CL_POINTER,
       };
-      await refreshContentForGltf(entity, g.src);
+      const removals = gltfRemovals.get(entity);
+      servable = await refreshContentForGltf(entity, g.src);
+      // Removed while its file was awaited (an undo of the edit that set it): too late now.
+      if (gltfRemovals.get(entity) !== removals) return;
+      gltfSrc = g.src;
     } else if (engineName === 'MeshCollider') {
       // Same idea for an authored MeshCollider: OR CL_POINTER into its mask so the
       // primitive is clickable in the editor even if it was authored without pointer
@@ -922,11 +976,68 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       payload = { id: '', wearables: [], emotes: [], forceRender: [], ...(current ?? {}) };
     }
     const setArgs = [String(entity), engineName, JSON.stringify(toEngineJson(payload))];
+    if (engineName === 'GltfContainer') sentGltf.set(entity, setArgs);
     try {
       await send('set_component', setArgs);
     } catch (error) {
       onError(`set_component ${entity} ${engineName}`, error);
     }
+    if (!servable && gltfSrc) reloadWhenServable(entity, gltfSrc, setArgs);
+  }
+
+  /** The last GltfContainer set sent per entity, so a late reload re-sends only what is current. */
+  const sentGltf = new Map<Entity, string[]>();
+  /** How often each entity's model was removed, so a set or a late reload begun before a
+   * removal does not put the model back (an undo removes the model right after its set). */
+  const gltfRemovals = new Map<Entity, number>();
+  function dropGltf(entity: Entity): void {
+    sentGltf.delete(entity);
+    gltfRemovals.set(entity, (gltfRemovals.get(entity) ?? 0) + 1);
+  }
+  const LATE_FILE_POLL_MS = 500;
+  const LATE_FILE_GIVE_UP_MS = 30_000;
+  /** Long enough for the engine to drop its handle on the failed load before the set. */
+  const RELOAD_GAP_MS = 150;
+
+  /**
+   * A model set before the dev server listed its file fails in the engine, which keeps that
+   * failure for the path: setting the same src again changes nothing. So keep watching the
+   * content map, and once the file is there, take the model off the entity and set it again,
+   * which loads the path afresh. Editor tools write files and set models in quick succession,
+   * and an undo writes a file back together with the model that names it.
+   */
+  function reloadWhenServable(entity: Entity, src: string, setArgs: string[]): void {
+    const started = Date.now();
+    const target = src.toLowerCase();
+    const poll = async () => {
+      if (disposed || sentGltf.get(entity) !== setArgs) return;
+      let files: unknown;
+      try {
+        files = JSON.parse(await send('scene_content', []));
+      } catch {
+        files = null;
+      }
+      if (disposed || sentGltf.get(entity) !== setArgs) return;
+      const listed =
+        Array.isArray(files) &&
+        files.some(f => typeof f === 'string' && f.toLowerCase() === target);
+      if (!listed) {
+        if (Date.now() - started < LATE_FILE_GIVE_UP_MS) setTimeout(poll, LATE_FILE_POLL_MS);
+        return;
+      }
+      enqueue(entity, async () => {
+        if (sentGltf.get(entity) !== setArgs) return;
+        try {
+          await send('delete_component', [String(entity), 'GltfContainer']);
+          await new Promise(resolve => setTimeout(resolve, RELOAD_GAP_MS));
+          if (disposed || sentGltf.get(entity) !== setArgs) return;
+          await send('set_component', setArgs);
+        } catch (error) {
+          onError(`set_component ${entity} GltfContainer (late file)`, error);
+        }
+      });
+    };
+    setTimeout(poll, LATE_FILE_POLL_MS);
   }
 
   /**
@@ -939,10 +1050,11 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
    * reload. Waiting for the src to appear closes that race; on a fast FS (Mac) it's
    * already present on the first pass, so this returns immediately. Bounded — a src
    * that's genuinely absent (or unparseable reply) falls through and sets anyway.
+   * Resolves false only when the src never showed up in the content map.
    */
-  async function refreshContentForGltf(entity: Entity, src?: string): Promise<void> {
+  async function refreshContentForGltf(entity: Entity, src?: string): Promise<boolean> {
     const target = src?.toLowerCase();
-    const MAX_ATTEMPTS = 8;
+    const MAX_ATTEMPTS = 25;
     const RETRY_DELAY_MS = 120;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       let reply: string;
@@ -950,26 +1062,27 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         reply = await send('scene_content', []);
       } catch (error) {
         onError(`scene_content (before ${entity} GltfContainer)`, error);
-        return;
+        return true;
       }
       // No src to resolve, or the reply isn't the expected file-list JSON → the
       // refresh alone is all we can do; proceed to set_component.
-      if (!target) return;
+      if (!target) return true;
       let files: unknown;
       try {
         files = JSON.parse(reply);
       } catch {
-        return;
+        return true;
       }
-      if (!Array.isArray(files)) return;
+      if (!Array.isArray(files)) return true;
       // `/scene_content` returns content-map keys already lowercased.
-      if (files.some(f => typeof f === 'string' && f.toLowerCase() === target)) return;
+      if (files.some(f => typeof f === 'string' && f.toLowerCase() === target)) return true;
       if (attempt < MAX_ATTEMPTS - 1) {
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
-        if (disposed) return;
+        if (disposed) return true;
       }
     }
-    // Timed out waiting for the file — set anyway; a later refresh/preview picks it up.
+    // Timed out waiting for the file: set anyway, and reload once it is listed.
+    return false;
   }
 
   // Freeze/resume time-based playback with the scene freeze. Freezing stops the SDK7
@@ -1083,10 +1196,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     for (const entity of hiddenCameraAttachments) {
       if (!isEditorEntity(entity)) hiddenCameraAttachments.delete(entity);
     }
+    // The reloaded scene no longer holds the entities kept empty: an undo creates them.
+    for (const entity of emptied) instantiated.delete(entity);
+    emptied.clear();
     for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
       instantiated.add(entity);
     }
     reconcileEditorOverridesOnArm();
+    for (const entity of gltfOverrides.keys()) forwardGltf(entity);
   };
 
   return {
@@ -1112,5 +1229,22 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       reloadStartSerial = lightingEditSerial;
     },
     reconcileAfterReload,
+    setGltfOverride: (entity, src) => {
+      if (src === null) {
+        if (!gltfOverrides.delete(entity)) return;
+      } else {
+        if (gltfOverrides.get(entity) === src) return;
+        gltfOverrides.set(entity, src);
+      }
+      forwardGltf(entity);
+    },
+    setToolHidden: (entities, hidden) => {
+      for (const entity of entities) {
+        if (toolHidden.has(entity) === hidden) continue;
+        if (hidden) toolHidden.add(entity);
+        else toolHidden.delete(entity);
+        forwardEditorVisibility(entity);
+      }
+    },
   };
 }

@@ -73,7 +73,10 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(resolve(E2E + 'Transform.spec.ts').inspector, {'test/e2e/Transform.spec.ts'})
 
     def test_a_page_object_runs_the_specs_that_import_it(self):
-        self.assertEqual(resolve(E2E + 'pageObjects/Transform.ts').inspector, {'test/e2e/Transform.spec.ts'})
+        self.assertEqual(
+            resolve(E2E + 'pageObjects/Transform.ts').inspector,
+            {'test/e2e/Transform.spec.ts', 'test/e2e/Terrain.spec.ts'},
+        )
 
     def test_a_helper_runs_the_specs_that_reach_it_through_page_objects(self):
         got = resolve(E2E + 'utils/sleep.ts').inspector

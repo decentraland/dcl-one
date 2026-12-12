@@ -1,6 +1,7 @@
 import { createEmitter } from '../../utils/emitter';
 import type { Emitter } from '../../utils/emitter';
 
+import { addGround } from '../../logic/ground';
 import type { RendererEvents } from '../types';
 import { createPickBridge } from './pick-bridge';
 
@@ -17,6 +18,8 @@ describe('createPickBridge', () => {
   let commitEnds: number;
   let fakeChannel: {
     onmessage: ((ev: { data: unknown }) => void) | null;
+    postMessage(data: unknown): void;
+    posted: unknown[];
     close(): void;
     closed: boolean;
   };
@@ -38,6 +41,10 @@ describe('createPickBridge', () => {
     });
     fakeChannel = {
       onmessage: null,
+      posted: [],
+      postMessage(data: unknown) {
+        this.posted.push(data);
+      },
       closed: false,
       close() {
         this.closed = true;
@@ -143,6 +150,20 @@ describe('createPickBridge', () => {
         entity: 512,
         position: { x: 1, y: 2, z: 3 },
       });
+    });
+
+    it('should stand a free drag on ground a tool provides, and leave other moves alone', () => {
+      const remove = addGround({ heightAt: () => 4, raycast: () => null });
+      const transforms = [{ entity: 512, position: { x: 1, y: 0, z: 3 } }];
+      emit({ to: 'page', msg: { kind: 'gizmoCommit', transforms, onGround: true } });
+      emit({ to: 'page', msg: { kind: 'gizmoPreview', transforms, onGround: true } });
+      emit({ to: 'page', msg: { kind: 'gizmoCommit', transforms } });
+      remove();
+      expect(commits[0].transforms[0].position).toEqual({ x: 1, y: 4, z: 3 });
+      expect(drags[0].transforms[0].position).toEqual({ x: 1, y: 4, z: 3 });
+      expect(commits[1].transforms[0].position).toEqual({ x: 1, y: 0, z: 3 });
+      // The agent's handle follows the preview onto the ground.
+      expect(fakeChannel.posted).toEqual([{ to: 'scene', msg: { kind: 'gizmo-ground', lift: 4 } }]);
     });
 
     it('should emit gizmoCommitEnd', () => {

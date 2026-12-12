@@ -1,0 +1,692 @@
+import type { Entity } from '@dcl/ecs';
+
+import type { ToolPointerEvent } from '../types';
+import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
+
+import { createBevyToolSurface, editorMeshOf, instancesCommand } from './tool-surface-bridge';
+
+/**
+ * Bevy's tool surface: the editor agent streams pointer rays and draws overlay lines
+ * over the editor bus, the page's DOM supplies the buttons, and preview models and
+ * hiding go through the forward bridge. Driven with a fake channel and event targets.
+ */
+describe('editorMeshOf', () => {
+  it('should send each part its material colour after its roughness', () => {
+    const data = editorMeshOf({
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      color: [1, 1, 1, 1],
+      shading: 'lit',
+      parts: [
+        {
+          indices: new Uint32Array([0, 1, 2]),
+          roughness: 0.3,
+          color: [0.55, 0.5, 0.45, 1],
+          doubleSided: true,
+        },
+      ],
+    });
+    const bytes = encodeEditorMeshPut(data);
+    const view = new DataView(bytes.buffer);
+    const part = 64 + 9 * 4;
+    expect(bytes[part + 4]).toBe(1 | 2);
+    expect(view.getFloat32(part + 8, true)).toBeCloseTo(0.3);
+    const color = [0, 1, 2, 3].map(i => view.getFloat32(part + 12 + i * 4, true));
+    color.forEach((c, i) => expect(c).toBeCloseTo([0.55, 0.5, 0.45, 1][i]));
+    expect(view.getUint32(part + 28, true)).toBe(0);
+    expect(bytes.length).toBe(part + 28 + 12);
+  });
+});
+
+describe('createBevyToolSurface', () => {
+  let posted: any[];
+  let onmessage: ((ev: { data: unknown }) => void) | null;
+  let forward: {
+    setGltfOverride: ReturnType<typeof vi.fn>;
+    setToolHidden: ReturnType<typeof vi.fn>;
+  };
+  let engineWindow: EventTarget;
+  let hostWindow: EventTarget;
+  let iframe: EventTarget;
+  let events: ToolPointerEvent[];
+  let surface: ReturnType<typeof createBevyToolSurface>;
+
+  const channel = {
+    postMessage: (m: unknown) => posted.push(m),
+    set onmessage(fn: ((ev: { data: unknown }) => void) | null) {
+      onmessage = fn;
+    },
+    get onmessage() {
+      return onmessage;
+    },
+    close() {},
+  };
+
+  const ray = { origin: { x: 1, y: 10, z: 2 }, direction: { x: 0, y: -1, z: 0 } };
+  const sendRay = () => onmessage?.({ data: { to: 'page', msg: { kind: 'tool-ray', ...ray } } });
+  const press = (target: EventTarget, type: string, button = 0) =>
+    target.dispatchEvent(Object.assign(new Event(type), { button }));
+  const sent = (kind: string) => posted.map(p => p.msg).filter(m => m.kind === kind);
+
+  beforeEach(() => {
+    posted = [];
+    onmessage = null;
+    events = [];
+    forward = { setGltfOverride: vi.fn(), setToolHidden: vi.fn() };
+    engineWindow = new EventTarget();
+    hostWindow = new EventTarget();
+    iframe = new EventTarget();
+    surface = createBevyToolSurface({
+      forward: () => forward,
+      modifiers: () => ({ shift: true, ctrl: false, alt: false }),
+      engineWindow: engineWindow as unknown as Window,
+      hostWindow: hostWindow as unknown as Window,
+      iframe: iframe as unknown as HTMLElement,
+      channel,
+    });
+  });
+
+  afterEach(() => {
+    surface.disconnect();
+  });
+
+  describe('whenModelShown', () => {
+    const surfaceAnswering = (answer: (cmd: string, args: string[]) => Promise<string>) => {
+      surface.disconnect();
+      surface = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        channel,
+        console: answer,
+      });
+    };
+
+    it('should ask the engine to answer once the entity shows the model', async () => {
+      const asked: string[][] = [];
+      surfaceAnswering((cmd, args) => {
+        asked.push([cmd, ...args]);
+        return Promise.resolve(cmd === 'model_ready' ? 'shown a.glb' : 'editor_mesh 1');
+      });
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('shown');
+      expect(asked).toContainEqual(['model_ready', '512', 'assets/a.glb', '10000']);
+    });
+
+    it('should report a model that could not load or took too long', async () => {
+      surfaceAnswering(cmd =>
+        cmd === 'model_ready'
+          ? Promise.reject(new Error('assets/a.glb not shown in time'))
+          : Promise.resolve('editor_mesh 1'),
+      );
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
+    });
+
+    it('should leave an engine without the command to the usual swap time', async () => {
+      surfaceAnswering(cmd =>
+        cmd === 'model_ready'
+          ? Promise.reject(new Error('unknown command /model_ready'))
+          : Promise.resolve('editor_mesh 1'),
+      );
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('unsupported');
+    });
+  });
+
+  it('should ask for model previews', () => {
+    expect(surface.preview).toBe('model');
+  });
+
+  describe('when a tool listens to the pointer', () => {
+    beforeEach(() => {
+      surface.onPointer(e => events.push(e));
+    });
+
+    it('should ask the agent to stream rays', () => {
+      expect(sent('set-tool-pointer')).toEqual([
+        { kind: 'set-tool-pointer', capture: false, stream: true },
+      ]);
+    });
+
+    it('should report each ray as a move with the live modifiers', () => {
+      sendRay();
+      expect(events).toEqual([
+        { phase: 'move', ray, button: -1, modifiers: { shift: true, ctrl: false, alt: false } },
+      ]);
+    });
+
+    it('should take Shift and Ctrl from the press itself over a remembered key state', () => {
+      // The remembered state says Shift is held (a release it missed); the press says not.
+      sendRay();
+      engineWindow.dispatchEvent(
+        Object.assign(new Event('pointerdown'), { button: 0, shiftKey: false, ctrlKey: false }),
+      );
+      expect(events.at(-1)).toMatchObject({
+        phase: 'down',
+        modifiers: { shift: false, ctrl: false },
+      });
+    });
+
+    it('should report the keys of the latest pointer move with the next ray', () => {
+      engineWindow.dispatchEvent(
+        Object.assign(new Event('pointermove'), { shiftKey: false, metaKey: true }),
+      );
+      sendRay();
+      expect(events.at(-1)?.modifiers).toEqual({ shift: false, ctrl: true, alt: false });
+    });
+
+    it('should turn a press and a release in the engine into down and up at the last ray', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown');
+      press(engineWindow, 'pointerup');
+      expect(events.map(e => [e.phase, e.button, e.ray])).toEqual([
+        ['move', -1, ray],
+        ['down', 0, ray],
+        ['up', 0, ray],
+      ]);
+    });
+
+    it('should hold a press made before any ray arrived until the first ray', () => {
+      press(engineWindow, 'pointerdown');
+      expect(events).toEqual([]);
+      sendRay();
+      expect(events.map(e => [e.phase, e.button, e.ray])).toEqual([
+        ['down', 0, ray],
+        ['move', -1, ray],
+      ]);
+    });
+
+    it('should drop a press released before any ray arrived', () => {
+      press(engineWindow, 'pointerdown');
+      press(engineWindow, 'pointerup');
+      sendRay();
+      expect(events.map(e => e.phase)).toEqual(['move']);
+    });
+
+    it('should end a stroke released outside the viewport', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown');
+      press(hostWindow, 'pointerup');
+      expect(events.map(e => e.phase)).toEqual(['move', 'down', 'up']);
+    });
+
+    it('should end a stroke when the engine loses focus', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown', 2);
+      engineWindow.dispatchEvent(new Event('blur'));
+      expect(events.at(-1)).toMatchObject({ phase: 'up', button: 2 });
+    });
+
+    it('should not report a release it never saw pressed', () => {
+      sendRay();
+      press(hostWindow, 'pointerup');
+      expect(events.map(e => e.phase)).toEqual(['move']);
+    });
+
+    it('should report leave when the pointer leaves the viewport', () => {
+      iframe.dispatchEvent(new Event('pointerleave'));
+      expect(events.map(e => e.phase)).toEqual(['leave']);
+    });
+
+    it('should listen to a rebooted engine window instead of the old one', () => {
+      const next = new EventTarget();
+      surface.retarget(next as unknown as Window);
+      sendRay();
+      press(engineWindow, 'pointerdown');
+      press(next, 'pointerdown');
+      expect(events.map(e => e.phase)).toEqual(['move', 'down']);
+    });
+  });
+
+  describe('the camera button while a tool works in the viewport', () => {
+    let released: ReturnType<typeof vi.fn>;
+    let tool: ReturnType<typeof createBevyToolSurface>;
+    let engineWin: EventTarget;
+    let hostWin: EventTarget;
+    let frame: EventTarget;
+    let posts: any[];
+    const held = () =>
+      posts
+        .map(p => p.msg)
+        .filter(m => m.kind === 'set-tool-camera-held')
+        .map(m => m.held);
+
+    beforeEach(() => {
+      released = vi.fn();
+      posts = [];
+      engineWin = new EventTarget();
+      hostWin = new EventTarget();
+      frame = new EventTarget();
+      tool = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWin as unknown as Window,
+        hostWindow: hostWin as unknown as Window,
+        iframe: frame as unknown as HTMLElement,
+        channel: { ...channel, postMessage: (m: unknown) => posts.push(m) },
+        releasePointerLock: released,
+      });
+      tool.onPointer(() => {});
+      tool.capturePointer(true);
+      press(engineWin, 'pointerdown', 2);
+    });
+
+    afterEach(() => tool.disconnect());
+
+    it('should tell the agent the button is held', () => {
+      expect(held()).toEqual([true]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the button goes up in the viewport', () => press(engineWin, 'pointerup', 2)],
+      ['the button goes up outside the viewport', () => press(hostWin, 'pointerup', 2)],
+      [
+        'Esc is pressed',
+        () => engineWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })),
+      ],
+      ['the pointer leaves the viewport', () => frame.dispatchEvent(new Event('pointerleave'))],
+      ['the engine loses focus', () => engineWin.dispatchEvent(new Event('blur'))],
+      ['the app loses focus', () => hostWin.dispatchEvent(new Event('blur'))],
+      ['the press is cancelled', () => engineWin.dispatchEvent(new Event('pointercancel'))],
+    ])('should give the cursor back when %s', (_, release) => {
+      release();
+      expect(held()).toEqual([true, false]);
+      expect(released).toHaveBeenCalledTimes(1);
+    });
+
+    it('should keep the press when the focus moves into the engine frame', () => {
+      Object.assign(hostWin, { document: { activeElement: { tagName: 'IFRAME' } } });
+      hostWin.dispatchEvent(new Event('blur'));
+      expect(held()).toEqual([true]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it('should give the cursor back after a quick right click', () => {
+      press(engineWin, 'pointerup', 2);
+      press(engineWin, 'pointerdown', 2);
+      press(engineWin, 'pointerup', 2);
+      expect(held()).toEqual([true, false, true, false]);
+      expect(released).toHaveBeenCalledTimes(2);
+    });
+
+    it('should leave the brush button alone', () => {
+      press(engineWin, 'pointerup', 2);
+      released.mockClear();
+      press(engineWin, 'pointerdown', 0);
+      press(engineWin, 'pointerup', 0);
+      expect(held()).toEqual([true, false]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it('should leave the pointer lock alone while no tool works in the viewport', () => {
+      tool.setSuspended(true);
+      press(engineWin, 'pointerup', 2);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it('should tell a rebooted agent whether the button is held', () => {
+      tool.resend();
+      expect(held()).toEqual([true, true]);
+    });
+  });
+
+  describe('when the last listener leaves', () => {
+    it('should ask the agent to stop streaming', () => {
+      const off = surface.onPointer(() => {});
+      off();
+      expect(sent('set-tool-pointer').at(-1)).toEqual({
+        kind: 'set-tool-pointer',
+        capture: false,
+        stream: false,
+      });
+    });
+  });
+
+  describe('when drawing overlays', () => {
+    it('should send a ring as a closed polyline', () => {
+      surface.setOverlay('brush', [
+        { kind: 'ring', center: { x: 0, y: 1, z: 0 }, radius: 2, color: [1, 1, 0] },
+      ]);
+      const [msg] = sent('set-tool-overlay');
+      expect(msg.id).toBe('brush');
+      const { points } = msg.lines[0];
+      expect(points[0].x).toBeCloseTo(points.at(-1).x);
+      expect(points[0].z).toBeCloseTo(points.at(-1).z);
+      for (const p of points) {
+        expect(Math.hypot(p.x, p.z)).toBeCloseTo(2);
+        expect(p.y).toBe(1);
+      }
+    });
+
+    it('should clear an overlay once and not again', () => {
+      surface.setOverlay('brush', [
+        {
+          kind: 'polyline',
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+          ],
+          color: [1, 1, 1],
+        },
+      ]);
+      surface.setOverlay('brush', null);
+      surface.setOverlay('brush', null);
+      expect(sent('set-tool-overlay').map(m => m.lines.length)).toEqual([1, 0]);
+    });
+  });
+
+  describe('when showing preview models and hiding entities', () => {
+    const entity = 512 as Entity;
+
+    it('should pass them to the forward bridge', () => {
+      surface.setPreviewModel!(entity, 'assets/terrain/chunks/0_0.abc.glb');
+      surface.setEntitiesHidden([entity], true);
+      expect(forward.setGltfOverride).toHaveBeenCalledWith(
+        entity,
+        'assets/terrain/chunks/0_0.abc.glb',
+      );
+      expect(forward.setToolHidden).toHaveBeenCalledWith([entity], true);
+    });
+
+    it('should send them again, with the pointer mode and overlays, to a rebooted agent', () => {
+      surface.onPointer(() => {});
+      surface.setOverlay('brush', [
+        {
+          kind: 'polyline',
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+          ],
+          color: [1, 1, 1],
+        },
+      ]);
+      surface.setPreviewModel!(entity, 'a.glb');
+      surface.setEntitiesHidden([entity], true);
+      posted = [];
+      forward.setGltfOverride.mockClear();
+      forward.setToolHidden.mockClear();
+
+      surface.resend();
+
+      expect(sent('set-tool-pointer')).toHaveLength(1);
+      expect(sent('set-tool-overlay')).toHaveLength(1);
+      expect(forward.setGltfOverride).toHaveBeenCalledWith(entity, 'a.glb');
+      expect(forward.setToolHidden).toHaveBeenCalledWith([entity], true);
+    });
+
+    it('should not resend a preview model the tool reset', () => {
+      surface.setPreviewModel!(entity, 'a.glb');
+      surface.setPreviewModel!(entity, null);
+      forward.setGltfOverride.mockClear();
+      surface.resend();
+      expect(forward.setGltfOverride).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when disconnected', () => {
+    it('should clear its overlays and stop the agent streaming', () => {
+      surface.onPointer(() => {});
+      surface.setOverlay('brush', [
+        {
+          kind: 'polyline',
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+          ],
+          color: [1, 1, 1],
+        },
+      ]);
+      posted = [];
+      surface.disconnect();
+      expect(sent('set-tool-pointer')).toEqual([
+        { kind: 'set-tool-pointer', capture: false, stream: false },
+      ]);
+      expect(sent('set-tool-overlay')).toEqual([
+        { kind: 'set-tool-overlay', id: 'brush', lines: [] },
+      ]);
+    });
+  });
+
+  describe('live meshes', () => {
+    const mesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      color: [1, 1, 1, 1] as [number, number, number, number],
+    };
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    let calls: string[][];
+    let replies: Array<() => void>;
+
+    const start = (version: string | Error) => {
+      surface.disconnect();
+      calls = [];
+      replies = [];
+      surface = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        channel,
+        console: (cmd, args) => {
+          calls.push([cmd, ...args.slice(0, 2)]);
+          if (args[0] === 'version') {
+            return version instanceof Error ? Promise.reject(version) : Promise.resolve(version);
+          }
+          return new Promise(resolve => replies.push(() => resolve('ok')));
+        },
+      });
+    };
+
+    describe('when the engine answers the current version', () => {
+      beforeEach(async () => {
+        start('editor_mesh 1');
+        await flush();
+      });
+
+      it('should ask for raw meshes', () => {
+        expect(surface.preview).toBe('mesh');
+      });
+
+      it('should put a mesh by id', () => {
+        surface.setPreviewMesh('chunk', mesh);
+        expect(calls.at(-1)).toEqual(['editor_mesh', 'put', 'chunk']);
+      });
+
+      it('should keep one command in flight per id and send only the newest waiting one', async () => {
+        surface.setPreviewMesh('chunk', mesh);
+        surface.setPreviewMesh('chunk', mesh);
+        surface.setPreviewMesh('chunk', null);
+        expect(calls.filter(c => c[1] !== 'version')).toEqual([['editor_mesh', 'put', 'chunk']]);
+        replies.shift()!();
+        await flush();
+        expect(calls.at(-1)).toEqual(['editor_mesh', 'remove', 'chunk']);
+      });
+
+      it('should remove its meshes on disconnect', () => {
+        surface.setPreviewMesh('a', mesh);
+        replies.shift()!();
+        return flush().then(() => {
+          surface.disconnect();
+          expect(calls.at(-1)).toEqual(['editor_mesh', 'remove', 'a']);
+        });
+      });
+    });
+
+    describe('when the engine lacks the command', () => {
+      beforeEach(async () => {
+        start(new Error('unknown command'));
+        await flush();
+      });
+
+      it('should fall back to model previews and send no mesh', () => {
+        surface.setPreviewMesh('chunk', mesh);
+        expect(surface.preview).toBe('model');
+        expect(calls.filter(c => c[0] === 'editor_mesh')).toEqual([['editor_mesh', 'version']]);
+      });
+    });
+
+    describe('when the engine answers another version', () => {
+      beforeEach(async () => {
+        start('editor_mesh 2');
+        await flush();
+      });
+
+      it('should fall back to model previews', () => {
+        expect(surface.preview).toBe('model');
+      });
+    });
+  });
+
+  describe('copies of a model', () => {
+    const at = (x: number) => ({
+      position: { x, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
+    });
+    const set = (...xs: number[]) => ({
+      src: 'models/pine.glb',
+      instances: new Map(xs.map((x, i) => [i + 1, at(x)])),
+    });
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    let calls: string[][];
+    let replies: Array<(ok: boolean) => void>;
+
+    const start = (version: string) => {
+      surface.disconnect();
+      calls = [];
+      replies = [];
+      surface = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        channel,
+        console: (cmd, args) => {
+          if (args[0] === 'version')
+            return Promise.resolve(cmd === 'editor_instances' ? version : '');
+          calls.push([cmd, ...args.slice(0, 2)]);
+          return new Promise((resolve, reject) =>
+            replies.push(ok => (ok ? resolve('ok') : reject(new Error('no set')))),
+          );
+        },
+      });
+    };
+
+    describe('instancesCommand', () => {
+      it('should put a new set whole, and nothing when nothing changed', () => {
+        expect(instancesCommand('a', undefined, set(1, 2))?.slice(0, 2)).toEqual(['put', 'a']);
+        expect(instancesCommand('a', set(1, 2), set(1, 2))).toBeNull();
+      });
+
+      it('should patch the copies that moved, came or went', () => {
+        const before = set(1, 2, 3, 4, 5);
+        const after = set(1, 2, 3, 9);
+        expect(instancesCommand('a', before, after)?.slice(0, 2)).toEqual(['patch', 'a']);
+      });
+
+      it('should put the set again for another model, and remove a cleared one', () => {
+        const other = { ...set(1), src: 'models/fern.glb' };
+        expect(instancesCommand('a', set(1), other)?.[0]).toBe('put');
+        expect(instancesCommand('a', set(1), null)).toEqual(['remove', 'a']);
+        expect(instancesCommand('a', undefined, null)).toBeNull();
+      });
+    });
+
+    describe('when the engine draws them', () => {
+      beforeEach(async () => {
+        start('editor_instances 1');
+        await flush();
+      });
+
+      it('should say so, and send the newest set after the one in flight as a patch', async () => {
+        expect(surface.instancing).toBe(true);
+        surface.setInstances!('pines', set(1, 2, 3));
+        surface.setInstances!('pines', set(1, 2, 4));
+        surface.setInstances!('pines', set(1, 2, 5));
+        expect(calls).toEqual([['editor_instances', 'put', 'pines']]);
+        replies.shift()!(true);
+        await flush();
+        expect(calls.at(-1)).toEqual(['editor_instances', 'patch', 'pines']);
+      });
+
+      it('should send a set whole again once the engine lost it', async () => {
+        surface.setInstances!('pines', set(1, 2, 3));
+        replies.shift()!(true);
+        await flush();
+        surface.setInstances!('pines', set(1, 2, 4));
+        replies.shift()!(false);
+        await flush();
+        expect(calls.at(-1)).toEqual(['editor_instances', 'put', 'pines']);
+      });
+
+      it('should remove its sets on disconnect', async () => {
+        surface.setInstances!('pines', set(1));
+        replies.shift()!(true);
+        await flush();
+        surface.disconnect();
+        expect(calls.at(-1)).toEqual(['editor_instances', 'remove', 'pines']);
+      });
+    });
+
+    describe('when a model is not in the engine yet', () => {
+      afterEach(() => vi.useRealTimers());
+
+      it('should load it again with every copy once it failed, until it is ready', async () => {
+        vi.useFakeTimers();
+        const states = ['loading', 'failed Path not found: models/pine.glb', 'ready 3'];
+        const sent: string[][] = [];
+        surface.disconnect();
+        surface = createBevyToolSurface({
+          forward: () => forward,
+          modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+          engineWindow: engineWindow as unknown as Window,
+          channel,
+          console: async (cmd, args) => {
+            if (args[0] === 'version')
+              return cmd === 'editor_instances' ? 'editor_instances 1' : '';
+            if (cmd === 'scene_content') {
+              sent.push([cmd, undefined as unknown as string]);
+              return '[]';
+            }
+            sent.push([args[0], args[1]]);
+            return args[0] === 'state' ? (states.shift() ?? 'ready 3') : 'ok';
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        surface.setInstances!('scatter-warm:pine', set());
+        surface.setInstances!('scatter:0,0:pine', set(1, 2));
+        await vi.advanceTimersByTimeAsync(0);
+        surface.setInstances!('scatter:0,0:pine', set(1, 2, 3));
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        expect(sent.filter(([op]) => op === 'state')).toHaveLength(3);
+        // Both sets of the model went, then came back whole: the live one with its newest copies.
+        const retry = sent.slice(sent.findIndex(([op]) => op === 'remove'));
+        expect(sent[sent.findIndex(([op]) => op === 'remove') - 1]).toEqual([
+          'scene_content',
+          undefined,
+        ]);
+        expect(retry.slice(0, 4)).toEqual([
+          ['remove', 'scatter-warm:pine'],
+          ['remove', 'scatter:0,0:pine'],
+          ['put', 'scatter-warm:pine'],
+          ['put', 'scatter:0,0:pine'],
+        ]);
+        // Ready: no more asking.
+        const asked = sent.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sent).toHaveLength(asked);
+      });
+    });
+
+    describe('when the engine lacks the command', () => {
+      beforeEach(async () => {
+        start('');
+        await flush();
+      });
+
+      it('should say it cannot, and send nothing', () => {
+        surface.setInstances!('pines', set(1));
+        expect(surface.instancing).toBe(false);
+        expect(calls).toEqual([]);
+      });
+    });
+  });
+});

@@ -44,11 +44,14 @@ async function main() {
     platform: 'browser',
     outfile: 'public/bundle.js',
     alias: SHARED_ALIAS,
+    // @gltf-transform/core's NodeIO imports these lazily; the editor uses WebIO only.
+    external: ['node:fs', 'node:path'],
     plugins: [oneUiFoundationsPlugin],
     sourcemap: 'linked',
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
+      '.jpg': 'dataurl',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',
@@ -69,7 +72,22 @@ async function main() {
     define: { ...getEnvVars(), INSPECTOR_DEV_PARSER: JSON.stringify(!PRODUCTION) },
   });
 
+  // The terrain tool's worker (`lib/tools/terrain/worker.ts`), served beside the bundle.
+  const terrainWorker = await esbuild.context({
+    entryPoints: ['src/lib/tools/terrain/worker.ts'],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    outfile: 'public/terrain-worker.js',
+    alias: SHARED_ALIAS,
+    sourcemap: 'linked',
+    minify: PRODUCTION,
+    loader: { '.png': 'dataurl', '.jpg': 'dataurl' },
+    define: getEnvVars(),
+  });
+
   if (WATCH_MODE) {
+    await terrainWorker.watch();
     await context.watch();
     // esbuild serves the bundle + public/ on an internal port, fronted by the
     // isolation proxy below (esbuild's serve() can't set response headers).
@@ -82,8 +100,8 @@ async function main() {
     console.log(`> Serving on http://localhost:${publicPort}`);
   } else {
     console.time('> Building browser bundle');
-    await context.rebuild();
-    await context.dispose();
+    await Promise.all([context.rebuild(), terrainWorker.rebuild()]);
+    await Promise.all([context.dispose(), terrainWorker.dispose()]);
     console.timeEnd('> Building browser bundle');
   }
 

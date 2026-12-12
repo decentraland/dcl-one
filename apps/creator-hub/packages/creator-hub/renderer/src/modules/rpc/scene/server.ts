@@ -104,6 +104,7 @@ function isRecordedEvent(event: unknown): event is RecordedEvent {
 }
 
 /** Identifies a layout regardless of the order its parcels are listed in. */
+
 const layoutKey = (scene: { base: string; parcels: string[] } | undefined) =>
   scene ? `${scene.base}|${[...scene.parcels].sort().join(';')}` : undefined;
 

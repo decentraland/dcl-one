@@ -67,7 +67,9 @@ export function upsertMcpServer(
 // rule covers: sdk-empty-scene-template has `cursor.config` and `cursorignore` at its root.
 // Dot-files and dot-folders (`.cursor/`, `.claude/`, `.vscode/`, `.mcp.json`) and Markdown
 // (`AGENTS.md`, `CLAUDE.md`) need no entry: sdk-commands always adds `.*` and `*.md`.
-export const EDITOR_FILES_DCLIGNORE = ['cursor.config', 'cursorignore'];
+// `assets/terrain/src` holds the terrain tool's source data; the scene shows only the models
+// baked from it, under `assets/terrain/chunks`.
+export const EDITOR_FILES_DCLIGNORE = ['cursor.config', 'cursorignore', 'assets/terrain/src'];
 
 const EDITOR_FILES_COMMENT = '# Editor and agent files, never part of the deployed scene';
 

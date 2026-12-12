@@ -40,6 +40,12 @@ import type { GizmoType } from '../utils/gizmo';
 /** Unsubscribe handle returned by every `on*` subscription. */
 export type Unsubscribe = () => void;
 
+/** A ray in scene coordinates: where it starts and which way it points. */
+export type PointerRay = {
+  origin: { x: number; y: number; z: number };
+  direction: { x: number; y: number; z: number };
+};
+
 /**
  * Read-only view of the reverse-channel event bus that the inspector exposes to
  * consumers: they may subscribe (`on`/`off`) but not `emit` or `clear`. Only the
@@ -461,6 +467,143 @@ export interface RendererAnimation {
 }
 
 // ---------------------------------------------------------------------------
+// Tool surface: the generic viewport pieces editor tools (terrain, level editing)
+// build on. Tool-agnostic by design: the renderer reports pointer rays and draws
+// what it is handed; the tool computes its own hits against its own data.
+// Everything is plain data so an out-of-process renderer can implement it.
+// ---------------------------------------------------------------------------
+
+export type ToolRay = { origin: Vector3; direction: Vector3 };
+
+export type ToolPointerEvent = {
+  phase: 'down' | 'move' | 'up' | 'leave';
+  /** The ray under the pointer, in scene coordinates. */
+  ray: ToolRay;
+  /** `MouseEvent.button` for down/up, -1 for move/leave. */
+  button: number;
+  modifiers: { shift: boolean; ctrl: boolean; alt: boolean };
+};
+
+/** A key pressed while the pointer is over the viewport and no text field has focus. */
+export type ToolKeyEvent = {
+  /** `KeyboardEvent.key`, e.g. `[`, `1`, `Escape`. */
+  key: string;
+  /** `up` when the key is let go; a listener that only acts on presses ignores those. */
+  phase?: 'down' | 'up';
+  modifiers: { shift: boolean; ctrl: boolean; alt: boolean };
+};
+
+export type ToolOverlayShape =
+  | { kind: 'ring'; center: Vector3; radius: number; color: [number, number, number] }
+  | { kind: 'polyline'; points: Vector3[]; color: [number, number, number] };
+
+/** A mesh in scene coordinates, drawn editor-only (never part of the scene). */
+export type ToolPreviewMesh = {
+  positions: Float32Array;
+  normals?: Float32Array;
+  indices: Uint32Array;
+  /** Linear RGBA. */
+  color: [number, number, number, number];
+  /** Per-vertex RGBA, 4 values per vertex, multiplied with `color`. */
+  colors?: Float32Array;
+  /** Texture coordinates, 2 per vertex, for `parts` that carry a texture. */
+  uvs?: Float32Array;
+  /**
+   * The triangles split into parts, each with its own repeating texture (a URL the editor
+   * can load). Without it, every triangle of `indices` is drawn with `color` alone.
+   */
+  parts?: Array<{
+    indices: Uint32Array;
+    texture?: string;
+    /**
+     * The same texture as a scene file, for a viewport that loads textures from the scene
+     * (Bevy) rather than from a URL.
+     */
+    texturePath?: string;
+    roughness?: number;
+    /** Linear RGBA multiplied with `color`: the part's material colour, as a glTF base colour. */
+    color?: [number, number, number, number];
+    /** Drawn from below as well. */
+    doubleSided?: boolean;
+  }>;
+  /**
+   * `lit`: a rough PBR surface lit by the scene, as a glTF model with the same material
+   * would be; `colors` are then linear. Default `flat`: an unlit-looking preview colour.
+   */
+  shading?: 'flat' | 'lit';
+};
+
+export interface RendererToolSurface {
+  /**
+   * How the viewport shows a tool's live preview. `mesh` (the default): it draws what
+   * {@link setPreviewMesh} hands it. `model`: it cannot draw a raw mesh, so the tool writes
+   * a model file and shows it with {@link setPreviewModel}; `setPreviewMesh` does nothing.
+   * It may change while the viewport runs (Bevy learns what its engine supports after it
+   * boots), so read it when a preview starts, not once.
+   */
+  readonly preview?: 'mesh' | 'model';
+  /**
+   * About how long, in milliseconds, the viewport takes to show an entity's new model file
+   * after a commit, so a preview drawn over it can stay until then. Absent: under a second.
+   */
+  readonly modelSwapMs?: number;
+  /**
+   * Resolves once the viewport shows `entity` with the model file `src` (scene-relative):
+   * `shown`, or `failed` when it cannot load or takes too long. `unsupported` when the
+   * viewport cannot tell, so a caller waits {@link modelSwapMs} instead. Absent: never tells.
+   */
+  whenModelShown?(entity: Entity, src: string): Promise<'shown' | 'failed' | 'unsupported'>;
+  /**
+   * `model` viewports: draw an entity with another model file (scene-relative) without
+   * touching the scene; null draws the scene's own model again.
+   */
+  setPreviewModel?(entity: Entity, src: string | null): void;
+  /**
+   * While on, a left-button press goes to the tool instead of selecting or starting a
+   * gizmo drag. Camera controls keep working.
+   */
+  capturePointer(on: boolean): void;
+  /** Pointer events over the viewport, delivered whether or not the pointer is captured. */
+  onPointer(cb: (event: ToolPointerEvent) => void): Unsubscribe;
+  /**
+   * Keys pressed over the viewport. A listener returns true for a key it used, which then
+   * does nothing else (no camera move, no editor shortcut).
+   */
+  onKey?(cb: (event: ToolKeyEvent) => boolean | void): Unsubscribe;
+  /** Draw (or with null, remove) an editor-only overlay under an id the tool owns. */
+  setOverlay(id: string, shapes: ToolOverlayShape[] | null): void;
+  /** Draw (or with null, remove) an editor-only mesh under an id the tool owns. */
+  setPreviewMesh(id: string, mesh: ToolPreviewMesh | null): void;
+  /** Hide entities' rendering without touching the scene, e.g. while a preview replaces them. */
+  setEntitiesHidden(entities: Entity[], hidden: boolean): void;
+  /**
+   * True when {@link setInstances} draws copies. It may change while the viewport runs (Bevy
+   * learns what its engine supports after it boots), so read it when a stroke starts.
+   */
+  readonly instancing?: boolean;
+  /**
+   * Draw (or with null, remove) editor-only copies of one model file of the scene under an id
+   * the tool owns: each copy at its own transform, keyed by a number the tool chooses so a
+   * later call moves, adds or drops only what changed. The viewport loads the model once per
+   * id; copies are never pickable, never collide and are never saved.
+   */
+  setInstances?(id: string, set: ToolInstanceSet | null): void;
+}
+
+/** Where one copy of a {@link ToolInstanceSet} stands, in scene coordinates. */
+export type ToolTransform = {
+  position: Vector3;
+  rotation: { x: number; y: number; z: number; w: number };
+  scale: Vector3;
+};
+
+/** Copies of one model file (scene-relative), by key. */
+export type ToolInstanceSet = {
+  src: string;
+  instances: ReadonlyMap<number, ToolTransform>;
+};
+
+// ---------------------------------------------------------------------------
 // The core interface every renderer implements.
 // ---------------------------------------------------------------------------
 
@@ -504,6 +647,8 @@ export interface IRenderer {
   readonly audio?: RendererAudio;
   /** Present when the renderer can report pointer/play activity for the session recorder. */
   readonly activity?: RendererActivityTracking;
+  /** Present when the renderer can host editor tools (see {@link RendererToolSurface}). */
+  readonly tools?: RendererToolSurface;
 
   /** Set the editor selection by entity ID (the renderer draws it however it likes). */
   setSelection(entities: Entity[]): void;
@@ -520,6 +665,13 @@ export interface IRenderer {
    * pointer directly (Babylon) may ignore it.
    */
   getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null>;
+
+  /**
+   * The camera ray through the same viewport point as {@link getPointerWorldPoint}, in scene
+   * coordinates, or null when the renderer can't tell. A drop meets the editor tools' ground
+   * (a terrain) with it.
+   */
+  getPointerRay?(ndc?: { x: number; y: number }): Promise<PointerRay | null>;
 
   /**
    * Resolve the animation clips available on an entity's loaded GLTF. Used by

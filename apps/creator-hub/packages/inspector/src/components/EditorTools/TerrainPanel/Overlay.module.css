@@ -1,0 +1,934 @@
+/* The terrain tool's controls over the viewport. The root lets the pointer through to the
+   viewport; each floating piece takes it back. */
+.root {
+  --glass: color-mix(in srgb, var(--panel) 92%, transparent);
+  --float-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --ring: var(--focus-ring-color);
+
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  container-type: size;
+  color: var(--ui-designer-text);
+  font-size: 13px;
+}
+
+.root > *,
+.side > *,
+.bottom > *,
+.bottomRow > * {
+  pointer-events: auto;
+}
+
+.side,
+.bottom,
+.bottomRow {
+  pointer-events: none;
+}
+
+.root button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.root button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.root button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.column {
+  position: absolute;
+  top: 12px;
+  bottom: 60px;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.column > * {
+  pointer-events: auto;
+}
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  border-radius: var(--r-card);
+  background: var(--glass);
+  box-shadow: var(--float-shadow);
+}
+
+.toolButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-borderRadiusLarge);
+  background: transparent;
+  color: var(--ui-muted);
+}
+
+.toolButton svg {
+  width: 26px;
+  height: 26px;
+}
+
+.toolButton:hover:not(:disabled) {
+  background: var(--white-10);
+  color: var(--ui-designer-text);
+}
+
+.toolButton[aria-pressed="true"],
+.toolButton[aria-expanded="true"] {
+  background: var(--selected-item);
+  color: var(--ui-designer-text);
+}
+
+.stripRule {
+  height: 1px;
+  margin: 2px 6px;
+  background: var(--line);
+}
+
+.side {
+  position: absolute;
+  top: 12px;
+  left: 92px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 316px;
+  max-height: calc(100% - 72px);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--r-card);
+  background: var(--glass);
+  box-shadow: var(--float-shadow);
+}
+
+.card > *,
+.popoverBody > *,
+.inset > * {
+  flex-shrink: 0;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cardTitle,
+.popoverTitle {
+  flex: 1;
+  margin: 0;
+  color: var(--ui-designer-text);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.saving {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.iconButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-borderRadiusMedium);
+  background: var(--white-10);
+  color: var(--ui-designer-text);
+}
+
+.iconButton svg {
+  width: 18px;
+  height: 18px;
+}
+
+.iconButton:hover,
+.iconButton[aria-expanded="true"] {
+  background: var(--selected-item);
+}
+
+/* Picture tiles: brushes, swatches, models, water and presets. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tile,
+.swatch,
+.model,
+.preset {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  border: 2px solid transparent;
+  border-radius: var(--shape-borderRadiusLarge);
+  background: var(--white-10);
+  color: var(--ui-designer-text);
+  font-size: 11px;
+}
+
+.tile {
+  height: 58px;
+}
+
+.tile svg {
+  width: 22px;
+  height: 22px;
+}
+
+.tile:hover,
+.swatch:hover,
+.model:hover,
+.preset:hover {
+  background: var(--palette-whiteTransparent-soft);
+}
+
+.tile[aria-checked="true"],
+.swatch[aria-checked="true"],
+.swatch[aria-pressed="true"],
+.model[aria-pressed="true"],
+.preset[aria-checked="true"] {
+  border-color: var(--ui-designer-text);
+  background: var(--selected-item);
+}
+
+.key {
+  position: absolute;
+  top: 3px;
+  right: 5px;
+  color: var(--ui-muted);
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.swatch {
+  padding: 4px 4px 6px;
+}
+
+.swatchArt {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--shape-borderRadiusMedium);
+  background-color: var(--panel);
+  background-position: center;
+  background-size: cover;
+  color: var(--ui-muted);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.swatch .key {
+  top: 6px;
+  right: 8px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--ui-designer-text);
+}
+
+.swatchAuto {
+  background: repeating-linear-gradient(135deg, var(--white-10) 0 6px, transparent 6px 12px);
+}
+
+.swatchAdd {
+  border: 1px dashed var(--ui-border-strong);
+  background: transparent;
+}
+
+.swatchName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.models {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.model {
+  height: 84px;
+  padding: 6px;
+  background: radial-gradient(circle at 50% 35%, #3b4a37, #22202a);
+}
+
+.model img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+}
+
+.model img.modelPicture {
+  width: 100%;
+  height: 44px;
+  border-radius: var(--shape-borderRadiusMedium);
+  object-fit: cover;
+}
+
+.model[aria-pressed="false"] img {
+  opacity: 0.55;
+}
+
+.model[data-problem] {
+  border-color: var(--error-main);
+}
+
+.waterStyles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.waterStyles .preset {
+  font-size: 12px;
+}
+
+.waterStyles .preset img {
+  height: 60px;
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.preset {
+  overflow: hidden;
+  padding: 0 0 6px;
+}
+
+.preset img {
+  width: 100%;
+  height: 72px;
+  object-fit: cover;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+}
+
+.action {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--shape-borderRadiusMedium);
+  background: var(--white-10);
+  color: var(--ui-designer-text);
+  font-size: 12px;
+}
+
+.action:hover:not(:disabled) {
+  background: var(--palette-whiteTransparent-soft);
+}
+
+.action[aria-pressed="true"] {
+  background: var(--selected-item);
+}
+
+.applyBar {
+  display: flex;
+  gap: 8px;
+}
+
+.segmented {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--palette-neutral-onyx);
+  border-radius: var(--r-control);
+}
+
+.segmented button {
+  flex: 1;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--ui-muted);
+}
+
+.segmented button[aria-checked="true"] {
+  background: var(--selected-item);
+  color: var(--ui-designer-text);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 4px 10px;
+  border: 1px solid var(--palette-neutral-onyx);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.chip[aria-checked="true"] {
+  border-color: var(--selected-item);
+  background: var(--selected-item);
+  color: var(--ui-designer-text);
+}
+
+.status {
+  margin: 0;
+  color: var(--ui-designer-text-value);
+}
+
+.inset {
+  padding: 10px;
+  border-radius: var(--shape-borderRadiusLarge);
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mini {
+  display: grid;
+  grid-template-columns: 64px 1fr 52px;
+  align-items: center;
+  gap: 8px;
+}
+
+.miniLabel {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.miniValue {
+  color: var(--ui-designer-text-value);
+  font-size: 12px;
+  text-align: right;
+}
+
+.mini input {
+  width: 100%;
+  accent-color: var(--primary-main);
+}
+
+/* Settings that rebake: everything that used to be on the panel, tucked away. */
+.popover {
+  position: absolute;
+  top: 12px;
+  left: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 300px;
+  max-height: calc(100% - 72px);
+  padding: 14px;
+  border-radius: var(--r-card);
+  background: var(--glass);
+  box-shadow: var(--float-shadow);
+  color: var(--ui-designer-text);
+}
+
+.popoverBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  margin: 0 -14px -14px;
+  padding: 0 14px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.toasts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.toast {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--shape-borderRadiusLarge);
+  background: var(--glass);
+  box-shadow: var(--float-shadow);
+  color: var(--ui-designer-text);
+  font-size: 12px;
+  pointer-events: auto;
+}
+
+.root > .toast {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  max-width: 320px;
+}
+
+.toast[data-kind="error"] {
+  border-left: 3px solid var(--error-main);
+}
+
+.bottom {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bottomRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.budget {
+  position: static;
+  width: 320px;
+}
+
+.gauge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 6px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.gaugeRing {
+  --tone: var(--success-main, #7cd67a);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: conic-gradient(var(--tone) var(--pct), var(--palette-neutral-onyx) 0);
+  -webkit-mask: radial-gradient(circle, transparent 5px, #000 6px);
+  mask: radial-gradient(circle, transparent 5px, #000 6px);
+}
+
+.gauge[data-level="near"] {
+  color: var(--warning-main, #ffbc5b);
+}
+
+.gauge[data-level="near"] .gaugeRing {
+  --tone: var(--warning-main, #ffbc5b);
+}
+
+.gauge[data-level="over"] {
+  color: var(--error-main);
+}
+
+.gauge[data-level="over"] .gaugeRing {
+  --tone: var(--error-main);
+}
+
+/* First run: the gallery fills the viewport. */
+.gallery {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 24px;
+  overflow-y: auto;
+  background: rgba(12, 11, 14, 0.86);
+}
+
+.galleryClose {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+
+.galleryTitle {
+  margin: 0;
+  color: var(--ui-designer-text);
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.galleryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 220px));
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+  max-width: 980px;
+}
+
+.galleryCard {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid var(--palette-neutral-onyx);
+  border-radius: var(--r-card);
+  background: var(--panel-2);
+  color: var(--ui-designer-text);
+  text-align: left;
+}
+
+.galleryCard:hover:not(:disabled) {
+  border-color: var(--ui-designer-text);
+}
+
+.galleryCard img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.galleryCard span {
+  padding: 12px 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.galleryCard[aria-busy="true"] {
+  border-color: var(--ui-designer-text);
+  opacity: 1;
+}
+
+.galleryNote {
+  margin: 0;
+  color: var(--ui-muted);
+}
+
+.inset img {
+  max-width: 100%;
+  height: 56px;
+  object-fit: contain;
+}
+
+.cursorLabel {
+  position: absolute;
+  z-index: 3;
+  padding: 3px 8px;
+  border-radius: var(--shape-borderRadiusMedium, 6px);
+  background: var(--glass);
+  color: var(--ui-designer-text, #fff);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: var(--float-shadow);
+  pointer-events: none !important;
+}
+
+.hintChip {
+  align-self: flex-end;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--glass);
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.hintChip kbd,
+.shortcuts kbd {
+  padding: 0 5px;
+  border: 1px solid var(--white-10);
+  border-radius: 4px;
+  font-family: inherit;
+  color: var(--ui-designer-text, #fff);
+}
+
+.shortcuts {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  width: 380px;
+  padding: 16px 20px;
+  border-radius: var(--shape-borderRadiusLarge, 12px);
+  background: var(--panel);
+  box-shadow: var(--float-shadow);
+  color: var(--ui-designer-text, #fff);
+  pointer-events: none !important;
+}
+
+.shortcutsTitle {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.shortcuts dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.shortcuts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.shortcuts dd {
+  margin: 0;
+  color: var(--ui-muted);
+}
+
+.hoverPreview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-card);
+  background: var(--glass);
+  box-shadow: var(--float-shadow);
+  color: var(--ui-designer-text, #fff);
+  font-size: 12px;
+  pointer-events: none !important;
+  animation: previewIn 120ms ease-out;
+}
+
+.hoverArt {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 120px;
+  height: 64px;
+  overflow: hidden;
+  border-radius: var(--shape-borderRadiusMedium, 6px);
+  background: var(--palette-neutral-onyx, #16141a);
+}
+
+.previewSwatch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
+}
+
+.previewImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.profileBefore {
+  fill: none;
+  stroke: var(--ui-muted);
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
+}
+
+.profileAfter {
+  fill: none;
+  stroke: var(--success-main);
+  stroke-width: 3;
+  stroke-dasharray: 1;
+  animation: profileDraw 1.8s ease-in-out infinite;
+}
+
+@keyframes profileDraw {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  55%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes previewIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hoverPreview,
+  .profileAfter {
+    animation: none;
+  }
+}
+
+.toastRow {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.previewModel {
+  object-fit: contain;
+}
+
+.biomes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.biomeTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 4px 6px;
+  border: 2px solid transparent;
+  border-radius: var(--shape-borderRadiusLarge, 12px);
+  background: var(--ui-designer-control-bg);
+  color: var(--ui-designer-text, #fff);
+  font-size: 12px;
+}
+
+.biomeTile[aria-checked="true"] {
+  border-color: var(--ui-designer-text, #fff);
+  background: var(--selected-item);
+}
+
+.biomeTile:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.biomeArt {
+  width: 100%;
+  height: 52px;
+  border-radius: var(--shape-borderRadiusMedium, 6px);
+  object-fit: cover;
+}
+
+.biomeMore {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.biomeList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.biomeList li {
+  display: flex;
+  justify-content: space-between;
+}
+
+.biomeList li span:last-child {
+  color: var(--ui-muted);
+}
+
+/* A short viewport: a tighter toolbar keeps clear of the gauge. */
+@container (max-height: 640px) {
+  .strip {
+    gap: 2px;
+    padding: 6px;
+  }
+
+  .toolButton {
+    width: 40px;
+    height: 40px;
+  }
+
+  .side {
+    left: 80px;
+  }
+}
+
+.moreButton {
+  position: relative;
+}
+
+.changedDot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+/* A hint's wrapper lays out as if its control stood there; the tip anchors on the control. */
+.hint {
+  display: contents;
+}
+
+/* The viewport toolbar's tip (ToolButton), so the terrain hints match it. */
+.hintTip {
+  --tooltip-bg: var(--palette-neutral-onyxDark1);
+  --tooltip-text: var(--palette-neutral-softWhite);
+  --tooltip-weight: 400;
+  --tooltip-radius: 8px;
+  --tooltip-pad: 6px 10px;
+  border: 1px solid var(--white-10);
+}

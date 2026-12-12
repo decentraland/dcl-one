@@ -26,6 +26,7 @@ import {
   useHotkey,
 } from '../../../hooks/useHotkey';
 import type { EditorCameraMode } from '../../../lib/renderer/types';
+import { EditorToolButtons } from '../../EditorTools';
 import { BevyGizmos } from '../BevyGizmos';
 import { PreviewControls } from '../PreviewControls';
 import { ToolButton, ToolFrame, ToolGroup } from '../ToolButton';
@@ -175,6 +176,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
           </ToolButton>
         </ToolGroup>
         <BevyGizmos />
+        <EditorToolButtons variant="bevy" />
         {audio && (
           <ToolFrame>
             <ToolButton

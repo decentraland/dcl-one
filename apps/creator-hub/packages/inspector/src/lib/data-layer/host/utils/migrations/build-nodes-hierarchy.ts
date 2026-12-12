@@ -4,6 +4,7 @@ import { CoreComponents } from '../../../../sdk/components';
 import type { EditorComponentsTypes, Node, SdkComponents } from '../../../../sdk/components';
 import { EditorComponentNames } from '../../../../sdk/components';
 import { cleanPush } from '../../../../utils/array';
+import { toNode, withRootNode } from '../../../../sdk/nodes';
 
 /**
  * Build Node component hierarchy from current engine status
@@ -62,19 +63,22 @@ export function buildNodesHierarchy(engine: IEngine): Node[] {
 }
 
 export function buildNodesHierarchyIfNotExists(engine: IEngine) {
-  const Nodes = engine.getComponentOrNull(
-    EditorComponentNames.Nodes,
-  ) as LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Nodes']> | null;
-
-  if (Nodes) {
+  // A composite saved before the editor wrote Nodes defines the component only once the
+  // editor's components are registered, after this migration runs: look it up when the
+  // system runs, not now, or the Player and Camera migration makes Nodes without the root.
+  function hierarchySystem() {
+    engine.removeSystem(hierarchySystem);
+    const Nodes = engine.getComponentOrNull(
+      EditorComponentNames.Nodes,
+    ) as LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Nodes']> | null;
+    if (!Nodes) return;
     const value = Nodes.getOrNull(engine.RootEntity)?.value || [];
-    if (value.length) return;
-
-    function hierarchySystem() {
-      engine.removeSystem(hierarchySystem);
-      Nodes!.createOrReplace(engine.RootEntity, { value: buildNodesHierarchy(engine) });
+    if (!value.length) {
+      Nodes.createOrReplace(engine.RootEntity, { value: buildNodesHierarchy(engine) });
+    } else if (!value.some(node => node.entity === engine.RootEntity)) {
+      Nodes.createOrReplace(engine.RootEntity, { value: withRootNode(value).map(toNode) });
     }
-
-    engine.addSystem(hierarchySystem);
   }
+
+  engine.addSystem(hierarchySystem);
 }

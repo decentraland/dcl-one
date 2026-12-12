@@ -794,6 +794,8 @@ export function EditorPage() {
     userId,
     // Dev/QA only: never honor the dev-CDN toggle in a production release.
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
+    experimentalTools:
+      IS_NON_PRODUCTION_BUILD && settings.experimentalTerrain ? ['dcl.terrain'] : [],
   });
 
   // Drag the divider on the AI panel's left edge to resize it. A transparent overlay covers

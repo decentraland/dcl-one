@@ -16,7 +16,9 @@ import {
 } from './camera';
 import {
   getGroundPointAtPointer,
+  getPointerRayAtPointer,
   getSceneOffset,
+  setGizmoGround,
   setSpawnGizmo,
   setupGizmo,
   setSelectedEntity,
@@ -26,9 +28,11 @@ import {
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
+import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
+import { setToolCameraHeld, setToolOverlay, setToolPointer, setupToolSurface } from './tool';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -125,6 +129,7 @@ export function main(): void {
         kind: 'drop-point',
         id: msg.id,
         position: getGroundPointAtPointer(msg.ndc),
+        ray: getPointerRayAtPointer(msg.ndc),
       });
       return;
     }
@@ -150,6 +155,10 @@ export function main(): void {
       return;
     }
     // Show/hide the spawn-point move-handle at a scene-local position.
+    if (msg.kind === 'gizmo-ground') {
+      setGizmoGround(msg.lift);
+      return;
+    }
     if (msg.kind === 'set-spawn-gizmo') {
       setSpawnGizmo(msg.position);
       return;
@@ -198,6 +207,18 @@ export function main(): void {
     }
     // Enable/disable viewport editing (click-to-pick + gizmo grab). Disabled lets
     // clicks reach the running scene so the user can test mechanics (#1458).
+    if (msg.kind === 'set-tool-pointer') {
+      setToolPointer(msg.capture, msg.stream);
+      return;
+    }
+    if (msg.kind === 'set-tool-camera-held') {
+      setToolCameraHeld(msg.held);
+      return;
+    }
+    if (msg.kind === 'set-tool-overlay') {
+      setToolOverlay(msg.id, msg.lines);
+      return;
+    }
     if (msg.kind === 'set-editing-enabled') {
       setEditingEnabled(msg.enabled);
       return;
@@ -211,6 +232,7 @@ export function main(): void {
 
   // setupGizmo installs the pointer-down handler (grab-or-pick) + drag system.
   setupGizmo();
+  setupToolSurface();
   // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
   // setupActivityReporting installs the player-move sampler (idle until reporting).
@@ -500,6 +522,14 @@ async function resetScene(kind: 'reset-scene' | 'reload-scene'): Promise<void> {
           await sceneUi.reassert();
         }
         bus.postToPage({ kind: 'reset-complete', ok: true });
+        // The teleport above lands before the new instance's models, so the player may
+        // have fallen through the ground meanwhile; put them back once it is there.
+        const spawn = getDefaultSpawnWorld();
+        if (spawn) {
+          void landAfterReload((cmd, args) => api.consoleCommand(cmd, args), spawn).catch(e =>
+            console.error('[bevy-agent] landing after reload failed:', e),
+          );
+        }
         return;
       }
     } catch (e) {
@@ -557,7 +587,7 @@ async function teleportPlayerToSpawn(): Promise<void> {
   const spawn = getDefaultSpawnWorld();
   if (!api || !spawn) return;
   try {
-    await api.consoleCommand('move_player_to', [String(spawn.x), String(spawn.y), String(spawn.z)]);
+    await placeOnSpawn((cmd, args) => api.consoleCommand(cmd, args), spawn);
   } catch (e) {
     console.error('[bevy-agent] teleport to spawn failed:', e);
   }

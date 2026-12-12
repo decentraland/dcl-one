@@ -224,3 +224,25 @@ describe('gltf-container sidecar texture resolution', () => {
     expect(getFile).toHaveBeenCalledWith(`${GLB_DIR}/wood.png`);
   });
 });
+
+describe('when a model carries the terrain tool water', () => {
+  let scene: BABYLON.Scene;
+  beforeEach(() => {
+    scene = new BABYLON.Scene(new BABYLON.NullEngine());
+  });
+  afterEach(() => {
+    scene.dispose();
+  });
+
+  it('should dim the sky its water reflects', () => {
+    const swamp = new BABYLON.PBRMaterial('water_swamp', scene);
+    fns.dimTerrainWater(swamp);
+    expect(swamp.environmentIntensity).toBe(fns.TERRAIN_WATER_ENVIRONMENT);
+  });
+
+  it('should leave other materials as they are', () => {
+    const rock = new BABYLON.PBRMaterial('water_rock_texture', scene);
+    fns.dimTerrainWater(rock);
+    expect(rock.environmentIntensity).toBe(1);
+  });
+});

@@ -23,6 +23,7 @@ import { createActivityBridge } from './activity-bridge';
 import { combineActivitySources, createSceneObserver } from './scene-observer';
 import { createCameraBridge } from './camera-bridge';
 import { createDropPointBridge } from './drop-point-bridge';
+import { createBevyToolSurface } from './tool-surface-bridge';
 import { createForwardEditBridge } from './forward-edits';
 import { createBuildReloadBridge } from './build-reload-bridge';
 import { createInputFocusBridge } from './input-focus-bridge';
@@ -270,6 +271,7 @@ export function registerBevyRenderer(): void {
 
         bevy.attachEngine(engineWindow);
         modifiers.retarget(engineWindow as unknown as Window);
+        toolSurface.retarget(engineWindow as unknown as Window);
 
         // Forward inspector edits into the running engine scene as console commands
         // (the only live-edit path — the loaded scene has no CRDT channel back in).
@@ -419,7 +421,32 @@ export function registerBevyRenderer(): void {
       // Drag-drop placement: the agent raycasts the ground under the pointer and
       // replies over the bus; wire it into the renderer's getPointerWorldPoint.
       const dropPoint = createDropPointBridge();
-      bevy.setDropPointResolver(ndc => dropPoint.query(ndc));
+      bevy.setDropPointResolver(
+        ndc => dropPoint.query(ndc),
+        ndc => dropPoint.queryRay(ndc),
+      );
+
+      // Editor tools (terrain): pointer rays and lines through the agent, preview
+      // models and hiding through the forward bridge (tool-surface-bridge.ts).
+      const toolSurface = createBevyToolSurface({
+        forward: () => forwardBridge,
+        modifiers: () => ({
+          shift: modifiers.isShift(),
+          ctrl: modifiers.isMultiSelect() && !modifiers.isShift(),
+          alt: false,
+        }),
+        iframe: engine.iframe,
+        engineWindow: engine.engineWindow as unknown as Window,
+        hostWindow: window,
+        console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
+        releasePointerLock: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.exitPointerLock?.(),
+      });
+      bevy.tools = toolSurface;
+      // The scene preview hands the viewport to the scene: the tool's brush ring hides with
+      // the gizmo, and comes back when editing resumes.
+      toolSurface.setSuspended(!bevy.interaction.isEditingEnabled());
+      bevy.interaction.onEditingChange(enabled => toolSurface.setSuspended(!enabled));
 
       // Editor camera: the toggle posts the chosen mode to the agent, which
       // enacts the fly-camera takeover in the engine. The agent also streams the
@@ -454,6 +481,7 @@ export function registerBevyRenderer(): void {
           // The scene is pinned now: re-read what its code made, in case the read when
           // forwarding armed came too early (a reboot while stopped, during agent login).
           forwardBridge?.refreshEngineScene();
+          toolSurface.resend();
         },
       });
       // The player's avatar is hidden while the scene is stopped and the user drives
@@ -792,6 +820,7 @@ export function registerBevyRenderer(): void {
           sceneRunBridge.disconnect();
           cameraBridge.disconnect();
           dropPoint.disconnect();
+          toolSurface.disconnect();
           disconnectSelection();
           disconnectPick();
           disconnectHoverHint();

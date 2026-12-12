@@ -1,0 +1,366 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label {
+  color: var(--ui-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.text,
+.hint,
+.error {
+  margin: 0;
+}
+
+.hint {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.error {
+  color: var(--error-main);
+}
+
+.brushes {
+  display: flex;
+  height: var(--controlHeight-small);
+  overflow: hidden;
+  border: 1px solid var(--white-10);
+  border-radius: var(--r-control);
+}
+
+.brush {
+  flex: 1 1 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.brush + .brush {
+  border-left: 1px solid var(--white-10);
+}
+
+.brush:hover {
+  background: var(--palette-whiteTransparent-soft);
+}
+
+.brush[aria-checked="true"] {
+  background: var(--selected-item);
+  color: var(--ui-designer-text);
+}
+
+.brush:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.layers {
+  display: grid;
+  /* Equal columns however long a layer's name is; the name ends in an ellipsis. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.layer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ui-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.layer:hover {
+  background: var(--palette-whiteTransparent-soft);
+}
+
+.layer[aria-checked="true"] {
+  border-color: var(--ui-designer-text);
+  color: var(--ui-designer-text);
+}
+
+.layer:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 4px;
+  background-color: var(--white-10);
+  background-size: cover;
+}
+
+.layerEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--r-control);
+  background: var(--white-10);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fileInput {
+  display: none;
+}
+
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.row > :first-child {
+  flex: 1;
+}
+
+/* Two sliders side by side, each half the width. */
+.pair {
+  display: flex;
+  gap: 8px;
+}
+
+.pair > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ui-muted);
+  cursor: pointer;
+}
+
+.iconButton:hover,
+.iconButton[aria-expanded="true"] {
+  background: var(--palette-whiteTransparent-soft);
+  color: var(--ui-designer-text);
+}
+
+.iconButton:focus-visible,
+.catalogItem:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  --meter-ground: var(--palette-neutral-gray3);
+  --meter-scatter: #5fb36b;
+}
+
+.meterBar {
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--white-10);
+}
+
+.meterGround {
+  background: var(--meter-ground);
+}
+
+.meterScatter {
+  background: var(--meter-scatter);
+}
+
+.meter[data-level="near"] {
+  --meter-ground: #e0a030;
+}
+
+.meter[data-level="over"] {
+  --meter-ground: var(--error-main);
+}
+
+.meterText {
+  color: var(--ui-muted);
+  font-size: 11px;
+}
+
+.meter[data-level="over"] .meterText {
+  color: var(--error-main);
+}
+
+.settings {
+  padding: 8px;
+  border-radius: var(--r-control);
+  background: var(--white-10);
+}
+
+.itemTitle {
+  color: var(--ui-designer-text);
+  font-size: 13px;
+}
+
+.layerName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.catalogItem {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ui-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.catalogItem:hover {
+  border-color: var(--white-10);
+  background: var(--palette-whiteTransparent-soft);
+}
+
+.catalogItem img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+
+.rowBetween {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.heightmapPreview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 4px;
+  border: 1px dashed var(--white-10);
+  border-radius: var(--r-control);
+}
+
+/* Scaled to fit, keeping the scene's shape; clear areas show the checks behind. */
+.heightmapPreview canvas {
+  max-width: 100%;
+  max-height: 160px;
+  image-rendering: pixelated;
+  background: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%) 0 0 / 12px 12px;
+}
+
+/* Toggle chips: stamps, mask layers, the layers grass grows on. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.chips > .label {
+  flex-basis: 100%;
+}
+
+.chip {
+  padding: 3px 8px;
+  border: 1px solid var(--white-10);
+  border-radius: var(--r-control);
+  background: var(--white-10);
+  color: var(--ui-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chip[aria-pressed="true"],
+.chip[aria-checked="true"] {
+  border-color: var(--ui-designer-text);
+  color: var(--ui-designer-text);
+}
+
+.chip:focus-visible,
+.tintSwatch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.tintSwatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--white-10);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.legend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 0 4px;
+  list-style: none;
+  color: var(--ui-muted);
+  font-size: 11px;
+}
+
+.legendSwatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.readout {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meterText[data-over] {
+  color: var(--warning-main, var(--error-main));
+}

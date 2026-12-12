@@ -214,4 +214,25 @@ describe('EcsEntity', () => {
       entity.getGroupMeshesBoundingBox()!.boundingBox.maximumWorld,
     );
   });
+
+  it('should measure meshes under nested nodes in the entity space, before any render', () => {
+    // A model that repeats one box under two nodes, as a scattered-copies model does, on an
+    // entity standing away from the origin.
+    entity.position = new BABYLON.Vector3(16, 0, 16);
+    const model = new BABYLON.TransformNode('model', scene);
+    model.parent = entity;
+    for (const x of [3, 9]) {
+      const node = new BABYLON.TransformNode(`copy-${x}`, scene);
+      node.parent = model;
+      node.position = new BABYLON.Vector3(x, 0, 4);
+      const box = BABYLON.MeshBuilder.CreateBox(`box-${x}`, { size: 1 }, scene);
+      box.material = new BABYLON.StandardMaterial(`leaf-${x}`, scene);
+      box.parent = node;
+    }
+    const { minimum, maximum } = entity.getGroupMeshesBoundingBox()!.boundingBox;
+    expect(minimum.x).toBeCloseTo(2.5);
+    expect(maximum.x).toBeCloseTo(9.5);
+    expect(minimum.z).toBeCloseTo(3.5);
+    expect(maximum.z).toBeCloseTo(4.5);
+  });
 });
