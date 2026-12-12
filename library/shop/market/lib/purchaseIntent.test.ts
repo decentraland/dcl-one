@@ -13,6 +13,9 @@ const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const ATTACKER = "0x00000000000000000000000000000000000000ee";
 const SELLER = "0x00000000000000000000000000000000000000b2";
 const COLLECTION = "0x00000000000000000000000000000000000000c0";
+// The coupon contract (a CollectionDiscountCoupon), never the coupon manager that verifies it.
+const DISCOUNT_COUPON = "0x00000000000000000000000000000000000c0cc0";
+const OTHER_COUPON = "0x00000000000000000000000000000000000c0cc1";
 const OTHER_COLLECTION = "0x00000000000000000000000000000000000000c1";
 const CHAIN_ID = CHAIN.POLYGON;
 const SALT = `0x${CHAIN_ID.toString(16).padStart(64, "0")}`;
@@ -103,7 +106,7 @@ function coupon(opts: { discountPpm?: bigint; discountType?: bigint; address?: s
   return {
     signature: `0x${"22".repeat(65)}` as Hex,
     checks: CHECKS,
-    couponAddress: (opts.address ?? MARKET.couponManager) as Hex,
+    couponAddress: (opts.address ?? DISCOUNT_COUPON) as Hex,
     data: opts.data ?? encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }], [opts.discountType ?? 1n, opts.discountPpm ?? 100_000n, ROOT]),
     callerData: encodeAbiParameters([{ type: "tuple", components: [{ name: "proofs", type: "bytes32[][]" }] }], [{ proofs: [[ROOT]] }]),
   };
@@ -261,7 +264,7 @@ describe("a purchase paid with Credits", () => {
     expect(outcome(intent, metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address, { trailing: "00" })))).toBe("call");
     expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([listing()]), MARKET.address, { trailing: "00" })))).toBe("call");
     expect(outcome(purchase([resale({ method: "mana" })]), metaTx(MARKET, `${accept([listing()])}00` as Hex))).toBe("call");
-    const discounted = resale({ coupon: { couponAddress: MARKET.couponManager!, discountPpm: 100_000 } });
+    const discounted = resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 } });
     const longTerms = `${encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }], [1n, 100_000n, ROOT])}${"00".repeat(32)}` as Hex;
     expect(outcome(purchase([discounted]), metaTx(MANAGER, useCredits(acceptWithCoupon([listing()], [coupon({ data: longTerms })]), MARKET.address)))).toBe("call");
     expect(outcome(purchase([discounted]), metaTx(MANAGER, useCredits(acceptWithCoupon([listing()], [coupon()]), MARKET.address)))).toEqual([0]);
@@ -358,24 +361,26 @@ describe("a listing bought", () => {
   });
 
   it("settles a coupon unit only with that coupon, and a plain one only without", () => {
-    const priced = { couponAddress: MARKET.couponManager!, discountPpm: 100_000 };
+    const priced = { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 };
     const discounted = resale({ method: "mana", quote: mana(90n * MANA_WEI), coupon: priced });
     expect(outcome(purchase([discounted]), metaTx(MARKET, acceptWithCoupon([listing()], [coupon()])))).toEqual([0]);
     // Plain where a coupon was priced, a coupon where none was.
     expect(outcome(purchase([discounted]), metaTx(MARKET, accept([listing()])))).toBe("units");
     expect(outcome(purchase([resale({ method: "mana" })]), metaTx(MARKET, acceptWithCoupon([listing()], [coupon()])))).toBe("units");
-    // Another discount, kind or coupon contract (the marketplace's own manager only).
-    for (const other of [coupon({ discountPpm: 200_000n }), coupon({ discountType: 2n }), coupon({ address: ATTACKER })]) {
+    // Another discount, kind or coupon contract than the reviewed one: the manager's address isn't the coupon's either.
+    for (const other of [coupon({ discountPpm: 200_000n }), coupon({ discountType: 2n }), coupon({ address: ATTACKER }), coupon({ address: MARKET.couponManager! })]) {
       expect(outcome(purchase([discounted]), metaTx(MARKET, acceptWithCoupon([listing()], [other])))).toBe("units");
     }
-    expect(outcome(purchase([{ ...discounted, coupon: { ...priced, couponAddress: ATTACKER } }]), metaTx(MARKET, acceptWithCoupon([listing()], [coupon({ address: ATTACKER })])))).toBe("units");
     expect(outcome(purchase([{ ...discounted, coupon: { ...priced, couponAddress: ATTACKER } }]), metaTx(MARKET, acceptWithCoupon([listing()], [coupon()])))).toBe("units");
+    // The coupon contract the offer named is the one bound; the manager's allow-list decides whether it runs on chain.
+    const named = { ...discounted, coupon: { ...priced, couponAddress: OTHER_COUPON } };
+    expect(outcome(purchase([named]), metaTx(MARKET, acceptWithCoupon([listing()], [coupon({ address: OTHER_COUPON })])))).toEqual([0]);
     // The discounted MANA price, as the contract takes it.
     expect(outcome(purchase([{ ...discounted, quote: mana(PRICE) }]), metaTx(MARKET, acceptWithCoupon([listing()], [coupon()])))).toBe("units");
   });
 
   it("refuses a coupon list that doesn't pair one coupon with each listing, and a call that buys nothing", () => {
-    const discounted = resale({ coupon: { couponAddress: MARKET.couponManager!, discountPpm: 100_000 } });
+    const discounted = resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 } });
     expect(outcome(purchase([discounted, discounted]), metaTx(MANAGER, useCredits(acceptWithCoupon([listing(), listing()], [coupon()]), MARKET.address)))).toBe("call");
     expect(outcome(purchase([discounted]), metaTx(MANAGER, useCredits(acceptWithCoupon([listing()], [coupon(), coupon()]), MARKET.address)))).toBe("call");
     expect(outcome(purchase([resale()]), metaTx(MANAGER, useCredits(accept([]), MARKET.address)))).toBe("call");
@@ -435,10 +440,10 @@ describe("a purchase intent", () => {
     const bad: PurchaseIntent[] = [
       purchase([]),
       purchase([mint({ asset: { kind: "token", contract: COLLECTION, tokenId: 5n } })]),
-      purchase([mint({ coupon: { couponAddress: MARKET.couponManager!, discountPpm: 100_000 } })]),
-      purchase([resale({ coupon: { couponAddress: MARKET.couponManager!, discountPpm: 0 } })]),
-      purchase([resale({ coupon: { couponAddress: MARKET.couponManager!, discountPpm: 1_000_000 } })]),
-      purchase([resale({ coupon: { couponAddress: MARKET.couponManager!, discountPpm: 0.5 } })]),
+      purchase([mint({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 100_000 } })]),
+      purchase([resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 0 } })]),
+      purchase([resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 1_000_000 } })]),
+      purchase([resale({ coupon: { couponAddress: DISCOUNT_COUPON, discountPpm: 0.5 } })]),
       purchase([resale({ coupon: { couponAddress: "not an address", discountPpm: 100_000 } })]),
       purchase([mint()], { account: "someone" }),
       purchase([mint()], { manager: "not an address" }),

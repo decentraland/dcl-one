@@ -263,11 +263,12 @@ function fits(item: Settled, unit: PurchaseUnit, credited: boolean, chainId: Cha
     );
   }
   const { trade, coupon } = item;
-  // The coupon the offer was priced with, for its very discount, or none.
+  // The coupon the offer was priced with, for its very discount, or none. `couponAddress` is the coupon contract (the
+  // offer's), not the coupon manager: the marketplace's own manager verifies the coupon and runs only the contracts it
+  // allows, and the marketplace is the unit's.
   if (!coupon !== !unit.coupon) return false;
   if (coupon && unit.coupon) {
-    const manager = BOOK.chainContracts(chainId)?.offChainMarketplaces.find((m) => m.address === item.contract)?.couponManager ?? null;
-    if (coupon.couponAddress !== unit.coupon.couponAddress.toLowerCase() || coupon.couponAddress !== manager) return false;
+    if (coupon.couponAddress !== unit.coupon.couponAddress.toLowerCase()) return false;
     if (coupon.discountType !== BigInt(RATE_DISCOUNT) || coupon.discount !== BigInt(unit.coupon.discountPpm)) return false;
   }
   // Every item the listing sends goes to the account; one of them is the unit's (only one, unless a bundle).

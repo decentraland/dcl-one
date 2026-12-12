@@ -1530,6 +1530,29 @@ describe("an email account's purchase, signed only against what the buyer confir
     expect(short.h.relay.posts).toHaveLength(0);
   });
 
+  it("a discounted sale: its coupon contract, not the manager that verifies it, is the one the units hold", async () => {
+    const now = Date.now();
+    const live: ListingCoupon = {
+      id: "sale-1",
+      signer: BOOK.creator,
+      couponManager: getCouponManagerForTrade(creatorTrade())!,
+      couponAddress: CREATOR_COUPON_ADDRESS,
+      checks: { uses: 10, expiration: now + 86_400_000, effective: now - 1_000, salt: "0x00", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      discountType: 1,
+      discount: 100_000,
+      root: `0x${"00".repeat(32)}`,
+      signature: `0x${"bb".repeat(65)}`,
+      proof: [],
+    } as ListingCoupon;
+    expect(live.couponAddress.toLowerCase()).not.toBe(live.couponManager.toLowerCase());
+    const h = await harness({ session: web2(), offer: creatorOrder(web2(), "wearable", 100_000), resolvers: { coupon: async () => live } });
+    expect([...h.resolved.values()][0]).toMatchObject({ coupon: { id: "sale-1", couponAddress: CREATOR_COUPON_ADDRESS } });
+    const { deps, signBound } = boundTo(h);
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(h.relay.posts).toHaveLength(1);
+  });
+
   it("refuses the group's call under a confirmation of another item, signing and sending nothing", async () => {
     const h = await harness({ session: web2() });
     const other = { ...h.line, asset: { ...h.line.asset, token: { kind: "item", itemId: "8" } } } as CartLine;
