@@ -9270,11 +9270,13 @@ into `shop.committee_event`: on mainnet the two `matic` contracts from block
 15,202,000, on Amoy the single `amoy` one from block 5,706,678. It reads the
 `TRADE_RPC_URLS` entry of the chain the catalogue indexes
 (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`), else `RPC_ENDPOINT_POLYGON` where that
-is the chain `ETH_NETWORK` pairs, once the endpoint answers that chain id
-(tens of
-rows, appended with the cursor advance in `shop.chain_cursor`, deleted past a
-reorg rewind). The rows stay on `matic`; the cursor's `chain_id` tells the
-chains apart. When Polygon is in scope, including the default two-network
+is the chain `ETH_NETWORK` pairs, once the endpoint answers that chain id.
+The walk appends tens of rows with the cursor advance in `shop.chain_cursor`
+and deletes the suffix on a reorg. A window with no matching logs advances
+the cursor without inserting into `shop.committee_event`. The rows stay on
+`matic` and the cursor's `chain_id` tells the chains apart.
+
+When Polygon is in scope, including the default two-network
 request, `GET /v1/accounts` returns HTTP 503 `committee-index` if its
 committee gate is disabled or lacks a fresh fold covering the published sales
 block. The page includes every indexed member through that block, including

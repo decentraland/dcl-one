@@ -198,6 +198,26 @@ A page notified an available competing writer after acquiring the cursor. The pa
 
 These gate runs used a local archive response, no competing writer, and real cadence sleeps and publication commits. Timing started at the final archive window. Earlier archive catch-up time depends on provider history and the walk's spare budget. The last page completed the archive marker. The next ordinary publication acknowledged the book writes. Cold runs evicted the private database files and began with zero Shop shared buffers.
 
+## Committee event windows
+
+The Polygon committee writer skips the event insert when a verified window
+has no matching logs. The cursor still advances and can publish. A statement
+trigger in `a_committee_pass_without_new_logs_refreshes_the_publish` rejects
+even an insert with no rows while the test checks that publication advances.
+
+A local PostgreSQL 18.7 replay used four windows of 1,024 blocks per pass,
+a loopback RPC source and `pg_stat_statements` scoped to the scratch database.
+The counts include the walker's verification and publication work.
+
+| Warm pass | SQL calls before | SQL calls after | HTTP requests in both | Event rows inserted in both |
+| --- | ---: | ---: | ---: | ---: |
+| 4,096 new blocks, no events | 57 | 53 | 22 | 0 |
+| 4,096 new blocks, one event every four blocks | 57 | 57 | 22 | 1,024 |
+| Head unchanged | 17 | 17 | 6 | 0 |
+
+The dense case exercises the insert path. Real committee history has tens
+of events. Production savings depend on how many windows contain none.
+
 ## Bids fold (2026-12-05)
 
 **Fault:** the bids fold runs about four times a minute per network. Each

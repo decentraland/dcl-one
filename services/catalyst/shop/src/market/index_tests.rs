@@ -9681,6 +9681,17 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     let (is_ready, folded) = ready().await;
     assert!(is_ready, "the same head republishes");
 
+    // A statement trigger catches even an INSERT selecting zero rows.
+    sqlx::raw_sql(
+        "CREATE FUNCTION shop.reject_empty_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'unexpected committee insert'; END $$;
+         CREATE TRIGGER reject_empty_insert BEFORE INSERT ON shop.committee_event
+         FOR EACH STATEMENT EXECUTE FUNCTION shop.reject_empty_insert()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
     // New blocks, none with a MemberSet.
     age_out().await;
     *chain.head.lock() = s + 200;

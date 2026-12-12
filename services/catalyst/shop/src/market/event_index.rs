@@ -34,7 +34,7 @@ pub trait StoredEvent: Sized + Send + Sync {
     /// The indexed arguments exclude the signature in topic zero.
     fn decode(indexed: &[String], data: &str) -> anyhow::Result<Self>;
 
-    /// Insert in chain order, ignoring duplicate positions. Return the
+    /// Insert a nonempty batch in order, ignoring duplicates. Return the
     /// number of rows actually written.
     fn insert(
         conn: &mut PgConnection,
@@ -151,6 +151,10 @@ impl<E: StoredEvent> ChainIndex for EventIndex<E> {
         logs: &[RpcLog],
         times: &HashMap<i64, i64>,
     ) -> anyhow::Result<usize> {
+        // The walker still advances the cursor and can publish this window.
+        if logs.is_empty() {
+            return Ok(0);
+        }
         let rows = logs
             .iter()
             .map(|log| self.decode(log, times))
