@@ -432,7 +432,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         controls={mine.active ? undefined : (
           <EventsDatePicker
             today={today}
-            value={days[0].key}
+            value={days[0]?.key ?? today}
             onSelect={(date) => setParams((prev) => withStartDate(prev, date, today), { preventScrollReset: true })}
           />
         )}
