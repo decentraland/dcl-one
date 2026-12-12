@@ -8426,10 +8426,6 @@
         {
           "name": "roustan.webp",
           "kind": "regular"
-        },
-        {
-          "name": "seek_handle.svg",
-          "kind": "regular"
         }
       ]
     },
@@ -22385,7 +22381,7 @@
     },
     {
       "path": "library/ui/components/Slider/Slider.module.css",
-      "sha256": "a7ae080b11a08883a8131897d8d78db9196d4a1dc3bf6f69b5e68d353675c25b"
+      "sha256": "1b60e17273179442ff4274ceb2d884ba0f086a40792a86dab4dcaa6c521d188d"
     },
     {
       "path": "library/ui/components/Slider/Slider.tsx",
@@ -22541,7 +22537,7 @@
     },
     {
       "path": "library/ui/components/VideoCard/VideoCard.tsx",
-      "sha256": "3d15f351da843616e7474b8cd7a5d582e2f5da7bedee30c2f8777e2936cd27b5"
+      "sha256": "9ad2c05f5505c381dc09c65db569e979d11eb57a5ca17ee633b59e974ef44450"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",

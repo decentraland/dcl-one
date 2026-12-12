@@ -231,7 +231,9 @@
   height: 28px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .media::-webkit-slider-thumb,
+  .media::-webkit-slider-thumb {
+    transition: none;
+  }
   .media::-moz-range-thumb {
     transition: none;
   }

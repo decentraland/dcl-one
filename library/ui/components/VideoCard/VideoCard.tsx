@@ -160,7 +160,13 @@ export function VideoCard({
   const toggle = () => {
     const media = video.current
     if (!media || !enabled) return
-    preview.current = false
+    if (preview.current) {
+      // A press on a hover preview takes it over: it keeps playing, now with sound.
+      preview.current = false
+      media.muted = false
+      setMuted(false)
+      return
+    }
     if (wanted.current) {
       ++playRequest.current
       wanted.current = false
@@ -179,8 +185,9 @@ export function VideoCard({
     preview.current = true
     void play(false)
   }
-  const endPreview = () => {
-    if (preview.current) {
+  const endPreview = (card: Element) => {
+    // A control holding the keyboard focus keeps the preview, so the focus does not fall to the page.
+    if (preview.current && !card.matches(':focus-within')) {
       preview.current = false
       stop()
     }
@@ -216,7 +223,7 @@ export function VideoCard({
         if (event.pointerType === 'mouse' && event.buttons === 0) startPreview()
       }}
       onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse') endPreview()
+        if (event.pointerType === 'mouse') endPreview(event.currentTarget)
       }}
     >
       <div className={styles.media}>
@@ -265,7 +272,7 @@ export function VideoCard({
             </span>
           ) : null}
         </button>
-        {state === 'default' && (
+        {state === 'default' && duration > 0 && (
           <span className={styles.duration} aria-hidden="true">
             <EditorPlay size={16} />
             {timeLabel(duration)}

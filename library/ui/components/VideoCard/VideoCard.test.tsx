@@ -60,6 +60,14 @@ describe('VideoCard', () => {
     })
   })
 
+  describe('when the clip has no length yet, as a disabled carousel peek', () => {
+    it('should show no duration badge instead of 0:00', () => {
+      delete (HTMLMediaElement.prototype as { duration?: number }).duration
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" enabled={false} />)
+      expect(container.textContent).not.toContain('0:00')
+    })
+  })
+
   describe('when the creator has a line of info', () => {
     it('should show it in the footer, and leave it out when there is none', () => {
       const { rerender } = render(<VideoCard item={{ ...item, info: 'Creator info' }} labels={labels} as="div" />)
@@ -117,6 +125,32 @@ describe('VideoCard', () => {
       })
       expect(card.getAttribute('data-state')).toBe('playing')
       expect(container.querySelector('video')!.muted).toBe(false)
+    })
+
+    it('should keep playing with sound when the viewer presses the previewing clip', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse' }))
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pause: A' })))
+      expect(card.getAttribute('data-state')).toBe('playing')
+      expect(container.querySelector('video')!.muted).toBe(false)
+      act(() => {
+        fireEvent.pointerLeave(card, { pointerType: 'mouse' })
+      })
+      expect(card.getAttribute('data-state')).toBe('playing')
+    })
+
+    it('should keep the preview and the focused control when the mouse leaves with keyboard focus inside', async () => {
+      const { container } = render(<VideoCard item={item} labels={labels} as="div" />)
+      const card = container.querySelector('[data-state]')!
+      await act(async () => fireEvent.pointerEnter(card, { pointerType: 'mouse' }))
+      const sound = screen.getByRole('button', { name: 'Unmute' })
+      sound.focus()
+      act(() => {
+        fireEvent.pointerLeave(card, { pointerType: 'mouse' })
+      })
+      expect(card.getAttribute('data-state')).toBe('playing')
+      expect(document.activeElement).toBe(sound)
     })
 
     it('should not play when the mouse arrives with a button held, as at the end of a carousel drag', async () => {
