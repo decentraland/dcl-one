@@ -2301,13 +2301,8 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    /// An incremental fold with no event of its venue past `since` does not
-    /// read the listings: it completes while another transaction holds
-    /// `signatures.rental_listings` in ACCESS EXCLUSIVE mode, which the
-    /// verdict query would wait on even when it touches no row. An event of
-    /// another venue past `since` does not wake it. A new event of the venue
-    /// still takes its verdict, and a rebuild (`since` < 0) still revisits
-    /// every listing with no new event.
+    /// An idle Sepolia fold leaves the current generation unlocked. A new
+    /// owner records its generation and fences the previous owner.
     #[tokio::test]
     async fn sepolia_records_progress_once_per_owner_and_still_fences_idle_folds() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -2351,6 +2346,13 @@ pub(crate) mod tests {
         assert_eq!(updated, next.generation);
     }
 
+    /// An incremental fold with no event of its venue past `since` does not
+    /// read the listings: it completes while another transaction holds
+    /// `signatures.rental_listings` in ACCESS EXCLUSIVE mode, which the
+    /// verdict query would wait on even when it touches no row. An event of
+    /// another venue past `since` does not wake it. A new event of the venue
+    /// still takes its verdict, and a rebuild (`since` < 0) still revisits
+    /// every listing with no new event.
     #[tokio::test]
     async fn an_idle_fold_reads_no_listing_and_a_rebuild_still_does() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
