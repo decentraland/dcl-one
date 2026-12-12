@@ -1747,6 +1747,36 @@ pub(crate) mod tests {
     use alloy_primitives::{B256, FixedBytes, U256, keccak256};
     use alloy_sol_types::{SolValue, sol_data};
 
+    #[tokio::test]
+    async fn a_cancellation_stores_sql_null_assets() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let row = TradeEvent {
+            block_number: 1,
+            log_index: 0,
+            block_time: 1,
+            marketplace_address: "market".into(),
+            kind: KIND_SIGNATURE_CANCELLED,
+            caller: "caller".into(),
+            hashed_signature: Some("signature".into()),
+            new_index: None,
+            signer: None,
+            assets: None,
+            tx_hash: "tx".into(),
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            insert_events(&mut conn, ChainNet::Matic, &[row])
+                .await
+                .unwrap(),
+            1
+        );
+        let absent: bool = sqlx::query_scalar("SELECT assets IS NULL FROM shop.trade_event WHERE network = 'matic' AND block_number = 1 AND log_index = 0")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert!(absent);
+    }
+
     #[test]
     fn the_topics_are_the_keccak_of_their_signatures() {
         let tuple = "(address,bytes,(uint256,uint256,uint256,bytes32,uint256,uint256,bytes32,bytes32[],(address,bytes4,bytes,bool)[]),(uint256,address,uint256,address,bytes)[],(uint256,address,uint256,address,bytes)[])";
