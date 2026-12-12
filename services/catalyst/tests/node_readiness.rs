@@ -508,7 +508,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let (successor, claimed) = tokio::time::timeout(Duration::from_secs(120), async {
+    let successor = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             assert!(standby.try_wait().unwrap().is_none(), "standby exited");
             let swept: bool = sqlx::query_scalar(
@@ -518,12 +518,10 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .await
             .unwrap();
             if swept
-                && let Some(held) = holder().await
-                && held.0 != original
-                // The advisory locks are visible before the fence updates commit.
-                && held.1 > generation
+                && let Some((pid, _)) = holder().await
+                && pid != original
             {
-                break held;
+                break pid;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -534,10 +532,28 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         "the standby held the general leases and swept the bucket in {:?}",
         started.elapsed()
     );
-    assert!(
-        claimed > generation,
-        "the successor claimed a later generation: {claimed} after {generation}"
-    );
+    // The advisory locks are visible before the fence updates commit.
+    let mut last = None;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(standby.try_wait().unwrap().is_none(), "standby exited");
+            last = holder().await;
+            if let Some((pid, claimed)) = last
+                && pid == successor
+                && claimed > generation
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "standby PID {successor} failed to advance both fences past generation {generation}, \
+             last (PID, minimum generation) was {last:?}"
+        )
+    });
     // Every lease the primary held, not only the cleanup leases, is taken here.
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
