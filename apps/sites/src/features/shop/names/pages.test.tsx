@@ -713,30 +713,42 @@ describe("the NAME buy dialog", () => {
     expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(expect.arrayContaining(["Cancel", "Buy Credits"]));
   });
 
-  it("the Credits order being created: Completing transaction..., with no way to dismiss it", async () => {
-    vi.stubGlobal("location", { ...window.location, assign: vi.fn() });
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
-    let answer = () => {};
-    const answered = new Promise<void>((r) => (answer = r));
-    const order: Answer = async () => {
-      await answered;
-      return { body: { orderId: "o1", url: "https://checkout.stripe.test/o1" } };
-    };
-    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": order } });
-    const dialog = await open();
-    await toPacks(dialog);
-    await orderPack(dialog);
-    const status = await within(dialog).findByText("Completing transaction...");
-    expect(dialog).toHaveAccessibleName("Buy Credits");
-    expect(status).toHaveFocus();
-    expect(within(dialog).getByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button")).toBeNull();
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(screen.getByRole("dialog", { name: "Buy Credits" })).toBe(dialog);
-    answer();
-  });
+  it.each(["the close button", "Escape"] as const)(
+    "the Credits order being created: Completing transaction..., which the buyer can leave by %s, its late answer opening nothing",
+    async (leave) => {
+      const assign = vi.fn();
+      vi.stubGlobal("location", { ...window.location, assign });
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      // The order doesn't answer until the buyer has left: a request that hangs.
+      let answer = () => {};
+      const answered = new Promise<void>((r) => (answer = r));
+      const order: Answer = async () => {
+        await answered;
+        return { body: { orderId: "o1", url: "https://checkout.stripe.test/o1" } };
+      };
+      const { client } = setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": order } });
+      const dialog = await open();
+      await toPacks(dialog);
+      await orderPack(dialog);
+      const status = await within(dialog).findByText("Completing transaction...");
+      expect(dialog).toHaveAccessibleName("Buy Credits");
+      expect(status).toHaveFocus();
+      expect(within(dialog).getByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
+      // No footer: the dialog's own close is the only control.
+      expect(within(dialog).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
+      if (leave === "Escape") fireEvent.keyDown(dialog, { key: "Escape" });
+      else fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      answer();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(client.requests.filter((r) => r.url.endsWith("/pack-orders"))).toHaveLength(1);
+      expect(assign).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+      expect(takeTopUpReturn(Date.now(), "o1")).toBeNull();
+    },
+  );
 
   it("an order that fails writes no NAME and no way back, and leaves the title focused over the error", async () => {
     setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { status: 500, body: { ok: false, message: "boom" } } } });

@@ -209,7 +209,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const started = useRef(false);
   // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
   const attempts = useReviewAttempts();
-  const busy = phase === "completing" || phase === "ordering";
+  // Only the purchase holds the dialog open. A Credits order being created can still be left: closing ends its attempt,
+  // so an answer that comes later opens no checkout and saves nothing.
+  const busy = phase === "completing";
 
   const creditsQuote = offerQuote(offer, "credits");
   const priceCredits = creditsQuote?.method === "credits" ? creditsCeil(creditsQuote.quoted) : null;

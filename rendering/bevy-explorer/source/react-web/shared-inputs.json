@@ -11149,6 +11149,10 @@
       "path": "library/ui/components/CreditsPack",
       "entries": [
         {
+          "name": "CreditsPack.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "CreditsPack.module.css",
           "kind": "regular"
         },
