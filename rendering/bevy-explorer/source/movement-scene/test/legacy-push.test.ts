@@ -192,3 +192,20 @@ test('a jump under a legacy force rises against 4g - F, or 2g - F while the key 
     assert.ok(kept < held && kept > held - 0.15, `held, ${fps} fps: ${kept} against ${held}`)
   }
 })
+
+test('a legacy force over 4g builds no speed past the cap on the speed sent', () => {
+  // 60 m/s² for 5 s would build about 100 m/s; capped at 50, the player stops rising about 1.25 s after the force ends
+  resetLegacy()
+  const h = 1 / 60
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  let rising = 0
+  for (let i = 0; i < 20 * 60; i++) {
+    arriveLegacy(undefined, i * h < 5 ? up(60) : undefined)
+    legacyHoldsGravity(model, false)
+    handOver(model, 10)
+    const v = stepLegacy(h, false, false).y
+    assert.ok(Math.abs(v) <= 50 + 1e-9, `${v} m/s`)
+    if (i * h >= 5 && v > 0) rising += h
+  }
+  assert.ok(Math.abs(rising - 50 / 40) < 0.05, `rose ${rising} s after the force`)
+})

@@ -173,7 +173,6 @@ settings:
 
 overrides:
   '@dcl/asset-packs': 2.15.3
-  '@dcl/quests-client>@dcl/sdk': npm:@dcl-regenesislabs/sdk@7.35.3-49017606031.commit-99033a4
 
 importers:
 

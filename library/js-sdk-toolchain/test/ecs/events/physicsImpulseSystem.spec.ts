@@ -199,4 +199,21 @@ describe('Physics impulse helper system should', () => {
     expect(impulse.vector).toBeUndefined()
     expect(impulse.physicsVector).toEqual({ x: 0, y: 3, z: 0 })
   })
+
+  it('start a new event with only the next tick style when the style changes between ticks', async () => {
+    const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
+
+    await tick()
+    physics.applyImpulseToPlayer({ x: 0, y: 4, z: 0 }, { legacy: false })
+    const first = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(first.physicsVector).toEqual({ x: 0, y: 4, z: 0 })
+    expect(first.eventId).toBe(1)
+
+    await tick()
+    physics.applyImpulseToPlayer({ x: 2, y: 0, z: 0 })
+    const second = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(second.vector).toEqual({ x: 2, y: 0, z: 0 })
+    expect(second.physicsVector).toBeUndefined()
+    expect(second.eventId).toBe(2)
+  })
 })

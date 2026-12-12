@@ -12,7 +12,7 @@
 // The fixed tick is what makes a force between g and 4g hold the player: the speed steps up and back around 0, which
 // drifts slowly up or down depending on the force and on the speed it started from.
 import { Vector3 } from '@dcl/sdk/math';
-import { GRAVITY, MAX_EXTERNAL_SPEED } from './constants';
+import { GRAVITY, MAX_EXTERNAL_SPEED, MAX_SPEED } from './constants';
 import { glidingFallingSpeed } from './parameters';
 
 const G = -GRAVITY.y;
@@ -173,6 +173,8 @@ function tickLift(F: number, gliding: boolean, gravity: boolean, h: number): num
     left -= toTick;
     clock = 0;
     lift += (F - (gravity ? G * (lift > 0 ? LEGACY_RISE_GRAVITY : 1) : 0)) * LEGACY_TICK;
+    // the reply sends at most MAX_SPEED vertically: past it `lift` would build speed the player never moves at
+    lift = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, lift));
     if (gliding) lift = Math.max(lift, -glidingFallingSpeed);
   }
   return dy;
