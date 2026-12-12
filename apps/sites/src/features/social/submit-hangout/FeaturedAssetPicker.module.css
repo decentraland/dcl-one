@@ -23,18 +23,34 @@
   margin: 0;
 }
 
+.resultsFrame {
+  position: relative;
+  margin-block-start: var(--dcl-space-8);
+}
+
 .results {
   box-sizing: border-box;
   /* The search dropdown's height in Figma's search results; no token. */
   max-block-size: min(80vh, 704px);
-  margin-block-start: var(--dcl-space-8);
   overflow: auto;
+  scrollbar-width: none;
   overscroll-behavior: contain;
   padding: var(--dcl-space-8);
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-bg-surface-overlay);
   backdrop-filter: blur(12.5px); /* Figma's dropdown background blur; no token */
   box-shadow: 0 4px 8px var(--dcl-transparencies-black-40);
+}
+
+.results::-webkit-scrollbar {
+  display: none;
+}
+
+/* The thumb runs inside the dropdown's rounded corners. */
+.resultsThumb {
+  top: var(--dcl-space-12);
+  right: var(--dcl-space-4);
+  bottom: var(--dcl-space-12);
 }
 
 .heading {

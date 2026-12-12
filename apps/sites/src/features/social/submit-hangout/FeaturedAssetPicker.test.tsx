@@ -30,6 +30,12 @@ describe("when searching featured assets", () => {
     expect(onChange).toHaveBeenCalledWith(asset.urn);
   });
 
+  it("should scroll the results with the shared web scrollbar, not the browser's", async () => {
+    await user.type(screen.getByRole("textbox", { name: "Search featured items or collections" }), "music");
+    const results = await screen.findByRole("group", { name: "Featured asset results" });
+    expect(results.parentElement?.querySelector('[aria-hidden="true"][class*="web"]')).not.toBeNull();
+  });
+
   describe("and a selected result has a catalogue thumbnail", () => {
     beforeEach(async () => {
       asset = { ...asset, thumbnail: "/assets/featured-wearable.png", rarity: "mythic" };

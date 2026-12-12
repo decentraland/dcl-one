@@ -5,6 +5,7 @@ import {
   InputWebCreatorTools,
   Notice,
   ResultsAssetEntry,
+  ScrollThumb,
   ShopCard,
   textClasses,
   useEventsCopy,
@@ -30,6 +31,7 @@ export default function FeaturedAssetPicker({
 }) {
   const { text, errorText } = useEventsCopy();
   const searchField = useRef<HTMLInputElement>(null);
+  const resultsScroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(value);
   const [pickedAsset, setPickedAsset] = useState<FeaturedAsset | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -135,7 +137,9 @@ export default function FeaturedAssetPicker({
         <p className="submit-hangout__hint">{text("No matching assets.")}</p>
       )}
       {results.length > 0 && (
+        <div className={styles.resultsFrame}>
         <div
+          ref={resultsScroller}
           className={styles.results}
           role="group"
           aria-label={text("Featured asset results")}
@@ -187,6 +191,9 @@ export default function FeaturedAssetPicker({
               </div>
             );
           })}
+        </div>
+        {/* The shared web scrollbar: the list hides its own and keeps keyboard and touch scrolling. */}
+        <ScrollThumb target={resultsScroller} tone="web" className={styles.resultsThumb} />
         </div>
       )}
     </fieldset>
