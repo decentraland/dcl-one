@@ -38,7 +38,8 @@ import {
   ShopDiscountBadge,
   WearableCard,
   type ShopCardRarity,
-  type WearableCardRarity
+  type WearableCardRarity,
+  VideoCard
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import { covers, people, placeholderFace } from './data'
@@ -342,6 +343,15 @@ function FocusedBlogCard() {
       </ul>
     </div>
   )
+}
+
+const videoLabels = {
+  play: 'Play',
+  pause: 'Pause',
+  mute: 'Mute',
+  unmute: 'Unmute',
+  seek: 'Seek video',
+  loading: 'Loading video'
 }
 
 export const cardEntries: GalleryEntry[] = [
@@ -1137,6 +1147,53 @@ export const cardEntries: GalleryEntry[] = [
               actionLabel="Play Disco, on sale"
             />
           </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'VideoCard',
+    group: 'Cards',
+    summary: "Figma's video-card: a looping clip that plays inside the card.",
+    components: ['VideoCard'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Clip at rest',
+        note: 'Poster, play button and duration. On a desktop mouse, hovering plays it muted; on touch a tap plays it. The gallery has no clip file, so playing returns to the poster.',
+        render: () => (
+          <VideoCard
+            as="div"
+            item={{
+              id: 'clip',
+              image: covers.plaza,
+              video: '',
+              creator: { name: people.ada.name, avatarUrl: people.ada.picture }
+            }}
+            labels={videoLabels}
+          />
+        )
+      },
+      {
+        id: 'creator-info',
+        title: 'With creator info',
+        note: "Figma's creator-info line at the end of the footer, and the creator's name as a profile link.",
+        render: () => (
+          <VideoCard
+            as="div"
+            item={{
+              id: 'clip-info',
+              image: covers.gallery,
+              video: '',
+              creator: {
+                name: people.grace.name,
+                href: '#profile',
+                avatarUrl: people.grace.picture
+              },
+              info: 'Creator info'
+            }}
+            labels={videoLabels}
+          />
         )
       }
     ]
