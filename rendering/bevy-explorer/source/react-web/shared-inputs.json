@@ -21025,7 +21025,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "0d61683606b028f77f4214423dab51e330783fdfd2fa0c75a3292e845eb069ac"
+      "sha256": "3d996f701f5c293cb6b398a09cba9af0548d48560960d55fed5c8306ecba1394"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
@@ -22541,7 +22541,7 @@
     },
     {
       "path": "library/ui/components/VideoCard/VideoCard.tsx",
-      "sha256": "9ad2c05f5505c381dc09c65db569e979d11eb57a5ca17ee633b59e974ef44450"
+      "sha256": "59db1c98eb27a5179d9802d89f7d6585c24fba02435811adb28f0755760285ae"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
