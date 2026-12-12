@@ -30,6 +30,8 @@ POS = re.compile(r"pos p50/p95/max [-\d.NaN]+/(?P<v>[-\d.NaN]+)/[-\d.NaN]+ cm")
 POS_AT_L = re.compile(r"pos p95 at the latency (?P<v>[-\d.NaN]+) cm")
 PEAK = re.compile(r"peak (?P<v>[-\d.NaN]+) cm")
 JERKS = re.compile(r"jerks (?P<v>\d+)")
+# With --test-threads=1, libtest prints `test <name> ... ` and the test's first output on one line.
+LIBTEST = re.compile(r"^test \S+ \.\.\. (?=cell )")
 CELLS = ("glide_n2", "jog_n4")
 
 
@@ -45,6 +47,7 @@ def parse(path):
     out = {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            line = LIBTEST.sub("", line, count=1)
             if not line.startswith("cell "):
                 continue
             name = line[5:].split(" | ", 1)[0].strip()

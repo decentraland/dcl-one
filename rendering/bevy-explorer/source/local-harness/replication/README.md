@@ -112,16 +112,16 @@ spread is worth a look:
 
 | Profile | Mode | L, ms | E P95, cm | Extrapolating, % | Δv P99, m/s |
 | --- | --- | --- | --- | --- | --- |
-| `clean` | Smooth | 166–171 | 4.3–5.4 | 0.1–0.4 | 1.3–1.9 |
-| `clean` | Responsive | 132–136 | 4.9–5.6 | 4.2–5.3 | 1.4–1.8 |
-| `n1-nr` | Smooth | 258 | 6.2 | 0.4 | 2.2 |
-| `n1-nr` | Responsive | 212 | 6.1 | 7.8 | 2.2 |
-| `n2-nr` | Smooth | 366–389 | 29–34 | 8.0–9.4 | 9.9–12.0 |
-| `n2-nr` | Responsive | 291 | 38–43 | 24.8 | 11.9–14.3 |
-| `n4-nr` | Smooth | 262 | 7.9 | 6.2 | 5.5 |
-| `n4-nr` | Responsive | 217 | 8.0 | 13.6 | 6.1 |
+| `clean` | Smooth | 166–171 | 4.3–5.8 | 0.0–0.4 | 1.3–1.9 |
+| `clean` | Responsive | 132–136 | 4.9–5.7 | 3.7–6.3 | 1.4–1.8 |
+| `n1-nr` | Smooth | 254–261 | 5.9–6.2 | 0.1–0.4 | 2.2–2.6 |
+| `n1-nr` | Responsive | 210–214 | 6.1–7.6 | 7.8–8.6 | 2.2–2.5 |
+| `n2-nr` | Smooth | 362–389 | 29–36 | 8.0–9.5 | 7.8–12.0 |
+| `n2-nr` | Responsive | 287–297 | 42–94 | 22–26 | 7.5–10.6 |
+| `n4-nr` | Smooth | 260–266 | 7.9–8.4 | 5.9–6.5 | 4.3–5.5 |
+| `n4-nr` | Responsive | 210–217 | 7.9–9.4 | 13–14 | 4.4–6.1 |
 
-Under `n2-nr` one run moves E P95 by 5–10 cm and Δv P99 by about 1.5 m/s, so compare that row
+Under `n2-nr` one run moves E P95 by up to 20 cm with `Responsive` (its P95 sits on a tail of 3–5 % of frames over 50 cm) and Δv P99 by about 1.5 m/s, so compare that row
 over several runs.
 
 By hand, in a page opened with `?preview` (natively, `--preview`): `/net_impair n2-nr`, then
