@@ -2488,6 +2488,27 @@ async fn read_chunk(
     outcomes
 }
 
+/// Release the save's locks before the caller defers failed rows. Dropping
+/// a transaction only queues its rollback, so SKIP LOCKED on a second
+/// connection could skip the very rows we need to defer.
+async fn finish_save<T>(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    result: anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match result {
+        Ok(saved) => {
+            tx.commit().await?;
+            Ok(saved)
+        }
+        Err(error) => {
+            tx.rollback()
+                .await
+                .with_context(|| format!("rolling back failed curation save ({error:#})"))?;
+            Err(error)
+        }
+    }
+}
+
 /// Saves a chunk's outcomes: each read event resolved, if its row is still
 /// the version read with the same hash; each index found in the logs kept on its
 /// row, and each mislaid one forgotten (same fence); each failed or mislaid
@@ -2500,10 +2521,19 @@ async fn save_chunk(
     deadline: std::time::Instant,
     lock_cap: std::time::Duration,
 ) -> anyhow::Result<usize> {
-    let net = ChainNet::Matic.db_name();
     let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let result = write_outcomes(&mut tx, rows, outcomes).await;
+    finish_save(tx, result).await
+}
+
+async fn write_outcomes(
+    conn: &mut PgConnection,
+    rows: &[Pending],
+    outcomes: &[Outcome],
+) -> anyhow::Result<usize> {
+    let net = ChainNet::Matic.db_name();
     let positions: Vec<(i64, i32)> = rows.iter().map(|p| (p.block, p.log_index)).collect();
-    let free = lock_free(&mut tx, &positions).await?;
+    let free = lock_free(conn, &positions).await?;
     let held: Vec<(&Pending, &Outcome)> = rows
         .iter()
         .zip(outcomes)
@@ -2533,7 +2563,7 @@ async fn save_chunk(
         .bind(read.iter().map(|(_, t, _)| *t).collect::<Vec<_>>())
         .bind(read.iter().map(|(.., c)| *c).collect::<Vec<_>>())
         .bind(read.iter().map(|(p, ..)| p.version.as_str()).collect::<Vec<_>>())
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?
         .rows_usize();
     }
@@ -2558,7 +2588,7 @@ async fn save_chunk(
         .bind(placed.iter().map(|(p, _)| p.tx_hash.as_str()).collect::<Vec<_>>())
         .bind(placed.iter().map(|(_, t)| *t).collect::<Vec<_>>())
         .bind(placed.iter().map(|(p, _)| p.version.as_str()).collect::<Vec<_>>())
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     }
     let deferred: Vec<(&Pending, Defer, Option<Unsettled>)> = held
@@ -2578,9 +2608,8 @@ async fn save_chunk(
         })
         .collect();
     if !deferred.is_empty() {
-        defer_each(&mut tx, &deferred).await?;
+        defer_each(conn, &deferred).await?;
     }
-    tx.commit().await?;
     Ok(resolved)
 }
 
@@ -3102,10 +3131,19 @@ async fn save_recheck_by(
     deadline: std::time::Instant,
     lock_cap: std::time::Duration,
 ) -> anyhow::Result<Rechecked> {
-    let net = ChainNet::Matic.db_name();
     let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let result = write_verdicts(&mut tx, rows, verdicts).await;
+    finish_save(tx, result).await
+}
+
+async fn write_verdicts(
+    conn: &mut PgConnection,
+    rows: &[Legacy],
+    verdicts: &[Verdict],
+) -> anyhow::Result<Rechecked> {
+    let net = ChainNet::Matic.db_name();
     let positions: Vec<(i64, i32)> = rows.iter().map(|r| (r.block_number, r.log_index)).collect();
-    let free = lock_free(&mut tx, &positions).await?;
+    let free = lock_free(conn, &positions).await?;
     let held: Vec<(&Legacy, &Verdict)> = rows
         .iter()
         .zip(verdicts)
@@ -3147,7 +3185,7 @@ async fn save_recheck_by(
         .bind(kept.iter().map(|r| r.tx_hash.as_str()).collect::<Vec<_>>())
         .bind(kept.iter().map(|r| r.tx_index).collect::<Vec<_>>())
         .bind(kept.iter().map(|r| r.version.as_str()).collect::<Vec<_>>())
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?
         .rows_i64();
     }
@@ -3174,7 +3212,7 @@ async fn save_recheck_by(
         .bind(flipped.iter().map(|(r, ..)| r.version.as_str()).collect::<Vec<_>>())
         .bind(flipped.iter().map(|(_, why, _)| why.map(Unsettled::name)).collect::<Vec<_>>())
         .bind(flipped.iter().map(|(.., forget)| *forget).collect::<Vec<_>>())
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?;
         done.flipped = casts::len_i64(returned.len());
         done.unclassifiable = casts::len_i64(
@@ -3199,13 +3237,12 @@ async fn save_recheck_by(
         .bind(done.kept)
         .bind(done.flipped)
         .bind(done.unclassifiable)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     }
     if !deferred.is_empty() {
-        done.deferred = defer_legacy(&mut tx, &deferred).await?;
+        done.deferred = defer_legacy(conn, &deferred).await?;
     }
-    tx.commit().await?;
     Ok(done)
 }
 
@@ -7332,6 +7369,39 @@ mod tests {
         for key in ["b", "c", "d", "e", "f"] {
             assert_eq!(hex_field(&v, key), None, "{key}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_releases_its_locks_before_deferral() {
+        use sqlx::Connection;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut writer = pool.acquire().await.unwrap();
+        insert_events(
+            &mut writer,
+            ChainNet::Matic,
+            &curation_rows(&curation_fixture()),
+        )
+        .await
+        .unwrap();
+        let positions: Vec<_> = tx_rows(&pool)
+            .await
+            .into_iter()
+            .map(|r| (r.0, r.1))
+            .collect();
+        let mut retry = pool.acquire().await.unwrap();
+        let mut tx = writer.begin().await.unwrap();
+        let held = lock_free(&mut tx, &positions).await.unwrap();
+        assert_eq!(held.len(), 5);
+        assert!(lock_free(&mut retry, &positions).await.unwrap().is_empty());
+
+        // Simulate a client-side error with the transaction still open.
+        // Keep the writer checked out so no pool ping can flush a queued rollback.
+        let failure = anyhow::anyhow!("failed to save");
+        assert!(finish_save::<()>(tx, Err(failure)).await.is_err());
+        assert_eq!(lock_free(&mut retry, &positions).await.unwrap(), held);
     }
 
     /// A chunk whose save fails is deferred like an unread one, and the
