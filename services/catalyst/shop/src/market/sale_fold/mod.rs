@@ -72,7 +72,7 @@ impl Drop for FoldTimer {
     }
 }
 
-/// Headers verified for this pass. The window end is checked again against
+/// Headers read for this pass. The window end is checked again against
 /// the provider before publication, even when every receipt uses that block.
 struct FoldReads<'a> {
     rpc: &'a Rpc<'a>,
@@ -95,7 +95,7 @@ impl FoldReads<'_> {
             .filter(|h| !self.headers.contains_key(h))
             .collect();
         let (mut found, _) = self.rpc.block_headers(&missing).await?;
-        // An unexpected result in a batch must never replace a verified height.
+        // An unexpected result in a batch must never replace a cached header.
         found.retain(|h, _| missing.binary_search(h).is_ok());
         Ok(found)
     }
@@ -787,10 +787,19 @@ pub(super) async fn rollups(
 }
 
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
-    pass_with_retry_budget(pool, rpc, net, FoldReads::RETRY_BUDGET).await
+    run_pass(pool, rpc, net, FoldReads::RETRY_BUDGET).await
 }
 
-pub(super) async fn pass_with_retry_budget(
+#[cfg(test)]
+pub(super) async fn pass_without_retry_budget(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+) -> anyhow::Result<()> {
+    run_pass(pool, rpc, net, std::time::Duration::ZERO).await
+}
+
+async fn run_pass(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,

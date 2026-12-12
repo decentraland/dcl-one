@@ -3341,6 +3341,7 @@ const SCRATCH_POOL_SIZE: usize = 4;
 enum ReceiptScenario {
     Normal,
     Fork,
+    Cancel,
     Defer,
 }
 
@@ -3500,17 +3501,31 @@ async fn fold_many_receipts_stalled(
             one_read: false,
         });
     }
-    let failed = if matches!(scenario, ReceiptScenario::Defer) {
+    let failed = if matches!(scenario, ReceiptScenario::Cancel) {
+        // Cancel after applying the receipts, while the closing witness is held.
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *chain.gate_at.lock() = Some((block, gate.clone()));
+        let waiting = async {
+            while chain.probes_waiting.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            result = crate::market::sale_fold::pass(&db.pool, &rpc, net) => {
+                panic!("fold ended before cancellation: {result:?}")
+            }
+            reached = tokio::time::timeout(std::time::Duration::from_secs(30), waiting) => {
+                reached.expect("fold reached the closing witness");
+            }
+        }
+        gate.add_permits(1);
+        None
+    } else if matches!(scenario, ReceiptScenario::Defer) {
         // An exhausted budget still admits batches. A rejected one leaves the
         // receipt unresolved for a later pass instead of trying each call.
-        crate::market::sale_fold::pass_with_retry_budget(
-            &db.pool,
-            &rpc,
-            net,
-            std::time::Duration::ZERO,
-        )
-        .await
-        .unwrap();
+        crate::market::sale_fold::pass_without_retry_budget(&db.pool, &rpc, net)
+            .await
+            .unwrap();
         assert!(chain.receipts_peak.load(Ordering::SeqCst) > 0);
         assert!(
             !chain
@@ -3717,13 +3732,72 @@ async fn sales_measure_publication_lag_after_the_end_witness() {
     );
 }
 
-/// Every receipt shares the opening header. A fork after that read must
-/// invalidate every write, even when every receipt matches the old hash.
-#[tokio::test]
-async fn a_fork_after_the_sales_opening_header_rolls_back_the_fold() {
-    let Some(out) = fold_many_receipts_stalled(false, None, ReceiptScenario::Fork).await else {
+/// Run the pass on the recorder's thread and read each series from the
+/// index worker's Prometheus exposition. Absent series count as zero.
+fn measured_fold(
+    fail_batches: bool,
+    scenario: ReceiptScenario,
+) -> Option<(ManyReceipts, u64, u64, u64)> {
+    let recorder = dcl_metrics::Registry::new(&[crate::market::SALES_METRICS])
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let out = dcl_metrics::with_local_recorder(&recorder, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(fold_many_receipts_stalled(fail_batches, None, scenario))
+    })?;
+    let scrape = recorder.handle().render();
+    let count = |series: &str| -> u64 {
+        scrape
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(' ')?;
+                (name == series).then(|| value.parse().unwrap())
+            })
+            .unwrap_or(0)
+    };
+    let transactions = |outcome: &str| {
+        let metric = "catalyst_index_sales_transaction_seconds";
+        let labels = format!(r#"network="matic",outcome="{outcome}""#);
+        let total = count(&format!("{metric}_count{{{labels}}}"));
+        assert_eq!(
+            count(&format!(r#"{metric}_bucket{{{labels},le="+Inf"}}"#)),
+            total,
+            "the histogram must cover all {outcome} transactions"
+        );
+        total
+    };
+    Some((
+        out,
+        transactions("committed"),
+        transactions("abandoned"),
+        count(r#"catalyst_index_sales_deferred_receipts_total{network="matic"}"#),
+    ))
+}
+
+#[test]
+fn cancellation_at_the_sales_witness_records_one_abandoned_transaction() {
+    let Some((out, committed, abandoned, deferred)) = measured_fold(false, ReceiptScenario::Cancel)
+    else {
         return;
     };
+    assert_eq!((committed, abandoned, deferred), (0, 1, 0));
+    assert!(out.states.is_empty() && out.payouts.is_empty());
+    assert!(out.fold_session.is_empty());
+}
+
+/// Every receipt shares the opening header. A fork after that read must
+/// invalidate every write, even when every receipt matches the old hash.
+#[test]
+fn a_fork_after_the_sales_opening_header_rolls_back_the_fold() {
+    let Some((out, committed, abandoned, deferred)) = measured_fold(false, ReceiptScenario::Fork)
+    else {
+        return;
+    };
+    assert_eq!((committed, abandoned, deferred), (0, 1, 0));
     assert!(
         out.failed
             .as_deref()
@@ -3771,11 +3845,15 @@ async fn sales_receipt_batches_overlap_within_the_bound_before_the_end_witness()
     assert_many_receipts_settled(&out);
 }
 
-#[tokio::test]
-async fn expired_sales_retry_budget_preserves_unread_receipts_for_recovery() {
-    let Some(out) = fold_many_receipts_stalled(true, None, ReceiptScenario::Defer).await else {
+#[test]
+fn expired_sales_retry_budget_preserves_unread_receipts_for_recovery() {
+    let Some((out, committed, abandoned, deferred)) = measured_fold(true, ReceiptScenario::Defer)
+    else {
         return;
     };
+    // One exhausted pass and three recovery passes. The shared receipt
+    // contributes one deferral even though it covers two executions.
+    assert_eq!((committed, abandoned, deferred), (4, 0, MANY_ORDERS + 1));
     assert_eq!(out.single_reads, 0);
     assert_many_receipts_settled(&out);
 }
