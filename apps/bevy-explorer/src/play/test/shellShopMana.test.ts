@@ -3017,6 +3017,11 @@ describe('the in-world purchase with MANA', () => {
       p.shown.at(-1)!.handlers.onRetry?.()
       await p.until('method')
       expect(p.events.filter((e) => e.operation === op && (e.state === 'failed' || e.state === 'cancelled')).map((e) => e.state)).toEqual(['failed'])
+      // Its end names the fresh purchase that carries it on (followed there by the passport's BUY).
+      const fresh = p.events.at(-1)
+      expect(fresh).toMatchObject({ state: 'reviewing' })
+      expect(fresh?.operation).not.toBe(op)
+      expect(p.events.find((e) => e.operation === op && e.state === 'failed')).toMatchObject({ restartedAs: fresh?.operation })
     })
 
     it.each([

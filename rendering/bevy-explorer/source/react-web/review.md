@@ -725,8 +725,10 @@ where that dialog won't open. Expectations:
 - **BUY buys over the passport**, which stays until the purchase's Go to backpack (asked first with unsaved edits,
   as the Shop is), and the Backpack opens. Another purchase holding the dialog opens nothing. An earlier purchase
   holding the item (alone, or as one of a cart's lines) and still settling opens nothing new: the shell shows its
-  dialog again over the passport, and its Go to backpack goes where BUY's would, while the Shop's page, if mounted,
-  still lets go of what the cart bought. The host refusing the purchase opens the Shop on the item, as VIEW does,
+  dialog again over the passport, and the passport follows the operation the shell answered with, so its Go to
+  backpack goes where BUY's would, while the Shop's page, if mounted, still lets go of what the cart bought. A
+  checkout of several parts says Go to backpack on its last part only: the passport hears it when the item is in that
+  part, and otherwise the Shop's page takes it if mounted (with only the passport, the dialog just closes). The host refusing the purchase opens the Shop on the item, as VIEW does,
   unless the passport closed or another popup opened over it while the shell answered. A purchase started again from
   the dialog (TRY AGAIN, a changed price) is followed on to its Go to backpack; one cancelled or failed, or a passport
   closed, is no longer followed, and its Go to backpack, if any, is the Shop's.

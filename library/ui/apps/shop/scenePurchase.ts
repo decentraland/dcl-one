@@ -9,7 +9,9 @@
 // request until that purchase settles.
 // openItemPurchase opens the same dialog for a HUD surface (the passport's BUY), and follows it only to its Go to backpack:
 // through a purchase started again from the dialog, and no longer once it ends without that step or the surface goes.
-// An earlier purchase holding the item, still settling, which the shell shows again, is `busy` and followed the same way.
+// An earlier purchase holding the item, still settling, which the shell shows again, is `busy`, and the operation the shell
+// answers with is followed the same way. For a checkout of several parts, that is the part holding the item, while the
+// checkout's Go to backpack is its last part's: it reaches this surface only when that part is the one answered with.
 
 import { onShellMessage, shellRequest } from '@explorer-core/lib/shell'
 import { isShellError, ShellError } from '@explorer-core/lib/shellReply'
@@ -145,9 +147,11 @@ export async function openItemPurchase(
       if (onBackpack != null && signal?.aborted !== true) follow(opened.operation, onBackpack, shell, signal)
       return 'opened'
     }
-    // An earlier purchase holding the item (one of a cart's lines, perhaps), still settling: nothing new opened. The shell
-    // shows its dialog again, over this surface, so its Go to backpack goes where this surface sends it, as a purchase
-    // this BUY opened would. One already ended is not on screen, and is not followed.
+    // An earlier purchase holding the item, still settling: nothing new opened. The shell shows its dialog again, over this
+    // surface, and this follows the operation it answered with, as one this BUY opened: the item alone, a cart bought in
+    // one operation, or the part of a checkout of several that holds the item. A checkout of several says Go to backpack
+    // on its last part, so it reaches this surface only when that part is the one answered with (the Shop's page, if
+    // mounted, takes the others'). One already ended is not on screen, and is not followed.
     if ((opened.state === 'processing' || opened.state === 'pending') && onBackpack != null && signal?.aborted !== true) follow(opened.operation, onBackpack, shell, signal)
     return 'busy'
   } catch (e) {
