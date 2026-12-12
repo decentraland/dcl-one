@@ -16,14 +16,13 @@
 //! the rows, `projected_through` and `folded_block` commit together: a
 //! reader never sees the projection stand at a fold that is not published.
 //!
-//! A projection stands at a block (`projected_through`). The next one folds
-//! the events past it onto the rows ([`collections_fold::resume`]); a
-//! collection with no row yet (created since, or waiting for its creation
-//! read) or an event that names an item without a row (its metadata took no
-//! type) is folded again from its creation instead. A resumed collection
-//! upserts only the rows whose values its events change; one folded again,
-//! and a rebuild, upsert every row they fold. A rewind clears
-//! `projected_through`, and the next publication rebuilds every row of the
+//! A projection resumes from `projected_through` using
+//! [`collections_fold::resume`]. Replay a collection from creation if its
+//! row is missing, an event references a missing item, or stored rows have
+//! a NULL in a required field or an unrecognized type. A resumed collection
+//! with a matching stamp writes only changed rows. A stamp change, replay
+//! or rebuild writes all folded rows. A rewind clears `projected_through`,
+//! and the next publication rebuilds every row of the
 //! network from the whole log, in one transaction, so a reader sees the old
 //! rows or the new ones.
 
