@@ -861,6 +861,9 @@ echo '@bevy-ctl {{"type":"scene-live","scene":"{HASH}"}}'
 read -r rest || exit 0
 exit 3"#
     );
+    // the engine container starts only once the startup probe answers: a shell started before
+    // the FIFOs exist fails its redirection and exits
+    eventually("the supervisor to start", || pod.readiness.started()).await;
     let mut child = tokio::process::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)

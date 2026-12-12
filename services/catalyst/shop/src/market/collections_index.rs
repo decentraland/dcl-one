@@ -2500,10 +2500,20 @@ async fn save_chunk(
     deadline: std::time::Instant,
     lock_cap: std::time::Duration,
 ) -> anyhow::Result<usize> {
-    let net = ChainNet::Matic.db_name();
     let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let saved = save_chunk_in(&mut tx, rows, outcomes).await;
+    ended(tx, saved).await
+}
+
+/// [`save_chunk`]'s writes, in its transaction.
+async fn save_chunk_in(
+    tx: &mut PgConnection,
+    rows: &[Pending],
+    outcomes: &[Outcome],
+) -> anyhow::Result<usize> {
+    let net = ChainNet::Matic.db_name();
     let positions: Vec<(i64, i32)> = rows.iter().map(|p| (p.block, p.log_index)).collect();
-    let free = lock_free(&mut tx, &positions).await?;
+    let free = lock_free(tx, &positions).await?;
     let held: Vec<(&Pending, &Outcome)> = rows
         .iter()
         .zip(outcomes)
@@ -2578,9 +2588,8 @@ async fn save_chunk(
         })
         .collect();
     if !deferred.is_empty() {
-        defer_each(&mut tx, &deferred).await?;
+        defer_each(tx, &deferred).await?;
     }
-    tx.commit().await?;
     Ok(resolved)
 }
 
@@ -2999,6 +3008,30 @@ async fn bounded(
     Ok(tx)
 }
 
+/// Ends a save's transaction with what the save returned: committed after
+/// its writes; after a failure rolled back, and the rollback answered, before
+/// the error is returned. PostgreSQL reports a failed statement before it
+/// aborts the transaction and releases its row locks, so until the rollback
+/// is answered another connection can still find the chunk's rows held: the
+/// deferral that follows a failed save would skip them all ([`lock_free`])
+/// and leave them due.
+async fn ended<T>(
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    saved: anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match saved {
+        Ok(saved) => {
+            tx.commit().await?;
+            Ok(saved)
+        }
+        Err(e) => {
+            // A rollback that fails has lost its connection, and the locks with it.
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
 /// The rows at `positions` (block, log index) the transaction `conn` could
 /// lock now (`FOR UPDATE SKIP LOCKED`): a row another writer holds is
 /// skipped, never waited on, and left as it is for a later attempt.
@@ -3102,10 +3135,20 @@ async fn save_recheck_by(
     deadline: std::time::Instant,
     lock_cap: std::time::Duration,
 ) -> anyhow::Result<Rechecked> {
-    let net = ChainNet::Matic.db_name();
     let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let saved = save_recheck_in(&mut tx, rows, verdicts).await;
+    ended(tx, saved).await
+}
+
+/// [`save_recheck_by`]'s writes, in its transaction.
+async fn save_recheck_in(
+    tx: &mut PgConnection,
+    rows: &[Legacy],
+    verdicts: &[Verdict],
+) -> anyhow::Result<Rechecked> {
+    let net = ChainNet::Matic.db_name();
     let positions: Vec<(i64, i32)> = rows.iter().map(|r| (r.block_number, r.log_index)).collect();
-    let free = lock_free(&mut tx, &positions).await?;
+    let free = lock_free(tx, &positions).await?;
     let held: Vec<(&Legacy, &Verdict)> = rows
         .iter()
         .zip(verdicts)
@@ -3203,9 +3246,8 @@ async fn save_recheck_by(
         .await?;
     }
     if !deferred.is_empty() {
-        done.deferred = defer_legacy(&mut tx, &deferred).await?;
+        done.deferred = defer_legacy(tx, &deferred).await?;
     }
-    tx.commit().await?;
     Ok(done)
 }
 
