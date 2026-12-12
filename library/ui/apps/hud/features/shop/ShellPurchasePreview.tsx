@@ -13,7 +13,7 @@ import { onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { parsePreviewEvent, parsePreviewInput, SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, SHOP_PREVIEW_PROTOCOL, SHOP_PREVIEW_STATE, type ShopPreviewOpen } from '../../../shop/purchasePreview'
 import { wornTryingOn } from '../../../shop/tryOn'
 import { OVER_EVERY_POPUP, setEngineWindow } from '../../lib/engineWindow'
-import { takePassportStage } from '../profile/PassportAvatar'
+import { newPassportPreviewId, takePassportStage } from '../profile/PassportAvatar'
 import { useSession } from '../session/SessionContext'
 
 /** Longer than the engine takes to load a look and say so (passportPreview's LOAD_SECONDS and DRAWN_FRAMES), counted
@@ -75,7 +75,18 @@ export function ShellPurchasePreview(): null {
   const [onTop, setOnTop] = useState(false)
   useLayoutEffect(() => {
     if (shellId == null) return
-    const claim = takePassportStage(setOnTop)
+    // Back on top once a passport opened over it closes: a new id, so the engine draws the avatar anew (it may have drawn
+    // the passport's meanwhile), and no answer from before counts. The last one may still be this stage's own `ready`,
+    // if the passport closed before its avatar was drawn.
+    let off = false
+    const claim = takePassportStage((top) => {
+      if (!top) off = true
+      else if (off) {
+        off = false
+        setStage({ shellId, id: newPassportPreviewId() })
+      }
+      setOnTop(top)
+    })
     setOnTop(true)
     setStage({ shellId, id: claim.id })
     return () => {

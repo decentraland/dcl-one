@@ -5,7 +5,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { holeClip } from '@explorer-core/lib/holeClip'
 import { SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, type ShopPreviewEvent, type ShopPreviewInput, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
 import { createShopOverlay } from '../shell/shop/overlay'
-import { windowCut, type ShopPreviewLink } from '../shell/shop/purchaseAvatar'
+import { ANSWER_TIMEOUT_MS, windowCut, type ShopPreviewLink } from '../shell/shop/purchaseAvatar'
 
 const URN = 'urn:decentraland:matic:collections-v2:0xabc:1'
 const hat = { name: "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits: 13, urn: URN, category: 'hat' }
@@ -106,6 +106,42 @@ describe('the purchase dialog’s avatar window', () => {
     expect(opened(l)).toMatchObject({ playing: true })
   })
 
+  it('stops waiting when the app never answers, and still opens for a late answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const l = link()
+      const ui = createShopOverlay(vi.fn(), l)
+      await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+      // past the app's own wait for the engine (15s): by then its answer, if it can give one, is on its way
+      act(() => vi.advanceTimersByTime(15_000))
+      expect(screen.getByRole('status', { name: 'Loading your avatar' })).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(ANSWER_TIMEOUT_MS - 15_001))
+      expect(screen.getByRole('status', { name: 'Loading your avatar' })).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.queryByRole('status', { name: 'Loading your avatar' })).toBeNull()
+      expect(dialogRoot().style.clipPath).toBe('')
+      expect(hint()).toBeNull()
+      l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
+      expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [hint()!.getBoundingClientRect()]))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a drawn avatar open past that wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const l = link()
+      const ui = createShopOverlay(vi.fn(), l)
+      await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+      l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
+      act(() => vi.advanceTimersByTime(2 * ANSWER_TIMEOUT_MS))
+      expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [hint()!.getBoundingClientRect()]))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('asks again when the window moves: the dialog scrolls or the page is resized', async () => {
     const l = link()
     const ui = createShopOverlay(vi.fn(), l)
@@ -197,6 +233,23 @@ describe('the purchase dialog’s avatar window', () => {
     expect(hands(l)[0]!.hand).toEqual({ kind: 'zoom', zoom: Math.exp(0.3), anchor: 0.25 })
     for (let i = 0; i < 20; i++) fireEvent.wheel(root, { deltaY: -400, clientX: 200, clientY: 314 })
     await waitFor(() => expect(hands(l).at(-1)!.hand).toMatchObject({ zoom: 2.5 }))
+  })
+
+  it('starts the wheel over from the whole body once the avatar is drawn anew, as a passport over the dialog leaves it', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    const id = opened(l)!.id
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
+    fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 200, clientY: 314 })
+    await waitFor(() => expect(hands(l)).toHaveLength(1))
+    // a passport takes the stage, and gives it back once closed: the engine draws the whole body again
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'failed' })
+    expect(dialogRoot().style.clipPath).toBe('')
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
+    fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 200, clientY: 314 })
+    await waitFor(() => expect(hands(l)).toHaveLength(2))
+    expect(hands(l)[1]!.hand).toEqual({ kind: 'zoom', zoom: Math.exp(0.3), anchor: 0.25 })
   })
 
   it('sends the wheel waiting for its frame when the window moves before it', async () => {

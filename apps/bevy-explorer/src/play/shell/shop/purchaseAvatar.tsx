@@ -5,7 +5,7 @@
 // the window still lands on the dialog, never on the page under it, and is passed to the app from there: a drag turns
 // the avatar and the wheel zooms it toward the pointer, as the Shop's TRY ON does. Until the buyer first does either, a
 // hint at the avatar's feet says so. An emote's STOP / PLAY and the hint stay drawn here, kept out of the cut. An avatar
-// that can't be drawn leaves the window empty.
+// that can't be drawn, or an app that never answers, leaves the window empty.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Spinner } from '@dcl/one-ui'
@@ -35,6 +35,11 @@ export interface ShopPreviewLink {
 const RADIUS = 12
 /** How fast the wheel zooms: the zoom scales by e^(−deltaY × this) a wheel event, as the Shop's TRY ON's does. */
 const ZOOM_PER_DELTA = 0.0015
+/**
+ * How long the window waits for the app's first answer: longer than the app waits for the engine (ShellPurchasePreview's
+ * 15s), so this only ends a wait the app itself can't (its frame reloaded, or a build without the avatar).
+ */
+export const ANSWER_TIMEOUT_MS = 20_000
 
 let nextId = 1
 
@@ -73,6 +78,12 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   const [handled, setHandled] = useState(false)
 
   useEffect(() => link.listen((answer) => answer.id === id && setState(answer.state)), [link, id])
+  // No answer at all, as a failure: the window stays closed and empty. A late answer still opens it.
+  useEffect(() => {
+    if (state !== 'loading') return
+    const timer = setTimeout(() => setState('failed'), ANSWER_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [state])
 
   // Where the window is on screen. It moves when the page is resized, the HUD's scale changes (a transform, which no
   // ResizeObserver sees), the dialog scrolls, or what is above it in the dialog changes height (so does every box
@@ -115,6 +126,10 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   // there; STOP is not, and takes its own), or on the window where the hint's box is shut again (the hint takes no
   // press); from there a drag turns the avatar, and the wheel zooms it.
   const zoom = useRef(1)
+  // An avatar drawn again (a passport took the stage meanwhile) starts at the whole body: so does the wheel's count.
+  useEffect(() => {
+    if (state !== 'ready') zoom.current = 1
+  }, [state])
   useEffect(() => {
     const root = self.current?.closest<HTMLElement>('[data-shell-dialog]')
     if (state !== 'ready' || rect == null || root == null) return

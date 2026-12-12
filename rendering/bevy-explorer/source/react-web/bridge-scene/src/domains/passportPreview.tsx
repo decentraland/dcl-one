@@ -52,8 +52,8 @@ const HALF_TAN = Math.tan(FOV / 2)
 const FEET_ANGLE = Math.atan2(TARGET_Y + CAMERA_RISE, CAMERA_DISTANCE)
 
 /** The camera's view: zoomed `zoom` times the whole body, and tilted `pitch` radians down. */
-export type PassportView = { zoom: number; pitch: number }
-export const WHOLE_BODY: PassportView = { zoom: 1, pitch: CAMERA_PITCH }
+type PassportView = { zoom: number; pitch: number }
+const WHOLE_BODY: PassportView = { zoom: 1, pitch: CAMERA_PITCH }
 
 /** Radians below the view's middle of the picture's height `p` (0 its top, 1 its bottom), at this zoom. */
 const belowMiddle = (p: number, zoom: number): number => Math.atan(((2 * p - 1) * HALF_TAN) / zoom)
@@ -63,7 +63,7 @@ const belowMiddle = (p: number, zoom: number): number => Math.atan(((2 * p - 1) 
  * the rect (0 its top, 1 its bottom) stays where it is, and the view stays inside the whole body's; zoomed out, the feet
  * stay where the whole body's view shows them. Back at 1 it is the whole body's view, whatever came before.
  */
-export function zoomedView(view: PassportView, zoom: number, anchor: number): PassportView {
+function zoomedView(view: PassportView, zoom: number, anchor: number): PassportView {
   const z = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, Number.isFinite(zoom) ? zoom : 1))
   if (z <= 1) return { zoom: z, pitch: FEET_ANGLE - Math.atan(Math.tan(FEET_ANGLE - CAMERA_PITCH) / z) }
   // the rect's height in the picture, which starts PICTURE_TOP down the column

@@ -199,6 +199,45 @@ describe('the purchase dialog’s avatar, on the app’s side', () => {
       expect(JSON.parse(screen.getByTestId('window').textContent!)).toMatchObject({ popup: 3 })
       over.leave()
     })
+
+    it('keeps its avatar as drawn when a passport under it closes', () => {
+      const under = takePassportStage(vi.fn())
+      const s = setup()
+      s.shell({ id: 7 })
+      const first = s.stageId()
+      s.engine({ id: first, state: 'ready' })
+      const asked = s.sent.length
+      act(() => void under.leave())
+      expect(s.sent.length).toBe(asked)
+      expect(s.told().at(-1)).toEqual({ type: SHOP_PREVIEW_STATE, v: 1, id: 7, state: 'ready' })
+      s.shell(null)
+    })
+
+    it('draws its avatar anew under a new id once a passport opened over it closes, and waits for that one’s answer', () => {
+      const s = setup()
+      s.shell({ id: 7 })
+      const first = s.stageId()
+      s.engine({ id: first, state: 'ready' })
+      expect(s.told().at(-1)).toEqual({ type: SHOP_PREVIEW_STATE, v: 1, id: 7, state: 'ready' })
+      let over: ReturnType<typeof takePassportStage> | null = null
+      act(() => void (over = takePassportStage(vi.fn())))
+      expect(s.told().at(-1)).toMatchObject({ id: 7, state: 'failed' })
+      // The passport closes before the engine drew its avatar: the engine's last answer is still the dialog's first ready.
+      act(() => void over!.leave())
+      const again = s.stageId()
+      expect(again).not.toBe(first)
+      expect(opens(s.sent).at(-1)).toMatchObject({ id: again, background: 'purchase', rect: { x: WINDOW.x - 3, y: WINDOW.y - 3 } })
+      expect(s.told().at(-1)).toMatchObject({ id: 7, state: 'failed' })
+      // and the hand waits for the avatar drawn anew
+      const asked = s.sent.length
+      s.hand(7, { kind: 'zoom', zoom: 1.5, anchor: 0.5 })
+      expect(s.sent.length).toBe(asked)
+      s.engine({ id: again, state: 'ready' })
+      expect(s.told().at(-1)).toEqual({ type: SHOP_PREVIEW_STATE, v: 1, id: 7, state: 'ready' })
+      s.hand(7, { kind: 'zoom', zoom: 1.5, anchor: 0.5 })
+      expect(s.sent.at(-1)).toMatchObject({ kind: 'passportPreviewZoom', id: again, zoom: 1.5 })
+      s.shell(null)
+    })
   })
 })
 

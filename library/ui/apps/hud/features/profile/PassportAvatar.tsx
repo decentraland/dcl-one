@@ -62,6 +62,14 @@ export function takePassportStage(onTop: (top: boolean) => void): { id: number; 
   }
 }
 
+/**
+ * A new id for an avatar on the stage, apart from every other. The engine draws anew what it is asked under a new id,
+ * and no answer it gave for an earlier one counts for it.
+ */
+export function newPassportPreviewId(): number {
+  return nextId++
+}
+
 /** Play an emote on the passport avatar on show, if one is. */
 export function playPassportEmote(urn: string): void {
   live?.send({ kind: 'passportPreviewEmote', id: live.id, urn })

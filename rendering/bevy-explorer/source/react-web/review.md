@@ -287,12 +287,25 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,
       on the panel's own background with no edge where the column meets the rest of the panel, at
       any window size. A left drag turns it with the rotate cursor in the pointer's place and it
-      coasts to a stop; the wheel and
-      a right drag do nothing. Badges hides it; back on another tab it faces front and does not wave
-      again. A click on an equipped emote's tile plays that emote. Nothing under the passport shows
-      in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop, the
-      lobby and another passport (the Photos tab's people), and close it: what was under it draws
+      coasts to a stop; the wheel and a right drag do nothing here (the stage zooms only for the
+      purchase dialog's avatar, below). Badges hides it; back on another tab it faces front and does
+      not wave again. A click on an equipped emote's tile plays that emote. Nothing under the passport
+      shows in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop,
+      the lobby and another passport (the Photos tab's people), and close it: what was under it draws
       again. With no engine (`?mock=1`) the column shows the profile's picture at once.
+- [ ] **Purchase dialog avatar** (`apps/bevy-explorer/src/play/shell/shop/purchaseAvatar.tsx`,
+      `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`, on the passport's stage): BUY on
+      one wearable or emote in the in-world Shop opens the dialog with a spinner in the avatar's
+      window, then the buyer wearing the item, on the dialog's own colour, with no edge at the
+      window's rounded corners; a cart or a NAME shows no window. "Drag to rotate · Scroll to zoom"
+      sits at the avatar's feet until the first drag or wheel. A left drag turns the avatar (a press
+      on the hint too) and the wheel zooms toward the pointer, both only inside the window; outside
+      it the dialog scrolls as before. An emote plays at once, with STOP (then PLAY) at the window's
+      foot and the hint just above it. A passport opened over the dialog takes the avatar and the window
+      closes, empty; once the passport closes the avatar is drawn anew at the whole body and the
+      wheel starts over. A passport open under the dialog shows its picture until the dialog closes,
+      then gets its avatar back. An avatar that can't be drawn, or no answer within 20 seconds,
+      leaves the window closed and empty; the purchase still works.
 - [ ] **Minimap Camera style** (`bridge-scene/src/domains/minimap.tsx`, map region): picking Camera in
       Minimap settings, expanding the minimap in that style and entering a World each show the map
       square black until the engine reports `minimapReady`, then the top-down view, with nothing of

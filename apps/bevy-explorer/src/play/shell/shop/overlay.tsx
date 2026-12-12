@@ -25,9 +25,10 @@ function toStep(view: ShellPurchaseView): ShopPurchaseStep {
 
 /** The avatar beside a step's one wearable or emote, where the page can ask the app to draw it. */
 function avatarFor(view: ShellPurchaseView, preview: ShopPreviewLink | undefined): React.ReactNode {
-  const one = preview != null && 'items' in view && view.items.length === 1 ? view.items[0] : null
+  if (preview == null || !('items' in view) || view.items.length !== 1) return undefined
+  const one = view.items[0]
   if (one == null || one.kind === 'name' || one.urn == null || one.category == null) return undefined
-  return <PurchaseAvatar link={preview!} urn={one.urn} category={one.category} />
+  return <PurchaseAvatar link={preview} urn={one.urn} category={one.category} />
 }
 
 /** The dialog's host, mounted once in the shell page; `restoreFocus` gives the focus back to the app, `preview` is the

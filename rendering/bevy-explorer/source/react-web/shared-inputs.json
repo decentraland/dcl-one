@@ -13459,7 +13459,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
-      "sha256": "8ce917724050b4d5e044464202581cc1c290f113fd3d6c024af9dafb4dca77a1"
+      "sha256": "5c92fd15a6d7331b80ffc6dc2e1a37abb012d5f5da8303c42f2ac8fe954f789a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
@@ -17908,7 +17908,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/PassportAvatar.tsx",
-      "sha256": "c073e9186d1a33ac5ce705e17c55494e98f0a59f172032cfba43f6a6a8ecc706"
+      "sha256": "6009927ea622c0ddcd62bfed85bad641d6dc423e3815f360928405bc788bcdf5"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfileEditForm.module.css",
@@ -18024,7 +18024,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx",
-      "sha256": "e8b1ff637a850b6885b9f6ad17dd494c565f8a11855a08aa31bbec12e5cd7ceb"
+      "sha256": "d207c14cf301e90945ec3f84dbd40665c51a232df3df283f2402ae3ce82428ca"
     },
     {
       "path": "library/ui/apps/hud/features/shop/ShopPage.module.css",
@@ -18960,7 +18960,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx",
-      "sha256": "69e2bba00c6c833cf47d5095172de9d9c4b5f5a5f1df21164fee8d8212691f2c"
+      "sha256": "c37ed525ee266cce30be164998448e9ce0707a9d98ae083f7bcf5a87b0c246b4"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shop.test.tsx",
