@@ -377,7 +377,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
           </div>
           <div ref={footer} className={styles.footer}>
             {single ? (
-              <Button size="sm" variant={theme === 'light' ? 'outlineOnLight' : 'outline'} disabled={clamp(props.today, min, max) !== props.today} onClick={() => props.onSelect(props.today)}>{props.todayLabel}</Button>
+              <Button size="md" viewport="mobile" variant={theme === 'light' ? 'outlineOnLight' : 'outline'} disabled={clamp(props.today, min, max) !== props.today} onClick={() => props.onSelect(props.today)}>{props.todayLabel}</Button>
             ) : (
               <>
                 <span aria-live="polite">{formatDateRange(draft, locale)}</span>

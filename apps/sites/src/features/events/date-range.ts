@@ -3,11 +3,12 @@ import { DAY_PARAM, MAX_DAY_OFFSET } from "./view";
 /**
  * All Events links use a calendar date in the viewer's zone. Links with a legacy range or day offset still work.
  */
-const DATE_PARAM = "date";
+export const DATE_PARAM = "date";
 /** Maximum number of days the responsive calendar can show at once. */
 export const MAX_DAY_COLUMNS = 5;
-/** How many days a dated read covers at a time, counted from UTC's today. */
+/** How many days a dated read covers at a time, in blocks counted from `READ_BLOCK_ORIGIN`. */
 export const DATE_READ_BLOCK_DAYS = 14;
+const READ_BLOCK_ORIGIN = "1970-01-01";
 export const FROM_PARAM = "from";
 export const TO_PARAM = "to";
 
@@ -72,11 +73,12 @@ export function calendarBound(params: URLSearchParams, now: number): string | un
   const last = addDays(utcToday, MAX_DAY_OFFSET + 1);
   const start = selectedDate(params, addDays(utcToday, -1), last);
   // SSR and every viewport share a query that covers even the widest row from this starting day. The bound
-  // steps in blocks of days from UTC's today, so paging the pager inside a block keeps the same read.
+  // steps in fixed blocks of days, so paging the pager inside a block keeps the same read.
   if (start) {
     const end = addDays(start, MAX_DAY_COLUMNS - 1);
-    const block = Math.ceil(Math.max(1, daysBetween(utcToday, end)) / DATE_READ_BLOCK_DAYS) * DATE_READ_BLOCK_DAYS;
-    const blockEnd = addDays(utcToday, block);
+    // Blocks are counted from a fixed day, so the key does not move when UTC's day changes.
+    const block = Math.ceil((daysBetween(READ_BLOCK_ORIGIN, end) + 1) / DATE_READ_BLOCK_DAYS) * DATE_READ_BLOCK_DAYS;
+    const blockEnd = addDays(READ_BLOCK_ORIGIN, block - 1);
     return rangeUpperBound({ start, end: blockEnd > last ? last : blockEnd });
   }
   const from = calendarDate(params.get(FROM_PARAM));
@@ -96,6 +98,13 @@ export function rangeUpperBound(range: DateRange): string {
 }
 
 /** A selection replaces a legacy range and pager position, preserving unrelated query parameters. */
+/** A pager step in date mode: like a selection, but it stays on the dated read even when it lands on today. */
+export function withPagedDate(params: URLSearchParams, date: string, today: string): URLSearchParams {
+  const out = withStartDate(params, date, today);
+  out.set(DATE_PARAM, date);
+  return out;
+}
+
 export function withStartDate(params: URLSearchParams, date: string, today: string): URLSearchParams {
   const out = new URLSearchParams(params);
   out.delete(FROM_PARAM);

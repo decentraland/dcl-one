@@ -77,7 +77,18 @@ import {
   visibleDays,
   type Target,
 } from "./view";
-import { addDays, calendarBound, dayBounds, daysBetween, MAX_DAY_COLUMNS, readDateRange, readStartDate, withStartDate } from "./date-range";
+import {
+  addDays,
+  calendarBound,
+  DATE_PARAM,
+  dayBounds,
+  daysBetween,
+  MAX_DAY_COLUMNS,
+  readDateRange,
+  readStartDate,
+  withPagedDate,
+  withStartDate,
+} from "./date-range";
 import { EventsDatePicker } from "./EventsDatePicker";
 
 const STORY: StoryId = "admin/whats-on";
@@ -326,8 +337,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const setDayOffset = (next: number) =>
     setParams(
       (prev) => {
-        if (start) return withStartDate(prev, addDays(today, next), today);
+        if (start) return withPagedDate(prev, addDays(today, next), today);
         const out = new URLSearchParams(prev);
+        // A date already past for this viewer is not their date mode: drop it with the step.
+        out.delete(DATE_PARAM);
         if (next > 0) out.set(DAY_PARAM, String(next));
         else out.delete(DAY_PARAM);
         return out;

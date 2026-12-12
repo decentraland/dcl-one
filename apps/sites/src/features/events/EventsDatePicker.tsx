@@ -17,7 +17,7 @@ export function EventsDatePicker({
     <DateRangeDropdown
       selection="day"
       // The trigger is an icon on phones: its name carries the chosen day.
-      triggerLabel={`${text("Event dates")}, ${formatDateRange({ start: value, end: value }, locale)}`}
+      triggerLabel={`${text("Starting day")}, ${formatDateRange({ start: value, end: value }, locale)}`}
       today={today}
       todayLabel={text("Today")}
       value={value}
