@@ -1605,17 +1605,23 @@ pub(crate) mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        let net = ChainNet::Ethereum;
-        let owner = chain_walk::test_owner(&pool, &NftIndex::new(net), &Default::default()).await;
-        for (block, kind, detail, expected) in [
-            (1_i64, "order_created", "order-1", (0, 1, 0)),
-            (2, "land_data", "0,Parcel,Description", (0, 0, 1)),
+        let eth = ChainNet::Ethereum;
+        let matic = ChainNet::Matic;
+        let eth_owner =
+            chain_walk::test_owner(&pool, &NftIndex::new(eth), &Default::default()).await;
+        let matic_owner =
+            chain_walk::test_owner(&pool, &NftIndex::new(matic), &Default::default()).await;
+        for (net, block, kind, detail, expected) in [
+            (eth, 1_i64, "order_created", "order-1", (0, 1, 0)),
+            (eth, 2, "land_data", "0,Parcel,Description", (0, 0, 1)),
+            (matic, 3, "order_created", "order-2", (0, 1, 0)),
         ] {
             sqlx::query(
                 "INSERT INTO shop.nft_event
                    (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, detail)
-                 VALUES ('ethereum', $1, 0, 100, $2, $3, $3, 1, $4)",
+                 VALUES ($1, $2, 0, 100, $3, $4, $4, 1, $5)",
             )
+            .bind(net.db_name())
             .bind(block)
             .bind(kind)
             .bind(LAND_REGISTRY_MAINNET)
@@ -1623,17 +1629,19 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
-            let counts = fold(&pool, net, Some(block - 1), &owner).await.unwrap();
+            let owner = if net == eth { &eth_owner } else { &matic_owner };
+            let counts = fold(&pool, net, Some(block - 1), owner).await.unwrap();
             assert_eq!(
                 (counts.nfts, counts.orders, counts.land_data),
                 expected,
-                "{kind}"
+                "{net:?} {kind}"
             );
         }
+        // The newer Polygon order must leave the Ethereum fold idle.
         chain_walk::assert_idle_without_output(
             &pool,
             "LOCK TABLE shop.nft, shop.nft_order, shop.land_data IN ACCESS EXCLUSIVE MODE",
-            fold(&pool, net, Some(2), &owner),
+            fold(&pool, eth, Some(2), &eth_owner),
         )
         .await;
     }
