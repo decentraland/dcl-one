@@ -13,6 +13,9 @@ const POLYGON_MARKETPLACE_V3 = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
 const ETHEREUM_MARKETPLACE_V3 = "0x0f11d0d1671519683bd48abf3dbe779e300941cd";
 const POLYGON_BIDS = "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1";
 const POLYGON_LEGACY_MARKETPLACE = "0x480a0f4e360e8964e68858dd231c2922f1df45ef";
+const AMOY_BIDS = "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d";
+const AMOY_LEGACY_MARKETPLACE = "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0";
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const COLLECTION = "0x00000000000000000000000000000000000000ee";
 const STRANGER = "0x000000000000000000000000000000000000dead";
 const ACCOUNT = "0x0000000000000000000000000000000000000b0b";
@@ -119,13 +122,52 @@ describe("the typed data an email account's in-app wallet signs", () => {
     await expect(check(metaTx(polygonMana, SALTED, approve(registry, 30n * 10n ** 18n)))).resolves.toBeUndefined();
   });
 
+  describe("when the call would approve one of the older venues (the legacy marketplace, its bids)", () => {
+    // The Shop offers them to browser wallets alone, so an email account approves none of them; it may still revoke what
+    // it approved there. (The rentals contract has no deployment on Polygon or Amoy.)
+    const venues = [
+      { chainId: 137, mana: { name: "(PoS) Decentraland MANA", version: "1", verifyingContract: POLYGON_MANA, salt: salt(137) }, spenders: [POLYGON_LEGACY_MARKETPLACE, POLYGON_BIDS] },
+      { chainId: 80002, mana: { name: "Decentraland MANA(PoS)", version: "1", verifyingContract: AMOY_MANA, salt: salt(80002) }, spenders: [AMOY_LEGACY_MARKETPLACE, AMOY_BIDS] },
+    ];
+    const collectionOn = (chainId: number) => ({ name: "Decentraland Collection", version: "2", verifyingContract: COLLECTION, salt: salt(chainId) });
+
+    it("refuses MANA approved to them, an NFT approved to them, and every NFT approved to them", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      for (const { chainId, mana, spenders } of venues) {
+        for (const spender of spenders) {
+          await expect(check(metaTx(mana, SALTED, approve(spender, 1n))), spender).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+          const nft = [
+            encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [spender as Address, 7n] }),
+            encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [spender as Address, true] }),
+          ];
+          for (const call of nft) await expect(check(metaTx(collectionOn(chainId), SALTED, call)), spender).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+        }
+      }
+    });
+
+    it("signs their revocation: no MANA, a token's approval cleared, every NFT's approval withdrawn", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      for (const { chainId, mana, spenders } of venues) {
+        for (const spender of spenders) {
+          await expect(check(metaTx(mana, SALTED, approve(spender, 0n))), spender).resolves.toBeUndefined();
+          const revocations = [
+            encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [ZERO_ADDRESS, 7n] }),
+            encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [spender as Address, false] }),
+          ];
+          for (const call of revocations) await expect(check(metaTx(collectionOn(chainId), SALTED, call)), spender).resolves.toBeUndefined();
+        }
+      }
+    });
+  });
+
   describe("when the call would hand the account's MANA to someone", () => {
     const mana = { name: "(PoS) Decentraland MANA", version: "1", verifyingContract: POLYGON_MANA, salt: salt(137) };
 
     it("signs MANA approved to the contracts that spend it for a purchase, a bid or a credit, up to a billion MANA, or revoked", async () => {
       const check = managedTypedDataCheck(node().rpc);
       const manager = getContract(ContractName.CreditsManager, 137).address;
-      for (const spender of [POLYGON_MARKETPLACE_V3, POLYGON_BIDS, POLYGON_LEGACY_MARKETPLACE, manager]) {
+      const store = getContract(ContractName.CollectionStore, 137).address;
+      for (const spender of [POLYGON_MARKETPLACE_V3, store, manager]) {
         await expect(check(metaTx(mana, SALTED, approve(spender, 10n ** 27n)))).resolves.toBeUndefined();
         await expect(check(metaTx(mana, SALTED, approve(spender, 0n)))).resolves.toBeUndefined();
       }
@@ -210,7 +252,7 @@ describe("the typed data an email account's in-app wallet signs", () => {
       const calls = [
         encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [POLYGON_MARKETPLACE_V3, true] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, false] }),
-        encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [POLYGON_LEGACY_MARKETPLACE, 7n] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [POLYGON_MARKETPLACE_V3, 7n] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ACCOUNT, FRIEND, 7n] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [ACCOUNT, POLYGON_BIDS, 7n] }),
         encodeFunctionData({ abi: SAFE_TRANSFER_WITH_DATA, functionName: "safeTransferFrom", args: [ACCOUNT, POLYGON_BIDS, 7n, "0x01"] }),
