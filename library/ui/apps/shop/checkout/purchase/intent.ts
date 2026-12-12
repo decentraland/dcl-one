@@ -17,8 +17,8 @@ export type ReviewedSplit = { lineId: string; manaWei: bigint };
 
 /**
  * The units of `group`: each line's quantity of its item, at its offer's quote in the group's method (`split`: the line
- * paid both ways, at its MANA quote). A line its offer can't price, or a group that settles no store or listing (a
- * legacy order), gives none: nothing of it can be signed for.
+ * paid both ways, at its MANA quote). A line its offer can't price, a split line of more than one unit, or a group that
+ * settles no store or listing (a legacy order), gives none: nothing of it can be signed for.
  */
 export function purchaseUnits(group: ReviewedGroup, split?: ReviewedSplit): PurchaseUnit[] {
   const call = group.key.call.kind;
@@ -27,6 +27,8 @@ export function purchaseUnits(group: ReviewedGroup, split?: ReviewedSplit): Purc
   return group.priced.flatMap(({ line, offer }) => {
     if (!offer) return [];
     const both = split?.lineId === line.id;
+    // A split's gap is one payment from the wallet, for one unit: a split line that settles more gives none.
+    if (both && lineUnits(line) !== 1) return [];
     const method = both ? "split" : group.key.method;
     const quote = offerQuote(offer, method === "credits" ? "credits" : "mana");
     if (!quote) return [];

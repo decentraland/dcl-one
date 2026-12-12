@@ -59,6 +59,13 @@ describe("the units a reviewed group confirms", () => {
     expect(unit).toMatchObject({ method: "split", quote: { method: "mana" }, manaFromWallet: 5n });
   });
 
+  it("are none for a split line of more than one unit: its gap is one payment, for one unit", () => {
+    const offer = storeMint(session);
+    const priced = [{ line: lineFor(offer, "a", { quantity: 2 }), offer }];
+    expect(purchaseUnits({ key: keyOf(offer, "credits"), priced }, { lineId: "a", manaWei: 5n })).toEqual([]);
+    expect(purchaseUnits({ key: keyOf(offer, "credits"), priced })).toHaveLength(2);
+  });
+
   it("are none for a line with no offer or no quote in the method, or a group that settles no store or listing", () => {
     const offer = storeMint(session);
     expect(purchaseUnits({ key: keyOf(offer, "credits"), priced: [{ line: lineFor(offer, "a"), offer: null }] })).toEqual([]);
