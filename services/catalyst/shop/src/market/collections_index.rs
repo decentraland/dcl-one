@@ -7348,21 +7348,22 @@ mod tests {
             .await
             .unwrap();
         drop(conn);
-        let (url, chain) =
+        // Install the failure before the attempt. DDL inside the RPC
+        // handler competes with the save for connections and its deadline.
+        sqlx::query("ALTER TABLE shop.collection_event_tx ADD CONSTRAINT refuse CHECK (NOT resolved) NOT VALID")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (url, _) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
-        *chain.meanwhile.lock().unwrap() = Some((
-            pool.clone(),
-            vec![
-                "ALTER TABLE shop.collection_event_tx ADD CONSTRAINT refuse CHECK (NOT resolved) NOT VALID"
-                    .into(),
-            ],
-        ));
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 0);
+        let deferred = tx_rows(&pool).await;
+        assert_eq!(deferred.len(), 5);
         assert!(
-            tx_rows(&pool).await.iter().all(|r| !r.3 && r.4 == 1),
-            "deferred"
+            deferred.iter().all(|r| !r.3 && r.4 == 1),
+            "deferred: {deferred:?}"
         );
         sqlx::query("ALTER TABLE shop.collection_event_tx DROP CONSTRAINT refuse")
             .execute(&pool)
