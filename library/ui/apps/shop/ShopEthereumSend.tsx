@@ -64,7 +64,10 @@ export type ShopEthereumSendProps = {
   txUrl?: string | null
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
-  /** `fee-moved` only, while the new fee is being confirmed: the button shows it, and nothing is confirmed twice. */
+  /**
+   * `fee-moved` only, while the new fee is being confirmed: the button shows it, and nothing is confirmed twice. The
+   * button keeps the keyboard focus: it is guarded, not disabled.
+   */
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
@@ -112,7 +115,8 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
           </span>
           {sent.fee !== undefined && (sent.state === 'confirmed' || sent.state === 'failed') ? (
             <span className={styles.stepCost}>
-              {sent.state === 'confirmed' ? 'fee paid' : 'fee spent'} · {formatEth(sent.fee, 'up')} ETH
+              {/* What it cost, exactly: a figure rounded up would read above what was paid. */}
+              {sent.state === 'confirmed' ? 'fee paid' : 'fee spent'} · {formatEth(sent.fee, 'down', 18)} ETH
             </span>
           ) : null}
         </li>
@@ -159,7 +163,7 @@ function Illustration({ src }: { src: string }) {
   return <img className={dialog.illustration} src={src} alt="" width={60} height={60} />
 }
 
-function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
+function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
   const done = (
     <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -170,7 +174,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
     const allSent = state.steps.every((step) => step.state !== 'waiting')
     return (
       <>
-        <Status art={<Spinner variant="thick" size={40} label="Sending to Ethereum" />}>
+        <Status art={<Spinner variant="thick" size={40} aria-hidden />}>
           {allSent
             ? "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
             : 'Sending to Ethereum. It can take a few minutes; keep this open until the purchase is sent.'}
@@ -186,7 +190,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
     const sentSome = state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
-    const shown = formatEthFee(state.fee, state.ethBalance)
+    const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
     const short = state.ethBalance < state.fee.max
     return (
       <>
@@ -199,7 +203,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
         <dl className={dialog.box}>
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>You confirmed</dt>
-            {/* At the new most's decimals, so the struck figure never reads above it. */}
+            {/* At the new most's decimals, which tell the two apart. */}
             <dd className={`${dialog.rowValue} ${dialog.figure} ${styles.struck}`}>
               up to {formatEth(state.confirmedMax, 'up', shown.decimals)} ETH
             </dd>
@@ -232,7 +236,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
           </Alert>
         ) : null}
         <div className={dialog.action}>
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={busy || !onConfirmFee || short}>
+          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={!onConfirmFee || short}>
             Confirm the new fee
           </Button>
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -277,7 +281,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, usd, onClose }: Omit
             />
           }
         >
-          Your purchase was successful! You can find it in the My Items tab.
+          {onMyItems ? 'Your purchase was successful! You can find it in the My Items tab.' : 'Your purchase was successful!'}
         </Status>
         <Steps steps={state.steps} />
         {txUrl ? (
@@ -320,7 +324,7 @@ export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, o
   return (
     <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
-        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} onBuyEth={onBuyEth} usd={usd} onClose={onClose} />
+        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} onBuyEth={onBuyEth} onMyItems={onMyItems} usd={usd} onClose={onClose} />
       </div>
     </Modal>
   )

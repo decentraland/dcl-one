@@ -19416,7 +19416,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumChecks.tsx",
-      "sha256": "14d1c7199596516693df76b70d2d1be7f4513aafb0f3a302d05995573eacfa44"
+      "sha256": "b1defe9b111d14694c138d4bc289d8d06f7c51fce654b77f507ad20c7e90574b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -19424,11 +19424,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "bbac792f7b6af3de70b929b41dcc77cc9ba8b53e18b7562311c2ca08f9108ec7"
+      "sha256": "526993e01d36f9010c0f26c24c1e14f495e9e06931b903b37bcf7ee9ef3b045d"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "f1abbf815abe4a2c7a8850dac3bc64cde9b09cc5026fc55f50e710b62905ba10"
+      "sha256": "24cbad4a5de98e046463b78e78649ba263fbac9d28d80363730342767592586c"
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.module.css",
@@ -19920,7 +19920,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "e360669f082a4bf8affe956f65946039c6594c90f477e32aacd6a374cc16e5cb"
+      "sha256": "4ea59fb6e6475f1a9b9e881e17825fe16f56f2394a5668f291255957968ffccb"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.module.css",
@@ -21540,7 +21540,7 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "ae3bed259681c1c0e38843049a80b02398ea3938cfbbd3c4152f4df461f60dd4"
+      "sha256": "06651f234c950da781daf3b3932255e7af6a27af7ea08cbc61b7adc62f266220"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",

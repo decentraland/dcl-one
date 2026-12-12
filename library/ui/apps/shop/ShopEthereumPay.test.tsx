@@ -81,11 +81,97 @@ describe('ShopEthereumChecks', () => {
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
   })
 
-  it('should keep Continue off while the checks are read', () => {
+  it('should keep Continue off while the checks are read, each row saying so once', () => {
     render(<ShopEthereumChecks subject="This item" funds="checking" onContinue={noop} onRetry={noop} onClose={noop} />)
-    expect(screen.getByRole('status', { name: 'Checking MANA on Ethereum' })).toBeInTheDocument()
-    expect(screen.getByRole('status', { name: 'Checking ETH for the network fee' })).toBeInTheDocument()
+    // The rows' own text is announced; their spinners only show it, so nothing says it twice.
+    expect(row('MANA on Ethereum')).toHaveTextContent('MANA on EthereumChecking…')
+    expect(row('ETH for the network fee')).toHaveTextContent('ETH for the network feeChecking…')
+    expect(screen.queryAllByRole('status')).toEqual([])
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  })
+
+  describe('when the button that held the focus goes away', () => {
+    const checks = (state: ShopEthereumFunds | 'checking', over: { onBuyMana?: () => void } = {}) => (
+      <ShopEthereumChecks subject="This item" funds={state} onContinue={noop} onRetry={noop} onClose={noop} {...over} />
+    )
+    const rowText = (name: string) => screen.getByText(name).parentElement as HTMLElement
+
+    it('should keep the focus in its row when Try again turns into checking', () => {
+      const { rerender } = render(checks(funds({ mana: { needed: 120n * MANA, balance: null } })))
+      const retry = within(row('MANA on Ethereum')).getByRole('button', { name: 'Try again' })
+      retry.focus()
+      rerender(checks('checking'))
+      expect(retry).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(rowText('MANA on Ethereum'))
+    })
+
+    it('should keep the focus in its row when the row it tops up turns ready', () => {
+      const short = funds({ mana: { needed: 120n * MANA, balance: 40n * MANA } })
+      const { rerender } = render(checks(short, { onBuyMana: noop }))
+      within(row('MANA on Ethereum')).getByRole('button', { name: 'Buy MANA' }).focus()
+      rerender(checks(funds(), { onBuyMana: noop }))
+      expect(document.activeElement).toBe(rowText('MANA on Ethereum'))
+      expect(row('MANA on Ethereum')).toHaveTextContent('Ready')
+    })
+
+    it('should leave the focus where it went, such as a top-up dialog, when the balance is read again', () => {
+      const short = funds({ mana: { needed: 120n * MANA, balance: 40n * MANA } })
+      const { rerender } = render(checks(short, { onBuyMana: noop }))
+      within(row('MANA on Ethereum')).getByRole('button', { name: 'Buy MANA' }).focus()
+      // The Buy MANA dialog takes the focus.
+      const topUp = document.createElement('button')
+      document.body.append(topUp)
+      topUp.focus()
+      rerender(checks(funds(), { onBuyMana: noop }))
+      expect(document.activeElement).toBe(topUp)
+      topUp.remove()
+    })
+
+    it('should leave the focus in a frame it moved to, such as the Buy MANA widget', () => {
+      const short = funds({ mana: { needed: 120n * MANA, balance: 40n * MANA } })
+      const { rerender } = render(checks(short, { onBuyMana: noop }))
+      const buy = within(row('MANA on Ethereum')).getByRole('button', { name: 'Buy MANA' })
+      buy.focus()
+      // Focus moving into another document's frame names no element here.
+      fireEvent.blur(buy, { relatedTarget: null })
+      const frame = document.createElement('iframe')
+      document.body.append(frame)
+      const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame)
+      try {
+        rerender(checks(funds(), { onBuyMana: noop }))
+      } finally {
+        active.mockRestore()
+        frame.remove()
+      }
+      // The row didn't take it.
+      expect(document.activeElement).not.toBe(rowText('MANA on Ethereum'))
+    })
+
+    it('should keep the focus in its row when the row turns ready while the window is away, such as in a Buy MANA tab', () => {
+      const short = funds({ mana: { needed: 120n * MANA, balance: 40n * MANA } })
+      const { rerender } = render(checks(short, { onBuyMana: noop }))
+      const buy = within(row('MANA on Ethereum')).getByRole('button', { name: 'Buy MANA' })
+      buy.focus()
+      // The window losing the focus names no element, and the button stays this document's focus.
+      fireEvent.blur(buy, { relatedTarget: null })
+      rerender(checks(funds(), { onBuyMana: noop }))
+      expect(document.activeElement).toBe(rowText('MANA on Ethereum'))
+    })
+
+    it('should not take the focus when no button of its held it', () => {
+      const { rerender } = render(checks(funds({ mana: { needed: 120n * MANA, balance: null } })))
+      expect(document.activeElement).toBe(document.body)
+      rerender(checks('checking'))
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('should not take the focus from elsewhere when a row changes', () => {
+      const { rerender } = render(checks(funds({ mana: { needed: 120n * MANA, balance: null } })))
+      const close = screen.getByRole('button', { name: /close/i })
+      close.focus()
+      rerender(checks('checking'))
+      expect(document.activeElement).toBe(close)
+    })
   })
 
   it('should read each result out with the row it belongs to', () => {
@@ -166,9 +252,27 @@ describe('ShopEthereumReview', () => {
     expect(onConfirm).toHaveBeenCalledOnce()
   })
 
-  it('should not confirm twice while it is being sent', () => {
-    render(review({ busy: true }))
-    expect(screen.getByRole('button', { name: /Authorize and buy/ })).toBeDisabled()
+  it('should not confirm twice while it is being sent, and keep the focus on its button', () => {
+    const onConfirm = vi.fn()
+    const { rerender } = render(review({ onConfirm }))
+    const confirm = screen.getByRole('button', { name: /Authorize and buy/ })
+    confirm.focus()
+    fireEvent.click(confirm)
+    rerender(review({ onConfirm, busy: true }))
+    // Guarded, not disabled: a disabled button would drop the keyboard focus out of the dialog.
+    expect(confirm).not.toBeDisabled()
+    expect(confirm).toHaveAttribute('aria-disabled', 'true')
+    expect(document.activeElement).toBe(confirm)
+    fireEvent.click(confirm)
+    expect(onConfirm).toHaveBeenCalledOnce()
+  })
+
+  it('should show the exact price, as the purchase complete does, in its figure and in what it authorizes', () => {
+    render(review({ price: 120_005n * 10n ** 15n }))
+    const box = screen.getByTestId('ethereum-review')
+    expect(screen.getByText('Price').nextElementSibling).toHaveTextContent('120.005 MANA')
+    expect(box).toHaveTextContent('take the 120.005 MANA')
+    expect(box).not.toHaveTextContent('120.01')
   })
 
   it('should list the figures as terms and name their MANA for a screen reader', () => {
@@ -190,6 +294,11 @@ describe('ShopEthereumReview', () => {
 })
 
 describe('ShopEthereumSend', () => {
+  it('should say it is sending once: its spinner only shows it', () => {
+    render(<ShopEthereumSend state={{ kind: 'sending', steps: [{ step: 'buy', state: 'sent' }] }} onClose={noop} />)
+    expect(screen.getAllByRole('status')).toHaveLength(1)
+  })
+
   it('should ask to keep the dialog open until every step is sent', () => {
     render(
       <ShopEthereumSend
@@ -332,9 +441,32 @@ describe('ShopEthereumSend', () => {
       />
     )
     const confirm = screen.getByRole('button', { name: /Confirm the new fee/ })
-    expect(confirm).toBeDisabled()
+    confirm.focus()
+    // Guarded, not disabled, so the focus stays on it.
+    expect(confirm).not.toBeDisabled()
+    expect(confirm).toHaveAttribute('aria-disabled', 'true')
+    expect(document.activeElement).toBe(confirm)
     fireEvent.click(confirm)
     expect(onConfirmFee).not.toHaveBeenCalled()
+  })
+
+  it('should tell the confirmed most from the new one when they round alike', () => {
+    render(
+      <ShopEthereumSend
+        state={{
+          kind: 'fee-moved',
+          steps: [{ step: 'buy', state: 'waiting' }],
+          confirmedMax: micro(1010),
+          fee: { likely: micro(1000), max: micro(1040) },
+          ethBalance: micro(21000)
+        }}
+        onConfirmFee={noop}
+        onClose={noop}
+      />
+    )
+    // At four decimals both read "up to 0.0011".
+    expect(screen.getByText('You confirmed').nextElementSibling).toHaveTextContent('up to 0.00101 ETH')
+    expect(screen.getByText('Network fee now').nextElementSibling).toHaveTextContent('about 0.001 ETHup to 0.00104 · you have 0.021')
   })
 
   it('should warn when the ETH no longer covers the new fee, and offer Buy ETH', () => {
@@ -359,6 +491,16 @@ describe('ShopEthereumSend', () => {
     expect(screen.queryByRole('button', { name: 'Buy ETH' })).toBeNull()
     rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={noop} onBuyEth={onBuyEth} onClose={noop} />)
     expect(screen.queryByText('You need more ETH for the new fee.')).toBeNull()
+  })
+
+  it('should show the exact price on the purchase complete, as the confirmation does', () => {
+    render(
+      <ShopEthereumSend
+        state={{ kind: 'complete', item: { name: 'Pixel Cap', kind: 'Wearable' }, price: 120_005n * 10n ** 15n, steps: [{ step: 'buy', state: 'confirmed' }] }}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByTestId('ethereum-complete-item')).toHaveTextContent('120.005')
   })
 
   it('should end on the purchase complete as the other purchases do: the item, what each step cost, My items and Continue shopping', () => {
@@ -400,8 +542,30 @@ describe('ShopEthereumSend', () => {
     expect(onClose).toHaveBeenCalledOnce()
     rerender(<ShopEthereumSend state={complete} onClose={onClose} />)
     expect(screen.queryByRole('button', { name: 'My items' })).toBeNull()
+    // Without My items, the line doesn't point to it.
+    expect(screen.getByRole('status')).toHaveTextContent(/^Your purchase was successful!$/)
     expect(screen.queryByRole('link', { name: 'View on Etherscan' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue shopping' })).toBeInTheDocument()
+  })
+
+  it('should show what a step cost exactly, however small', () => {
+    render(
+      <ShopEthereumSend
+        state={{
+          kind: 'failed',
+          reason: 'reverted',
+          steps: [
+            { step: 'approve', state: 'confirmed', fee: micro(8) },
+            { step: 'buy', state: 'failed', fee: micro(8) }
+          ]
+        }}
+        onClose={noop}
+      />
+    )
+    // 0.000008 ETH, not rounded up to 0.0001: a figure rounded up would read above what was paid.
+    const send = screen.getByTestId('ethereum-send')
+    expect(send).toHaveTextContent('MANA authorizedfee paid · 0.000008 ETH')
+    expect(send).toHaveTextContent('Buy turned downfee spent · 0.000008 ETH')
   })
 
   it('should read a balance that covers the new fee as covering it', () => {

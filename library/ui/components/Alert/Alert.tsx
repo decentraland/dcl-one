@@ -14,7 +14,8 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
   action?: ReactNode
   /**
    * A button at the alert's end, such as "Buy ETH": the icon and the message centre against it. For a link that ends
-   * the message, use `action`.
+   * the message, use `action`. Like `action`, it is inside the alert's live region, so its label can be announced with
+   * the message.
    */
   control?: ReactNode
 }

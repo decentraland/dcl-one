@@ -1,7 +1,7 @@
 // What an account needs before it pays on Ethereum from its own address: MANA on Ethereum for the price and ETH for the
 // network fee, each ready, short (with the button that gets more) or not checked (with Try again). Continue only when
 // both are ready. On the web modal with its title bar, in the Buy MANA dialog's look (ShopBuyManaDialog).
-import type { ReactNode, RefObject } from 'react'
+import { useLayoutEffect, useRef, type FocusEvent, type ReactNode, type RefObject } from 'react'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
@@ -30,8 +30,22 @@ export type ShopEthereumChecksProps = {
 type RowProps = { icon: ReactNode; label: string; check: ShopEthereumCheck | null; buy?: { label: string; onClick: () => void }; onRetry(): void }
 
 function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
+  const text = useRef<HTMLSpanElement>(null)
+  // Whether the row's button (Try again, Buy MANA, Buy ETH) holds the keyboard focus. Moving it elsewhere clears this;
+  // the button going away doesn't, as its removal leaves the focus nowhere instead of somewhere.
+  const held = useRef(false)
+  const acts = check !== null && (check.state === 'unknown' || (check.state === 'short' && buy !== undefined))
+  useLayoutEffect(() => {
+    if (acts || !held.current) return
+    held.current = false
+    // Only focus that fell out with the button: a balance read again while the focus is elsewhere, such as in the Buy
+    // MANA dialog, leaves it there.
+    const active = document.activeElement
+    if (active === null || active === document.body) text.current?.focus()
+  }, [acts])
   let status: ReactNode = null
-  if (check === null) status = <Spinner variant="thick" size={20} label={`Checking ${label}`} />
+  // The row's text already says it is checking (it is announced): the spinner only shows it.
+  if (check === null) status = <Spinner variant="thick" size={20} aria-hidden />
   else if (check.state === 'ready')
     status = (
       <span className={styles.ready}>
@@ -56,7 +70,8 @@ function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
       <span className={styles.checkInfo}>
         {icon}
         {/* Read out whole when the detail changes, so the result names its row: "MANA on Ethereum, 120 needed · you have 50". */}
-        <span className={styles.checkText} aria-live="polite" aria-atomic="true">
+        {/* Where the focus goes when the row's button goes away while focused (Try again, or a row turning Ready). */}
+        <span ref={text} className={styles.checkText} aria-live="polite" aria-atomic="true" tabIndex={-1}>
           <span className={styles.checkLabel}>{label}</span>
           <span className={styles.checkDetail} data-state={state}>
             {state === 'short' || state === 'unknown' ? <GeneralWarning size={14} aria-hidden="true" focusable="false" /> : null}
@@ -64,7 +79,19 @@ function CheckRow({ icon, label, check, buy, onRetry }: RowProps) {
           </span>
         </span>
       </span>
-      {status ? <span className={styles.checkStatus}>{status}</span> : null}
+      {status ? (
+        <span
+          className={styles.checkStatus}
+          onFocus={() => {
+            held.current = true
+          }}
+          onBlur={(event: FocusEvent) => {
+            if (event.relatedTarget !== null) held.current = false
+          }}
+        >
+          {status}
+        </span>
+      ) : null}
     </li>
   )
 }

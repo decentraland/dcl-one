@@ -8,7 +8,7 @@ import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import { Modal } from '../../components/Modal/Modal'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
-import { formatManaPrice, type ManaWei } from '../../../shop/model/money'
+import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
@@ -57,7 +57,8 @@ function stepText(step: ShopEthereumStep, { spender, price, kind: shown }: { spe
 
 /** The last look at a purchase on Ethereum before it is sent. */
 export function ShopEthereumReview({ item, spender, price, fee, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
-  const shownPrice = formatManaPrice(price as ManaWei)
+  // Exact, as the purchase complete shows it: the amount the buyer authorizes is the amount they pay.
+  const shownPrice = formatMana(price as ManaWei, { group: true })
   const priceUsd = formatUsdAbout(price, usd?.mana)
   const feeUsd = formatUsdAbout(fee.likely, usd?.eth)
   const final = steps.includes('register') ? 'register' : 'buy'
@@ -104,7 +105,8 @@ export function ShopEthereumReview({ item, spender, price, fee, steps, usd, onCo
           </ol>
         ) : null}
         <div className={dialog.action}>
-          <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy} disabled={busy}>
+          {/* Guarded while busy, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
+          <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy}>
             {action}
           </Button>
           <p className={dialog.footnote}>

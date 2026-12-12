@@ -51,7 +51,8 @@ function coveringDecimals(need: bigint, held: bigint, from: number): number {
 
 /**
  * ETH at four decimals (or `decimals`, up to 18), grouped, trailing zeros dropped ("0.0012", "1,250.5"). `down` for a
- * balance, `up` for a fee. A balance under the last decimal is not zero, so it reads "< 0.0001".
+ * balance, `up` for a fee to come. A balance under the last decimal is not zero, so it reads "< 0.0001". A fee already
+ * paid is exact: `down` at 18.
  */
 export function formatEth(wei: bigint, round: 'down' | 'up', decimals = ETH_DECIMALS): string {
   if (wei <= 0n) return '0'
@@ -65,15 +66,20 @@ export function formatEth(wei: bigint, round: 'down' | 'up', decimals = ETH_DECI
 /**
  * A network fee, about and at most, beside the ETH held, as a row shows them: at four decimals, or at the few more it
  * takes for a balance that covers the most to read as covering it ("up to 0.00101 · you have 0.00105", not "up to
- * 0.0011 · you have 0.001"). The about figure keeps four decimals unless it would then read above the most. A balance
- * below the most already reads below it at four: a cut figure under a rounded-up one. `decimals` is the most's and the
- * balance's.
+ * 0.0011 · you have 0.001"). Given `before`, a most already confirmed that this one replaces, it takes the few more it
+ * takes for the two to read apart ("up to 0.00101" struck, then "up to 0.00104", not 0.0011 twice). More decimals keep
+ * both readings: a cut balance only grows and a rounded-up most only shrinks. The about figure keeps four decimals
+ * unless it would then read above the most. A balance below the most already reads below it at four: a cut figure
+ * under a rounded-up one. `decimals` is the most's, the balance's and `before`'s.
  */
 export function formatEthFee(
   fee: { likely: bigint; max: bigint },
-  held: bigint
+  held: bigint,
+  before?: bigint
 ): { likely: string; max: string; held: string; decimals: number } {
-  const decimals = held >= fee.max ? coveringDecimals(fee.max, held, ETH_DECIMALS) : ETH_DECIMALS
+  let decimals = held >= fee.max ? coveringDecimals(fee.max, held, ETH_DECIMALS) : ETH_DECIMALS
+  if (before !== undefined && before !== fee.max)
+    while (decimals < 18 && ceilAt(before, decimals) === ceilAt(fee.max, decimals)) decimals++
   const likelyDecimals = ceilAt(fee.likely, ETH_DECIMALS) > ceilAt(fee.max, decimals) ? decimals : ETH_DECIMALS
   return {
     likely: formatEth(fee.likely, 'up', likelyDecimals),

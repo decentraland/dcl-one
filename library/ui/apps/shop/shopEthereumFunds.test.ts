@@ -37,6 +37,26 @@ describe('formatEth', () => {
 })
 
 describe('formatEthFee', () => {
+  describe('when it replaces a most already confirmed', () => {
+    it('should take the decimals that tell the two apart, for both', () => {
+      // 0.00101 then 0.00104: both read "0.0011" at four decimals.
+      const shown = formatEthFee({ likely: milli(0.001), max: milli(0.00104) }, milli(0.021), milli(0.00101))
+      expect(shown).toEqual({ likely: '0.001', max: '0.00104', held: '0.021', decimals: 5 })
+      expect(formatEth(milli(0.00101), 'up', shown.decimals)).toBe('0.00101')
+    })
+
+    it('should keep a covering balance reading as covering, and the about figure at or below the most', () => {
+      const shown = formatEthFee({ likely: milli(0.00103), max: milli(0.00104) }, milli(0.001045), milli(0.00101))
+      expect(shown.max).toBe('0.00104')
+      expect(Number(shown.held)).toBeGreaterThanOrEqual(Number(shown.max))
+      expect(Number(shown.likely)).toBeLessThanOrEqual(Number(shown.max))
+    })
+
+    it('should keep four decimals when they already tell the two apart', () => {
+      expect(formatEthFee({ likely: milli(0.0016), max: milli(0.0051) }, milli(0.021), milli(0.0038)).decimals).toBe(4)
+    })
+  })
+
   it('should keep four decimals when they already read right', () => {
     expect(formatEthFee({ likely: milli(0.0012), max: milli(0.0038) }, milli(0.021))).toEqual({
       likely: '0.0012',
