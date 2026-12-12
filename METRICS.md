@@ -1134,6 +1134,8 @@ The three state tables took about one update a second per row, 14,236 an hour, e
 
 A 300 s window with no pass wrote 2,576 bytes, so an idle sale-categories pass writes nothing. What remains is one heartbeat per state row a minute. The heartbeat updates were HOT on both sides, and `xact_commit` barely moved: idle passes still commit, read-only.
 
+The item refresh and the reader gate share the SHA-256 of the full decision SQL after the process installs its served chains. Earlier calls compute the digest each time so the default mainnet pair cannot persist into a testnet run. In separate unoptimized local Rust test processes, constructing and hashing 36,227 bytes of mainnet SQL took 42.34 µs per call, and borrowing its cached digest took 9 ns. For Sepolia and Amoy (36,290 bytes) the times were 41.61 µs and 10 ns. These are medians of nine rounds with 50 fresh computations and 100,000 warm lookups per round. Both digests matched fresh computation. This isolates the fingerprint cost and excludes database and end-to-end latency.
+
 **To measure after the deploy:** the same two snapshots an hour apart. `n_tup_upd` of each state table should fall to about 60 an hour per row (`shop.trade_listing_state` about 120, for its two rows) while the jobs are idle, and `next_xid` should fall by the heartbeats removed plus the sale-categories passes' xids.
 
 ## Factory list hint revalidation

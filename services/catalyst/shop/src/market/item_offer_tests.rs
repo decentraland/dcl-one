@@ -2068,7 +2068,7 @@ async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
 #[test]
 fn the_decision_is_pinned_to_its_version() {
     assert_eq!(
-        (item_offer::VERSION, item_offer::decision_sha256().as_str()),
+        (item_offer::VERSION, item_offer::decision_sha256().as_ref()),
         (
             2,
             "5bcc45f290cdf7fb9004739342c62c4b0b6c913139706b0b1779bbc8b7362876"

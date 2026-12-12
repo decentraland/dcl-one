@@ -125,9 +125,21 @@ pub(crate) fn decision_sql(keyed: bool) -> String {
 /// inlines the watched deployments, the served chains, `ITEM_ID_SHIFT` and
 /// the unpriced sentinel, so a state whose fingerprint differs was decided
 /// by another rule, and is rebuilt.
-pub(crate) fn decision_sha256() -> String {
+fn compute_sha256() -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(decision_sql(false).as_bytes()))
+}
+
+/// The only process input to the full decision is the served chain pair.
+/// Before installation it can still change from the mainnet defaults, so
+/// cache only after the first successful `install_served_chains`.
+pub(crate) fn decision_sha256() -> std::borrow::Cow<'static, str> {
+    static INSTALLED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if super::catalog::served_chains_installed() {
+        std::borrow::Cow::Borrowed(INSTALLED.get_or_init(compute_sha256))
+    } else {
+        std::borrow::Cow::Owned(compute_sha256())
+    }
 }
 
 /// The item keys the journal entries bound as arrays (`$1` kind, `$2`
@@ -556,7 +568,7 @@ pub(crate) async fn refresh_at(
              refreshed_at = EXCLUDED.refreshed_at, generation = EXCLUDED.generation",
     )
     .bind(VERSION)
-    .bind(&fingerprint)
+    .bind(fingerprint.as_ref())
     .bind(eth)
     .bind(matic)
     .bind(c_pass)
