@@ -3584,17 +3584,14 @@ fn assert_many_receipts_settled(out: &ManyReceipts) {
 }
 
 /// The end witness is read only once every receipt, header and creator read
-/// was answered: when it arrives no other request is open but the head's,
+/// was answered: when it arrives no other request is open,
 /// and every receipt and creator request came before it.
 fn assert_witness_read_last(out: &ManyReceipts) {
     let open = out
         .open_at_witness
         .last()
         .expect("the end witness was read alone");
-    assert!(
-        open.iter().all(|tag| tag == "head"),
-        "open at the end witness: {open:?}"
-    );
+    assert!(open.is_empty(), "open at the end witness: {open:?}");
     let witness = out
         .calls
         .iter()
@@ -3610,6 +3607,59 @@ fn assert_witness_read_last(out: &ManyReceipts) {
             .all(|c| !reads(c) && !c.starts_with("batch [header")),
         "reads after the end witness: {:?}",
         &out.calls[witness..]
+    );
+}
+
+/// The end witness can take long enough for the head to leave the publishable range.
+#[tokio::test]
+async fn sales_measure_publication_lag_after_the_end_witness() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let block = nft_index::deployments::Deployments::mainnet(net).start + 100;
+    let head = block + net.confirmations() + net.publish_lag();
+    let chain = FakeChain::new(head, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    for ix in ["nft", "sales", "trade_events"] {
+        sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+            full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+            VALUES($1,'matic',137,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)")
+            .bind(ix).bind(block as i64).bind(chain.hash_of(block)).execute(&db.pool).await.unwrap();
+    }
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *chain.gate_at.lock() = Some((block, gate.clone()));
+    let advance = async {
+        while chain.probes_waiting.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Give any concurrent head request time to answer at the boundary.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let early = chain.calls.lock().iter().any(|tag| tag == "head");
+        *chain.head.lock() += 1;
+        gate.add_permits(1);
+        early
+    };
+    let (result, early) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(crate::market::sale_fold::pass(&db.pool, &rpc, net), advance)
+    })
+    .await
+    .expect("end witness reached and released");
+    result.unwrap();
+    let published: bool = sqlx::query_scalar(
+        "SELECT published_at IS NOT NULL FROM shop.sale_publication WHERE network='matic' AND block_number=$1",
+    )
+    .bind(block as i64)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    db.drop().await;
+    assert!(!published, "a stale head renewed the publication");
+    assert!(
+        !early,
+        "the head was sampled before validating the end witness"
     );
 }
 

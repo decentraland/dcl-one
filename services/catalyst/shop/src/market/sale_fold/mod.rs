@@ -38,7 +38,7 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// request answered, a gap is at most two requests: a receipt batch, then
 /// the batch of its blocks' headers; the creator header batch, then the
 /// first creator batch (for up to 100 mint blocks); or the end witness
-/// beside the head (one). With two reads in flight, the next read to apply
+/// followed by the head. With two reads in flight, the next read to apply
 /// started before the previous one was applied, so it adds no more than its
 /// own requests. 5 minutes covers five requests each at the full timeout:
 /// such a gap plus a few headers a batch omits, each then read alone.
@@ -998,10 +998,11 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     )
     .await?;
     // The end witness follows every receipt, header and creator read above.
-    // The head is independent of it; a failed witness still decides the error.
-    let (point, head) = tokio::join!(rpc.block_header(to_block), rpc.head_block());
-    ensure!(point?.hash == *hash, "sales prefix changed during fold");
-    let head = head?;
+    // Sample the head only after verifying the witness. While the witness
+    // is in flight this prefix may leave the publishable range.
+    let point = rpc.block_header(to_block).await?;
+    ensure!(point.hash == *hash, "sales prefix changed during fold");
+    let head = rpc.head_block().await?;
     let previously_published = previous
         .as_ref()
         .filter(|_| same_history)

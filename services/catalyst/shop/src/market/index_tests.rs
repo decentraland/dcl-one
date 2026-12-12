@@ -450,7 +450,6 @@ async fn rpc(
         ),
         one => call_tag(one),
     };
-    chain.calls.lock().push(tag.clone());
     if let Value::Object(_) = &body
         && body["method"] == "eth_getBlockByNumber"
         && let Some(watched) = *chain.watch_header.lock()
@@ -460,32 +459,8 @@ async fn rpc(
         chain.open_at_header.lock().push(open);
     }
     chain.open.lock().push(tag.clone());
-    let _open = Open(&chain, tag);
-    let is_receipt = |v: &Value| v["method"] == "eth_getTransactionReceipt";
-    let _receipt = if body
-        .as_array()
-        .map_or_else(|| is_receipt(&body), |calls| calls.iter().any(is_receipt))
-    {
-        let now = chain.receipts_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-        chain.receipts_peak.fetch_max(now, Ordering::SeqCst);
-        let stall = chain.stall_receipt.lock().take();
-        if let Some(stall) = stall {
-            tokio::time::sleep(stall).await;
-        }
-        let hold = *chain.hold_receipts.lock();
-        if let Some(hold) = hold {
-            let until = tokio::time::Instant::now() + hold;
-            while chain.receipts_peak.load(Ordering::SeqCst) < 2
-                && tokio::time::Instant::now() < until
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        Some(Answering(&chain.receipts_in_flight))
-    } else {
-        None
-    };
+    let _open = Open(&chain, tag.clone());
+    chain.calls.lock().push(tag);
     if let Value::Object(_) = &body
         && body["method"] == "eth_getBlockByNumber"
         && body["params"][0] != "finalized"
@@ -519,6 +494,31 @@ async fn rpc(
             return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32000, "message": "header unavailable" } })).into_response();
         }
     }
+    let is_receipt = |v: &Value| v["method"] == "eth_getTransactionReceipt";
+    let _receipt = if body
+        .as_array()
+        .map_or_else(|| is_receipt(&body), |calls| calls.iter().any(is_receipt))
+    {
+        let now = chain.receipts_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        chain.receipts_peak.fetch_max(now, Ordering::SeqCst);
+        let stall = chain.stall_receipt.lock().take();
+        if let Some(stall) = stall {
+            tokio::time::sleep(stall).await;
+        }
+        let hold = *chain.hold_receipts.lock();
+        if let Some(hold) = hold {
+            let until = tokio::time::Instant::now() + hold;
+            while chain.receipts_peak.load(Ordering::SeqCst) < 2
+                && tokio::time::Instant::now() < until
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Some(Answering(&chain.receipts_in_flight))
+    } else {
+        None
+    };
     if chain.fail_receipt_batch.load(Ordering::SeqCst)
         && body.as_array().is_some_and(|req| {
             req.iter()
