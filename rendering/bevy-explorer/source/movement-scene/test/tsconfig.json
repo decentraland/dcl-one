@@ -1,10 +1,12 @@
 // The type check of the tests and the scene modules they import. The tests run in Node.js, so they take Node's types
-// in place of the scene runtime's (`@dcl/js-runtime`), whose globals clash with them.
+// in place of the scene runtime's (`@dcl/js-runtime`), whose globals clash with them; its `~system/*` modules, which
+// declare no globals, type the scene's calls into the engine.
 {
 	"extends": "../tsconfig.json",
 	"compilerOptions": {
 		"types": ["node"]
 	},
+	"files": ["../node_modules/@dcl/js-runtime/apis.d.ts"],
 	"include": [
 		"../src/**/*.ts",
 		"./**/*.ts"

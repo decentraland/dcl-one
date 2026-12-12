@@ -91,3 +91,4 @@ rendering/bevy-explorer/source/movement-scene/**/*.[gG][lL][bB] filter=lfs diff=
 rendering/bevy-explorer/source/movement-scene/**/*.[pP][nN][gG] filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[wW][aA][vV] filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[mM][pP]3 filter=lfs diff=lfs merge=lfs -text
+rendering/bevy-explorer/source/movement-scene/**/*.[fF][bB][xX] filter=lfs diff=lfs merge=lfs -text

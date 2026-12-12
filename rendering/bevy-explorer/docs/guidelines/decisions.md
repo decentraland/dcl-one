@@ -1771,6 +1771,88 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Jump and landing dust and the air jump ring are the movement scene's.** The scene draws
+  them with the SDK `ParticleSystem` from its own movement model
+  (`movement-scene/src/locomotion-vfx.ts`), so only the local player has them; unity-explorer
+  draws them over every visible avatar from each avatar's animation events. The scene cannot see
+  when other players jump or land. The comparison is against unity-explorer at
+  [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
+  (`dev`). The dust mesh `movement-scene/tools/dust-lump.fbx` is unity-explorer's
+  `Explorer/Assets/DCL/AvatarRendering/AvatarShape/Assets/Particles/ParicleDust.fbx` at that
+  commit, unchanged, under unity-explorer's Apache License 2.0. Other differences:
+  - A particle system has one lifetime, where unity-explorer gives each particle its own.
+  - The dust and the ring are camera-facing particles, not lit dust meshes: each plays a sprite
+    sheet that the scene bakes (`movement-scene/tools/textures.ts`) from unity-explorer's own dust
+    mesh, lit as its Lit mesh output takes it: white, fully smooth, not metallic, under a sun, a
+    sky and a ground. The light
+    is fitted to unity-explorer's captured lumps, not taken from its scene. The sheet grows the
+    lump, holds it and melts it away, which the SDK's linear colour and size over a particle's life
+    cannot do; its frames follow the captured lumps, whole from the first frame, where
+    unity-explorer's size curve grows the mesh over the first eighth of its life.
+  - unity-explorer draws every lump turned the same way, so a camera going round a puff sees the
+    mesh's other sides. A billboard shows one picture from every side, and a sheet's frame follows
+    a particle's age alone, so the lumps of one burst cannot differ. The scene bakes four sheets,
+    the mesh from four sides a quarter turn apart, and each emitter of a pool plays its own; the
+    emitters take turns, so successive puffs, the two feet and a step's walk, jog and run puffs
+    show different sides. The lumps take no roll, as in unity-explorer (angle 0, angular
+    velocity 0). The lumps of one burst show one side, as unity-explorer's do from one camera.
+  - unity-explorer's lumps are lit meshes, which darken and warm with the scene's light. This
+    engine draws particles unlit, so the scene tints its lumps by the time of day the sky shows
+    (`movement-scene/src/sky-tint.ts`). The tint at each of the sky preset's phases is fitted to
+    unity-explorer's lumps in the test scene (sdk7-test-scenes, parcel 20,40) at 00:00, 06:30,
+    12:00 and 18:30, by the p50 colour of the lumps' bodies; the ring takes the dust's tint, as
+    its own fit differs by at most 0.05 on a channel. The tint follows the time
+    alone: a scene that relights its parcels (a root light, an ambient override) leaves it as it
+    is, and a lump keeps the tint it left its emitter with. Lighting particles in the engine is the
+    next step and would replace the tint; the particle system component would need a way to ask
+    for it, which this change leaves alone.
+  - Known divergence: at sunrise and sunset unity-explorer's lumps are redder than ours, by about
+    25 to 50 of 255 on the red channel of the p50 (06:30: 184 against 134; 18:30: 161 against 136),
+    while green and blue match within 5. The baked sheet is bluish, and that red would take a tint
+    channel above 1, which the engine clamps for a particle's colour. It is left as it is; lit
+    particles or a warmer sheet would close it.
+  - From 04:00 to 04:30 and from 20:30 to 21:00 the sky's direct light is near zero and the ground
+    darker than at night, while the tint stays near the night's. unity-explorer's lumps keep their
+    night colour there (at 04:15 and 20:45 their p50 is within 3 of 255 of 00:00's, and ours within
+    4 of theirs), so the tint takes no keys of its own for these windows.
+  - The ring's lumps hold whole for most of their life on sheets of their own and melt quickly at
+    its end, where unity-explorer's shrink over lives drawn from 0.1 to 0.3 s: with one lifetime for
+    the burst, a ring that shrank as unity-explorer's does would fall to specks all at once. Its
+    lumps leave a little faster (2.4 m/s against 2), so the ring reaches its width before it melts.
+  - A jump's and a landing's lumps live 0.3 s, the longest of unity-explorer's range, and are
+    thrown across a wide cone, so one rises to the knee while another skims back, as the captured
+    puffs show for the 0.2 s they are seen.
+  - The ring has a dozen lumps of unlike sizes, not unity-explorer's 20: camera-facing lumps of
+    one size, thrown from one disc, run together into a band, where its lit meshes read apart.
+  - The jump's dust plays at the ground on the launch's tick, and the landing's on the
+    touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
+    jump's by then in the air.
+  - The ring and its sound play on the press of an air jump, also for one the ground cancels while
+    the avatar holds its height, before the launch; unity-explorer counts the jump on the press
+    too and the ground resets it, so the event has happened. Rings can come as close as the air
+    jump's cooldown.
+  - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
+    (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
+    small to sound puffs nothing.
+- **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
+  sound plays (see "The local player's footsteps"), behind the sounds' gates and interval, as
+  unity-explorer plays a step's sound and its particles together behind one interval. Each puff is
+  at the foot its step's mark names, as unity-explorer's step events name theirs. Only the local
+  player has it; unity-explorer puffs at every visible avatar's steps. Other differences:
+  - unity-explorer plays the particles on the clip's event in the frame it happens. The scene reads
+    the engine's report of a frame and its burst shows two frames after that report, so it takes a
+    step when the clip reaches the mark by then, two ticks before the step's sound at a steady frame
+    rate; a puff heard on the sound's tick would show a run's stride behind the foot. It counts the
+    frames to come no longer than 0.1 s, so a long frame or a low frame rate takes a step no more
+    than 0.2 s before the clip reaches its mark. A step the sound hears matches the one the dust
+    took for that foot even when the clip changed in between, so it puffs once; one the dust did not
+    take, as a clip changes under it, puffs with its sound.
+  - A walking step's puff throws two to four lumps of unlike sizes across a wide cone, so some rise
+    to the shin and knee and some skim back; a jogging step's throws one to three and a running
+    step's two or three, low and back along the ground, faster, as the captured runs show. A jog's
+    lumps are no larger than a walk's and a run's are larger, as unity-explorer's are.
+  - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
+    where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s

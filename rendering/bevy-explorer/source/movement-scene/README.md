@@ -47,12 +47,17 @@ emote rules and the gait of a move the engine makes itself (`src/animation-param
 move's emote rule (`src/emote.ts`), the 0.25 s blend out of standing when the animation turns
 non-idle, a playing emote included (`src/start-blend.ts`), the movement sounds each tick lists, with the glider's opening
 and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
-volumes and where they play (`src/glider-sound.ts`), and the files the scene preloads, which must
-hold every audio file under `assets/` (`src/index.ts`).
+volumes and where they play (`src/glider-sound.ts`), the files the scene preloads, which must hold
+every audio file under `assets/` (`src/index.ts`), the locomotion effects' events, intervals and
+emitter pool (`src/locomotion-vfx.ts`), and the textures the scene bakes itself
+(`tools/textures.ts`, the dust's from `tools/dust-lump.fbx` through `tools/fbx.ts`). A test also
+checks that the files in `assets/textures` are the tool's and no others. CI fetches the textures
+and the mesh from Git LFS for these checks, so there they fail on a Git LFS pointer; elsewhere they
+skip one. They fail on any other file. `node tools/write-textures.ts` writes the textures again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
-The tests and `test/run.mjs` are not part of the deployed scene (`.dclignore`). The Explorer CI job
+The tests, `test/run.mjs` and `tools/` are not part of the deployed scene (`.dclignore`). The Explorer CI job
 *Movement scene* runs both commands when the scene's directory or that workflow changes.
 
 ## Ground handling
@@ -81,6 +86,88 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.
+
+## Locomotion effects
+
+The scene draws the local player's jump, landing and footstep dust and the air jump's ring with
+the SDK's `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own movement model.
+The sizes, speeds, colours, rates and pool sizes are the constants there.
+
+- Dust where a jump leaves the ground and where the avatar lands, and a ring where an air jump
+  starts, each on the tick its sound plays (`src/sounds.ts`): the sound and the effect share one
+  rule. Jump puffs and landing puffs each come at most once a `DUST_INTERVAL`; their lumps live
+  longer than a step's, one rising to the knee while another skims back.
+- Dust at a foot on each step of the walk, jog and run clips. A tick reads the engine's report of a
+  frame and its burst shows `STEP_LEAD` frames after that report, so the dust takes a step when the
+  clip reaches its mark by then (`StepsAhead`), and the puff shows as the foot lands instead of a
+  run's stride behind it. It counts the frames to come as long as the last one, but no longer than
+  `LEAD_FRAME` (0.1 s), so a hitch or a low frame rate takes no step long before its foot lands: a
+  puff comes up to `STEP_LEAD` × `LEAD_FRAME` before the clip reaches its mark, and the sound
+  hears the step up to a frame after. It keeps the sounds' gates and each gait's least time between
+  marks. A step the sound hears matches the one the dust took for that foot landing within half the
+  gait's least time, even when the clip changed in between, so it puffs once; a step the sound
+  hears that the dust did not take (a clip that changes under the step) puffs with its sound. A
+  walking step's puff rises to the shin and knee and skims back; a jogging and a running step's are
+  kicked back low along the ground, the run's lumps larger. A step puffs at the foot its mark names,
+  from emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole
+  and turned from the foot's rotation in the pose the engine writes back to that entity.
+
+The dust and the ring are lit lumps: each particle plays the frames of a sprite sheet over its
+life, in which the lump grows, holds and melts away, so it keeps its shape to its end. The lump is
+all but gone in the last two frames, so it melts at frame rates too low to draw the last one. The
+ring's lumps hold whole for longer and melt quickly at the end, on sheets of their own
+(`assets/textures/ring-0.png`, `ring-1.png`), so the ring stays a ring of lumps as it widens.
+`tools/textures.ts` bakes the sheets from the dust's mesh,
+`tools/dust-lump.fbx`: the mesh lit from above, a pale blue grey over a lilac underside, with a
+pale rim and a glint, a soft edge, and its clear texels in the lump's colour so its filtered edge
+has no dark fringe. Every lump is turned the same way, so a camera going round a
+puff sees the mesh's other sides; a camera-facing particle shows one picture from every side, so
+there are four sheets, `assets/textures/dust-0.png` to `dust-3.png`, the mesh from four sides a
+quarter turn apart. A sheet's frame follows a particle's age alone, so every lump of a burst shows
+one side; each emitter of a pool plays its own sheet, and the emitters take turns, so one puff
+after another, the two feet, and a step's walk, jog and run puffs show different sides. No lump
+rolls or spins. The particles' colour multiplies the sheet. They stay where they were thrown (world
+space).
+
+The engine draws particles unlit, so a lump would show the noon light its sheet is baked under at
+every hour: at night it would glow against the dark ground, and at sunrise and sunset stay a cold
+pale lump on warm ground. The scene tints the lumps by the time of day the sky shows
+(`src/sky-tint.ts`). Once a second it reads that time with `getWorldTime` (`~system/Runtime`): the
+player's clock, the fixed time of the scene the player stands in, or a time forced with
+`/time --force`, and the skip between them. It passes over reads until the engine first sends the
+scene a time, and logs a read that fails. The tint at each of the sky's phases (night, sunrise, day,
+sunset) is fitted to frames of the reference client in the test scene (sdk7-test-scenes, parcel
+20,40) at 00:00, 06:30, 12:00 and 18:30: per channel, the tint that brings the p50 colour of the
+lumps' bodies in footstep, jump and landing puffs to the reference's at that hour. Noon is white,
+night a little darker and bluish, sunrise and sunset warm; between the phases the tint is linear, as
+the engine's light ramps are, and the ring takes the same tint. A channel stops at 1, where the
+engine clamps a particle's colour, so at sunrise and sunset the lumps stay less red than the
+reference's. From 04:00 to 04:30 and from 20:30 to 21:00 the sky's direct light is near zero and the
+ground darker than at night, while the tint stays near the night's, as the reference client's lumps
+keep their night colour there. Once the sky's time moves into another 10 minute step, every dust and
+ring emitter takes the new tint as its particles' initial colour: lumps already in the air keep
+theirs, and no emitter plays or stops for it. A scene's own light (a root light, an ambient
+override) does not change the tint. Lighting the particles in the engine, as it lights meshes, is
+the next step, and it would replace the tint.
+
+Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
+the longest each allows (`slotsFor`). The ring and its sound play on the press of an air jump, also
+for one the ground cancels while the avatar holds its height, before the launch: the press has
+happened, so the event stands. The next airtime can begin with a walk off an edge, so rings can
+come as close as the air jump's cooldown. The model steps within a tick, so n rings span no less
+than n times the cooldown less a tick, which the ring's pool covers, and it holds whole rounds of
+the ring's two sides. The jump, landing and ring emitters are children of the player's entity at its
+feet, so the engine plays each burst where the avatar is on that frame, not where the scene last
+saw it. An emitter waits stopped, which costs the engine nothing; an event plays its one burst.
+Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees the
+stop before the next play. An event that finds every emitter of its pool busy is dropped.
+
+Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
+avatar modifier area hides the avatar, the effects still show until the engine hides the player's
+children and avatar attachments with the avatar
+([#3484](https://github.com/decentraland/dcl-one/pull/3484)).
+
+Other players get no effects: the scene does not see when they jump, land, step or glide.
 
 ## Publication
 
