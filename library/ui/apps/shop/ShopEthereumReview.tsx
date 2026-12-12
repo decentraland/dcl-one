@@ -1,12 +1,13 @@
 // The confirmation of a purchase an account pays on Ethereum from its own address: the item, its price, the network fee
-// (about, and the most it can be), the balances after it, and the transactions it sends. Confirming here is what sends
+// (about, and the most it can be), each in USD beside it when a rate is given, the balances after it, and the
+// transactions it sends. Confirming here is what sends
 // them: there is no wallet pop-up after it. On the web modal with its title bar, in the Buy MANA dialog's look.
 import type { RefObject } from 'react'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
 import { ShopManaMark } from './ShopManaMark'
-import { formatEth } from './shopEthereumFunds'
+import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -24,6 +25,8 @@ export type ShopEthereumReviewProps = {
   /** The account's MANA and ETH on Ethereum now, in wei. */
   balance: { mana: bigint; eth: bigint }
   steps: readonly ShopEthereumStep[]
+  /** MANA/USD and ETH/USD: the price and the fee show about what they are in USD. */
+  usd?: ShopEthereumUsd
   onConfirm(): void
   onClose(): void
   /** While the confirmation is being sent: the button shows it, and nothing can be confirmed twice. */
@@ -46,8 +49,10 @@ function stepText(step: ShopEthereumStep, { spender, price, kind: shown }: { spe
 }
 
 /** The last look at a purchase on Ethereum before it is sent. */
-export function ShopEthereumReview({ item, spender, price, fee, balance, steps, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
+export function ShopEthereumReview({ item, spender, price, fee, balance, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
   const shownPrice = formatManaPrice(price as ManaWei)
+  const priceUsd = formatUsdAbout(price, usd?.mana)
+  const feeUsd = formatUsdAbout(fee.likely, usd?.eth)
   const final = steps.includes('register') ? 'register' : 'buy'
   const approves = steps.includes('approve')
   const action = approves ? `Authorize and ${final}` : final === 'register' ? 'Register' : 'Buy'
@@ -67,12 +72,16 @@ export function ShopEthereumReview({ item, spender, price, fee, balance, steps, 
             <span className={dialog.rowLabel}>Price</span>
             <span className={dialog.figure}>
               <ShopManaMark network="ethereum" size={16} /> {shownPrice}
+              {priceUsd ? <span className={styles.usd}>{priceUsd}</span> : null}
             </span>
           </div>
           <div className={dialog.row}>
             <span className={dialog.rowLabel}>Network fee</span>
             <span className={styles.value}>
-              <span className={dialog.figure}>about {formatEth(fee.likely, 'up')} ETH</span>
+              <span className={dialog.figure}>
+                about {formatEth(fee.likely, 'up')} ETH
+                {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
+              </span>
               <span className={styles.valueNote}>
                 up to {formatEth(fee.max, 'up')}
                 {several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}

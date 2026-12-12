@@ -2,7 +2,7 @@
 // the price, and ETH for the network fee of every transaction the purchase sends. Each is ready, short, or not checked
 // (a failed read is never shown as ready). Amounts are wei. A shown balance is cut, so it never reads above what the
 // account holds; a shown price or fee is rounded up, so it never reads below what it can cost.
-import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
+import { formatMana, formatManaPrice, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from '../../../shop/model/money'
 
 export type ShopEthereumFunds = {
   /** The MANA the purchase takes, and the account's MANA on Ethereum: null when it couldn't be read. */
@@ -37,6 +37,25 @@ export function formatEth(wei: bigint, round: 'down' | 'up'): string {
   const whole = (shown / WEI_PER_ETH).toLocaleString('en-US')
   const fraction = (shown % WEI_PER_ETH).toString().padStart(18, '0').slice(0, 4).replace(/0+$/, '')
   return fraction ? `${whole}.${fraction}` : whole
+}
+
+/**
+ * USD per whole MANA or ETH (both have 18 decimals), scaled by 10^decimals: a price feed's answer, as the marketplace
+ * contracts' MANA/USD and ETH/USD aggregators give it.
+ */
+export type ShopUsdRate = ManaUsdRate
+
+/** The rates a purchase on Ethereum shows its amounts in USD with. Without one, its amounts show no USD. */
+export type ShopEthereumUsd = { mana?: ShopUsdRate | null; eth?: ShopUsdRate | null }
+
+/**
+ * An amount in USD beside its MANA or ETH figure ("≈ $36.00"), rounded up to the cent like a price. Null without a
+ * rate, for nothing, or when it can't be priced: no USD figure is shown that wasn't worked out from a rate.
+ */
+export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined): string | null {
+  if (!rate || wei <= 0n) return null
+  const cents = manaUsdCentsCeil(wei as ManaWei, rate)
+  return cents === null ? null : `≈ ${formatUsd(cents)}`
 }
 
 /** A MANA balance cut to two decimals; under a hundredth it reads "< 0.01". */

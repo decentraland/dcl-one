@@ -76,6 +76,13 @@
     color: var(--dcl-text-secondary-on-brand);
   }
 
+  /* About what a figure is in USD, beside it. */
+  .usd {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin-inline-start: var(--dcl-space-4);
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
   .struck {
     text-decoration: line-through;
     opacity: 0.6;

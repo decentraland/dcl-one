@@ -150,12 +150,21 @@ export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSug
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
 export { ShopEthereumReview, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
-export { ShopEthereumSend, type ShopEthereumSendProps, type ShopEthereumSendState, type ShopEthereumSentStep } from './ShopEthereumSend'
+export {
+  ShopEthereumSend,
+  type ShopEthereumFeeMovedStep,
+  type ShopEthereumSendProps,
+  type ShopEthereumSendState,
+  type ShopEthereumSentStep
+} from './ShopEthereumSend'
 export {
   formatEth,
+  formatUsdAbout,
   shopEthereumChecks,
   type ShopEthereumCheck,
   type ShopEthereumCheckState,
   type ShopEthereumCheckRows,
-  type ShopEthereumFunds
+  type ShopEthereumFunds,
+  type ShopEthereumUsd,
+  type ShopUsdRate
 } from './shopEthereumFunds'

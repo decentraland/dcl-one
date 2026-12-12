@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatEth, shopEthereumChecks, type ShopEthereumFunds } from './shopEthereumFunds'
+import { formatEth, formatUsdAbout, shopEthereumChecks, type ShopEthereumFunds } from './shopEthereumFunds'
 
 const MANA = 10n ** 18n
 const ETH = 10n ** 18n
@@ -21,6 +21,24 @@ describe('formatEth', () => {
   it('should group whole ETH', () => {
     expect(formatEth(1250n * ETH + ETH / 2n, 'down')).toBe('1,250.5')
     expect(formatEth(3n * ETH, 'down')).toBe('3')
+  })
+})
+
+describe('formatUsdAbout', () => {
+  // $0.30 a MANA and $3,400.12345678 an ETH, at a price feed's eight decimals.
+  const mana = { rate: 30_000_000n, decimals: 8 }
+  const eth = { rate: 340_012_345_678n, decimals: 8 }
+
+  it('should show an amount in USD, rounded up to the cent', () => {
+    expect(formatUsdAbout(120n * MANA, mana)).toBe('≈ $36.00')
+    expect(formatUsdAbout((16n * ETH) / 10_000n, eth)).toBe('≈ $5.45')
+    expect(formatUsdAbout(4000n * MANA, mana)).toBe('≈ $1,200.00')
+  })
+
+  it('should show no USD without a rate or an amount', () => {
+    expect(formatUsdAbout(120n * MANA, null)).toBeNull()
+    expect(formatUsdAbout(120n * MANA, undefined)).toBeNull()
+    expect(formatUsdAbout(0n, mana)).toBeNull()
   })
 })
 

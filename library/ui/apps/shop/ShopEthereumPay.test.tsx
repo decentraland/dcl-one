@@ -8,6 +8,8 @@ import type { ShopEthereumFunds } from './shopEthereumFunds'
 const MANA = 10n ** 18n
 const micro = (n: number) => BigInt(n) * 10n ** 12n
 const noop = () => undefined
+// $0.30 a MANA and $3,400.12345678 an ETH, at a price feed's eight decimals.
+const USD = { mana: { rate: 30_000_000n, decimals: 8 }, eth: { rate: 340_012_345_678n, decimals: 8 } }
 
 const funds = (over: Partial<ShopEthereumFunds> = {}): ShopEthereumFunds => ({
   mana: { needed: 120n * MANA, balance: 150n * MANA },
@@ -112,6 +114,14 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace take the 120 MANA (once).')
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
     expect(box).toHaveTextContent('confirming here sends both from your email account.')
+    expect(box).not.toHaveTextContent('≈')
+  })
+
+  it('should show the price and the fee in USD beside them when the rates are given', () => {
+    render(review({ usd: USD }))
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent('Price 120≈ $36.00')
+    expect(box).toHaveTextContent('Network feeabout 0.0012 ETH≈ $4.09up to 0.0038')
   })
 
   it('should send one step when the MANA is already allowed', () => {
@@ -159,24 +169,71 @@ describe('ShopEthereumSend', () => {
     const onConfirmFee = vi.fn()
     const { rerender } = render(
       <ShopEthereumSend
-        state={{ kind: 'fee-moved', confirmedMax: micro(3800), fee: { likely: micro(1600), max: micro(5100) }, ethBalance: micro(21000) }}
+        state={{
+          kind: 'fee-moved',
+          steps: [
+            { step: 'approve', state: 'waiting' },
+            { step: 'buy', state: 'waiting' }
+          ],
+          confirmedMax: micro(3800),
+          fee: { likely: micro(1600), max: micro(5100) },
+          ethBalance: micro(21000)
+        }}
         onConfirmFee={onConfirmFee}
         onClose={noop}
       />
     )
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent('Nothing was sent and nothing was charged.')
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent('up to 0.0051 · you have 0.021')
+    expect(screen.queryByText(/not sent yet/)).toBeNull()
+    expect(screen.queryByText(/the approval stays/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm the new fee' }))
     expect(onConfirmFee).toHaveBeenCalledOnce()
     rerender(
       <ShopEthereumSend
-        state={{ kind: 'fee-moved', confirmedMax: micro(3800), fee: { likely: micro(1600), max: micro(5100) }, ethBalance: micro(4000) }}
+        state={{
+          kind: 'fee-moved',
+          steps: [
+            { step: 'approve', state: 'waiting' },
+            { step: 'buy', state: 'waiting' }
+          ],
+          confirmedMax: micro(3800),
+          fee: { likely: micro(1600), max: micro(5100) },
+          ethBalance: micro(4000)
+        }}
         onConfirmFee={onConfirmFee}
         onClose={noop}
       />
     )
     expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent('You need more ETH for the new fee.')
+  })
+
+  it('should say what went through when the fee rose after the approval', () => {
+    render(
+      <ShopEthereumSend
+        state={{
+          kind: 'fee-moved',
+          steps: [
+            { step: 'approve', state: 'confirmed', fee: micro(800) },
+            { step: 'buy', state: 'waiting' }
+          ],
+          confirmedMax: micro(3000),
+          fee: { likely: micro(1600), max: micro(5100) },
+          ethBalance: micro(21000)
+        }}
+        usd={USD}
+        onConfirmFee={noop}
+        onClose={noop}
+      />
+    )
+    const send = screen.getByTestId('ethereum-send')
+    expect(send).toHaveTextContent('Nothing else was sent.')
+    expect(send).not.toHaveTextContent('nothing was charged')
+    expect(send).toHaveTextContent('MANA authorizedfee paid · 0.0008 ETH')
+    expect(send).toHaveTextContent('Buying: not sent yet')
+    expect(send).toHaveTextContent('about 0.0016 ETH≈ $5.45')
+    expect(send).toHaveTextContent('If you cancel, the approval stays: a new try skips it.')
   })
 
   it('should show what each step cost when the buy was turned down after the approval', () => {
