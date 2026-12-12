@@ -164,7 +164,7 @@ export function EditorPage() {
     killBevyRealm,
   } = useEditor();
   const { settings, updateAppSettings } = useSettings();
-  const { updatePackages } = useWorkspace();
+  const { updateSdk } = useWorkspace();
   const { flags: featureFlags } = useFeatureFlags();
   const aiChatEnabled = settings.aiAssistant;
   const { executeDeployment, getDeployment } = useDeploy();
@@ -418,10 +418,10 @@ export function EditorPage() {
     const id = `bevy-unsupported-sdk:${openedPath}`;
     dispatch(
       snackbarActions.pushSnackbar(
-        createGenericNotification('info', t('editor.bevy_unsupported_sdk'), {
-          requestId: id,
-          duration: 0,
-        }),
+        createCustomNotification(
+          { type: 'bevy-unsupported-sdk', path: openedPath },
+          { requestId: id, duration: 0 },
+        ),
       ),
     );
     return () => {
@@ -678,8 +678,8 @@ export function EditorPage() {
   const handleUpdateDependencies = useCallback(() => {
     if (!project) return;
     setLoadError(null);
-    updatePackages(project);
-  }, [project, updatePackages]);
+    updateSdk(project);
+  }, [project, updateSdk]);
 
   const handleOpenPublishModal = useCallback(async () => {
     await handleActionWithWarningCheck(() => openModal('publish'));

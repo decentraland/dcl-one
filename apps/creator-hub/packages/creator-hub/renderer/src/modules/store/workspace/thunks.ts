@@ -143,6 +143,19 @@ export const updatePackages = createAsyncThunk(
     await dispatch(installProject({ path: project.path, packages: latestPackages })).unwrap();
   },
 );
+// Updates a scene whose SDK is known to be too old, whatever the outdated check answered: that
+// check can time out or skip a pinned build, and the scene still needs a newer SDK.
+export const updateSdk = createAsyncThunk(
+  'workspace/updateSdk',
+  async (project: Project, { dispatch }) => {
+    const known = project.dependencyAvailableUpdates;
+    const dependencyAvailableUpdates: DependencyState =
+      Object.keys(known).length > 0
+        ? known
+        : { [PACKAGES.SDK_PACKAGE]: { current: '', latest: 'latest' } };
+    await dispatch(updatePackages({ ...project, dependencyAvailableUpdates })).unwrap();
+  },
+);
 export const updateAvailableDependencyUpdates = createAsyncThunk(
   'workspace/updateAvailableDependencyUpdates',
   (
