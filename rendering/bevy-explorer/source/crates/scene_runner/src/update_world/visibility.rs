@@ -8,7 +8,10 @@ use dcl_types::interface::ComponentPosition;
 
 use crate::SceneEntity;
 
-use super::AddCrdtInterfaceExt;
+use super::{
+    transform_and_parent::{AvatarAttachStage, ParentPositionSync},
+    AddCrdtInterfaceExt,
+};
 
 pub struct VisibilityComponentPlugin {
     pub setup_crdt_lww: bool,
@@ -31,6 +34,7 @@ impl Plugin for VisibilityComponentPlugin {
         app.add_observer(visibility_component_on_insert);
         app.add_observer(visibility_component_on_replace);
         app.add_observer(ancestor_visibility_on_insert);
+        app.add_observer(attach_sync_on_remove);
     }
 }
 
@@ -45,34 +49,55 @@ impl From<PbVisibilityComponent> for VisibilityComponent {
     }
 }
 
+impl VisibilityComponent {
+    /// The entity's own visibility the component sets; an unset `visible` shows it, as the
+    /// protocol defines.
+    fn visibility(&self) -> Visibility {
+        match self.visible.unwrap_or(true) {
+            true => Visibility::Visible,
+            false => Visibility::Hidden,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
 #[component(immutable)]
 #[require(Visibility)]
-struct AncestorVisibility(Visibility);
+pub(crate) struct AncestorVisibility(pub(crate) Visibility);
 
 fn visibility_component_on_insert(
     trigger: Trigger<OnInsert, VisibilityComponent>,
     mut commands: Commands,
-    mut visibility_components: Query<(&VisibilityComponent, &mut Visibility)>,
+    mut visibility_components: Query<(
+        &VisibilityComponent,
+        &mut Visibility,
+        Option<&ChildOf>,
+        Has<Propagate<AncestorVisibility>>,
+    )>,
 ) {
     let entity = trigger.target();
-    let Ok((visibility_component, mut visibility)) = visibility_components.get_mut(entity) else {
+    let Ok((visibility_component, mut visibility, maybe_child_of, has_visibility_source)) =
+        visibility_components.get_mut(entity)
+    else {
         unreachable!("Infallible query.");
     };
 
-    *visibility = match visibility_component.visible() {
-        true => Visibility::Visible,
-        false => Visibility::Hidden,
-    };
+    *visibility = visibility_component.visibility();
 
     if visibility_component.propagate_to_children() {
         commands
             .entity(entity)
             .try_insert(Propagate(AncestorVisibility(*visibility)));
     } else {
-        commands
-            .entity(entity)
-            .try_insert(PropagateOver::<AncestorVisibility>::default());
+        let mut entity_commands = commands.entity(entity);
+        entity_commands.try_insert(PropagateOver::<AncestorVisibility>::default());
+
+        // a source here is the sync's, or the replaced component's that
+        // `visibility_component_on_replace` drops as well: drop it, so the descendants inherit
+        // from the parent again
+        if has_visibility_source {
+            hand_back_to_parent(&mut entity_commands, maybe_child_of);
+        }
     }
 }
 
@@ -90,13 +115,51 @@ fn visibility_component_on_replace(
 
     *visibility = Visibility::Inherited;
 
-    commands.entity(entity).try_remove::<(
-        Propagate<AncestorVisibility>,
-        PropagateOver<AncestorVisibility>,
-    )>();
+    let mut entity_commands = commands.entity(entity);
+    entity_commands.try_remove::<PropagateOver<AncestorVisibility>>();
+    hand_back_to_parent(&mut entity_commands, maybe_child_of);
+}
 
+/// Undoes what the sync did to a detached attachment: restores the visibility it overwrote, and
+/// ends the visibility it passed to the attachment's scene descendants, so they inherit from its
+/// parent again.
+fn attach_sync_on_remove(
+    trigger: Trigger<OnRemove, ParentPositionSync<AvatarAttachStage>>,
+    mut commands: Commands,
+    attachments: Query<(
+        Option<&VisibilityComponent>,
+        Option<&ChildOf>,
+        Has<Propagate<AncestorVisibility>>,
+    )>,
+) {
+    let entity = trigger.target();
+    let Ok((maybe_visibility_component, maybe_child_of, has_visibility_source)) =
+        attachments.get(entity)
+    else {
+        return;
+    };
+
+    let restored_visibility =
+        maybe_visibility_component.map_or(Visibility::Inherited, VisibilityComponent::visibility);
+    let mut entity_commands = commands.entity(entity);
+    entity_commands.try_insert(restored_visibility);
+
+    // a propagating VisibilityComponent owns the source
+    if !has_visibility_source
+        || maybe_visibility_component.is_some_and(|component| component.propagate_to_children())
+    {
+        return;
+    }
+
+    hand_back_to_parent(&mut entity_commands, maybe_child_of);
+}
+
+/// Ends the visibility the entity passes to its descendants, so they inherit from its parent
+/// again: re-inserting `ChildOf` makes the propagation hand them the parent's value.
+fn hand_back_to_parent(entity_commands: &mut EntityCommands, maybe_child_of: Option<&ChildOf>) {
+    entity_commands.try_remove::<Propagate<AncestorVisibility>>();
     if let Some(child_of) = maybe_child_of {
-        commands.entity(entity).try_insert(child_of.clone());
+        entity_commands.try_insert(child_of.clone());
     }
 }
 

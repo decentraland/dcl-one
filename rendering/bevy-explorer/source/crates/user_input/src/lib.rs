@@ -14,8 +14,8 @@ use camera::update_cursor_lock;
 use common::{
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        CursorLocks, EngineMovementControl, PhotoMode, PlayerModifiers, PrimaryCamera, PrimaryUser,
-        PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
+        AvatarHiddenBy, CursorLocks, EngineMovementControl, PhotoMode, PlayerModifiers,
+        PrimaryCamera, PrimaryUser, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
 };
 use console::DoAddConsoleCommand;
@@ -77,6 +77,7 @@ fn manage_player_visibility(
         (
             &GlobalTransform,
             &mut Visibility,
+            &mut AvatarHiddenBy,
             &mut Propagate<RenderLayers>,
             Has<OutOfWorld>,
             &PlayerModifiers,
@@ -86,11 +87,12 @@ fn manage_player_visibility(
 ) {
     if let (
         Ok((cam_transform, photo_mode)),
-        Ok((player_transform, mut vis, mut layers, is_oow, modifiers)),
+        Ok((player_transform, mut vis, mut hidden_by, mut layers, is_oow, modifiers)),
     ) = (camera.single(), player.single_mut())
     {
+        hidden_by.set_if_neq(AvatarHiddenBy::new(modifiers, is_oow));
         #[allow(clippy::collapsible_else_if)]
-        if is_oow || modifiers.hide {
+        if *hidden_by != AvatarHiddenBy::Nothing {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
@@ -195,5 +197,54 @@ pub(crate) fn jump_cmd(mut input: ConsoleCommand<JumpCommand>, mut user: Query<&
             "jump height: {}, running jump height: {}",
             command.jump_height, command.run_jump_height
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the player visibility system once and returns the reason it writes on the player,
+    /// starting from a stale reason.
+    fn hidden_by(modifiers: PlayerModifiers, out_of_world: bool) -> AvatarHiddenBy {
+        let mut app = App::new();
+        app.add_systems(Update, manage_player_visibility);
+        app.world_mut()
+            .spawn((GlobalTransform::default(), PrimaryCamera::default()));
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                GlobalTransform::default(),
+                Visibility::default(),
+                Propagate(RenderLayers::default()),
+                modifiers,
+                AvatarHiddenBy::AreasOf(Entity::from_raw(9)),
+            ))
+            .id();
+        if out_of_world {
+            app.world_mut()
+                .entity_mut(player)
+                .insert(OutOfWorld::default());
+        }
+        app.update();
+        *app.world().get::<AvatarHiddenBy>(player).unwrap()
+    }
+
+    #[test]
+    fn the_player_visibility_writes_why_the_avatar_is_hidden() {
+        assert_eq!(
+            hidden_by(PlayerModifiers::default(), false),
+            AvatarHiddenBy::Nothing
+        );
+
+        let scene = Entity::from_raw(1);
+        let own_area = || PlayerModifiers {
+            hide: true,
+            hide_avatar_reason: AvatarHiddenBy::AreasOf(scene),
+            ..Default::default()
+        };
+        assert_eq!(hidden_by(own_area(), false), AvatarHiddenBy::AreasOf(scene));
+        assert_eq!(hidden_by(own_area(), true), AvatarHiddenBy::Other);
     }
 }

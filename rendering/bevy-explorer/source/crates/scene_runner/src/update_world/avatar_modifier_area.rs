@@ -7,8 +7,8 @@ use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
     sets::SceneSets,
     structs::{
-        ActiveAvatarArea, AttachPoints, AvatarControl, PermissionState, PlayerAddress,
-        PlayerModifiers, PrimaryPlayerRes, PrimaryUser,
+        ActiveAvatarArea, AttachPoints, AvatarControl, AvatarHiddenBy, PermissionState,
+        PlayerAddress, PlayerModifiers, PrimaryPlayerRes, PrimaryUser,
     },
 };
 use comms::{global_crdt::ForeignPlayer, BlockedOrBanned, Transport};
@@ -140,10 +140,14 @@ pub(crate) fn update_avatar_modifier_area(
         // players standing on its parcels are hidden with the place: they reach this client
         // through the island, not through the scene room that refused it, so nothing else would
         // hide them. Only the avatar and what shows over it go; their Nearby chat still arrives.
-        modifiers.hide = maybe_foreign.is_some()
+        let refused = maybe_foreign.is_some()
             && any_refusal
             && pointers.admitted_hash(vec3_to_parcel(player_position), &bans)
                 == Err(NoParcelScene::Refused);
+        modifiers.hide = refused;
+        if refused {
+            modifiers.hide_avatar_reason = AvatarHiddenBy::Other;
+        }
 
         let player_id = format!(
             "{:#x}",
@@ -283,10 +287,21 @@ pub(crate) fn update_avatar_modifier_area(
                     {
                         modifiers.hide_scenes.push(scene_ent.root);
                     }
-                    modifiers.hide |= area
+                    let hides_avatar = area
                         .0
                         .modifiers
                         .contains(&(AvatarModifierType::AmtHideAvatars as i32));
+                    if hides_avatar {
+                        // the first scene's areas alone, until a second scene's or a refusal
+                        modifiers.hide_avatar_reason = match modifiers.hide_avatar_reason {
+                            AvatarHiddenBy::Nothing => AvatarHiddenBy::AreasOf(scene_ent.root),
+                            AvatarHiddenBy::AreasOf(scene) if scene == scene_ent.root => {
+                                AvatarHiddenBy::AreasOf(scene)
+                            }
+                            _ => AvatarHiddenBy::Other,
+                        };
+                    }
+                    modifiers.hide |= hides_avatar;
                     modifiers.hide_profile |= area
                         .0
                         .modifiers
@@ -455,15 +470,17 @@ pub(crate) fn update_avatar_modifier_area(
 fn manage_foreign_player_visibility(
     mut players: Query<(
         &mut Visibility,
+        &mut AvatarHiddenBy,
         &ForeignPlayer,
         &PlayerModifiers,
         Has<BlockedOrBanned>,
     )>,
     transports: Query<&Transport>,
 ) {
-    for (mut visibility, player, modifiers, moderated) in &mut players {
-        let visible = !moderated && !modifiers.hide && player.has_pulse_transport(&transports);
-        visibility.set_if_neq(if visible {
+    for (mut visibility, mut hidden_by, player, modifiers, moderated) in &mut players {
+        let admitted = !moderated && player.has_pulse_transport(&transports);
+        hidden_by.set_if_neq(AvatarHiddenBy::new(modifiers, !admitted));
+        visibility.set_if_neq(if *hidden_by == AvatarHiddenBy::Nothing {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -847,6 +864,131 @@ mod tests {
         assert!(!hidden(&app, remote));
     }
 
+    /// Spawns the live scene `hash` on `parcel`.
+    fn live_scene(app: &mut App, hash: &str, parcel: IVec2) -> Entity {
+        use crate::initialize_scene::{LiveScenes, PointerResult};
+        use dcl_types::SceneId;
+
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            hash.to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            parcel,
+            HashSet::from_iter([parcel]),
+            vec![],
+            Default::default(),
+            vec![],
+            scene,
+            0.0,
+            false,
+            "sdk_version",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(scene).insert(context);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert(hash.to_owned(), scene);
+        app.world_mut().resource_mut::<ScenePointers>().insert(
+            parcel,
+            PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            },
+        );
+        scene
+    }
+
+    fn hide_avatar_reason(app: &App, player: Entity) -> AvatarHiddenBy {
+        app.world()
+            .get::<PlayerModifiers>(player)
+            .unwrap()
+            .hide_avatar_reason
+    }
+
+    fn hidden_by(app: &App, player: Entity) -> AvatarHiddenBy {
+        *app.world().get::<AvatarHiddenBy>(player).unwrap()
+    }
+
+    /// Spawns an area of `scene` that hides avatars over parcels 0,0 and 1,0, and runs the
+    /// frames that grant it.
+    fn hide_avatars_from(app: &mut App, scene: Entity) {
+        use dcl_component::proto_components::common::Vector3;
+        use dcl_types::SceneId;
+
+        app.world_mut().spawn((
+            SceneEntity {
+                root: scene,
+                scene_id: SceneId::DUMMY,
+                id: SceneEntityId::from_proto_u32(600),
+            },
+            AvatarModifierArea(PbAvatarModifierArea {
+                area: Some(Vector3 {
+                    x: 48.0,
+                    y: 8.0,
+                    z: 16.0,
+                }),
+                modifiers: vec![AvatarModifierType::AmtHideAvatars as i32],
+                ..Default::default()
+            }),
+            GlobalTransform::from_xyz(16.0, 0.0, -8.0),
+        ));
+        // the frames to enter the area, request and grant the scene's permission, and apply it
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+
+    #[test]
+    fn the_areas_of_one_scene_alone_are_the_reason_unless_the_place_refuses() {
+        let (mut app, local, remote) = app_with_a_remote_player();
+        let banned = live_scene(&mut app, "banned", IVec2::ZERO);
+        let other = live_scene(&mut app, "other", IVec2::new(1, 0));
+        // the local player stands on the border of both scenes
+        app.world_mut()
+            .entity_mut(local)
+            .insert(GlobalTransform::from_xyz(16.0, 0.0, -8.0));
+        place(&mut app, remote, IVec2::ZERO);
+
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Nothing);
+        hide_avatars_from(&mut app, other);
+        assert_eq!(
+            hide_avatar_reason(&app, local),
+            AvatarHiddenBy::AreasOf(other)
+        );
+        assert_eq!(
+            hide_avatar_reason(&app, remote),
+            AvatarHiddenBy::AreasOf(other)
+        );
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::AreasOf(other));
+
+        // the place refuses the local player: the remote player standing there, inside only
+        // `other`'s area, is hidden for a reason beyond that area; the local player keeps it
+        admission(&mut app, true);
+        assert!(hidden(&app, remote));
+        assert_eq!(hide_avatar_reason(&app, remote), AvatarHiddenBy::Other);
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
+        assert_eq!(
+            hide_avatar_reason(&app, local),
+            AvatarHiddenBy::AreasOf(other)
+        );
+
+        // admitted again, `other`'s area is the reason once more
+        admission(&mut app, false);
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::AreasOf(other));
+
+        hide_avatars_from(&mut app, banned);
+        for player in [local, remote] {
+            assert_eq!(hide_avatar_reason(&app, player), AvatarHiddenBy::Other);
+        }
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
+    }
+
     /// The two systems on a player standing in the parcel scene, a step from the neighbour's
     /// parcel, with `area` belonging to the neighbour and reaching over the border. Returns
     /// what is in force after a few frames, and whether the player's nametag is hidden.
@@ -854,7 +996,7 @@ mod tests {
         area: PbAvatarModifierArea,
     ) -> (Vec<(String, common::structs::PermissionType)>, bool) {
         use crate::{
-            initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+            initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
             permissions::{publish_permissions_in_force, PermissionManager, PermissionsInForce},
         };
         use common::structs::{AppConfig, PermissionUsed, PrimaryCamera, PrimaryUser};
@@ -881,43 +1023,8 @@ mod tests {
         app.insert_resource(PrimaryPlayerRes(player));
         app.world_mut().spawn(PrimaryCamera::default());
 
-        let mut scene = |hash: &str, parcel: IVec2| {
-            let scene = app.world_mut().spawn_empty().id();
-            let context = RendererSceneContext::new(
-                SceneId::DUMMY,
-                hash.to_owned(),
-                "storage_root".to_owned(),
-                false,
-                0,
-                "title".to_owned(),
-                parcel,
-                HashSet::from_iter([parcel]),
-                vec![],
-                Default::default(),
-                vec![],
-                scene,
-                0.0,
-                false,
-                "sdk_version",
-                false,
-                false,
-            );
-            app.world_mut().entity_mut(scene).insert(context);
-            app.world_mut()
-                .resource_mut::<LiveScenes>()
-                .scenes
-                .insert(hash.to_owned(), scene);
-            app.world_mut().resource_mut::<ScenePointers>().insert(
-                parcel,
-                PointerResult::Exists {
-                    hash: hash.to_owned(),
-                    urn: None,
-                },
-            );
-            scene
-        };
-        scene("parcel", IVec2::ZERO);
-        let neighbour = scene("neighbour", IVec2::new(1, 0));
+        live_scene(&mut app, "parcel", IVec2::ZERO);
+        let neighbour = live_scene(&mut app, "neighbour", IVec2::new(1, 0));
         app.world_mut().spawn((
             SceneEntity {
                 root: neighbour,

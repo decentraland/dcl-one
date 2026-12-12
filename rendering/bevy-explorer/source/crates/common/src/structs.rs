@@ -95,6 +95,7 @@ impl Default for LocomotionSpeeds {
 }
 
 #[derive(Component, Default, Debug)]
+#[require(AvatarHiddenBy)]
 pub struct PlayerModifiers {
     pub hide: bool,
     pub hide_profile: bool,
@@ -114,8 +115,50 @@ pub struct PlayerModifiers {
     pub areas: Vec<ActiveAvatarArea>,
     /// The scenes whose areas hide the primary player's avatar, passport or nametag now.
     pub hide_scenes: Vec<Entity>,
+    /// What hides this player's avatar now, as far as the areas and the place see, for any
+    /// player: the areas of one scene alone, or `Other` for the areas of more than one scene or a
+    /// place that refuses the local player.
+    pub hide_avatar_reason: AvatarHiddenBy,
     /// The scenes whose areas or input modifiers change or block the primary player's movement now.
     pub locomotion_scenes: Vec<Entity>,
+}
+
+/// Why a player's avatar is hidden now. The player visibility systems write it with the player's
+/// `Visibility`, so what follows the avatar can read this frame's decision.
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AvatarHiddenBy {
+    /// The avatar shows.
+    #[default]
+    Nothing,
+    /// The avatar modifier areas of this scene alone.
+    AreasOf(Entity),
+    /// Any reason other than the areas of one scene.
+    Other,
+}
+
+impl AvatarHiddenBy {
+    /// The reason from the areas in `modifiers` and whether anything else hides the avatar.
+    pub fn new(modifiers: &PlayerModifiers, hidden_otherwise: bool) -> Self {
+        if hidden_otherwise {
+            Self::Other
+        } else if !modifiers.hide {
+            Self::Nothing
+        } else if let Self::AreasOf(scene) = modifiers.hide_avatar_reason {
+            Self::AreasOf(scene)
+        } else {
+            Self::Other
+        }
+    }
+
+    /// Whether what `scene` attaches outside the avatar's body shows: the avatar shows, or only
+    /// that scene's own areas hide it.
+    pub fn shows_attachments_of(self, scene: Option<Entity>) -> bool {
+        match self {
+            Self::Nothing => true,
+            Self::AreasOf(areas_scene) => scene == Some(areas_scene),
+            Self::Other => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

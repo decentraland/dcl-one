@@ -20,7 +20,6 @@ use scene_material::{SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG};
 use scene_runner::update_world::{
     mesh_collider::DisableCollisions,
     transform_and_parent::{AvatarAttachStage, ParentPositionSync},
-    visibility::VisibilityComponent,
     AddCrdtInterfaceExt,
 };
 
@@ -64,7 +63,6 @@ pub fn update_attached(
         Option<&ParentPositionSync<AvatarAttachStage>>,
     )>,
     mut removed_attachments: RemovedComponents<AvatarAttachment>,
-    visibility_component: Query<&VisibilityComponent>,
     primary_user: Query<(Entity, &AttachPoints), With<PrimaryUser>>,
     all_users: Query<(Entity, &AttachPoints, &AvatarShape, Has<PrimaryUser>)>,
     // an avatar appeared or changed this frame: retry attachments that missed
@@ -73,23 +71,14 @@ pub fn update_attached(
     entities: &Entities,
 ) {
     for removed in removed_attachments.read() {
+        // removing the sync also restores the visibility it overwrote, see scene_runner's
+        // `attach_sync_on_remove`
         if let Ok(mut commands) = commands.get_entity(removed) {
             commands.remove::<(
                 ParentPositionSync<AvatarAttachStage>,
                 DisableCollisions,
                 Propagate<AttachedToPlayer>,
             )>();
-
-            //restore visiblity after it got overwritten by the attach-parent
-            let required_visibility = match visibility_component.get(removed) {
-                Ok(VisibilityComponent(inner)) => match inner.visible.unwrap_or(true) {
-                    true => Visibility::Visible,
-                    false => Visibility::Hidden,
-                },
-                Err(_) => Visibility::Inherited,
-            };
-
-            commands.try_insert(required_visibility);
         }
     }
 
