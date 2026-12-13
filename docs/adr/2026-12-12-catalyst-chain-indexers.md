@@ -108,12 +108,6 @@ a decision when the publication is unavailable.
 
 ### Choosing the implementation
 
-**Pending integrations.** Check the target branch before using these examples.
-The static event adapter requires [#4504](https://github.com/decentraland/dcl-one/pull/4504)
-and the replay fixture requires [#4499](https://github.com/decentraland/dcl-one/pull/4499).
-Until those land, follow the concrete `ChainIndex` implementation in
-`market/committee_index.rs` and the existing index tests.
-
 | History and reader contract | Implementation | Reference |
 | --- | --- | --- |
 | One signature, static contracts, answers derived from published events | Implement `StoredEvent` and use `EventIndex<E>` | Committee membership |
@@ -154,8 +148,7 @@ lose the event that decides membership.
 ### Materialized and backfilled projections
 
 Keep the projection's existing transaction, statement settings and lock
-order. With [#4506](https://github.com/decentraland/dcl-one/pull/4506)
-available, rental, sales and NFT event logs share fold preparation.
+order. Rental, sales and NFT event logs share fold preparation.
 Call `EventLog::prepare` on that transaction with the previous fold boundary.
 Use `None` for a rebuild.
 The returned range supplies the lower bound used by SQL. When independent
@@ -171,12 +164,13 @@ The [bid fold](../../services/catalyst/shop/src/market/sales_index.rs) processes
 its network's late seller and acceptance repairs. NFT order and LAND
 events can require work even if no ownership keys changed.
 
-With [#4503](https://github.com/decentraland/dcl-one/pull/4503),
-`begin_pass` resets pass-local filters for both shared and solo walks.
-Earlier solo walks reset them in `lanes`. With
-[#4505](https://github.com/decentraland/dcl-one/pull/4505), use
-`Backfill::read` in `lanes` for older ranges. The reader accounts
-for requests and checks the cursor branch when a cursor is present.
+Check where the target version calls `begin_pass`. When both shared and
+solo walks call it, reset pass-local filters there. Versions that call it
+only for shared walks also need a reset in the solo walk's `lanes` hook.
+
+For older ranges, use `Backfill::read` when the `lanes` hook receives a
+`Backfill` reader. It counts requests and checks the branch against the
+cursor when one is present.
 Resume after the returned `window.reached`, even if the request asked for a
 later end. Commit rows and progress in the same fenced transaction. A stop
 between windows leaves work for the next pass. A collection waiting for a
@@ -212,11 +206,11 @@ cargo test --locked -p catalyst-shop --features test-support --lib -- chain_walk
 cargo test --locked -p catalyst-chain-index --lib
 ```
 
-The following commands require the replay fixture from #4499. Run them
-in a shell script. Cargo can report success with zero matching tests, so
-check for both chains and the benchmark before running them. Use a quiet,
-disposable cluster with `pg_stat_statements` preloaded and a scratch
-superuser to install the extension.
+Run the replay commands below in a shell script. Cargo can report success
+with zero matching tests, so check for both chains and the benchmark
+before running them. Use a quiet, disposable cluster with
+`pg_stat_statements` preloaded and a scratch superuser to install the
+extension.
 
 ```sh
 set -eu
@@ -237,12 +231,12 @@ cargo test --locked -p catalyst-shop --features test-support --lib benchmark_com
 Compare cold and warm samples separately. For source investigations use
 `catalyst shop compare-sources` on the same network, range, index and filter
 fingerprints. The committee comparison selects Polygon mainnet. Use
-the replay tests for Amoy. Inspect coverage and equality first. With
-[#4500](https://github.com/decentraland/dcl-one/pull/4500), compare
-`totals.rpc_reads`, `totals.portal_reads` and `sends`. Short pages can trigger
-alignment retries. The [measurement guide](../../METRICS.md) explains how
-to reproduce this on loopback. Neither source timings nor HTTP counts
-establish a provider's bill.
+the replay tests for Amoy. Inspect coverage and equality first.
+Compare `sends` for HTTP requests. When the report includes
+`totals.rpc_reads` and `totals.portal_reads`, compare the elapsed time
+and call count for each source. Short pages can trigger alignment retries.
+See the [measurement guide](../../METRICS.md) for loopback measurements.
+Neither source timings nor HTTP counts establish a provider's bill.
 
 For rollout, apply the schema upgrade before enabling a writer that depends
 on it. Compare the new reader with the existing answer at the same block

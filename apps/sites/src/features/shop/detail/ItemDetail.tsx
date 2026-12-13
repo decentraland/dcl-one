@@ -1288,6 +1288,7 @@ export default function ItemDetail() {
           {buyingOrder && routeTokenId ? (
             <LegacyOrderBuy
               name={current.name}
+              display={cartInput?.display}
               contractAddress={contractAddress}
               tokenId={routeTokenId}
               order={buyingOrder.order}

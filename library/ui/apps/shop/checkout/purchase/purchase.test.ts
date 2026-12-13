@@ -9,6 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
+import { CHAIN } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
@@ -1133,6 +1134,19 @@ describe("a credits group of one unit paid with Credits and MANA together", () =
     return { h, price, share, gap };
   }
 
+  it("on a deployment whose relay runs on another chain, it is refused before a credit is asked for", async () => {
+    const { h } = await splitHarness();
+    (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { settlementChainId: CHAIN.AMOY };
+    try {
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused" } });
+    } finally {
+      delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__;
+    }
+    expect(authorizations(h.shop)).toBe(0);
+    expect(h.wallet.requests).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
+  });
+
   it("asks for a credit for the Credits part alone, at the whole price, and relays one useCredits with the credit and the gap as its caps", async () => {
     const { h, share, gap } = await splitHarness();
     expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
@@ -1491,6 +1505,58 @@ describe("running a MANA group", () => {
     const sold = await harness({ method: "mana", confirm: "reverted" });
     sold.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
     expect(await runGroup(sold.deps, sold.group, sold.resolved)).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+  });
+});
+
+describe("a group on a chain the relay doesn't run: a Polygon line on an Amoy deployment", () => {
+  const amoyDeployment = () => ((window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { settlementChainId: CHAIN.AMOY });
+  afterEach(() => {
+    delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__;
+  });
+
+  it("an email account's MANA group is refused before any approval: nothing is signed, sent or posted", async () => {
+    const h = await harness({ method: "mana", session: web2() });
+    amoyDeployment();
+    const requestApproval = vi.fn(async () => true);
+    const result = await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("pays its own network fee") } });
+    expect(statusOf(h).status).toBe("failed");
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(h.wallet.requests).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
+  });
+
+  it("a web3 wallet's MANA group leaves from the wallet, never as a relayed meta-transaction", async () => {
+    const h = await harness({ method: "mana" });
+    amoyDeployment();
+    h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+    h.chain.receipts.set(`0x${"1".padStart(64, "0")}`, "success");
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(h.wallet.sent).toHaveLength(1);
+    expect(h.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(false);
+    expect(h.relay.posts).toHaveLength(0);
+  });
+
+  it("a web3 wallet's Credits group sends its useCredits from the wallet, never relayed", async () => {
+    const h = await harness();
+    amoyDeployment();
+    h.chain.receipts.set(`0x${"1".padStart(64, "0")}`, "success");
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(authorizations(h.shop)).toBe(1);
+    expect(h.wallet.sent).toHaveLength(1);
+    expect(decodeFunctionData({ abi: CREDITS_MANAGER_ABI, data: h.wallet.sent[0]!.data }).functionName).toBe("useCredits");
+    expect(h.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(false);
+    expect(h.relay.posts).toHaveLength(0);
+  });
+
+  it("an email account's Credits group asks for no credit and sends nothing", async () => {
+    const h = await harness({ session: web2() });
+    amoyDeployment();
+    const result = await runGroup(h.deps, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("pays its own network fee") } });
+    expect(authorizations(h.shop)).toBe(0);
+    expect(h.wallet.requests).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
   });
 });
 

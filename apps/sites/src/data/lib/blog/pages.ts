@@ -184,12 +184,19 @@ export function loadBlogSearchSuggestions(request: Request, env?: BaseEnv): Prom
   if (query.length < SEARCH_MIN_LENGTH) return Promise.resolve({ status: 200, payload: { query, posts: [], total: 0 } });
   return guarded<BlogSearchSuggestions>(request, env, async (cms) => {
     const found = await cms.search(query, 1);
+    const titles = new Set<string>();
+    const distinct = found.posts.filter(({ title }) => {
+      const key = title.trim().toLowerCase();
+      if (titles.has(key)) return false;
+      titles.add(key);
+      return true;
+    });
     return {
       status: 200,
       payload: {
         query,
         total: found.total,
-        posts: found.posts.slice(0, BLOG_SEARCH_SUGGESTIONS_LIMIT).map(({ slug, title, description, image, category }) => ({
+        posts: distinct.slice(0, BLOG_SEARCH_SUGGESTIONS_LIMIT).map(({ slug, title, description, image, category }) => ({
           slug,
           title,
           description,

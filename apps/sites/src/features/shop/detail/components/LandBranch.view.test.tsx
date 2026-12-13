@@ -233,7 +233,7 @@ describe("the LAND page", () => {
       expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
       fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
       expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
-      expect(firstPageReads).toBe(2);
+      await waitFor(() => expect(firstPageReads).toBe(2));
       fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
