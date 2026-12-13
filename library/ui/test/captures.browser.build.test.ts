@@ -298,13 +298,19 @@ describe('when two runs write the same folder', () => {
             )
           )
         const other = otherProcess(out)
-        expect(await other.held).toBe(false)
+        try {
+          expect(await other.held).toBe(false)
+        } finally {
+          // A no-op once it has exited; kills it if it took the folder, so a failure leaves no process behind.
+          other.kill()
+        }
         refused.push(`${await other.exited} ${other.stderr()}`)
         // The first run's image is still there.
         expect(await sha(path.join(out, firstImage.file))).toBe(firstImage.sha256)
       } finally {
-        // Always let the first finish, so a failed expectation leaves no run (and no browser) behind.
+        // Always let the first finish, and wait for it, so a failed expectation leaves no run (and no browser) behind.
         go()
+        await writer.catch(() => undefined)
       }
       const manifest = await writer
       expect(refused).toEqual([
