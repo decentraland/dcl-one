@@ -165,6 +165,17 @@ class UiStandardsTest(unittest.TestCase):
             ['../../../../library/ui/captures/capture.ts', '../../../../library/ui/captures/runner',
              '../../../../library/ui/captures/views.tsx'])
 
+    def test_relative_shared_imports_allow_the_capture_runner_only_in_the_sites_capture_tooling(self):
+        runner = 'import { capture } from "../../../../library/ui/captures/runner.ts"\n'
+        self.assertEqual(ui_standards.relative_shared_imports('apps/sites/src/captures/run.ts', runner), [])
+        # The same specifier, from the same depth, in the app itself or in a folder whose name starts alike.
+        for production in ('apps/sites/src/web/Example.tsx', 'apps/sites/src/captures-old/run.ts'):
+            self.assertEqual(ui_standards.relative_shared_imports(production, runner),
+                             ['../../../../library/ui/captures/runner.ts'], production)
+        self.assertEqual(ui_standards.relative_shared_imports('apps/creator-hub/src/app/flows.ts', (
+            'import type { CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts"\n')),
+            ['../../../../library/ui/captures/flow.ts'])
+
     def test_relative_shared_imports_resolve_against_the_file(self):
         specifier = 'import { x } from "../../library/ui/index.ts"\n'
         self.assertEqual(ui_standards.relative_shared_imports('apps/sites/check.mts', specifier),

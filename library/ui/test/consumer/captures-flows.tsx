@@ -335,6 +335,44 @@ function WritesOnLeave() {
   )
 }
 
+/** Its effects: how many elements are drawn pressed (:active) once its last step is captured. */
+function Pressed() {
+  useLayoutEffect(() => {
+    onEffects = () => {
+      effects.pressed = document.querySelectorAll(':active').length
+    }
+  }, [])
+  return <Clicks />
+}
+
+/** Whether the page's pointer can hover: a desktop's can, a phone's (touch input on) can't. */
+function Hovers() {
+  return (
+    <main>
+      <h1>Start</h1>
+      <p>{matchMedia('(hover: hover)').matches ? 'Hover: yes' : 'Hover: no'}</p>
+    </main>
+  )
+}
+
+/** A row picked as a checkbox, as a payment row is: with `dead`, a press that never picks it (a swallowed click). */
+function Picker({ dead = false }: { dead?: boolean }) {
+  const [picked, setPicked] = useState(false)
+  return (
+    <main>
+      <h1>Start</h1>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={picked}
+        onClick={() => dead || setPicked((was) => !was)}
+      >
+        MANA
+      </button>
+    </main>
+  )
+}
+
 const PAGES: Record<string, () => ReactNode> = {
   walk: () => <Walk />,
   focus: () => <Focus />,
@@ -347,6 +385,10 @@ const PAGES: Record<string, () => ReactNode> = {
       <button type="button">Twin</button>
     </Clicks>
   ),
+  picker: () => <Picker />,
+  pressed: () => <Pressed />,
+  hovers: () => <Hovers />,
+  'dead-picker': () => <Picker dead />,
   disabled: () => (
     <Clicks>
       <button type="button" disabled>
@@ -416,6 +458,14 @@ const START = { id: 'start', title: 'The page', shows: ['Start'] }
 const SURFACES = { desktop: '[data-region="panel"]', mobile: '[data-region="bar"]' }
 const GO = { click: { role: 'button', name: 'Go' } }
 const click = (name: string) => ({ click: { role: 'button', name } })
+/** Picks the row: its text is on the page either way, so only the row's own state proves the press picked it. */
+const PICK = {
+  id: 'pick',
+  title: 'Pick',
+  act: { click: { role: 'checkbox', name: 'MANA' } },
+  shows: ['MANA'],
+  checked: { role: 'checkbox', name: 'MANA' }
+}
 
 const FLOWS: (CaptureFlowInfo & { page: string })[] = [
   {
@@ -539,6 +589,33 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     page: 'twins',
     title: 'Two targets of one name',
     steps: [START, { id: 'twin', title: 'Twin', act: click('Twin'), shows: ['Start'] }]
+  },
+  // Not tapped on any viewport, so it can hover on each: on a desktop after a phone too.
+  {
+    id: 'test/flow/hovers',
+    page: 'hovers',
+    title: 'A view that hovers',
+    view: true,
+    steps: [{ ...START, shows: ['Hover: yes'] }]
+  },
+  {
+    id: 'test/flow/pressed',
+    page: 'pressed',
+    title: 'A press, then nothing drawn pressed',
+    effects: { clicked: 1, pressed: 0 },
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Elsewhere'] }]
+  },
+  {
+    id: 'test/flow/checked',
+    page: 'picker',
+    title: 'A row a press picks',
+    steps: [START, PICK]
+  },
+  {
+    id: 'test/flow/unchecked',
+    page: 'dead-picker',
+    title: 'A row a press never picks',
+    steps: [START, PICK]
   },
   {
     id: 'test/flow/disabled',
@@ -795,6 +872,11 @@ window.captureFlows = () =>
     answers,
     effects: expected
   }))
+// With `?broken-list`, the page can't list its flows: a failure of the flows' list, not of any flow.
+if (search.has('broken-list'))
+  window.captureFlows = () => {
+    throw new Error('The flows could not be listed')
+  }
 window.captureMount = (id) => {
   const flow = FLOWS.find((candidate) => candidate.id === id)
   if (!flow) return Promise.reject(new Error(`No capture flow ${id}`))

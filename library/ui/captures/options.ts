@@ -160,9 +160,15 @@ export function outputFile(
     : flowStepPath(viewport, flow.id, index, flow.steps[index]!.id, format)
 }
 
+/** The id a flow's step (or a view) has in the manifest: a view's own id, a step's `<flow>/<step>`. */
+export function manifestId(flow: Written, index: number): string {
+  return flow.view ? flow.id : `${flow.id}/${flow.steps[index]!.id}`
+}
+
 /**
- * Throws, before any image is written, when two images of a run would land on one file: a view and a flow can name the
- * same path (the view `a/b/c/01-view` and the flow `a/b/c`'s first step `view`), which their ids alone do not show.
+ * Throws, before any image is written, when two images of a run would land on one file, or carry one manifest id on one
+ * viewport. A view and a flow can name the same path (the view `a/b/c/01-view` and the flow `a/b/c`'s first step
+ * `view`), or the same id in different files (the view `a/b/c/view` and that step), which their ids alone do not show.
  */
 export function checkOutputFiles(
   flows: readonly Written[],
@@ -170,6 +176,7 @@ export function checkOutputFiles(
   format: CaptureFormat
 ): void {
   const writers = new Map<string, string>()
+  const ids = new Map<string, string>()
   for (const viewport of viewports)
     for (const flow of flows)
       for (const [index, step] of flow.steps.entries()) {
@@ -181,6 +188,13 @@ export function checkOutputFiles(
         if (first)
           throw new Error(`Capture images collide: ${first} and ${writer} both write ${file}`)
         writers.set(file, writer)
+        const id = manifestId(flow, index)
+        const named = ids.get(`${viewport.name} ${id}`)
+        if (named)
+          throw new Error(
+            `Capture ids collide: ${named} and ${writer} are both ${id} on ${viewport.name}`
+          )
+        ids.set(`${viewport.name} ${id}`, writer)
       }
 }
 
