@@ -19,9 +19,12 @@ afterAll(page.close);
 
 let loads = 0;
 async function visit(price: "listed" | "rent") {
-  const hash = `price=${price}&load=${++loads}`;
-  await page.evaluate(`(location.hash = ${JSON.stringify(hash)}, setTimeout(() => location.reload()), true)`);
-  await page.until(`document.documentElement.dataset.fixture === ${JSON.stringify(hash)}`);
+  const state = `price=${price}&load=${++loads}`;
+  // A new document for each state, loaded by the harness (which waits for it to commit), never a reload from inside the
+  // old one: a poll still running there when it unloads loses its page.
+  await page.evaluate(`(sessionStorage.setItem("fixture", ${JSON.stringify(state)}), true)`);
+  await page.load();
+  await page.until(`document.documentElement.dataset.fixture === ${JSON.stringify(state)}`);
   await page.until("!!document.querySelector('.shop-landtoken__price-value .shop-landtoken__price-mana')");
 }
 

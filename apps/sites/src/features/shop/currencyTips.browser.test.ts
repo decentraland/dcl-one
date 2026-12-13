@@ -13,9 +13,12 @@ let loads = 0;
 
 /** Reloads the fixture with this host (`on`, `off` or `none`) and, with `dialog`, the open dialog. */
 async function visit(tips: "on" | "off" | "none", dialog = false) {
-  const hash = `tips=${tips}&dialog=${dialog ? 1 : 0}&load=${++loads}`;
-  await page.evaluate(`(location.hash = ${JSON.stringify(hash)}, setTimeout(() => location.reload()), true)`);
-  await page.until(`document.documentElement.dataset.fixture === ${JSON.stringify(hash)}`);
+  const state = `tips=${tips}&dialog=${dialog ? 1 : 0}&load=${++loads}`;
+  // A new document for each state, loaded by the harness (which waits for it to commit), never a reload from inside the
+  // old one: a poll still running there when it unloads loses its page.
+  await page.evaluate(`(sessionStorage.setItem("fixture", ${JSON.stringify(state)}), true)`);
+  await page.load();
+  await page.until(`document.documentElement.dataset.fixture === ${JSON.stringify(state)}`);
   await page.evaluate("document.fonts.ready.then(() => true)");
   await page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished)).then(() => true)");
 }

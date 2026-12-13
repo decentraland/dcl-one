@@ -16,11 +16,13 @@ import type { ManaWei } from "@shop/model/money";
 
 // The currency marks as the Sites draw them, on a test build's chains (Sepolia and Polygon Amoy): loose amounts, a
 // catalogue card whose link covers it, and (with `dialog=1`) a dialog with a full-colour coin and a disabled option. The
-// hash picks the host: `tips=on` mounts the Sites' provider, `tips=off` the same tree with tips off (for the layout
-// comparison), `tips=none` no provider at all, as the Explorer HUD draws them. The page writes its hash on <html> once
+// state the test saves in sessionStorage (`fixture`) picks the host: `tips=on` mounts the Sites' provider, `tips=off`
+// the same tree with tips off (for the layout comparison), `tips=none` no provider at all, as the Explorer HUD draws
+// them. The page writes that state on <html> once
 // drawn, so the test knows which load it is reading.
 document.body.style.margin = "0";
-const options = new URLSearchParams(location.hash.slice(1));
+const state = sessionStorage.getItem("fixture") ?? "";
+const options = new URLSearchParams(state);
 const mode = options.get("tips") ?? "on";
 const dialog = options.get("dialog") === "1";
 const MANA = (3n * 10n ** 18n) as ManaWei;
@@ -38,7 +40,7 @@ function Fixture() {
   const [method, setMethod] = useState("credits");
   const [paid, setPaid] = useState(0);
   useEffect(() => {
-    document.documentElement.dataset.fixture = location.hash.slice(1);
+    document.documentElement.dataset.fixture = state;
   }, []);
   return (
     <Host>

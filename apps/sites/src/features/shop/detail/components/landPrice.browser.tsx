@@ -12,11 +12,13 @@ import { catalogClient, RESELLER, ShopHarness } from "../../discovery/fixtures";
 import LandBranch from "./LandBranch";
 
 // The LAND page's price, under the Sites' currency tips on a test build's chains (Sepolia, Polygon Amoy): a parcel
-// listed for 1,500 MANA (`price=listed`), or one up for rent at 1 MANA a day (`price=rent`). No read leaves the page.
-// The page writes its hash on <html> once drawn, so the test knows which load it is reading.
+// listed for 1,500 MANA (`price=listed`), or one up for rent at 1 MANA a day (`price=rent`), as the test saves it in
+// sessionStorage (`fixture`). No read leaves the page. The page writes that state on <html> once drawn, so the test
+// knows which load it is reading.
 document.body.style.margin = "0";
 window.fetch = async () => new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
-const rent = new URLSearchParams(location.hash.slice(1)).get("price") === "rent";
+const state = sessionStorage.getItem("fixture") ?? "";
+const rent = new URLSearchParams(state).get("price") === "rent";
 
 const nft = { id: `${BOOK.land}-77`, activeOrderId: rent ? null : "order-77", category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description: null, estate: null } }, image: "", issuedId: null, itemId: null, name: "Corner Lot", network: "ETHEREUM", openRentalId: null, owner: RESELLER, tokenId: "77", soldAt: 0, updatedAt: 0, url: "" };
 const order = { id: "order-77", marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId: "77", owner: RESELLER, buyer: null, price: "1500000000000000000000", status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: null };
@@ -32,7 +34,7 @@ const client = catalogClient("ok", {
 
 function Fixture() {
   useEffect(() => {
-    document.documentElement.dataset.fixture = location.hash.slice(1);
+    document.documentElement.dataset.fixture = state;
   }, []);
   return (
     <CurrencyTips chains={{ ethereum: 11155111, polygon: 80002 }}>
