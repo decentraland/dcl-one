@@ -7,7 +7,7 @@ mod last_sale;
 mod settlements;
 mod trade_prices;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::casts;
 use super::chain_walk::{self, ChainNet};
 use super::{ethereum_sales, listings, nft_index, sale_history, sales_index, trade_events};
-use crate::chain_index::rpc::Rpc;
+use crate::chain_index::rpc::{BlockHeader, Rpc};
 
 // The input decoder version is independent of how public sales are derived.
 pub(super) const PUBLICATION_VERSION: i32 = 5;
@@ -44,15 +44,65 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// A read without a write extends the same idle gap. This includes failed
 /// receipts and creator groups without usable answers. All receipt batches
 /// precede their single-call retries. If the provider refuses every batch,
-/// one gap can span all the batches and all their retries, even with two
-/// reads in flight. Crossing the bound ends the session and a later pass
-/// retries the fold.
+/// one gap can span all batches and all retries started before the retry
+/// deadline. Mandatory reads and in-flight work can still cross the idle
+/// bound. The session then ends and a later pass retries the fold.
 ///
 /// The bound applies to each gap, not to the transaction: a fold whose gaps
 /// each stay under it keeps its transaction id until it commits, however
 /// many gaps it has. Meanwhile the Account listings settle (600 s deadline)
 /// waits and the vacuum horizon stays behind it.
 const FOLD_IDLE_TIMEOUT: &str = "SET LOCAL idle_in_transaction_session_timeout = '5min'";
+
+/// Track cancellations and errors as well as successful folds. A dropped
+/// transaction can still have server-side rollback work outstanding.
+struct FoldTimer {
+    started: std::time::Instant,
+    network: &'static str,
+    committed: bool,
+}
+
+impl Drop for FoldTimer {
+    fn drop(&mut self) {
+        let outcome = if self.committed {
+            "committed"
+        } else {
+            "abandoned"
+        };
+        sale_history::FOLD_TRANSACTION_SECONDS
+            .handle([self.network, outcome])
+            .record(self.started.elapsed().as_secs_f64());
+    }
+}
+
+/// Headers read for this pass. The window end is checked again against
+/// the provider before publication, even when every receipt uses that block.
+struct FoldReads<'a> {
+    rpc: &'a Rpc<'a>,
+    headers: HashMap<u64, BlockHeader>,
+    retry_until: std::time::Instant,
+}
+
+impl FoldReads<'_> {
+    /// Allow two full request timeouts for work before deferring expensive
+    /// single-call fallback. Already started reads finish and the next fold
+    /// can retry unresolved receipts. Mandatory proofs have no such shortcut.
+    const RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
+    async fn missing_headers(
+        &self,
+        heights: BTreeSet<u64>,
+    ) -> anyhow::Result<HashMap<u64, BlockHeader>> {
+        let missing: Vec<_> = heights
+            .into_iter()
+            .filter(|h| !self.headers.contains_key(h))
+            .collect();
+        let (mut found, _) = self.rpc.block_headers(&missing).await?;
+        // An unexpected result in a batch must never replace a cached header.
+        found.retain(|h, _| missing.binary_search(h).is_ok());
+        Ok(found)
+    }
+}
 
 fn venue_query(
     net: ChainNet,
@@ -740,6 +790,24 @@ pub(super) async fn rollups(
 }
 
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
+    run_pass(pool, rpc, net, FoldReads::RETRY_BUDGET).await
+}
+
+#[cfg(test)]
+pub(super) async fn pass_without_retry_budget(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+) -> anyhow::Result<()> {
+    run_pass(pool, rpc, net, std::time::Duration::ZERO).await
+}
+
+async fn run_pass(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    retry_budget: std::time::Duration,
+) -> anyhow::Result<()> {
     let mut c = pool.acquire().await?;
     let Some(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
         return Ok(());
@@ -824,9 +892,11 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         .chain(preserved_marker.iter().map(|m| m.block_number))
         .map(casts::to_u64)
         .collect::<Result<_, _>>()?;
-    let (blocks, _) = rpc
-        .block_headers(&headers.into_iter().collect::<Vec<_>>())
+    let (mut blocks, _) = rpc
+        .block_headers(&headers.iter().copied().collect::<Vec<_>>())
         .await?;
+    // Never let a spurious batch result stand in for a later header read.
+    blocks.retain(|height, _| headers.contains(height));
     for (height, expected) in start.cursor_headers() {
         ensure!(
             blocks[&casts::to_u64(height)?].hash == expected,
@@ -848,9 +918,19 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
             "sales prefix changed branch"
         );
     }
-    let hash = &blocks[&to_block].hash;
+    let hash = blocks[&to_block].hash.clone();
     let mana = listings::mana_token(net.chain_id()).context("missing MANA deployment")?;
     let mut tx = pool.begin().await?;
+    let mut timer = FoldTimer {
+        started: std::time::Instant::now(),
+        network: net.db_name(),
+        committed: false,
+    };
+    let mut reads = FoldReads {
+        rpc,
+        headers: blocks,
+        retry_until: timer.started + retry_budget,
+    };
     sqlx::query(FOLD_IDLE_TIMEOUT).execute(&mut *tx).await?;
     let mut days: Vec<i64> = Vec::new();
     // The block through which `shop.nft_last_sale` holds the ledger. A table
@@ -882,9 +962,10 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         repair_ids(&mut tx, net, from).await?;
     }
     write_rows(&mut tx, net, from, to).await?;
-    let (creator_days, corrected_creators) = creators::write(&mut tx, rpc, net, from, to).await?;
+    let (creator_days, corrected_creators) =
+        creators::write(&mut tx, &mut reads, net, from, to).await?;
     let (payment_days, corrected_payments, mut receipt_asset_changes) =
-        settlements::write(&mut tx, rpc, net, from, to, mana).await?;
+        settlements::write(&mut tx, &reads, net, from, to, mana).await?;
     days.extend(creator_days);
     days.extend(payment_days);
     let upgrading_rollups = previous
@@ -995,7 +1076,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     // Sample the head only after verifying the witness. While the witness
     // is in flight this prefix may leave the publishable range.
     let point = rpc.block_header(to_block).await?;
-    ensure!(point.hash == *hash, "sales prefix changed during fold");
+    ensure!(point.hash == hash, "sales prefix changed during fold");
     let head = rpc.head_block().await?;
     let previously_published = previous
         .as_ref()
@@ -1127,6 +1208,8 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     }
     super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Sales).await?;
     tx.commit().await?;
+    timer.committed = true;
+    drop(timer);
     let reason = prefix.err().or_else(|| {
         (from == initial && previous.as_ref().is_some_and(|m| m.block_number > initial))
             .then_some("no_surviving_prefix")

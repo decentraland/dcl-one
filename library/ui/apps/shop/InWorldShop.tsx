@@ -51,7 +51,7 @@ import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredi
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
-import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { wornTryingOn } from './tryOn'
 import { InWorldSearch } from './InWorldSearch'
 import { listingKey, priceTerms, sameListing, samePrice } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
@@ -764,20 +764,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     previewTicket.current++
     setTryingOn(listingKey(item))
     previewing.current = true
-    // Off with what it replaces, and with what would hide it (a skin, a one-piece that hides the legs): kept on, the
-    // tried item would be worn but not seen, its card saying TAKE OFF over an avatar that doesn't show it. "Would hide"
-    // as the engine draws it (hiddenBy): a category the Backpack forces to show is never hidden, so its hider stays on.
-    const category = item.wearableCategory
-    let look = equipped.filter((w) => w.category !== category)
-    if (category != null) {
-      const forced = [...forceRender]
-      // Each pass takes one hider off (it is worn, so the look shrinks), until nothing left hides the category.
-      for (let hider = hiddenBy(look, forced).get(category); hider != null; hider = hiddenBy(look, forced).get(category)) {
-        const off = hider
-        look = look.filter((w) => w.category !== off)
-      }
-    }
-    preview([...look.map((w) => w.urn), urn])
+    // Off with what it replaces and with what would hide it (./tryOn): kept on, the tried item's card would say TAKE OFF
+    // over an avatar that doesn't show it.
+    preview(wornTryingOn(equipped, forceRender, item.wearableCategory, urn))
   }
   const takeOff = (): void => {
     setTryingOn(null)

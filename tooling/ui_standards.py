@@ -31,8 +31,8 @@ listed Shop adapters and AvatarStage test import the public web preview entry.
 Its internal modules and stylesheets are private, including for HUD consumers.
 A script under apps/ that imports a library/ui module by a relative path
 (`import`, `export ... from`, `import()`, `require()`, `vi.mock()`) fails the same
-way; stylesheets and the Node-only build and Figma review tooling listed in
-SHARED_RELATIVE_TOOLING keep their paths.
+way; stylesheets and the Node-only build, capture and Figma review tooling listed
+in SHARED_RELATIVE_TOOLING keep their paths.
 
 `--kit-ceiling` is a check: for every component kit under KIT_PATHS (app-owned
 kits whose consumers can already import library/ui/components) it fails when the
@@ -653,11 +653,16 @@ SHARED_IMPORT_KEPT = frozenset(
 }
 
 
-# library/ui files apps/ may import by relative path: Node-only build and Figma review tooling, not UI, which the entry
-# does not export (library/ui/package.json, "Node-only Figma tooling in figma/").
+# library/ui files apps/ may import by relative path: Node-only build, capture and Figma review tooling, not UI, which
+# the entry does not export (library/ui/package.json, "Node-only Figma tooling in figma/").
 SHARED_RELATIVE_TOOLING = frozenset({
     'library/ui/vite-assets.ts',  # build-time asset pruning for hosts of the shared entry
     'library/ui/figma/review/scripts/capture-browser.mjs',  # the headless browser launcher of the capture tests
+    # The screen capture runner, which an app drives with a target of its own (apps/sites/src/captures), its options
+    # and the flows it walks. Not captures/capture.ts: that is library/ui's target, built with library/ui's tooling.
+    'library/ui/captures/runner.ts',
+    'library/ui/captures/options.ts',
+    'library/ui/captures/flow.ts',
 })
 STYLESHEET_SPECIFIER = re.compile(r'\.css(?:\?\S*)?$')
 

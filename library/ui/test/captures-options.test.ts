@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CAPTURE_VIEWS } from '../captures/views'
 import {
   capturePath,
+  checkOutputFiles,
   checkViewIds,
   imageSize,
   missingTexts,
@@ -61,9 +62,13 @@ describe('when the capture arguments are read', () => {
     [['--out', '--views', 'a'], /--out needs a value/],
     [['--viewports', 'tablet'], /Unknown viewport tablet/],
     [['--viewports', ','], /--viewports names none/],
+    [['--viewports', 'desktop,desktop'], /--viewports names desktop twice/],
+    [['--views', ','], /--views names none/],
     [['--format', 'jpeg'], /--format is png or webp/],
     [['--quality', '101'], /--quality/],
     [['--quality', '8.5'], /--quality/],
+    [['--quality', ''], /--quality/],
+    [['--quality', ' '], /--quality/],
     [['--scale', '4'], /--scale is 1, 2 or 3/],
     [['--wat'], /Unknown argument --wat/]
   ])('should refuse %j', (argv, message) => {
@@ -118,6 +123,10 @@ describe('when the view ids are checked', () => {
     expect(() => checkViewIds([id])).toThrow('is not <area>/<flow>/<state>')
   })
 
+  it('should take an id of more than three segments', () => {
+    expect(() => checkViewIds(['shop/ethereum/review/again'])).not.toThrow()
+  })
+
   it('should refuse an id used twice', () => {
     expect(() => checkViewIds(['shop/ethereum/review', 'shop/ethereum/review'])).toThrow(
       'used twice'
@@ -130,6 +139,28 @@ describe('when a capture is named', () => {
     expect(capturePath(VIEWPORTS[1]!, 'shop/ethereum/review', 'webp')).toBe(
       'mobile/shop/ethereum/review.webp'
     )
+  })
+})
+
+describe('when the images a run writes are checked before any is', () => {
+  const view = { id: 'a/b/c/01-view', view: true, steps: [{ id: 'view' }] }
+  const flow = { id: 'a/b/c', steps: [{ id: 'view' }, { id: 'next' }] }
+
+  it('should refuse a view and a flow step that write one file, naming both', () => {
+    expect(() => checkOutputFiles([view, flow], VIEWPORTS, 'png')).toThrow(
+      "Capture images collide: the view a/b/c/01-view and the flow a/b/c's step 1 (view) both write desktop/a/b/c/01-view.png"
+    )
+  })
+
+  it('should take them apart when their files differ: another step, or the view alone', () => {
+    expect(() =>
+      checkOutputFiles(
+        [view, { ...flow, steps: [{ id: 'start' }, { id: 'view' }] }],
+        VIEWPORTS,
+        'png'
+      )
+    ).not.toThrow()
+    expect(() => checkOutputFiles([view], VIEWPORTS, 'webp')).not.toThrow()
   })
 })
 
