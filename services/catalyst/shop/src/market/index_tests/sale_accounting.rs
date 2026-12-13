@@ -3745,13 +3745,13 @@ fn standby_receipt_counter_exposes_zero_and_preserves_existing_deferrals() {
         register_receipt_counter(ChainNet::Matic);
         let scrape = recorder.handle().render();
         let expected = format!(r#"{metric}{{network="matic"}} 0"#);
-        assert!(scrape.lines().any(|line| line == expected));
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
         assert!(!scrape.contains(&format!(r#"{metric}{{network="ethereum"}}"#)));
         DEFERRED_RECEIPTS.handle(["matic"]).increment(3);
         register_receipt_counter(ChainNet::Matic);
         let scrape = recorder.handle().render();
         let expected = format!(r#"{metric}{{network="matic"}} 3"#);
-        assert!(scrape.lines().any(|line| line == expected));
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
     });
 }
 
