@@ -9319,7 +9319,8 @@ A `MemberSet` address topic must encode a 32-byte word with twelve leading
 zero bytes. The writer rejects a malformed window before inserting any rows.
 Stored events contain only the decoded address. If a source supplied malformed
 topics that may have entered published history, correct the source and follow
-the Rebuild procedure above for `committee` on `matic`. A rebuild withdraws
+the Rebuild procedure under [Market chain index cursors](#market-chain-index-cursors)
+for `committee` on `matic`. A rebuild withdraws
 publication until the walk catches up.
 
 When Polygon is in scope, including the default two-network
