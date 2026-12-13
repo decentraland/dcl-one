@@ -52,10 +52,13 @@ afterEach(() => {
   children.clear()
 })
 
-function otherProcess(out: string, ...mode: string[]) {
+/** How long the other process may take to say what it did. */
+const CHILD_WAIT = 30_000
+
+function otherProcess(out: string, mode?: string, wait = CHILD_WAIT) {
   const child = spawn(
     process.execPath,
-    ['--import', 'tsx', 'test/consumer/captures-holder.ts', out, ...mode],
+    ['--import', 'tsx', 'test/consumer/captures-holder.ts', out, ...(mode ? [mode] : [])],
     {
       cwd: path.resolve(import.meta.dirname, '..')
     }
@@ -66,21 +69,38 @@ function otherProcess(out: string, ...mode: string[]) {
   child.stdout.on('data', (chunk) => (stdout += String(chunk)))
   child.stderr.on('data', (chunk) => (stderr += String(chunk)))
   const exited = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)))
+  // Null if it ends without saying it. A wait that runs out kills it, and fails once it has ended.
   const said = (line: RegExp) =>
-    new Promise<string | null>((resolve) => {
+    new Promise<string | null>((resolve, reject) => {
+      let late = false
+      const timer = setTimeout(() => {
+        late = true
+        child.kill('SIGKILL')
+      }, wait)
       const check = () => {
         const match = line.exec(stdout)
-        if (match) resolve(match[1] ?? match[0])
+        if (!match) return
+        clearTimeout(timer)
+        resolve(match[1] ?? match[0])
       }
       child.stdout.on('data', check)
       void exited.then(() => {
+        clearTimeout(timer)
         check()
+        if (late) reject(new Error(`The other process said nothing like ${line} in ${wait} ms`))
         resolve(null)
       })
     })
+  // Each wait starts when first asked for: one never asked for does not end a process the test still uses.
+  let held: Promise<boolean> | undefined
+  let removed: Promise<string | null> | undefined
   return {
-    held: said(/^held$/m).then(Boolean),
-    removed: said(/^removed (.+)$/m),
+    get held() {
+      return (held ??= said(/^held$/m).then(Boolean))
+    },
+    get removed() {
+      return (removed ??= said(/^removed (.+)$/m))
+    },
     exited,
     stderr: () => stderr,
     kill: () => child.kill('SIGKILL')
@@ -176,9 +196,9 @@ describe('when one page draws a view that throws and then another', () => {
   })
 })
 
-describe('when a view has a lazy picture below the window and a picture with no source', () => {
+describe('when a view has a lazy picture below the window', () => {
   it(
-    'should load the one and not wait for the other',
+    'should load it, as it would once scrolled to',
     async () => {
       const manifest = await capture(
         parseCaptureArgs(
@@ -424,45 +444,54 @@ describe('when a view breaks a rule', () => {
     HARNESS_START_TIMEOUT * 2
   )
 
-  it(
-    'should keep its own error when cleaning up after it fails too',
-    async () => {
-      // A build that leaves a folder its scratch cannot be emptied of, so the cleanup after the failed view fails.
+  // A build that leaves a folder its scratch cannot be emptied of, so cleaning up after the run fails. A superuser
+  // empties it anyway, and then nothing fails to clean up.
+  const root = process.getuid?.() === 0
+  it.each([
+    [
+      'keep its own error when cleaning up after it fails too',
+      'test/captures/wrong-state',
+      'desktop test/captures/wrong-state:\ndoes not show "Purchase complete!"',
+      root ? 0 : 1
+    ],
+    ['fail when only cleaning up after it fails', 'test/captures/fine', root ? null : 'EACCES', 0]
+  ])(
+    'should %s',
+    async (_, view, error, logged) => {
       const base = uiTarget('test/consumer/captures-cases.tsx')
       let locked = ''
       const lines: string[] = []
       try {
-        await expect(
-          capture(
-            parseCaptureArgs(
-              ['--scale', '1', '--viewports', 'desktop', '--views', 'test/captures/wrong-state'],
-              path.join(scratch, 'failing')
-            ),
-            {
-              log: (line) => lines.push(line),
-              target: {
-                ...base,
-                build: async (folder) => {
-                  await base.build(folder)
-                  locked = path.join(folder, 'locked')
-                  await mkdir(locked)
-                  await writeFile(path.join(locked, 'kept'), '')
-                  await chmod(locked, 0o500)
-                }
+        const run = capture(
+          parseCaptureArgs(
+            ['--scale', '1', '--viewports', 'desktop', '--views', view],
+            path.join(scratch, 'cleanup')
+          ),
+          {
+            log: (line) => lines.push(line),
+            target: {
+              ...base,
+              build: async (folder) => {
+                await base.build(folder)
+                locked = path.join(folder, 'locked')
+                await mkdir(locked)
+                await writeFile(path.join(locked, 'kept'), '')
+                await chmod(locked, 0o500)
               }
             }
-          )
-        ).rejects.toThrow('desktop test/captures/wrong-state:\ndoes not show "Purchase complete!"')
-        // A superuser empties the folder anyway, and then nothing fails to clean up.
-        if (process.getuid?.() !== 0)
-          expect(
-            lines.filter((line) => line.startsWith('Cleaning up after the failed run'))
-          ).toHaveLength(1)
+          }
+        )
+        if (error) await expect(run).rejects.toThrow(error)
+        else await run
+        expect(
+          lines.filter((line) => line.startsWith('Cleaning up after the failed run'))
+        ).toHaveLength(logged)
       } finally {
         if (locked) {
           await chmod(locked, 0o700).catch(() => undefined)
           await rm(path.dirname(locked), { recursive: true, force: true })
         }
+        await rm(path.join(scratch, 'cleanup'), { recursive: true, force: true })
       }
     },
     HARNESS_START_TIMEOUT * 2
@@ -483,6 +512,11 @@ describe('when a view breaks a rule', () => {
       'throws while drawing',
       'test/captures/throws',
       'desktop test/captures/throws: Error: The view could not draw'
+    ],
+    [
+      'draws a picture with no source',
+      'test/captures/no-source',
+      'desktop test/captures/no-source: Error: an image has no source: <img alt="Missing">'
     ]
   ])(
     'should refuse one that %s, naming it, and write no manifest',
@@ -647,6 +681,17 @@ describe('when two runs write the same folder', () => {
     },
     HARNESS_START_TIMEOUT
   )
+})
+
+describe('when the other process says nothing', () => {
+  it('should stop waiting in time, once the process has ended', async () => {
+    const other = otherProcess(path.join(scratch, 'silent'), 'silent', 500)
+    let ended = false
+    void other.exited.then(() => (ended = true))
+    await expect(other.held).rejects.toThrow('said nothing like /^held$/m in 500 ms')
+    expect(ended).toBe(true)
+    expect(await other.exited).toBe(null)
+  })
 })
 
 describe('when a run stops while emptying a finished folder', () => {

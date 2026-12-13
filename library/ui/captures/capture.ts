@@ -3,6 +3,7 @@
 // The runner walks flows: a view is a flow of one step, and a target (another app, such as Sites' buy flows) brings its
 // own build and flows, each step reached through real input. See captures/flow.ts.
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
@@ -73,8 +74,9 @@ export type CaptureTarget = {
   reducedMotion?: boolean
 }
 
-const UI_PAGE =
-  '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script>'
+// The stylesheet is linked only when the build wrote one: a page that imports no styles has none to load.
+const uiPage = (styled: boolean) =>
+  `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${styled ? '<link rel="stylesheet" href="/fixture.css">' : ''}<div id="root"></div><script type="module" src="/fixture.js"></script>`
 
 /** C1's views, from `entry` (a page under library/ui that mounts the capture page, as captures/entry.tsx does). */
 export function uiTarget(entry: string = ENTRY): CaptureTarget {
@@ -82,7 +84,7 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
     name: 'ui',
     build: (scratch) => buildFixture(entry, scratch),
     serve: (pathname, scratch) => {
-      if (pathname === '/') return { html: UI_PAGE }
+      if (pathname === '/') return { html: uiPage(existsSync(path.join(scratch, 'fixture.css'))) }
       const asset = /^\/assets\/([a-z0-9-]+\.webp)$/.exec(pathname)?.[1]
       if (asset) return { file: path.join(ASSETS, asset) }
       if (pathname === '/fixture.js' || pathname === '/fixture.css')
@@ -93,8 +95,8 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
   }
 }
 
-// In the page: wait for the fonts and every image (a lazy one too, which would otherwise wait to be scrolled to, and
-// none that has no source to load), then end each animation that ends and stop each one that loops
+// In the page: wait for the fonts and every image (a lazy one too, which would otherwise wait to be scrolled to), and
+// fail on one with no source, which would draw as broken; then end each animation that ends and stop each one that loops
 // (a spinner) at its start, until none is left, and leave a frame for the settled styles to paint. Each is written into
 // its element and dropped, so it draws as still content: a paused one keeps a layer of its own, which the browser
 // rasterized at another quality from one run to the next. A picture the browser scales can still come out otherwise on
@@ -102,7 +104,9 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
 const SETTLE = `(async () => {
   const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), 10000))])
   await within(document.fonts.ready, 'fonts did not load')
-  const images = [...document.images].filter((image) => image.getAttribute('src') || image.getAttribute('srcset'))
+  const images = [...document.images]
+  const empty = images.find((image) => !image.getAttribute('src') && !image.getAttribute('srcset'))
+  if (empty) throw new Error('an image has no source: ' + empty.outerHTML.slice(0, 200))
   for (const image of images) if (image.loading === 'lazy') image.loading = 'eager'
   await within(Promise.all(images.map((image) => image.decode().catch(() => { throw new Error('an image did not decode: ' + (image.currentSrc || image.getAttribute('src'))) }))), 'an image did not decode')
   for (let round = 0; round < 20; round++) {
@@ -390,7 +394,21 @@ export async function capture(
   let session: Session | undefined
   let network: Network | undefined
   let release: (() => void) | undefined
-  let failed = false
+  // Every release is attempted, and what failed is returned.
+  const cleanUp = async () => {
+    const failures: unknown[] = []
+    try {
+      release?.()
+    } catch (error) {
+      failures.push(error)
+    }
+    await network?.close().catch((error: unknown) => failures.push(error))
+    await releaseHarness({ session, server, scratch }).catch((error: unknown) =>
+      failures.push(error)
+    )
+    return failures
+  }
+  let manifest: CaptureManifest
   try {
     await target.build(scratch)
     server = await serve(target, scratch, backdrop, missing)
@@ -399,6 +417,12 @@ export async function capture(
     const address = `${origin}/${query ? `?${query}` : ''}`
     session = await openSession(await findBrowser(), { args: REPEATABLE_RASTER })
     const opened = session
+    const marks = (): Marks => ({
+      runtime: opened.runtimeErrors.length,
+      console: opened.consoleErrors.length,
+      requests: opened.requestFailures.length,
+      missing: missing.length
+    })
     const { product: browser } = (await opened.send('Browser.getVersion')) as { product: string }
     const { targetInfo } = (await opened.send('Target.getTargetInfo')) as {
       targetInfo: { targetId: string }
@@ -455,6 +479,8 @@ export async function capture(
           origin: new URL(address).origin,
           storageTypes: 'all'
         })
+        // The first step's, taken before the page loads: what goes wrong as it loads is that step's.
+        const loading = marks()
         await opened.navigate(address)
         // A tap leaves the browser's highlight over what was tapped for a moment after it: the browser's, not the app's,
         // and caught or missed by the timing of the capture. It is inherited, so the page's root turns it off.
@@ -476,12 +502,7 @@ export async function capture(
           const where = flow.view
             ? `${viewport.name} ${id}`
             : `${viewport.name} ${id} step ${index + 1} (${step.id})`
-          const since = {
-            runtime: opened.runtimeErrors.length,
-            console: opened.consoleErrors.length,
-            requests: opened.requestFailures.length,
-            missing: missing.length
-          }
+          const since = index === 0 ? loading : marks()
           const found: string[] = []
           try {
             await within(
@@ -535,6 +556,18 @@ export async function capture(
             format: options.format,
             ...(options.format === 'webp' ? { quality: options.quality } : {})
           })) as { data: string }
+          const last = index === flow.steps.length - 1 && flow.effects !== undefined
+          const did = last
+            ? await evaluate<unknown>(opened, 'window.captureEffects?.() ?? null')
+            : undefined
+          if (last && canonical(did) !== canonical(flow.effects))
+            throw new Error(
+              `${where}: the flow did ${canonical(did)}, not ${canonical(flow.effects)}`
+            )
+          // The image is taken only if nothing went wrong while it was captured or the effects were read.
+          const during = problems(opened, missing, since, left)
+          if (during.length)
+            throw new Error(`${where}: while it was captured:\n${during.join('\n')}`)
           const file = flow.view
             ? capturePath(viewport, id, options.format)
             : flowStepPath(viewport, id, index, step.id, options.format)
@@ -551,29 +584,23 @@ export async function capture(
             bytes: written.length,
             sha256: sha256(written),
             ...(flow.view ? {} : { flow: id, step: step.id, index: index + 1 }),
-            ...(step.handoff ? { handoff: step.handoff } : {})
-          }
-          if (index === flow.steps.length - 1 && flow.effects !== undefined) {
-            const did = await evaluate<unknown>(opened, 'window.captureEffects?.() ?? null')
-            if (canonical(did) !== canonical(flow.effects))
-              throw new Error(
-                `${where}: the flow did ${canonical(did)}, not ${canonical(flow.effects)}`
-              )
-            entry.effects = did
+            ...(step.handoff ? { handoff: step.handoff } : {}),
+            ...(last ? { effects: did } : {})
           }
           captures.push(entry)
           await onCapture?.(entry)
           log(flow.view ? where : `${viewport.name} ${file.slice(viewport.name.length + 1)}`)
-          if (step.release)
+          if (step.release) {
             await evaluate(opened, `window.captureRelease(${JSON.stringify(step.release)})`)
-          // What went wrong between the last check and here, reading the effects or releasing a gate included: the next
-          // step's marks are taken after it, and the next flow's after its page loads, so neither would see it.
-          const late = problems(opened, missing, since, left)
-          if (late.length) throw new Error(`${where}: after its capture:\n${late.join('\n')}`)
+            // What went wrong as the gate opened: the next step's marks are taken after it.
+            const late = problems(opened, missing, since, left)
+            if (late.length)
+              throw new Error(`${where}: as it released ${step.release}:\n${late.join('\n')}`)
+          }
         }
       }
     }
-    const manifest: CaptureManifest = {
+    manifest = {
       ...(target.name === 'ui' ? {} : { target: target.name }),
       commit,
       dirty,
@@ -589,21 +616,18 @@ export async function capture(
     const pending = path.join(options.out, `.manifest.${randomUUID()}.json`)
     await writeFile(pending, `${JSON.stringify(manifest, null, 2)}\n`)
     await rename(pending, path.join(options.out, MANIFEST))
-    return manifest
   } catch (error) {
-    failed = true
-    throw error
-  } finally {
-    release?.()
-    await network?.close().catch(() => undefined)
-    // A run that failed keeps its own error: one from cleaning up after it is logged, not thrown in its place.
-    await releaseHarness({ session, server, scratch }).catch((cleanup: unknown) => {
-      if (!failed) throw cleanup
+    // A run that failed keeps its own error; what failed in cleaning up after it is logged.
+    for (const failure of await cleanUp())
       log(
-        `Cleaning up after the failed run failed too: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`
+        `Cleaning up after the failed run failed too: ${failure instanceof Error ? failure.message : String(failure)}`
       )
-    })
+    throw error
   }
+  // A run that did not fail fails with the first thing that failed in cleaning up after it.
+  const failures = await cleanUp()
+  if (failures.length) throw failures[0]
+  return manifest
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

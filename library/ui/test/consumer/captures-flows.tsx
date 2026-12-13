@@ -10,6 +10,10 @@ const gates = new Map<string, () => void>()
 const gate = (name: string) => new Promise<void>((resolve) => gates.set(name, resolve))
 const handoffs: string[] = []
 const effects: Record<string, unknown> = {}
+/** What reading the effects does besides, on a page that sets it. */
+let onEffects: (() => void) | undefined
+// With `?loud`, the page logs an error as it loads, before any flow is drawn.
+if (new URLSearchParams(location.search).has('loud')) console.error('Loading broke something')
 
 function Walk() {
   const [name, setName] = useState('')
@@ -126,6 +130,17 @@ function Late() {
   )
 }
 
+function NoisyEffects() {
+  useLayoutEffect(() => {
+    onEffects = () => console.error('Reading the effects broke something')
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+    </main>
+  )
+}
+
 function Clicks({ children, onClick }: { children?: ReactNode; onClick?: () => void }) {
   const [clicked, setClicked] = useState(false)
   return (
@@ -192,7 +207,8 @@ const PAGES: Record<string, () => ReactNode> = {
   ),
   noisy: () => <Clicks onClick={() => console.error('The click broke something')} />,
   popup: () => <Clicks onClick={() => void window.open(DOCS, '_blank')} />,
-  late: () => <Late />
+  late: () => <Late />,
+  'noisy-effects': () => <NoisyEffects />
 }
 
 const START = { id: 'start', title: 'The page', shows: ['Start'] }
@@ -396,6 +412,13 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     steps: [{ ...START, release: 'late' }]
   },
   {
+    id: 'test/flow/noisy-effects',
+    page: 'noisy-effects',
+    title: 'An error as its effects are read',
+    steps: [START],
+    effects: {}
+  },
+  {
     id: 'test/flow/wrong-effects',
     page: 'plain',
     title: 'Doing other than the flow says',
@@ -431,4 +454,7 @@ window.captureRelease = (name) => {
   gates.delete(name)
 }
 window.captureHandoffs = () => [...handoffs]
-window.captureEffects = () => effects
+window.captureEffects = () => {
+  onEffects?.()
+  return effects
+}

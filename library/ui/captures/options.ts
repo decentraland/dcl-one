@@ -29,7 +29,7 @@ export type CaptureOptions = {
 export const USAGE = `pnpm exec tsx captures/capture.ts [--views <prefix,…>] [--viewports desktop,mobile] [--out <dir>] [--format png|webp]
                 [--quality <0-100>] [--scale <1-3>] [--backdrop <image>]`
 
-const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){2}$/
+const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){2,}$/
 
 /** Throws when an id is malformed or repeated: each one names a file, and `--views` matches them by prefix. */
 export function checkViewIds(ids: readonly string[]): void {
@@ -37,7 +37,7 @@ export function checkViewIds(ids: readonly string[]): void {
   for (const id of ids) {
     if (!ID.test(id))
       throw new Error(
-        `Capture view id ${JSON.stringify(id)} is not <area>/<flow>/<state>: three segments of lowercase words`
+        `Capture view id ${JSON.stringify(id)} is not <area>/<flow>/<state>: three or more segments of lowercase words`
       )
     if (seen.has(id)) throw new Error(`Capture view id ${id} is used twice`)
     seen.add(id)

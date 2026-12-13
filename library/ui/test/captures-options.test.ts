@@ -117,10 +117,13 @@ describe('when the view ids are checked', () => {
     'shop/ethereum/review/',
     'shop//review',
     'shop/ethereum/re view',
-    'shop/ethereum/-review',
-    'shop/ethereum/review/again'
+    'shop/ethereum/-review'
   ])('should refuse %s', (id) => {
     expect(() => checkViewIds([id])).toThrow('is not <area>/<flow>/<state>')
+  })
+
+  it('should take an id of more than three segments', () => {
+    expect(() => checkViewIds(['shop/ethereum/review/again'])).not.toThrow()
   })
 
   it('should refuse an id used twice', () => {

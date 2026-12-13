@@ -71,7 +71,6 @@ function Spins() {
 function Lazy() {
   return (
     <>
-      <img alt="" />
       <p style={{ marginTop: 3000 }}>Below the window</p>
       <img src="/assets/career-mondays.webp" alt="" loading="lazy" width={160} height={90} />
     </>
@@ -150,10 +149,10 @@ mountCapturePage([
       <div style={{ ...card, minHeight: '100vh', boxSizing: 'border-box' }}>Fills the window</div>
     )
   },
-  // A picture far below the window that loads only once scrolled to, and one with no source at all.
+  // A picture far below the window that loads only once scrolled to.
   {
     id: 'test/captures/lazy',
-    title: 'A lazy picture below the window, and one with no source',
+    title: 'A lazy picture below the window',
     shows: ['Below the window'],
     render: () => <Lazy />
   },
@@ -166,6 +165,17 @@ mountCapturePage([
       <>
         <style>{'::-webkit-scrollbar { width: 15px; height: 15px }'}</style>
         <p style={{ ...card, height: 2000 }}>Taller</p>
+      </>
+    )
+  },
+  {
+    id: 'test/captures/no-source',
+    title: 'A picture with no source',
+    shows: ['Sunset Estate'],
+    render: () => (
+      <>
+        <p>Sunset Estate</p>
+        <img alt="Missing" />
       </>
     )
   },

@@ -74,7 +74,7 @@ pnpm exec tsx captures/capture.ts  # every screen of captures/views.tsx as PNGs 
 
 Animations are settled before each capture: one that ends is drawn ended, and one that loops (a spinner) at its start. Two runs on the same machine and browser then give the same bytes, except where the browser scales a picture: with GPU rasterization, as on a Mac, it can draw one at another quality from one run to the next. So a file-by-file comparison of two runs is not yet a reliable sign of a visual change.
 
-The screens are the views in [captures/views.tsx](captures/views.tsx), one per state, named `<area>/<flow>/<state>`. Each names the texts that tell its state apart, and a run fails when a view lacks one, throws, logs an error, misses a request or lays out at another width. Add a view where a screen or state is built. Pictures come from the gallery's (`gallery/src/examples/assets`, served at `/assets/`), since cards load only https or root-relative images.
+The screens are the views in [captures/views.tsx](captures/views.tsx), one per state, named `<area>/<flow>/<state>` (three or more segments of lowercase words). Each names the texts that tell its state apart, and a run fails when a view lacks one, throws, logs an error, misses a request or lays out at another width. Add a view where a screen or state is built. Pictures come from the gallery's (`gallery/src/examples/assets`, served at `/assets/`), since cards load only https or root-relative images.
 
 ```sh
 pnpm exec tsx captures/capture.ts --views shop/ethereum  # one flow (or several, comma-separated id prefixes)
@@ -82,6 +82,8 @@ pnpm exec tsx captures/capture.ts --viewports mobile --scale 3  # one viewport, 
 pnpm exec tsx captures/capture.ts --format webp --quality 80  # smaller files
 pnpm exec tsx captures/capture.ts --backdrop page.png --out shots  # an image behind every view, as the page a dialog opens over
 ```
+
+A view is a flow of one step. A longer flow is captured step by step, each step reached through real input: a click (a tap on a phone) on what has a given role and name, typed text or a key. Each step names the texts it shows, and its image is `<viewport>/<flow id>/<NN>-<step>.png`, numbered from 01 in the flow's order. The page gets answers only from the flow's own: any other request fails the run, and going where the app hands off (a link, a window it opens) is recorded as that step's handoff and not loaded. A flow can also name what it did (the calls it sent, the receipts it got), which the run compares once its last step is captured. Another app brings its own build and flows: Sites' buy, in each payment variant, is in `apps/sites/src/captures` (`pnpm exec tsx src/captures/run.ts` from `apps/sites`).
 
 Each run empties its `--out` folder first, and refuses a non-empty folder it did not write. One run writes a folder at a time: a second one into the same folder fails until the first ends.
 

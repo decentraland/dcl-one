@@ -131,9 +131,9 @@ describe('when a flow breaks a rule', () => {
     ['makes a request its scenario does not answer', 'unanswered', 'not found: /api/unknown'],
     ['logs a console error', 'noisy', 'console error: The click broke something'],
     [
-      'fails after its last capture',
+      'fails as it releases a gate',
       'late',
-      'desktop test/flow/late step 1 (start): after its capture:\nconsole error: The release broke something'
+      'desktop test/flow/late step 1 (start): as it released late:\nconsole error: The release broke something'
     ],
     [
       'does other than its effects say',
@@ -145,6 +145,31 @@ describe('when a flow breaks a rule', () => {
     async (_, flow, message) => {
       await expect(run(`test/flow/${flow}`, { out: 'failing' })).rejects.toThrow(message)
       await expect(stat(path.join(scratch, 'failing', 'manifest.json'))).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse an error as its effects are read, and keep no image of that step',
+    async () => {
+      await expect(run('test/flow/noisy-effects', { out: 'failing' })).rejects.toThrow(
+        'desktop test/flow/noisy-effects step 1 (start): while it was captured:\nconsole error: Reading the effects broke something'
+      )
+      await expect(
+        stat(
+          path.join(scratch, 'failing', 'desktop', 'test', 'flow', 'noisy-effects', '01-start.png')
+        )
+      ).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    "should refuse an error as the page loads, as its flow's first step",
+    async () => {
+      await expect(run('test/flow/walk', { search: 'loud', out: 'failing' })).rejects.toThrow(
+        'desktop test/flow/walk step 1 (start):\nconsole error: Loading broke something'
+      )
     },
     HARNESS_START_TIMEOUT * 2
   )
