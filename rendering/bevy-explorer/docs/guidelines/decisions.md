@@ -1979,7 +1979,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     an extra tick on the pillar's edge. A takeover, a timed `movePlayerTo` or the engine applying
     another velocity than the scene's, drops the legacy pushes, that tick's own included: during a
     timed move the takeover comes on every tick, and a legacy force taken in after it would build
-    speed through the move and release it when the move ends.
+    speed through the move and release it when the move ends. A scene that mixes legacy and
+    physics pushes gets no guarantees: while a legacy vertical force acts, the vertical part of
+    physics and collider pushes moves into the legacy speed and takes its rules. For collider
+    pushes this is left as it is: an upward one is the platform's own movement, and a downward one
+    mixes with everything else that moves the player.
   - Physics pushes and gravity make one ballistic speed in the physical model
     (`movement-scene/src/vertical.ts`). While it rises it fades with a time constant of 1/1.5 s,
     the rate the horizontal pushes fade at; a fall does not fade. The pushes' part is capped at
