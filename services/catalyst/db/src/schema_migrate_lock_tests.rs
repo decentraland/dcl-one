@@ -284,13 +284,18 @@ async fn our_own_deadlock_is_retried_and_the_other_session_goes_on() {
     let (mut other, _) = holding(&pool, "SELECT count(*) FROM ul.b").await;
     // Two checks due a few milliseconds apart can run in either order
     // under load. Only the holder changes its timer, for this transaction.
-    sqlx::query(
+    let raised = sqlx::query_scalar::<_, String>(
         "SELECT set_config('deadlock_timeout', '4s', true)
          WHERE has_parameter_privilege('deadlock_timeout', 'SET')",
     )
-    .execute(&mut *other)
+    .fetch_optional(&mut *other)
     .await
     .unwrap();
+    if raised.is_none() {
+        eprintln!(
+            "scratch role cannot SET deadlock_timeout. Both sessions use {dt} ms, so either may detect the deadlock first"
+        );
+    }
     let run = spawn_lock_up_front(
         &pool,
         &[("ul.a", AE), ("ul.b", AE)],

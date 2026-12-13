@@ -646,7 +646,8 @@ mod tests {
                 (started.elapsed(), result)
             });
             received.await.unwrap();
-            drop(hold);
+            hold.send(())
+                .expect("the paused clock guard expired before Slack stalled");
             // Awaiting the task lets the runtime drive its timer and advance
             // only to the next deadline. advance()+yield_now() does not promise
             // that expired timers have run. The driver rounds both the deadline
