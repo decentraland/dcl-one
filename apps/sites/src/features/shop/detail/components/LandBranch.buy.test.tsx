@@ -127,7 +127,8 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     // Not read under the success: a read empties the page until it answers, and would take the dialog with it.
     expect(reads).toEqual(before);
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    // Both dialogs, on the checkout dialogs' shell, close with Continue shopping.
+    fireEvent.click(screen.getByRole("button", { name: "Continue shopping" }));
     await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
   });

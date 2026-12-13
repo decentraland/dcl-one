@@ -30,7 +30,8 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
-import Icon from "../../discovery/components/Icon";
+import { ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -45,6 +46,7 @@ import styles from "./CheckoutDialog.module.css";
 
 const TEXT = {
   balance: "My Credits Balance:",
+  manaBalance: "My MANA Balance:",
   close: "Close",
   insufficient: "Insufficient Funds.",
   needToBuy: "You will need to buy",
@@ -137,8 +139,19 @@ export function DialogShell(props: {
   );
 }
 
-/** The title, the close button (gone while a purchase runs) and the Credits balance. */
-export function DialogHead(props: { title: string; balance: string; busy: boolean; onClose(): void; testId: string; children?: ReactNode }) {
+/** The Credits coin as the navbar and the item page draw it (Figma shop/credits-coin), in full colour. */
+function CreditsCoin({ className }: { className: string }) {
+  return <img src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={className} />;
+}
+
+/** A MANA purchase's network: its balance and its prices carry that network's MANA mark. */
+export type DialogMana = { network: "ethereum" | "polygon" };
+
+/**
+ * The title, the close button (gone while a purchase runs) and the balance: the Credits, or the MANA on `mana`'s network
+ * for a purchase paid only in MANA.
+ */
+export function DialogHead(props: { title: string; balance: string; busy: boolean; onClose(): void; testId: string; mana?: DialogMana; children?: ReactNode }) {
   return (
     <div className={styles.head}>
       <div className={styles.headrow}>
@@ -152,8 +165,8 @@ export function DialogHead(props: { title: string; balance: string; busy: boolea
         ) : null}
       </div>
       <div className={styles.balance} data-testid={`${props.testId}-balance`}>
-        <span className={styles.balanceLabel}>{TEXT.balance}</span>
-        <Icon name="credits" className={styles.balanceIco} />
+        <span className={styles.balanceLabel}>{props.mana ? TEXT.manaBalance : TEXT.balance}</span>
+        {props.mana ? <ShopManaMark network={props.mana.network} size={14} className={styles.balanceIco} /> : <CreditsCoin className={styles.balanceIco} />}
         <span className={styles.balanceValue}>{props.balance}</span>
       </div>
       {props.children}
@@ -189,17 +202,29 @@ export function DialogTextButton({ onClick, children }: { onClick(): void; child
   );
 }
 
-/** An item: its artwork on its rarity's tile with the category flap, its name (and units), its creator and its price. */
+/**
+ * An item: its artwork on its rarity's tile with the category flap, its name (and units), its creator and its price, in
+ * Credits, or in MANA on its network (`priceMana`) for a purchase paid only in MANA.
+ */
+function flapped(category: string | undefined): boolean {
+  return category === undefined || category === "wearable" || category === "emote";
+}
+
 export function DialogAsset({
   display,
   priceCredits,
+  priceMana,
   quantity = 1,
   testId,
+  priceTestId,
   flapTestId = "dialog-flap",
 }: {
   display: CartLineDisplay;
   priceCredits: number;
+  priceMana?: DialogMana & { wei: ManaWei };
   quantity?: number;
+  /** The price's test id, where a dialog reads it. */
+  priceTestId?: string;
   testId?: string;
   /** The category flap's test id: each dialog names its own. */
   flapTestId?: string;
@@ -209,7 +234,8 @@ export function DialogAsset({
   return (
     <div className={styles.asset} data-testid={testId}>
       <div className={styles.thumb} style={tile}>
-        <CategoryFlap item={{ category: display.category ?? "wearable", wearableCategory: display.wearableCategory, rarity: display.rarity ?? "" }} size="sm" testId={flapTestId} />
+        {/* The rarity flap is a wearable's or an emote's: a LAND or a NAME has no rarity to show. */}
+        {flapped(display.category) ? <CategoryFlap item={{ category: display.category ?? "wearable", wearableCategory: display.wearableCategory, rarity: display.rarity ?? "" }} size="sm" testId={flapTestId} /> : null}
         {display.thumbnail ? <img src={display.thumbnail} alt="" /> : null}
       </div>
       <div className={styles.info}>
@@ -220,10 +246,18 @@ export function DialogAsset({
           </div>
           {display.creator ? <div className={styles.creator}>{creator ? `By ${creator}` : " "}</div> : null}
         </div>
-        <div className={styles.price}>
-          <Icon name="credits" className={styles.priceIco} />
-          <span>{(priceCredits * quantity).toLocaleString("en-US")}</span>
-        </div>
+        {priceMana ? (
+          <div className={styles.price} data-testid={priceTestId}>
+            <ShopManaMark network={priceMana.network} size={20} className={styles.priceIco} />
+            <span>{formatMana(priceMana.wei, { group: true })}</span>
+            <span className={styles.sr}> MANA</span>
+          </div>
+        ) : (
+          <div className={styles.price}>
+            <CreditsCoin className={styles.priceIco} />
+            <span>{(priceCredits * quantity).toLocaleString("en-US")}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -392,7 +426,7 @@ export function NoFundsBody(props: {
           </div>
           <div className={styles.total}>
             <div className={styles.totalCredits}>
-              <Icon name="credits" className={styles.totalIco} />
+              <CreditsCoin className={styles.totalIco} />
               <span data-testid="topup-total-credits">{(selected?.credits ?? 0).toLocaleString("en-US")}</span>
             </div>
             <span className={styles.totalUsd}>${(selected?.usd ?? 0).toFixed(2)}</span>
@@ -425,6 +459,15 @@ export function DialogBody({ processing, testId, children }: { processing?: bool
     <div className={styles.body} data-processing={processing || undefined} data-testid={testId}>
       {children}
     </div>
+  );
+}
+
+/** A line under the item, centred, in the design's body text: how the purchase is paid, say. */
+export function DialogNote({ testId, children }: { testId?: string; children: ReactNode }) {
+  return (
+    <p className={styles.note} data-testid={testId}>
+      {children}
+    </p>
   );
 }
 
@@ -480,6 +523,26 @@ export function ProcessingBody({ text }: { text: string }) {
       <div className={styles.progress} aria-hidden="true">
         <span className={styles.progressFill} />
       </div>
+    </DialogBody>
+  );
+}
+
+/**
+ * "Purchase complete!": the celebration over the whole viewport, the check, what was bought (`children`, the line in bold
+ * first) and the screen's buttons (`ctas`).
+ */
+export function CompleteBody({ testId, children, ctas }: { testId?: string; children: ReactNode; ctas: ReactNode }) {
+  return (
+    <DialogBody>
+      <ShopConfetti className={styles.confetti} />
+      <div className={styles.complete} data-testid={testId}>
+        <svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" className={styles.completeMark} />
+          <path d="M20 33l8 8 16-18" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <p className={styles.completeText}>{children}</p>
+      </div>
+      {ctas}
     </DialogBody>
   );
 }

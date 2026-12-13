@@ -2,7 +2,7 @@
 import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
@@ -24,7 +24,14 @@ function QueryProbe() {
 }
 
 const balance = [SHOP_QUERY_KEYS.manaBalance, BOOK.buyer.toLowerCase(), 137];
-const invalidated = (key: unknown[]) => pageQueries!.getQueryState(key)?.isInvalidated;
+/** The page's invalidations since the dialog opened. */
+let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
+/**
+ * Whether the page was told to read `key` again: an invalidation whose key is a prefix of it. Asked, not read off the
+ * cache: the dialog's own balance reads the same query, and reads it again at once, so it is never left invalidated.
+ */
+const invalidated = (key: unknown[]) =>
+  invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
 const SALE = `0x${"d".repeat(64)}`;
 
 /** The page's hook for a sale still confirming. */
@@ -49,10 +56,11 @@ async function buy() {
     </DemoShell>,
   );
   act(() => void pageQueries!.setQueryData(balance, 10n ** 21n));
+  invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   expect(invalidated(balance)).toBe(false);
 
   // Enabled once the wallet's network is read.
-  expect(screen.getByRole("dialog", { name: "Buy Vintage Jacket" })).toHaveProperty("tagName", "DIALOG");
+  expect(screen.getByRole("dialog", { name: "Buy Vintage Jacket" }).getAttribute("aria-modal")).toBe("true");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
 }

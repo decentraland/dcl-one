@@ -1272,7 +1272,7 @@ describe("a LAND legacy order, bought from its token page", () => {
       expect(tokenReads).toBe(before);
       expect(screen.getByTestId("legacy-order-buy")).toBeTruthy();
 
-      fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
       await waitFor(() => expect(tokenReads).toBeGreaterThan(before));
       expect(screen.queryByTestId("legacy-order-buy")).toBeNull();
     } finally {

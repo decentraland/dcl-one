@@ -2,7 +2,7 @@
 import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
@@ -61,14 +61,26 @@ async function buy(land?: typeof LAND) {
   act(() => {
     for (const key of [...Object.values(stale), ...Object.values(untouched)]) pageQueries!.setQueryData(key, null);
   });
+  invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   // Enabled once the listing and the wallet's network are read.
-  expect(screen.getByRole("dialog", { name: "Buy Parcel 1,2" })).toHaveProperty("tagName", "DIALOG");
+  expect(screen.getByRole("dialog", { name: "Buy Parcel 1,2" }).getAttribute("aria-modal")).toBe("true");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
 }
 
+/** The page's invalidations since Buy's dialog opened over those queries. */
+let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
+/**
+ * Whether the page was told to read each key again: an invalidation whose key is a prefix of it. Asked, not read off the
+ * cache: the dialog's own MANA balance reads the balance query, and reads it again at once, so it is never left invalidated.
+ */
 const invalidated = (keys: Record<string, unknown[]>) =>
-  Object.fromEntries(Object.entries(keys).map(([name, key]) => [name, pageQueries!.getQueryState(key)?.isInvalidated]));
+  Object.fromEntries(
+    Object.entries(keys).map(([name, key]) => [
+      name,
+      invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i])),
+    ]),
+  );
 const all = (keys: Record<string, unknown[]>, value: boolean) => Object.fromEntries(Object.keys(keys).map((name) => [name, value]));
 
 /** The sale went out (its hash reached `onSubmitted`) and then its wait ran out. */
@@ -127,6 +139,9 @@ describe("LandTradeBuy", () => {
     expect(token!.live()).toBe(false);
     await act(async () => release());
     expect(sent).toEqual([]);
+    // The revoked press ends on the error screen; back on the review, it says the listing changed.
+    expect(screen.getByText(/This purchase changed or was closed before this step, so nothing more was sent\./)).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
     expect(screen.getByTestId("purchase-changed")).toBeTruthy();
     // Trade 1 was loaded, trade 2 not yet: nothing is offered for the trade the dialog now shows until it is.
     expect(screen.getByTestId("order-buy")).toBeDisabled();
