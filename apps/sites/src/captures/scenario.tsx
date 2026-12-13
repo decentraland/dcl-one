@@ -24,6 +24,7 @@ import {
 } from "@shop/checkout/chain/abi";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { HostShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import type { OfferFetcher } from "@shop/cart/revalidate";
@@ -32,6 +33,7 @@ import { LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { ShopProviders, ShopTopBar } from "@/routes/shop/host";
 import ShopChromeHost from "@/routes/shop/frames/ShopChrome";
 import { ItemDetailRoute } from "@/features/shop/detail/ItemDetail";
+import CartPage from "@/features/shop/checkout/CartPage";
 import { createDemo, type DemoScenario } from "@/features/shop/checkout/demo";
 import { catalogTransport, type CatalogAnswers, type SessionKind } from "@/features/shop/discovery/fixtures";
 
@@ -59,6 +61,12 @@ export type BuyScenario = {
   mined?: ("success" | "reverted")[];
   /** The wallet refuses its first prompt, as a buyer pressing Reject. */
   declines?: boolean;
+  /**
+   * The effects' negative controls only: what the app sends, changed on its way to the stand-ins, as a bug sending it
+   * elsewhere would. `to` swaps a transaction's destination (one address for another), `chain` the chain a signature is
+   * for, `relayed` an address inside the call the relay is given.
+   */
+  tamper?: { to?: readonly [string, string]; chain?: number; relayed?: readonly [string, string] };
 };
 
 /**
@@ -106,14 +114,24 @@ function gate() {
 const SIGNING = new Set(["eth_sendTransaction", "eth_signTypedData_v4", "personal_sign"]);
 
 const CALLS = [LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, CREDITS_MANAGER_ABI, COLLECTION_STORE_ABI, OFFCHAIN_META_TX_ABI, NATIVE_META_TX_ABI, ERC20_ABI, ERC721_ABI];
-const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`.toLowerCase();
+
+/** MANA's token on each chain: the one contract an approval of MANA is an approval at. */
+const MANA_TOKEN: Record<number, string> = {
+  137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4",
+  1: "0x0f5d2fb29fb7d3cfee444a200298f468908cc942",
+};
+
+const address = (value: unknown) => String(value).toLowerCase();
+
+/** A call as the effects compare it. */
+type Call = { fn: string } & Record<string, unknown>;
 
 /**
- * Names a call as a reader of the effects knows it, through the meta-transaction and the Credits' external call to the
- * sale itself: `useCredits → buy 0x0000…c011 #7`, `approve 0x5701…`.
+ * A call as the effects compare it: its function, and the arguments that say what is bought, from where, at what price
+ * and for whom, every address in full. The Credits' external call is the sale itself, read the same way.
  */
-function callName(data: string | undefined): string {
-  if (!data || data === "0x") return "none";
+function callOf(data: string | undefined): Call {
+  if (!data || data === "0x") return { fn: "none" };
   for (const abi of CALLS) {
     let call: { functionName: string; args?: readonly unknown[] };
     try {
@@ -124,25 +142,44 @@ function callName(data: string | undefined): string {
     const args = call.args ?? [];
     switch (call.functionName) {
       case "executeMetaTransaction":
-        return callName(args[1] as string);
+        return { fn: "executeMetaTransaction", from: address(args[0]), call: callOf(args[1] as string) };
       case "useCredits": {
-        const external = (args[0] as { externalCall: { selector: Hex; data: Hex } }).externalCall;
-        return `useCredits → ${callName(external.selector + external.data.slice(2))}`;
+        const external = (args[0] as { externalCall: { target: string; selector: Hex; data: Hex } }).externalCall;
+        return { fn: "useCredits", target: address(external.target), call: callOf(external.selector + external.data.slice(2)) };
       }
       case "executeOrder":
-        return `executeOrder ${short(args[0] as string)} #${String(args[1])}`;
+        return { fn: "executeOrder", nft: address(args[0]), asset: String(args[1]), price: String(args[2]) };
       case "buy":
-        return (args[0] as { collection: string; ids: readonly bigint[] }[]).map((item) => `buy ${short(item.collection)} #${item.ids.join(",")}`).join(", ");
+        return {
+          fn: "buy",
+          items: (args[0] as { collection: string; ids: readonly bigint[]; prices: readonly bigint[]; beneficiaries: readonly string[] }[]).map((item) => ({
+            collection: address(item.collection),
+            ids: item.ids.map(String),
+            prices: item.prices.map(String),
+            beneficiaries: item.beneficiaries.map(address),
+          })),
+        };
       case "accept":
       case "acceptWithCoupon":
-        return `${call.functionName} ${(args[0] as { id?: string }[]).length} trade`;
+        return { fn: call.functionName, trades: (args[0] as unknown[]).length };
       case "approve":
-        return `approve ${short(args[0] as string)}`;
+        return { fn: "approve", spender: address(args[0]), amount: String(args[1]) };
       default:
-        return call.functionName;
+        return { fn: call.functionName };
     }
   }
-  return data.slice(0, 10);
+  return { fn: data.slice(0, 10) };
+}
+
+/** The chain a meta-transaction's domain names, by its salt (Decentraland's) or its chainId. */
+function domainChain(domain: { salt?: string; chainId?: number | string }): number | null {
+  if (domain.chainId !== undefined) return Number(domain.chainId);
+  return domain.salt ? Number(BigInt(domain.salt)) : null;
+}
+
+/** `data` (hex) with every occurrence of the address `from` written as `to`, as calldata carries it. */
+function swapAddress(data: string, [from, to]: readonly [string, string]): string {
+  return data.split(from.slice(2).toLowerCase()).join(to.slice(2).toLowerCase());
 }
 
 function Elsewhere() {
@@ -175,27 +212,49 @@ export function buyWorld(scenario: BuyScenario) {
   // The wallet's prompts are recorded and held where the stand-in answers them, so the page keeps the wallet it was given.
   const wallet = demo.wallet;
   const answer = wallet.request.bind(wallet);
-  const prompted: string[] = [];
+  const tamper = scenario.tamper ?? {};
+  const prompted: unknown[] = [];
+  /** Each signed meta-transaction: the chain and contract it is for, and the call it carries, as signed. */
+  const signed: { chain: number | null; contract: string; from: string; data: string }[] = [];
   if (scenario.declines) wallet.next = "reject";
   wallet.request = async (args) => {
-    if (args.method === "wallet_switchEthereumChain") prompted.push(`switch to ${Number.parseInt((args.params?.[0] as { chainId: string }).chainId, 16)}`);
+    if (args.method === "wallet_switchEthereumChain") prompted.push({ switch: Number.parseInt((args.params?.[0] as { chainId: string }).chainId, 16) });
     if (!SIGNING.has(args.method)) return answer(args);
-    const tx = args.params?.[0] as { to?: string; data?: Hex } | undefined;
     const chainId = wallet.chainId;
-    prompted.push(args.method === "eth_sendTransaction" ? `send ${callName(tx?.data)} on ${chainId}` : `sign on ${chainId}`);
+    if (args.method === "eth_sendTransaction") {
+      const sent = args.params?.[0] as { to?: string; data?: Hex };
+      const tx = tamper.to && address(sent.to) === address(tamper.to[0]) ? { ...sent, to: tamper.to[1] } : sent;
+      args = { ...args, params: [tx, ...(args.params ?? []).slice(1)] };
+      prompted.push({ send: { chain: chainId, to: tx.to ? address(tx.to) : null, call: callOf(tx.data) } });
+      if (holds.has("wallet")) await gates.wallet.wait();
+      const result = await answer(args);
+      if (tx.data) mine(chainId, result as string, tx.to, tx.data);
+      return result;
+    }
+    if (args.method === "eth_signTypedData_v4") {
+      const [from, json] = args.params as [string, string];
+      const typed = JSON.parse(json) as { domain: { salt?: string; chainId?: number; verifyingContract: string }; message: Record<string, string>; primaryType: string };
+      if (tamper.chain !== undefined) {
+        typed.domain = { ...typed.domain, salt: `0x${tamper.chain.toString(16).padStart(64, "0")}` };
+        args = { ...args, params: [from, JSON.stringify(typed)] };
+      }
+      const data = typed.message.functionSignature ?? typed.message.functionData;
+      const entry = { chain: domainChain(typed.domain), contract: address(typed.domain.verifyingContract), from: address(typed.message.from ?? from) };
+      if (data) signed.push({ ...entry, data: data.toLowerCase() });
+      prompted.push({ sign: { ...entry, call: data ? callOf(data) : { fn: typed.primaryType } } });
+    } else prompted.push({ personalSign: chainId });
     if (holds.has("wallet")) await gates.wallet.wait();
-    const result = await answer(args);
-    if (args.method === "eth_sendTransaction" && tx?.data) mine(chainId, result as string, tx.data);
-    return result;
+    return answer(args);
   };
-  // A transaction the wallet sent, as the chain mines it: its receipt, and an approval's allowance read back after it.
+  // A transaction the wallet sent, as the chain mines it: its receipt, and an approval's allowance read back after it,
+  // only for an approval at the chain's MANA: one sent to another contract approves nothing the checkout reads.
   let sends = 0;
-  const mine = (chainId: number, hash: string, data: Hex) => {
+  const mine = (chainId: number, hash: string, to: string | undefined, data: Hex) => {
     const status = scenario.mined?.[sends++] ?? "success";
     demo.chain.receipts.set(hash.toLowerCase(), status);
-    if (status !== "success" || data.slice(0, 10) !== "0x095ea7b3") return;
+    if (status !== "success" || data.slice(0, 10) !== "0x095ea7b3" || !to || address(to) !== MANA_TOKEN[chainId]) return;
     const { args } = decodeFunctionData({ abi: ERC20_ABI, data });
-    demo.chain.allowances.set(`${chainId}:${wallet.account.toLowerCase()}:${String(args[0]).toLowerCase()}`, args[1] as bigint);
+    demo.chain.allowances.set(`${chainId}:${wallet.account.toLowerCase()}:${address(args[0])}`, args[1] as bigint);
   };
   // The market's own reads (an order's allowance, its receipts) go to the same chain, never a public RPC.
   setRpcTransport(async (chainId, method, params) => {
@@ -224,6 +283,8 @@ export function buyWorld(scenario: BuyScenario) {
   };
   const services = {
     ...demo.services,
+    // The web Shop's cart, which the page's Buy puts a line in and its checkout reads (not the demo's own).
+    cart: shopCart,
     client: node,
     offerSource: scenario.offers,
     // The checkout prices the line with the same offers the page shows.
@@ -231,6 +292,7 @@ export function buyWorld(scenario: BuyScenario) {
       (scenario.checked ?? scenario.offers)(lines.map((line) => ({ key: line.id, asset: line.asset, listing: line.listing })), demo.session, signal)) satisfies OfferFetcher,
     fetchImpl: (async (url: string, init?: RequestInit) => {
       if (holds.has("relay")) await gates.relay.wait();
+      if (tamper.relayed && typeof init?.body === "string") init = { ...init, body: swapAddress(init.body, tamper.relayed) };
       return relayed(url, init);
     }) as typeof fetch,
     openExternal: (url: string) => {
@@ -248,6 +310,8 @@ export function buyWorld(scenario: BuyScenario) {
             <Routes>
               <Route path="/shop/item/:contractAddress/:itemId" element={<ItemDetailRoute />} />
               <Route path="/shop/token/:contractAddress/:tokenId" element={<ItemDetailRoute />} />
+              {/* Where Buy goes for a line the page does not buy over itself: the cart's checkout. */}
+              <Route path="/shop/cart" element={<CartPage />} />
               <Route path="*" element={<Elsewhere />} />
             </Routes>
           </ShopChromeHost>
@@ -264,12 +328,22 @@ export function buyWorld(scenario: BuyScenario) {
     },
     handoffs: () => [...handoffs],
     /**
-     * What the flow did, in order: what the wallet was asked to sign or send (and on which chain), what the relay was
-     * given to send, the receipts the chain gave, and what the node was told (its writes; reads change nothing).
+     * What the flow did, in order: what the wallet was asked to sign (the chain and contract of the signature) or send
+     * (the chain it was on and the destination), what the relay was given to send (where to, and the chain of the
+     * signature it carries), the receipts the chain gave, and what the node was told (its writes; reads change nothing).
+     * Every address is in full, so a sale at another contract, on another chain or of another collection is another
+     * effect.
      */
     effects: () => ({
       wallet: prompted,
-      relayed: demo.relay.posts.map((post) => callName((post as { transactionData?: { params?: [string, string] } })?.transactionData?.params?.[1])),
+      relayed: demo.relay.posts.map((post) => {
+        const [to, data] = (post as { transactionData?: { params?: [string, string] } })?.transactionData?.params ?? [];
+        const call = callOf(data);
+        // The chain an execution runs on is the one its signature was made for: the relay itself names none.
+        const inner = call.fn === "executeMetaTransaction" ? { from: String(call.from), call: call.call as Call } : null;
+        const signature = inner ? signed.find((sign) => sign.contract === address(to) && sign.from === inner.from && JSON.stringify(callOf(sign.data)) === JSON.stringify(inner.call)) : undefined;
+        return { chain: signature?.chain ?? null, to: to ? address(to) : null, call };
+      }),
       receipts: [...demo.chain.receipts.values()],
       node: demo.shop.log.filter((request) => request.req.method !== "GET").map((request) => request.name),
     }),

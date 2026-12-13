@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { capture } from '../captures/capture'
+import { capture, uiTarget, type CaptureTarget } from '../captures/capture'
 import { parseCaptureArgs } from '../captures/options'
 import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
@@ -17,13 +17,24 @@ beforeAll(async () => {
 afterAll(() => rm(scratch, { recursive: true, force: true }))
 
 const quiet = () => undefined
+const ENTRY = 'test/consumer/captures-flows.tsx'
+const pages = uiTarget(ENTRY)
+/** The flows' pages, with a picture that arrives a second and a half after it is asked for. */
+const LATE_PICTURE = path.resolve('gallery/src/examples/assets/career-mondays.webp')
+const target: CaptureTarget = {
+  ...pages,
+  serve: (pathname, scratch) =>
+    pathname === '/late/picture.webp'
+      ? new Promise((resolve) => setTimeout(() => resolve({ file: LATE_PICTURE }), 1500))
+      : pages.serve(pathname, scratch)
+}
 const run = (flows: string, { viewports = 'desktop', search = '', out = 'out' } = {}) =>
   capture(
     parseCaptureArgs(
       ['--scale', '1', '--viewports', viewports, '--views', flows],
       path.join(scratch, out)
     ),
-    { log: quiet, entry: 'test/consumer/captures-flows.tsx', search }
+    { log: quiet, target, search }
   )
 
 describe('when a flow keeps the rules', () => {
@@ -85,6 +96,35 @@ describe('when a flow keeps the rules', () => {
   )
 
   it(
+    'should press the target in the region the flow names for the viewport, of two shown',
+    async () => {
+      expect((await run('test/flow/surface-desktop')).captures).toHaveLength(2)
+      expect(
+        (await run('test/flow/surface-mobile', { viewports: 'mobile' })).captures
+      ).toHaveLength(2)
+      // The desktop's flow on a phone presses the bar's.
+      await expect(
+        run('test/flow/surface-desktop', { viewports: 'mobile', out: 'failing' })
+      ).rejects.toThrow('the flow did {"from":"bar"}, not {"from":"panel"}')
+    },
+    HARNESS_START_TIMEOUT * 3
+  )
+
+  it(
+    'should wait for a picture far below the window only once a step scrolls to it, and draw it as it arrives late',
+    async () => {
+      const shots = async (kind: string) =>
+        (await run(`test/flow/far-${kind}`, { out: kind })).captures.map((entry) => entry.sha256)
+      const [readyPicture, shownPicture] = await shots('picture')
+      const [readyBlank, shownBlank] = await shots('blank')
+      // At first the picture is outside the window, so the page draws as one with none; scrolled to, it is drawn.
+      expect(readyPicture).toBe(readyBlank)
+      expect(shownPicture).not.toBe(shownBlank)
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
     'should click as a pointer does and press Tab as a keyboard does: only the key draws the focus ring',
     async () => {
       const manifest = await run('test/flow/focus')
@@ -136,6 +176,11 @@ describe('when a flow breaks a rule', () => {
       'desktop test/flow/late step 1 (start): as it released late:\nconsole error: The release broke something'
     ],
     [
+      'leaves the app as its last gate is released',
+      'leaving-release',
+      'desktop test/flow/leaving-release step 1 (start): as it released leave:\nleft the app for host:sign-in'
+    ],
+    [
       'does other than its effects say',
       'wrong-effects',
       'the flow did {"clicked":1}, not {"clicked":2}'
@@ -160,6 +205,90 @@ describe('when a flow breaks a rule', () => {
           path.join(scratch, 'failing', 'desktop', 'test', 'flow', 'noisy-effects', '01-start.png')
         )
       ).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse a handoff as its effects are read, after its step was checked, and keep no image of it',
+    async () => {
+      await expect(run('test/flow/leaving-effects', { out: 'failing' })).rejects.toThrow(
+        'desktop test/flow/leaving-effects step 1 (start): while it was captured:\nleft the app for host:sign-in'
+      )
+      await expect(
+        stat(
+          path.join(
+            scratch,
+            'failing',
+            'desktop',
+            'test',
+            'flow',
+            'leaving-effects',
+            '01-start.png'
+          )
+        )
+      ).rejects.toThrow()
+      await expect(stat(path.join(scratch, 'failing', 'manifest.json'))).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    "should refuse a handoff as a flow's page loads, as its first step, and one as the flows are listed",
+    async () => {
+      await expect(
+        run('test/flow/fresh', { search: 'leave=load', out: 'failing' })
+      ).rejects.toThrow(
+        'desktop test/flow/fresh step 1 (start):\nleft the app for https://docs.example.com/guide'
+      )
+      await expect(
+        run('test/flow/fresh', { search: 'leave=listing', out: 'failing' })
+      ).rejects.toThrow(
+        'desktop: after the capture page loaded, the app left for https://docs.example.com/guide'
+      )
+    },
+    HARNESS_START_TIMEOUT * 3
+  )
+
+  it(
+    'should press neither target of two shown regions that each have one',
+    async () => {
+      const error = await run('test/flow/two-regions', { out: 'failing' }).then(
+        () => null,
+        (failure: unknown) => failure
+      )
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toContain(
+        'desktop test/flow/two-regions step 2 (buy): button "Buy" in [data-region] matches 2 elements'
+      )
+      expect((error as Error).message).not.toContain('was pressed')
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse a region by viewport that leaves out one it is drawn at, before any image',
+    async () => {
+      await expect(
+        run('test/flow/surface-unnamed', { viewports: 'desktop,mobile', out: 'unnamed' })
+      ).rejects.toThrow(
+        'Capture flow test/flow/surface-unnamed: step buy names no scope for mobile'
+      )
+      await expect(stat(path.join(scratch, 'unnamed', 'desktop'))).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should take the page before a picture with no source is scrolled to, and refuse the step that draws it',
+    async () => {
+      await expect(run('test/flow/far-sourceless', { out: 'sourceless' })).rejects.toThrow(
+        'desktop test/flow/far-sourceless step 2 (shown): Error: an image has no source: <img alt="Far"'
+      )
+      const folder = path.join(scratch, 'sourceless', 'desktop', 'test', 'flow', 'far-sourceless')
+      await expect(stat(path.join(folder, '01-ready.png'))).resolves.toBeTruthy()
+      await expect(stat(path.join(folder, '02-shown.png'))).rejects.toThrow()
+      await expect(stat(path.join(scratch, 'sourceless', 'manifest.json'))).rejects.toThrow()
     },
     HARNESS_START_TIMEOUT * 2
   )

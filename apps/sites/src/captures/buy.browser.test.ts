@@ -1,7 +1,8 @@
 // @vitest-environment node
 // Every buy flow (flows.tsx) walked by library/ui's capture runner over the Sites target, at both viewports and scale 1:
 // each step shows its texts and each flow does what it says it does, or the run fails naming the flow and step. One
-// Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order.
+// Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order. A flow that
+// sends one thing elsewhere (flows.tsx's controls) fails on its effects.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ import { capture } from "../../../../library/ui/captures/capture";
 import { parseCaptureArgs } from "../../../../library/ui/captures/options";
 import { sitesTarget } from "./target";
 
-/** The buy matrix: Polygon P0–P11 and Ethereum E1–E4, by account and outcome. */
+/** The buy matrix: Polygon P0–P11, Ethereum E1–E4 and the Ethereum item route, by account and outcome. */
 const FLOWS = [
   "shop/buy/polygon-web2-credits",
   "shop/buy/polygon-signed-out",
@@ -28,6 +29,7 @@ const FLOWS = [
   "shop/buy/ethereum-other-network",
   "shop/buy/ethereum-declined",
   "shop/buy/ethereum-reverted",
+  "shop/buy/ethereum-item",
   "shop/buy/ethereum-web2",
 ];
 
@@ -39,10 +41,10 @@ beforeAll(async () => {
 });
 afterAll(() => rm(scratch, { recursive: true, force: true }));
 
-const run = (out: string, views?: readonly string[]) =>
+const run = (out: string, views?: readonly string[], { viewports = "desktop,mobile", search = "" } = {}) =>
   capture(
-    parseCaptureArgs(["--scale", "1", "--viewports", "desktop,mobile", ...(views ? ["--views", views.join(",")] : [])], path.join(scratch, out)),
-    { target: sitesTarget, log: () => undefined },
+    parseCaptureArgs(["--scale", "1", "--viewports", viewports, ...(views ? ["--views", views.join(",")] : [])], path.join(scratch, out)),
+    { target: sitesTarget, log: () => undefined, search },
   );
 
 describe("the Shop's buy flows", () => {
@@ -71,6 +73,28 @@ describe("the Shop's buy flows", () => {
       const first = await drawn("first");
       expect(first.length).toBeGreaterThan(views.length * 2);
       expect(await drawn("second")).toEqual(first);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it.each([
+    ["the Ethereum order sent to another contract", "shop/control/destination", "step 5 (complete)", '"to":"0x8e5600000000000000000000000000000000d539"'],
+    ["a purchase signed for another chain", "shop/control/relay-chain", "step 4 (complete)", '"chain":1,'],
+    ["a purchase of another collection with the same first and last digits", "shop/control/collection", "step 4 (complete)", '"collection":"0x0000ffffffffffffffffffffffffffffffffc011"'],
+  ])(
+    "should refuse %s, on its effects",
+    async (_, flow, step, sent) => {
+      const failure = await run("control", [flow], { viewports: "desktop", search: "controls" }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      const message = (failure as Error).message;
+      expect(message).toContain(`desktop ${flow} ${step}: the flow did `);
+      // What it did names the changed value; what it should have done does not.
+      const [did, expected] = message.split(", not ");
+      expect(did).toContain(sent);
+      expect(expected).not.toContain(sent);
     },
     RUN_TIMEOUT,
   );

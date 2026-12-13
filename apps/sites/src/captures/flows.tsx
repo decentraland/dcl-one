@@ -2,14 +2,14 @@
 // through real input by library/ui's capture runner. Their `shows` are the texts the page renders, as drawn (CSS case).
 import type { CaptureAnswer, CaptureFlowInfo } from "../../../../library/ui/captures/flow";
 import { BOOK, serverOffer, storeMint, TOKEN } from "@shop/payment/fixtures";
-import { tokenAsset } from "@shop/model/asset";
+import { itemAsset, tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import { withCreditsOutage } from "@/features/shop/detail/fixtures";
 import { batchAuthorization, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
-import { COLLECTION, ITEM_ID, TOKEN_ID, tokenNft, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
+import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, TOKEN_ID, tokenNft, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
 import type { OfferSource } from "@shop/checkout/offer-source";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
@@ -55,6 +55,21 @@ function ethereumOrder(session: Session): PurchaseOffer {
 
 const MANA = 10n ** 18n;
 
+const L1_ITEM_PAGE = `/shop/item/${COLLECTION}/${L1_MINT.itemId}`;
+/** The Ethereum mint's item as the catalogue's metadata names it: on Ethereum, where the listing is. */
+const ETHEREUM_ITEM: CatalogAnswers = {
+  "/v1/sales": { data: [], total: 0 },
+  "/v1/items": { data: [{ ...ITEM_META, name: L1_MINT.name, urn: undefined, chainId: 1, network: "ETHEREUM" }], total: 1 },
+};
+
+/** The node's offer for the Ethereum mint: MANA alone, at a store on Ethereum (the fixtures' L1 mint, for its item). */
+function ethereumMint(session: Session): PurchaseOffer {
+  const asset = itemAsset(CHAIN.ETHEREUM, BOOK.collection, L1_MINT.itemId!);
+  return serverOffer({ asset, kind: "wearable", sale: "primaryMint", price: { manaWei: manaFromWhole(12) }, venues: { mana: { chainId: CHAIN.ETHEREUM, contract: L1_STORE } }, call: { kind: "storeBuy" } }, session);
+}
+/** The store the fixtures' L1 mint names on Ethereum: no store of the Shop's, so the checkout sends nothing to it. */
+const L1_STORE = evmAddress("0x0000000000000000000000000000000000005701");
+
 /** The server's offer for the asking buyer, for every line asked. */
 function offering(build: (session: Session) => PurchaseOffer | null): OfferSource {
   return async (queries, session) => Object.fromEntries(queries.map((query) => [query.key, build(session)]));
@@ -76,27 +91,55 @@ const creditPart: NonNullable<FakeHandlers["authorizeCredit"]> = ({ body }) => {
   const one = batchAuthorization([{ usdPriceCents: cents }]);
   return { ...one, credit: { ...one.credit, amount: MANA.toString(), availableAmount: MANA.toString() }, maxCreditedValue: MANA.toString(), usdCents: cents };
 };
+// What the flows send, in full (scenario.tsx's effects): the contracts as library/shop/checkout/chain/contracts.ts names
+// them, and the fixtures' buyer and collection.
+const POLYGON_MANA = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4";
+const STORE = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
+const CREDITS_MANAGER = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
+const ETHEREUM_MANA = "0x0f5d2fb29fb7d3cfee444a200298f468908cc942";
+const ETHEREUM_MARKETPLACE = "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539";
+const BUYER = "0x0000000000000000000000000000000000000b0b";
+const NACHO = "0x000000000000000000000000000000000000c011";
+/** An approval of every MANA there is. */
+const ALL_MANA = (2n ** 256n - 1n).toString();
+
+const approve = (spender: string, amount: string) => ({ fn: "approve", spender, amount });
+/** The store's sale of item 7 to the buyer, at the store's price. */
+const STORE_BUY = { fn: "buy", items: [{ collection: NACHO, ids: ["7"], prices: ["2300000000000000000"], beneficiaries: [BUYER] }] };
+/** The Credits paying the store for that sale. */
+const CREDITS_BUY = { fn: "useCredits", target: STORE, call: STORE_BUY };
+/** The buyer's signature, on Polygon, of `call` executed at `contract`. */
+const signed = (contract: string, call: object) => ({ sign: { chain: 137, contract, from: BUYER, call } });
+/** What the relay is given: the buyer's signed `call`, executed at `to` on Polygon. */
+const relayed = (to: string, call: object) => ({ chain: 137, to, call: { fn: "executeMetaTransaction", from: BUYER, call } });
+/** A transaction the wallet sends itself on Ethereum. */
+const sent = (to: string, call: object) => ({ send: { chain: 1, to, call } });
+const ETHEREUM_APPROVE = sent(ETHEREUM_MANA, approve(ETHEREUM_MARKETPLACE, "12000000000000000000"));
+const ETHEREUM_ORDER = sent(ETHEREUM_MARKETPLACE, { fn: "executeOrder", nft: NACHO, asset: "42", price: "12000000000000000000" });
+/** Nothing signed, sent, relayed or written. */
+const NOTHING = { node: [], receipts: [], relayed: [], wallet: [] };
+
 /** A MANA purchase of the store item: the store approved to take the MANA, then the store's sale, both relayed on Polygon. */
 const MANA_SALE = {
   node: [],
   receipts: ["success", "success"],
-  relayed: ["approve 0x214f…75ae", "buy 0x0000…c011 #7"],
-  wallet: ["sign on 137", "sign on 137"],
+  relayed: [relayed(POLYGON_MANA, approve(STORE, ALL_MANA)), relayed(STORE, STORE_BUY)],
+  wallet: [signed(POLYGON_MANA, approve(STORE, ALL_MANA)), signed(STORE, STORE_BUY)],
 };
 /** A Credits purchase of the store item: authorized by the node, signed on Polygon, relayed as the Credits paying the store. */
 const CREDITS_SALE = {
   node: ["authorizeCreditBatch", "reportCreditSubmission"],
   receipts: ["success"],
-  relayed: ["useCredits → buy 0x0000…c011 #7"],
-  wallet: ["sign on 137"],
+  relayed: [relayed(CREDITS_MANAGER, CREDITS_BUY)],
+  wallet: [signed(CREDITS_MANAGER, CREDITS_BUY)],
 };
 const OPEN = { id: "item", title: "The item page", shows: ["Nacho Hat"] };
 const TOKEN_OPEN = { id: "token", title: "The token page", shows: ["Nacho Hat #42"] };
 /**
- * The page's Buy, where the buyer sees it: the payment panel's, or on a phone the bar pinned to the bottom while the
- * panel's buttons are below the fold (the scope is the last of the two drawn; the bar is hidden on a desktop).
+ * The page's Buy, where the buyer sees it: the payment panel's on a desktop, and on a phone the bar pinned to the bottom
+ * while the panel's buttons are below the fold. Both are drawn on a phone, so the flow names which by viewport.
  */
-const BUY_NOW = { click: { role: "button", name: { pattern: "^buy", flags: "i" }, within: '[data-testid="payment-panel"], [data-testid="buy-bar"]' } } as const;
+const BUY_NOW = { click: { role: "button", name: { pattern: "^buy", flags: "i" }, within: { desktop: '[data-testid="payment-panel"]', mobile: '[data-testid="buy-bar"]' } } } as const;
 
 export const FLOWS: BuyFlow[] = [
   {
@@ -116,7 +159,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-signed-out",
     title: "A visitor who is not signed in presses Buy",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: [] },
+    effects: NOTHING,
     scenario: () => ({ session: "signedOut", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)) }),
     steps: [OPEN, { id: "sign-in", title: "Buy asks them to sign in", act: BUY_NOW, shows: ["Nacho Hat"], handoff: "host:sign-in" }],
   },
@@ -124,7 +167,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-web2-short",
     title: "An email account short on Credits buys a pack first",
     answers: READS,
-    effects: { node: ["createPackOrder"], receipts: [], relayed: [], wallet: [] },
+    effects: { ...NOTHING, node: ["createPackOrder"] },
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), checkout: { balanceCents: 50 } }),
     steps: [
       OPEN,
@@ -182,7 +225,12 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-web3-split",
     title: "A wallet short on Credits pays the rest with MANA",
     answers: READS,
-    effects: { node: ["authorizeCredit", "reportCreditSubmission"], receipts: ["success", "success"], relayed: ["approve 0x8b3a…8cc5", "useCredits → buy 0x0000…c011 #7"], wallet: ["sign on 137", "sign on 137"] },
+    effects: {
+      node: ["authorizeCredit", "reportCreditSubmission"],
+      receipts: ["success", "success"],
+      relayed: [relayed(POLYGON_MANA, approve(CREDITS_MANAGER, "1300000000000000000")), relayed(CREDITS_MANAGER, CREDITS_BUY)],
+      wallet: [signed(POLYGON_MANA, approve(CREDITS_MANAGER, "1300000000000000000")), signed(CREDITS_MANAGER, CREDITS_BUY)],
+    },
     scenario: () => ({ session: "web3", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), mana: { 137: 100n * MANA }, checkout: { balanceCents: 50, handlers: { authorizeCredit: creditPart } }, flags: ["dapps-shop-credits-mana-split"], holds: ["wallet"] }),
     steps: [
       OPEN,
@@ -210,7 +258,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-relay-down",
     title: "The relay cannot be reached: the purchase may have gone out, so it waits",
     answers: READS,
-    effects: { node: ["authorizeCreditBatch"], receipts: [], relayed: ["useCredits → buy 0x0000…c011 #7"], wallet: ["sign on 137"] },
+    effects: { ...CREDITS_SALE, node: ["authorizeCreditBatch"], receipts: [] },
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), checkout: { relay: "down" } }),
     steps: [
       OPEN,
@@ -222,7 +270,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-repriced",
     title: "The price changed since the page showed it",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: [] },
+    effects: NOTHING,
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), checked: offering((s) => repriced(storeMint(s))) }),
     steps: [OPEN, { id: "notice", title: "Buy shows the new price to agree to", act: BUY_NOW, shows: ["The price for this item changed while you were here."], within: DIALOG }],
   },
@@ -230,7 +278,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-sold",
     title: "The item sold out since the page showed it",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: [] },
+    effects: NOTHING,
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), checked: offering(() => null) }),
     steps: [OPEN, { id: "gone", title: "Buy says it is gone", act: BUY_NOW, shows: ["This item is no longer available."], within: DIALOG }],
   },
@@ -238,7 +286,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/polygon-outage",
     title: "The Credits price cannot be checked",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: [] },
+    effects: NOTHING,
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => withCreditsOutage(storeMint(s))) }),
     steps: [OPEN, { id: "unpriced", title: "Buy says prices can't be checked", act: BUY_NOW, shows: ["Prices can't be checked right now."], within: DIALOG }],
   },
@@ -246,7 +294,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/ethereum-web3",
     title: "A wallet on Ethereum buys a token on Ethereum's legacy marketplace",
     answers: READS,
-    effects: { node: [], receipts: ["success", "success"], relayed: [], wallet: ["send approve 0x8e56…d539 on 1", "send executeOrder 0x0000…c011 #42 on 1"] },
+    effects: { ...NOTHING, receipts: ["success", "success"], wallet: [ETHEREUM_APPROVE, ETHEREUM_ORDER] },
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, holds: ["wallet"] }),
     steps: [
       TOKEN_OPEN,
@@ -260,7 +308,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/ethereum-other-network",
     title: "A wallet on Polygon is asked to switch to Ethereum",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: ["switch to 1"] },
+    effects: { ...NOTHING, wallet: [{ switch: 1 }] },
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.POLYGON } }),
     steps: [
       TOKEN_OPEN,
@@ -272,7 +320,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/ethereum-declined",
     title: "The wallet rejects the approval",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: ["send approve 0x8e56…d539 on 1"] },
+    effects: { ...NOTHING, wallet: [ETHEREUM_APPROVE] },
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: true }),
     steps: [
       TOKEN_OPEN,
@@ -284,7 +332,7 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/ethereum-reverted",
     title: "The purchase is mined and reverts",
     answers: READS,
-    effects: { node: [], receipts: ["success", "reverted"], relayed: [], wallet: ["send approve 0x8e56…d539 on 1", "send executeOrder 0x0000…c011 #42 on 1"] },
+    effects: { ...NOTHING, receipts: ["success", "reverted"], wallet: [ETHEREUM_APPROVE, ETHEREUM_ORDER] },
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, mined: ["success", "reverted"] }),
     steps: [
       TOKEN_OPEN,
@@ -293,14 +341,50 @@ export const FLOWS: BuyFlow[] = [
     ],
   },
   {
+    id: "shop/buy/ethereum-item",
+    title: "A wallet on Ethereum buys an item minted on Ethereum: the cart takes it and its checkout sends nothing",
+    answers: READS,
+    effects: NOTHING,
+    scenario: () => ({ session: "web3", entry: L1_ITEM_PAGE, offers: offering(ethereumMint), catalog: ETHEREUM_ITEM, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM } }),
+    steps: [
+      { id: "item", title: "The item page", shows: ["Genesis Boots"] },
+      { id: "cart", title: "Buy puts it in the cart", act: BUY_NOW, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
+      { id: "priced", title: "Checkout prices the cart for MANA on Ethereum", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Your cart is now priced for this payment. Check the total, then pay."] },
+      // The line settles at a store on Ethereum, and the Shop has none there: the checkout refuses it before anything is signed.
+      { id: "refused", title: "Checkout again: nothing is sent", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
+    ],
+  },
+  {
     id: "shop/buy/ethereum-web2",
     title: "An email account on a token for sale on Ethereum",
     answers: READS,
-    effects: { node: [], receipts: [], relayed: [], wallet: [] },
+    effects: NOTHING,
     scenario: () => ({ session: "web2", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 137: 100n * MANA }, declared: { marketplaceFeatures: true } }),
     steps: [
       TOKEN_OPEN,
       { id: "guide", title: "Buy says what buying on Ethereum takes", act: BUY_NOW, shows: ["Some ETH on Ethereum, to pay the network fee (gas)"], within: DIALOG },
     ],
   },
+];
+
+/** `of`, with one thing the app sends changed on its way out (scenario.tsx's `tamper`): its effects differ only there. */
+function control(id: string, title: string, of: string, tamper: NonNullable<BuyScenario["tamper"]>): BuyFlow {
+  const flow = FLOWS.find((candidate) => candidate.id === of);
+  if (!flow) throw new Error(`No buy flow ${of}`);
+  return { ...flow, id, title, scenario: () => ({ ...flow.scenario(), tamper }) };
+}
+
+/**
+ * The effects' negative controls (buy.browser.test.ts, with `?controls`): each one of the flows above, sending one thing
+ * elsewhere, so its run must fail on the flow's own effects. The addresses keep the first and last digits of the ones
+ * they stand in for.
+ */
+export const CONTROLS: BuyFlow[] = [
+  control("shop/control/destination", "The Ethereum order sent to another contract", "shop/buy/ethereum-web3", {
+    to: [ETHEREUM_MARKETPLACE, "0x8e5600000000000000000000000000000000d539"],
+  }),
+  control("shop/control/relay-chain", "The Credits purchase signed for Ethereum", "shop/buy/polygon-web2-credits", { chain: 1 }),
+  control("shop/control/collection", "The Credits purchase of another collection", "shop/buy/polygon-web2-credits", {
+    relayed: [NACHO, "0x0000ffffffffffffffffffffffffffffffffc011"],
+  }),
 ];

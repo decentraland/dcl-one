@@ -12,8 +12,13 @@ const handoffs: string[] = []
 const effects: Record<string, unknown> = {}
 /** What reading the effects does besides, on a page that sets it. */
 let onEffects: (() => void) | undefined
+const search = new URLSearchParams(location.search)
 // With `?loud`, the page logs an error as it loads, before any flow is drawn.
-if (new URLSearchParams(location.search).has('loud')) console.error('Loading broke something')
+if (search.has('loud')) console.error('Loading broke something')
+// With `?leave=listing` the page goes elsewhere as the runner lists its flows, its first load; with `?leave=load`, as a
+// flow's page loads. The window's name outlives the page, so it tells the two apart.
+if (search.get('leave') === (window.name === 'listed' ? 'load' : 'listing')) location.assign(DOCS)
+window.name = 'listed'
 
 function Walk() {
   const [name, setName] = useState('')
@@ -130,6 +135,30 @@ function Late() {
   )
 }
 
+/** Calls a host callback as its gate is released, once its step is captured. */
+function LeavingRelease() {
+  useLayoutEffect(() => {
+    gates.set('leave', () => void handoffs.push('host:sign-in'))
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+    </main>
+  )
+}
+
+/** Calls a host callback as its effects are read, after its step was checked. */
+function LeavingEffects() {
+  useLayoutEffect(() => {
+    onEffects = () => void handoffs.push('host:sign-in')
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+    </main>
+  )
+}
+
 function NoisyEffects() {
   useLayoutEffect(() => {
     onEffects = () => console.error('Reading the effects broke something')
@@ -137,6 +166,56 @@ function NoisyEffects() {
   return (
     <main>
       <h1>Start</h1>
+    </main>
+  )
+}
+
+/** A Buy in each of two regions: `tell` says which was pressed, by an error or in the effects. */
+function Surfaces({ scope, tell }: { scope: [string, string]; tell: 'error' | 'effects' }) {
+  const [from, setFrom] = useState('')
+  const buy = (region: string) => () => {
+    if (tell === 'error') console.error(`The Buy in ${region} was pressed`)
+    effects.from = region
+    setFrom(region)
+  }
+  return (
+    <main>
+      <h1>Start</h1>
+      {scope.map((region) => (
+        <section key={region} data-region={region}>
+          <button type="button" onClick={buy(region)}>
+            Buy
+          </button>
+        </section>
+      ))}
+      {from && <p>Bought in {from}</p>}
+    </main>
+  )
+}
+
+/** A picture far below the window, and a button under it that the step scrolls to. */
+function FarPicture({ src }: { src?: string }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <main>
+      <h1>Ready</h1>
+      <div style={{ height: 8000 }} />
+      {src === 'none' ? (
+        <div style={{ width: 240, height: 120 }} />
+      ) : (
+        <img
+          alt="Far"
+          src={src}
+          loading="lazy"
+          width={240}
+          height={120}
+          style={{ display: 'block' }}
+        />
+      )}
+      <button type="button" onClick={() => setShown(true)}>
+        Show
+      </button>
+      {shown && <p>Shown</p>}
     </main>
   )
 }
@@ -208,10 +287,20 @@ const PAGES: Record<string, () => ReactNode> = {
   noisy: () => <Clicks onClick={() => console.error('The click broke something')} />,
   popup: () => <Clicks onClick={() => void window.open(DOCS, '_blank')} />,
   late: () => <Late />,
-  'noisy-effects': () => <NoisyEffects />
+  'noisy-effects': () => <NoisyEffects />,
+  'leaving-effects': () => <LeavingEffects />,
+  'leaving-release': () => <LeavingRelease />,
+  'two-regions': () => <Surfaces scope={['one', 'two']} tell="error" />,
+  surfaces: () => <Surfaces scope={['panel', 'bar']} tell="effects" />,
+  // A picture the test's server answers late (captures-flows.browser.build.test.ts).
+  'far-picture': () => <FarPicture src="/late/picture.webp" />,
+  'far-blank': () => <FarPicture src="none" />,
+  'far-sourceless': () => <FarPicture />
 }
 
 const START = { id: 'start', title: 'The page', shows: ['Start'] }
+/** The Buy of a page that has one in a panel and one in a bar: the panel's on a desktop, the bar's on a phone. */
+const SURFACES = { desktop: '[data-region="panel"]', mobile: '[data-region="bar"]' }
 const GO = { click: { role: 'button', name: 'Go' } }
 const click = (name: string) => ({ click: { role: 'button', name } })
 
@@ -418,6 +507,73 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     steps: [START],
     effects: {}
   },
+  {
+    id: 'test/flow/leaving-effects',
+    page: 'leaving-effects',
+    title: 'Leaving the app as its effects are read',
+    steps: [START],
+    effects: {}
+  },
+  {
+    id: 'test/flow/leaving-release',
+    page: 'leaving-release',
+    title: 'Leaving the app as its last gate is released',
+    steps: [{ ...START, release: 'leave' }]
+  },
+  {
+    id: 'test/flow/two-regions',
+    page: 'two-regions',
+    title: 'A target in each of two shown regions',
+    steps: [
+      START,
+      {
+        id: 'buy',
+        title: 'Buy',
+        act: { click: { role: 'button', name: 'Buy', within: '[data-region]' } },
+        shows: ['Bought']
+      }
+    ]
+  },
+  ...(['desktop', 'mobile'] as const).map((viewport) => ({
+    id: `test/flow/surface-${viewport}`,
+    page: 'surfaces',
+    title: `The region a target is in, by viewport, on ${viewport}`,
+    effects: { from: viewport === 'desktop' ? 'panel' : 'bar' },
+    steps: [
+      START,
+      {
+        id: 'buy',
+        title: 'Buy',
+        act: { click: { role: 'button', name: 'Buy', within: SURFACES } },
+        shows: ['Bought']
+      }
+    ]
+  })),
+  {
+    id: 'test/flow/surface-unnamed',
+    page: 'surfaces',
+    title: 'A region by viewport that leaves one out',
+    steps: [
+      START,
+      {
+        id: 'buy',
+        title: 'Buy',
+        act: {
+          click: { role: 'button', name: 'Buy', within: { desktop: '[data-region="panel"]' } }
+        },
+        shows: ['Bought']
+      }
+    ]
+  },
+  ...(['picture', 'blank', 'sourceless'] as const).map((kind) => ({
+    id: `test/flow/far-${kind}`,
+    page: `far-${kind}`,
+    title: `A ${kind} picture below the window, scrolled to`,
+    steps: [
+      { id: 'ready', title: 'The page', shows: ['Ready'] },
+      { id: 'shown', title: 'Scrolled to', act: click('Show'), shows: ['Shown'] }
+    ]
+  })),
   {
     id: 'test/flow/wrong-effects',
     page: 'plain',

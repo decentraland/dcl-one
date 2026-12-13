@@ -7,7 +7,7 @@ import "@dcl/one-ui/apps/sites/inter.css";
 import "../routes/app.css";
 import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { FLOWS } from "./flows";
+import { CONTROLS, FLOWS } from "./flows";
 import { buyWorld } from "./scenario";
 
 function Mounted({ children, onMounted }: { children: React.ReactNode; onMounted: () => void }) {
@@ -21,9 +21,12 @@ Reflect.deleteProperty(window, "WebGLRenderingContext");
 
 const root = createRoot(document.getElementById("root")!);
 
-window.captureFlows = () => FLOWS.map(({ scenario: _scenario, ...info }) => info);
+// With `?controls`, the effects' negative controls instead of the buy flows.
+const flows = new URLSearchParams(location.search).has("controls") ? CONTROLS : FLOWS;
+
+window.captureFlows = () => flows.map(({ scenario: _scenario, ...info }) => info);
 window.captureMount = (id) => {
-  const flow = FLOWS.find((candidate) => candidate.id === id);
+  const flow = flows.find((candidate) => candidate.id === id);
   if (!flow) return Promise.reject(new Error(`No capture flow ${id}`));
   const world = buyWorld(flow.scenario());
   window.captureRelease = world.release;

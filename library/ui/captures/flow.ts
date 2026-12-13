@@ -4,10 +4,16 @@
 /** An accessible name: the exact text, whitespace collapsed, or a pattern the runner applies (the protocol takes text). */
 export type CaptureName = string | { pattern: string; flags?: string }
 
-/** What the user does to reach a step, through real input. `within` scopes the target to a region (a CSS selector). */
+/**
+ * The region a target is looked up in: a CSS selector, every shown match of it, or one per viewport (by its name) where
+ * the page puts the control somewhere else on each, as a phone's bar pinned to the bottom.
+ */
+export type CaptureScope = string | Readonly<Record<string, string>>
+
+/** What the user does to reach a step, through real input. `within` scopes the target to a region. */
 export type CaptureAction =
-  | { click: { role: string; name: CaptureName; within?: string } }
-  | { type: { role: string; name: CaptureName; text: string; within?: string } }
+  | { click: { role: string; name: CaptureName; within?: CaptureScope } }
+  | { type: { role: string; name: CaptureName; text: string; within?: CaptureScope } }
   | { press: 'Enter' | 'Escape' | 'Tab' | 'Space' }
 
 export type CaptureStep = {
@@ -79,6 +85,32 @@ export function checkFlow(flow: CaptureFlowInfo): void {
       throw new Error(`${where}: step ${step.id} hands off, so it must be the last`)
     if (step.handoff && !step.act)
       throw new Error(`${where}: step ${step.id} hands off without an action`)
+  }
+}
+
+/** The scope an action's target is looked up in on `viewport`; throws when a scope by viewport names none for it. */
+export function scopeOn(scope: CaptureScope | undefined, viewport: string): string | undefined {
+  if (scope === undefined || typeof scope === 'string') return scope
+  const selector = scope[viewport]
+  if (!selector) throw new Error(`names no scope for ${viewport}`)
+  return selector
+}
+
+/** Throws when an action of `flow` names its scope by viewport and leaves out one of `viewports`. */
+export function checkScopes(flow: CaptureFlowInfo, viewports: readonly string[]): void {
+  for (const step of flow.steps) {
+    const target =
+      step.act &&
+      ('click' in step.act ? step.act.click : 'type' in step.act ? step.act.type : undefined)
+    for (const viewport of viewports)
+      try {
+        scopeOn(target?.within, viewport)
+      } catch (error) {
+        throw new Error(
+          `Capture flow ${flow.id}: step ${step.id} ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
+        )
+      }
   }
 }
 

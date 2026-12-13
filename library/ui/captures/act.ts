@@ -1,8 +1,9 @@
 // A step's action, done as a user does it: the target found by its role and accessible name in the accessibility tree,
-// scrolled into view, checked to be the one thing there that takes the input, then pressed, tapped or typed into
-// through the browser's input pipeline, so hover, press, focus and pointer handlers behave as for a person.
+// the one match in every shown region of its scope, scrolled into view, checked to be the one thing there that takes
+// the input, then pressed, tapped or typed into through the browser's input pipeline, so hover, press, focus and pointer
+// handlers behave as for a person.
 import type { CaptureAction, CaptureName } from './flow'
-import { describeTarget, nameMatches } from './flow'
+import { describeTarget, nameMatches, scopeOn } from './flow'
 
 type Session = { send: (method: string, params?: Record<string, unknown>) => Promise<unknown> }
 type AXNode = {
@@ -28,13 +29,13 @@ async function find(
   const { root } = (await session.send('DOM.getDocument', { depth: 0 })) as {
     root: { nodeId: number }
   }
-  let scope = root.nodeId
+  let scopes = [root.nodeId]
   if (within) {
     const { nodeIds } = (await session.send('DOM.querySelectorAll', {
       nodeId: root.nodeId,
       selector: within
     })) as { nodeIds: number[] }
-    const shown: number[] = []
+    scopes = []
     for (const nodeId of nodeIds)
       if (
         await session.send('DOM.getBoxModel', { nodeId }).then(
@@ -42,19 +43,26 @@ async function find(
           () => false
         )
       )
-        shown.push(nodeId)
-    if (!shown.length) return { not: `has no ${within} shown` }
-    scope = shown.at(-1)!
+        scopes.push(nodeId)
+    if (!scopes.length) return { not: `has no ${within} shown` }
   }
-  const { nodes } = (await session.send('Accessibility.queryAXTree', { nodeId: scope, role })) as {
-    nodes: AXNode[]
+  // Every shown region is looked in, and one target in all of them is required: with two (a pinned bar and the panel it
+  // stands for), nothing is pressed until the flow names which, by viewport. A region inside another is the same targets.
+  const matches = new Map<number, AXNode>()
+  for (const scope of scopes) {
+    const { nodes } = (await session.send('Accessibility.queryAXTree', {
+      nodeId: scope,
+      role
+    })) as {
+      nodes: AXNode[]
+    }
+    for (const node of nodes)
+      if (!node.ignored && node.backendDOMNodeId && nameMatches(node.name?.value ?? '', name))
+        matches.set(node.backendDOMNodeId, node)
   }
-  const matches = nodes.filter(
-    (node) => !node.ignored && node.backendDOMNodeId && nameMatches(node.name?.value ?? '', name)
-  )
-  if (!matches.length) return { not: 'is missing' }
-  if (matches.length > 1) return { not: `matches ${matches.length} elements` }
-  const [node] = matches as [AXNode]
+  if (!matches.size) return { not: 'is missing' }
+  if (matches.size > 1) return { not: `matches ${matches.size} elements` }
+  const [node] = [...matches.values()] as [AXNode]
   if (
     node.properties?.some(
       (property) => property.name === 'disabled' && property.value.value === true
@@ -129,13 +137,13 @@ const KEYS = {
 } as const
 
 /**
- * Does `action` once. The target is looked up again until `timeout` ms pass, but the input is sent once: a purchase is
- * never pressed twice. `touch` taps instead of clicking, as on a phone.
+ * Does `action` once, on `viewport` (its name, for a scope by viewport). The target is looked up again until `timeout`
+ * ms pass, but the input is sent once: a purchase is never pressed twice. `touch` taps instead of clicking, as on a phone.
  */
 export async function act(
   session: Session,
   action: CaptureAction,
-  { touch, timeout }: { touch: boolean; timeout: number }
+  { touch, timeout, viewport }: { touch: boolean; timeout: number; viewport: string }
 ): Promise<void> {
   if ('press' in action) {
     const key = KEYS[action.press]
@@ -145,12 +153,12 @@ export async function act(
   }
   if ('click' in action) {
     const { role, name, within } = action.click
-    const { point } = await target(session, role, name, within, timeout)
+    const { point } = await target(session, role, name, scopeOn(within, viewport), timeout)
     await press(session, point, touch)
     return
   }
   const { role, name, within, text } = action.type
-  const { point, objectId } = await target(session, role, name, within, timeout)
+  const { point, objectId } = await target(session, role, name, scopeOn(within, viewport), timeout)
   await press(session, point, touch)
   const { result } = (await session.send('Runtime.callFunctionOn', {
     objectId,

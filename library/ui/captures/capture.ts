@@ -14,7 +14,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { act } from './act'
-import { checkFlow, type CaptureFlowInfo } from './flow'
+import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from './flow'
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
 import { buildFixture } from '../test/fixture-build'
@@ -66,8 +66,11 @@ export type CaptureTarget = {
   name: string
   /** Builds the page into `scratch`, an empty folder of its own. */
   build(scratch: string): Promise<void>
-  /** The answer for a path of the page's origin, other than /backdrop; undefined is a 404 the flow fails on. */
-  serve(pathname: string, scratch: string): Served
+  /**
+   * The answer for a path of the page's origin, other than /backdrop; undefined is a 404 the flow fails on. A promise is
+   * awaited: an answer that takes a while, as a picture that arrives late.
+   */
+  serve(pathname: string, scratch: string): Served | Promise<Served>
   /** Where the working tree's changes make the captures `dirty`: a folder and the paths under it, for git. */
   stamp: { cwd: string; paths: string[] }
   /** Draws the page with prefers-reduced-motion: what makes a drawn-at-random celebration the same each run. */
@@ -95,16 +98,20 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
   }
 }
 
-// In the page: wait for the fonts and every image (a lazy one too, which would otherwise wait to be scrolled to), and
-// fail on one with no source, which would draw as broken; then end each animation that ends and stop each one that loops
-// (a spinner) at its start, until none is left, and leave a frame for the settled styles to paint. Each is written into
-// its element and dropped, so it draws as still content: a paused one keeps a layer of its own, which the browser
-// rasterized at another quality from one run to the next. A picture the browser scales can still come out otherwise on
-// a GPU (see the README).
+// In the page: wait for the fonts and each image the capture draws, one in the window (a lazy one too, made eager so it
+// loads now), and fail on one of them with no source, which would draw as broken; one further down is a later step's,
+// once it is scrolled to. Then end each animation that ends and stop each one that loops (a spinner) at its start, until
+// none is left, and leave a frame for the settled styles to paint. Each is written into its element and dropped, so it
+// draws as still content: a paused one keeps a layer of its own, which the browser rasterized at another quality from
+// one run to the next.
 const SETTLE = `(async () => {
   const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), 10000))])
   await within(document.fonts.ready, 'fonts did not load')
-  const images = [...document.images]
+  const drawn = (image) => {
+    const box = image.getBoundingClientRect()
+    return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth
+  }
+  const images = [...document.images].filter(drawn)
   const empty = images.find((image) => !image.getAttribute('src') && !image.getAttribute('srcset'))
   if (empty) throw new Error('an image has no source: ' + empty.outerHTML.slice(0, 200))
   for (const image of images) if (image.loading === 'lazy') image.loading = 'eager'
@@ -165,15 +172,20 @@ async function evaluate<T>(session: Session, expression: string): Promise<T> {
   return result.result.value
 }
 
-function within<T>(promise: Promise<T>, milliseconds: number, label: string): Promise<T> {
+/** `promise`, or a failure naming `label` (read when it fails: what was under way then) once `milliseconds` pass. */
+function within<T>(
+  promise: Promise<T>,
+  milliseconds: number,
+  label: string | (() => string)
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`${label} took over ${milliseconds / 1000} s`)),
-        milliseconds
-      )
+      timer = setTimeout(() => {
+        const named = typeof label === 'string' ? label : label()
+        reject(new Error(`${named} took over ${milliseconds / 1000} s`))
+      }, milliseconds)
     })
   ]).finally(() => clearTimeout(timer))
 }
@@ -294,24 +306,21 @@ async function serve(
       response.writeHead(204).end()
       return
     }
-    const served = target.serve(pathname, scratch)
-    if (!served) {
-      notFound(pathname, response)
-      return
+    const answer = async () => {
+      const served = await target.serve(pathname, scratch)
+      if (!served) return notFound(pathname, response)
+      if ('html' in served) {
+        response.writeHead(200, { 'content-type': 'text/html' }).end(served.html)
+        return
+      }
+      const bytes = await readFile(served.file)
+      response
+        .writeHead(200, {
+          'content-type': TYPES[path.extname(served.file)] ?? 'application/octet-stream'
+        })
+        .end(bytes)
     }
-    if ('html' in served) {
-      response.writeHead(200, { 'content-type': 'text/html' }).end(served.html)
-      return
-    }
-    readFile(served.file).then(
-      (bytes) =>
-        response
-          .writeHead(200, {
-            'content-type': TYPES[path.extname(served.file)] ?? 'application/octet-stream'
-          })
-          .end(bytes),
-      () => notFound(pathname, response)
-    )
+    answer().catch(() => notFound(pathname, response))
   })
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
@@ -341,6 +350,17 @@ function problems(
   ]
 }
 
+/**
+ * Where `step` went that it should not have, of the handoffs `left` so far: anywhere, for a step that does not hand off;
+ * anywhere but its own, for one that does.
+ */
+function leaving(step: CaptureStep, left: readonly string[]): string[] {
+  if (!step.handoff) return left.map((handoff) => `left the app for ${handoff}`)
+  return [...new Set(left)]
+    .filter((handoff) => handoff !== step.handoff)
+    .map((handoff) => `handed off to ${handoff}, not ${step.handoff}`)
+}
+
 /** The same JSON whatever order its keys were written in. */
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, inner: unknown) =>
@@ -355,11 +375,17 @@ const HANDOFF_POLL = 50
 /**
  * Chrome's own launch flags for pixels that repeat. Partial raster redraws only the part of a tile that changed, and its
  * edges then come out antialiased differently from a whole tile's (a round clip by a few levels); checker imaging draws
- * a large image on its own later, so a scaled picture's tiles land differently from run to run. Each was seen to change
- * the same commit's captures between runs. With both off, four runs of a Polygon and an Ethereum buy flow matched at
- * each viewport, with a GPU and without one.
+ * a large image on its own later, so a scaled picture's tiles land differently from run to run. GPU rasterization drew
+ * the Shop's gradient background a level apart here and there from one run to the next, on every step of a flow alike, so
+ * the page is rasterized in software, as on a machine with no GPU. Each was seen to change the same commit's captures
+ * between runs. With all three off, eight runs of a Polygon and an Ethereum buy flow at both viewports matched, as did
+ * three of C1's views at scale 2; with GPU rasterization on, the eight came out three ways.
  */
-const REPEATABLE_RASTER = ['--disable-partial-raster', '--disable-checker-imaging']
+const REPEATABLE_RASTER = [
+  '--disable-partial-raster',
+  '--disable-checker-imaging',
+  '--disable-gpu-rasterization'
+]
 
 export async function capture(
   options: CaptureOptions,
@@ -446,6 +472,11 @@ export async function capture(
       flows.map((flow) => flow.id),
       options.views
     )
+    for (const id of selected)
+      checkScopes(
+        flows.find((flow) => flow.id === id)!,
+        options.viewports.map((viewport) => viewport.name)
+      )
     release = await prepareOut(options.out)
 
     const captures: ManifestEntry[] = []
@@ -460,6 +491,8 @@ export async function capture(
       // and macOS's take none, so the same tree lays out alike wherever it runs.
       await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
       let touch = false
+      // What the last check covered, so a handoff after it is named by where it came from.
+      let checked = 'the capture page loaded'
       for (const id of selected) {
         const flow = flows.find((candidate) => candidate.id === id)!
         // A phone's flow is tapped; a view takes no input, and draws as C1 did.
@@ -471,6 +504,13 @@ export async function capture(
           })
           touch = tapped
         }
+        // A handoff after the last check (the flows listed, the previous flow accepted) fails the run here: it is no
+        // flow's to keep, and none is dropped.
+        const stray = held.takeHandoffs()
+        if (stray.length)
+          throw new Error(
+            `${viewport.name}: after ${checked}, the app left for ${[...new Set(stray)].join(', ')}`
+          )
         held.answer(flow.answers ?? [])
         // A fresh page per flow: nothing one flow leaves behind (focus, a portal, a timer) reaches the next. Storage
         // outlives a navigation on the same origin, so it is emptied first: a purchase one flow left pending is not the
@@ -489,7 +529,7 @@ export async function capture(
             opened,
             `document.documentElement.style.webkitTapHighlightColor = 'transparent'`
           )
-        held.takeHandoffs()
+        // A handoff as the page loads is kept: its first step's.
         let calledBack = 0
         const handoffs = async () => {
           const called = await evaluate<string[]>(opened, 'window.captureHandoffs?.() ?? []')
@@ -504,12 +544,21 @@ export async function capture(
             : `${viewport.name} ${id} step ${index + 1} (${step.id})`
           const since = index === 0 ? loading : marks()
           const found: string[] = []
+          // What the step was doing, for a step that runs out of time.
+          let doing = 'mounting the flow'
           try {
             await within(
               (async () => {
                 if (index === 0)
                   await evaluate(opened, `window.captureMount(${JSON.stringify(id)})`)
-                if (step.act) await act(opened, step.act, { touch, timeout: SHOWS_TIMEOUT })
+                doing = 'acting'
+                if (step.act)
+                  await act(opened, step.act, {
+                    touch,
+                    timeout: SHOWS_TIMEOUT,
+                    viewport: viewport.name
+                  })
+                doing = 'waiting for the handoff'
                 if (step.handoff) {
                   const end = Date.now() + SHOWS_TIMEOUT
                   while (!left.length && Date.now() < end) {
@@ -519,11 +568,13 @@ export async function capture(
                   }
                   if (!left.length) throw new Error(`did not hand off to ${step.handoff}`)
                 }
+                doing = 'waiting for its texts'
                 await evaluate(opened, SHOWN(step.shows, step.within))
+                doing = 'settling'
                 await evaluate(opened, SETTLE)
               })(),
               VIEW_TIMEOUT,
-              'drawing and settling'
+              () => `drawing and settling (${doing})`
             )
           } catch (error) {
             // With what the page reported meanwhile: a picture it could not find is why one did not decode.
@@ -540,12 +591,7 @@ export async function capture(
             opened,
             `({ width: document.documentElement.clientWidth, text: ${REGION(step.within)} })`
           )
-          found.push(...problems(opened, missing, since, left))
-          if (step.handoff) {
-            for (const handoff of new Set(left))
-              if (handoff !== step.handoff)
-                found.push(`handed off to ${handoff}, not ${step.handoff}`)
-          } else for (const handoff of left) found.push(`left the app for ${handoff}`)
+          found.push(...problems(opened, missing, since, left), ...leaving(step, left))
           if (page.width !== viewport.width)
             found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
           for (const text of missingTexts(page.text, step.shows))
@@ -564,8 +610,10 @@ export async function capture(
             throw new Error(
               `${where}: the flow did ${canonical(did)}, not ${canonical(flow.effects)}`
             )
-          // The image is taken only if nothing went wrong while it was captured or the effects were read.
-          const during = problems(opened, missing, since, left)
+          // The image is taken only if nothing went wrong, and the app went nowhere else, while it was captured or the
+          // effects were read.
+          left.push(...(await handoffs()))
+          const during = [...problems(opened, missing, since, left), ...leaving(step, left)]
           if (during.length)
             throw new Error(`${where}: while it was captured:\n${during.join('\n')}`)
           const file = flow.view
@@ -593,11 +641,13 @@ export async function capture(
           if (step.release) {
             await evaluate(opened, `window.captureRelease(${JSON.stringify(step.release)})`)
             // What went wrong as the gate opened: the next step's marks are taken after it.
-            const late = problems(opened, missing, since, left)
+            left.push(...(await handoffs()))
+            const late = [...problems(opened, missing, since, left), ...leaving(step, left)]
             if (late.length)
               throw new Error(`${where}: as it released ${step.release}:\n${late.join('\n')}`)
           }
         }
+        checked = `${viewport.name} ${id}`
       }
     }
     manifest = {
