@@ -6,8 +6,9 @@
 // It also reads the call a meta-transaction signs where that call alone could hand the account's assets to someone else.
 // MANA is only approved, and only to a contract that spends it for a purchase, a bid or a creator's fee, up to a bound
 // no purchase or fee comes near. An NFT is approved only to one of those contracts, and moved only from the account's
-// own address. What else a call on Decentraland's contracts does (a purchase, a sale, a gift to a friend) is the flow's
-// own choice, as it would be behind a browser wallet's prompt.
+// own address. The older venues (the legacy marketplace, its bids, the rentals) are not among them: the Shop offers them
+// to browser wallets only, so an email account approves none of them, and only revokes what it may have approved there.
+// A call that buys, sells, bids or moves an NFT is signed only as the account confirmed it (`shop-wallet.ts`).
 
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
 
@@ -145,16 +146,15 @@ function isMana(chainId: number, address: string): boolean {
 /**
  * Whether `address` is a contract the account may approve on `chainId`: one that spends MANA, or moves an NFT, only for
  * a purchase, a bid, a listing or a fee the account signs for. The Shop's current CreditsManager, never the one it
- * replaced. Revoking needs no spender here: a zero MANA allowance, an NFT's approval cleared to the zero address, or
- * `setApprovalForAll(operator, false)` grants nothing, so `checkOperation` signs it for any address, the replaced
- * CreditsManager included.
+ * replaced; the store and the off-chain marketplaces, never the older venues (the legacy marketplace, its bids, the
+ * rentals), which the Shop offers browser wallets alone. Revoking needs no spender here: a zero MANA allowance, an NFT's
+ * approval cleared to the zero address, or `setApprovalForAll(operator, false)` grants nothing, so `checkOperation` signs
+ * it for any address, the replaced CreditsManager and the older venues included.
  */
 function isSpender(chainId: number, address: string): boolean {
   const wanted = address.toLowerCase();
   const book = chainContracts(chainId);
-  const shop: (ContractInfo | null | undefined)[] = book
-    ? [book.creditsManager, book.collectionStore, book.legacyMarketplace, book.bids, book.rentals, ...book.offChainMarketplaces]
-    : [];
+  const shop: (ContractInfo | null | undefined)[] = book ? [book.creditsManager, book.collectionStore, ...book.offChainMarketplaces] : [];
   if (shop.some((contract) => contract?.address === wanted)) return true;
   return REGISTRY_SPENDERS.some((name) => registryAddress(name, chainId) === wanted);
 }

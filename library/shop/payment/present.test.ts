@@ -167,7 +167,8 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
     const { view } = show(wearableResale(web3()), web3());
     expect(view.options.map((o) => o.method)).toEqual(["mana"]);
     expect(view.reasons).toEqual(["secondarySale"]);
-    expect(view.options[0]!.quote).toEqual({ method: "mana", amount: manaFromWhole(2) });
+    // $1 at RATE, and its $1: a USD-pegged trade's MANA quote carries its USD price.
+    expect(view.options[0]!.quote).toEqual({ method: "mana", amount: manaFromWhole(2), usdCents: 100 });
   });
 
   it("LAND, estates and rentals are MANA only, with network, gas and account guidance for web2", () => {

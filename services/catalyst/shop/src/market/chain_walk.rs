@@ -2387,24 +2387,58 @@ pub(crate) async fn recover(
     Ok(())
 }
 
+/// Read the latest and safe heights, keeping Polygon's finalized header.
+/// Await both Polygon reads to count every successful reply. A fast head
+/// error therefore waits for the finalized read (up to the RPC timeout)
+/// and takes precedence if both fail. Ethereum only needs its latest head.
+async fn read_heads(
+    source: &dyn LogSource,
+    net: ChainNet,
+    out: &mut PassOutcome,
+    head_context: &'static str,
+    finalized_context: &'static str,
+) -> anyhow::Result<(u64, u64, Option<BlockHeader>)> {
+    match net {
+        ChainNet::Matic => {
+            let (head, finalized) = tokio::join!(source.head(), source.finalized());
+            if let Ok(head) = &head {
+                out.requests += head.requests;
+            }
+            if let Ok(finalized) = &finalized {
+                out.requests += finalized.requests;
+            }
+            let head = head.context(head_context)?;
+            let finalized = finalized.context(finalized_context)?;
+            Ok((head.value, finalized.value.number, Some(finalized.value)))
+        }
+        ChainNet::Ethereum => {
+            let head = source.head().await.context(head_context)?;
+            out.requests += head.requests;
+            Ok((
+                head.value,
+                head.value.saturating_sub(net.confirmations()),
+                None,
+            ))
+        }
+    }
+}
+
 /// The latest head and the safe head of `net` (Polygon's finalized block,
 /// Ethereum's head less its confirmations), with Polygon's finalized header.
+/// Polygon's two reads go out together ([`read_heads`]).
 pub(crate) async fn safe_head(
     source: &dyn LogSource,
     net: ChainNet,
     out: &mut PassOutcome,
 ) -> anyhow::Result<(u64, u64, Option<BlockHeader>)> {
-    let head = source.head().await.context("eth_blockNumber")?;
-    out.requests += head.requests;
-    let head = head.value;
-    let (safe, finalized) = match net {
-        ChainNet::Matic => {
-            let finalized = source.finalized().await.context("Polygon finalized head")?;
-            out.requests += finalized.requests;
-            (finalized.value.number, Some(finalized.value))
-        }
-        ChainNet::Ethereum => (head.saturating_sub(net.confirmations()), None),
-    };
+    let (head, safe, finalized) = read_heads(
+        source,
+        net,
+        out,
+        "eth_blockNumber",
+        "Polygon finalized head",
+    )
+    .await?;
     anyhow::ensure!(safe <= head, "safe head exceeds latest head");
     Ok((head, safe, finalized))
 }
@@ -2829,23 +2863,17 @@ pub(crate) async fn close(
         .context("folding")?;
     record_fold(pool, owner, out.indexed_to).await?;
     out.folded = true;
-    let latest = source
-        .head()
-        .await
-        .context("eth_blockNumber after the fold")?;
-    out.requests += latest.requests;
-    let latest = latest.value;
-    let read_safe = match net {
-        ChainNet::Matic => {
-            let finalized = source
-                .finalized()
-                .await
-                .context("Polygon finalized head after fold")?;
-            out.requests += finalized.requests;
-            finalized.value.number
-        }
-        ChainNet::Ethereum => latest.saturating_sub(net.confirmations()),
-    };
+    // The heads are read only once the fold is recorded; on Polygon the two
+    // reads go out together. A failed read ends the pass here, publishing
+    // and withdrawing nothing.
+    let (latest, read_safe, _) = read_heads(
+        source,
+        net,
+        out,
+        "eth_blockNumber after the fold",
+        "Polygon finalized head after fold",
+    )
+    .await?;
     let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
     let indexed = u64::try_from(out.indexed_to).ok();
