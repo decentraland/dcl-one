@@ -5,7 +5,7 @@
 // Upstream shows WalletConnect's own modal; this site has no such SDK, so its pairing code sits in the same modal.
 
 import { Button, dclLogoUrl as logo, Modal } from "@dcl/one-ui";
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import emailIcon from "./assets/email.svg?url";
 import welcomeBackground from "./assets/custom-welcome-background.webp?url";
@@ -50,7 +50,10 @@ function Overlay({ className, onDismiss, children }: { className?: string; onDis
   const trap = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Tab" || !root.current) return;
     const items = [...root.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      e.preventDefault();
+      return;
+    }
     const first = items[0]!;
     const last = items[items.length - 1]!;
     if (e.shiftKey && document.activeElement === first) {
@@ -201,10 +204,14 @@ function countdown(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function isNetworkError(err: unknown): boolean {
+  return err instanceof Error && (err.message === "Failed to fetch" || err.message.toLowerCase().includes("network"));
+}
+
 /** Upstream's wording for a failed call: the network notice, a known reason, or the service's own text. */
 function apiError(err: unknown, fallback: CopyKey, known: [string, CopyKey][] = []): string {
   const raw = err instanceof Error ? err.message : "";
-  if (raw === "Failed to fetch" || raw.toLowerCase().includes("network")) return t("email_login_modal.network_error");
+  if (isNetworkError(err)) return t("email_login_modal.network_error");
   const hit = known.find(([pattern]) => raw.toLowerCase().includes(pattern));
   if (hit) return t(hit[1]);
   return raw || t(fallback);
@@ -224,7 +231,9 @@ export function EmailLoginModal({
   onClose: () => void;
 }) {
   const [otp, setOtp] = useState<string[]>(() => Array<string>(OTP_LENGTH).fill(""));
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; invalidCode: boolean } | null>(null);
+  const errorId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [shake, setShake] = useState(false);
   const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
@@ -233,7 +242,12 @@ export function EmailLoginModal({
     inputs.current[0]?.focus();
   }, []);
 
-  // Wait for React to re-enable the boxes. A fast response can batch both busy updates into one render.
+  // Keep focus in the dialog while all controls are disabled.
+  useEffect(() => {
+    if (busy) dialog.current?.focus();
+  }, [busy]);
+
+  // Check after every commit as a safeguard if React batches both busy updates.
   const focusOnReady = useRef<number | null>(null);
   useEffect(() => {
     if (busy || focusOnReady.current === null) return;
@@ -250,7 +264,7 @@ export function EmailLoginModal({
   const submit = useCallback(
     async (code: string) => {
       if (code.length !== OTP_LENGTH) {
-        setError(t("email_login_modal.enter_complete_code"));
+        setError({ message: t("email_login_modal.enter_complete_code"), invalidCode: true });
         return;
       }
       setBusy(true);
@@ -259,7 +273,8 @@ export function EmailLoginModal({
       try {
         await verify(code);
       } catch (err) {
-        setError(apiError(err, "email_login_modal.invalid_or_expired", [["failed to verify", "email_login_modal.failed_verify"]]));
+        const message = apiError(err, "email_login_modal.invalid_or_expired", [["failed to verify", "email_login_modal.failed_verify"]]);
+        setError({ message, invalidCode: !isNetworkError(err) });
         setShake(true);
         focusOnReady.current = OTP_LENGTH - 1;
       } finally {
@@ -325,11 +340,11 @@ export function EmailLoginModal({
     try {
       await resend();
       setCooldown(RESEND_COOLDOWN_SECONDS);
-      focusOnReady.current = 0;
     } catch (err) {
-      setError(apiError(err, "email_login_modal.failed_resend"));
+      setError({ message: apiError(err, "email_login_modal.failed_resend"), invalidCode: false });
       setShake(true);
     } finally {
+      focusOnReady.current = 0;
       setBusy(false);
     }
   };
@@ -343,6 +358,8 @@ export function EmailLoginModal({
   return (
     <Overlay className={styles.otpOverlay} onDismiss={dismiss}>
       <div
+        ref={dialog}
+        tabIndex={-1}
         className={`${styles.otpPaper} ${styles.elevation}`}
         role="dialog"
         aria-modal="true"
@@ -378,6 +395,8 @@ export function EmailLoginModal({
                   className={styles.otpInput}
                   data-testid={`otp-input-${index}`}
                   aria-label={`Digit ${index + 1} of ${OTP_LENGTH}`}
+                  aria-invalid={error?.invalidCode || undefined}
+                  aria-describedby={error ? errorId : undefined}
                   type="text"
                   inputMode="numeric"
                   value={digit}
@@ -397,7 +416,7 @@ export function EmailLoginModal({
             ) : null}
             {error ? (
               <>
-                <p className={styles.otpError} role="alert">{error}</p>
+                <p id={errorId} className={styles.otpError} role="alert">{error.message}</p>
                 <button type="button" className={styles.resend} data-tone="plain" disabled={resendDisabled} onClick={() => void resendCode()}>
                   {resendText}
                 </button>
