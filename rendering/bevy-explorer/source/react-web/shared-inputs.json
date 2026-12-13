@@ -22541,7 +22541,7 @@
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
-      "sha256": "e7ea1d1dedcc44c96a7d45cb526edec59e57430c8259a993c2943480321cb776"
+      "sha256": "75d308078b3a6234210fa6e81f4442b8ac8fa23243644caf83c2a3bd67c2ef40"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.tsx",
