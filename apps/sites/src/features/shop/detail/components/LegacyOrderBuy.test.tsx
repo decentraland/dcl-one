@@ -3,6 +3,7 @@ import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { useLocation } from "react-router";
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -13,6 +14,7 @@ import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import LegacyOrderBuy from "./LegacyOrderBuy";
+import { ReviewEndedError } from "@shop/model/review";
 
 // The wallet's side of the order is not under test here: it settles at once with one transaction.
 vi.mock("../../market/purchase/executeOrder", () => ({
@@ -265,5 +267,140 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
       expect(here).toBe(`/shop/my-items?section=${section}`);
       cleanup();
     }
+  });
+});
+
+/** A page whose Buy opens the dialog, which closes itself: the opener a closed dialog hands the focus back to. */
+function Page({ changed = false }: { changed?: boolean }) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpened(true)}>
+        Open
+      </button>
+      {opened ? (
+        <LegacyOrderBuy name="Vintage Jacket" contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={null} changed={changed} onClose={() => setOpened(false)} />
+      ) : null}
+    </>
+  );
+}
+
+/** Opens the dialog from the page's own button, as a buyer does, and waits for its Buy. */
+async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
+  const demo = createDemo({ session: "web3" });
+  const page = (changed: boolean) => (
+    <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+      <QueryProbe />
+      <Page changed={changed} />
+    </DemoShell>
+  );
+  const view = render(page(false));
+  const opener = screen.getByRole("button", { name: "Open" });
+  await user.click(opener);
+  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  return { opener, change: () => view.rerender(page(true)) };
+}
+
+/** Closes the open dialog by its X or by Escape. */
+async function closeBy(user: ReturnType<typeof userEvent.setup>, way: "X" | "Escape") {
+  if (way === "X") await user.click(screen.getByTestId("legacy-order-buy-close"));
+  else await user.keyboard("{Escape}");
+}
+
+describe("LegacyOrderBuy as it closes", () => {
+  it.each(["X", "Escape"] as const)("closed by its %s on the review, it hands the focus back to the button that opened it", async (way) => {
+    const user = userEvent.setup();
+    const { opener } = await openFromPage(user);
+    await closeBy(user, way);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("closed by Cancel on its failure, it hands the focus back to the button that opened it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    const { opener } = await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it.each([
+    ["pending", "X"],
+    ["pending", "Escape"],
+    ["failure", "X"],
+    ["failure", "Escape"],
+  ] as const)("on its %s screen, its %s closes it", async (screenName, way) => {
+    const user = userEvent.setup();
+    if (screenName === "pending")
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+        opts.onSubmitted?.(SALE);
+        throw new TxPendingError(SALE, "The purchase");
+      });
+    else vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    const { opener } = await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await screen.findByTestId(screenName === "pending" ? "order-pending" : "buy-error");
+    await closeBy(user, way);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("while the wallet asks, Escape closes nothing and has no X to press, and the one sale goes out once", async () => {
+    const user = userEvent.setup();
+    const wallet = held<string>();
+    vi.mocked(executeLegacyOrder).mockClear();
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async () => wallet.promise);
+    await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Buy Vintage Jacket" })).toBeTruthy();
+    expect(screen.queryByTestId("legacy-order-buy-close")).toBeNull();
+    await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
+    await screen.findByTestId("order-complete");
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LegacyOrderBuy on an order that changes", () => {
+  it.each([
+    ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
+    ["after the approval went out", "Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
+  ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
+    const user = userEvent.setup();
+    const wallet = held<void>();
+    const sent: string[] = [];
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      await wallet.promise;
+      if (!opts.review.live()) throw new ReviewEndedError(message);
+      sent.push("sale");
+      return `0x${"f".repeat(64)}`;
+    });
+    const { opener, change } = await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    change();
+    await act(async () => wallet.settle());
+    expect(sent).toEqual([]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    // Its review could only say the order changed, with Buy off: Try again would lead nowhere.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("unchanged, a failed press offers Try again, whose review buys it with one more sale", async () => {
+    const user = userEvent.setup();
+    vi.mocked(executeLegacyOrder).mockClear();
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await user.click(screen.getByTestId("order-buy"));
+    await screen.findByTestId("order-complete");
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
   });
 });

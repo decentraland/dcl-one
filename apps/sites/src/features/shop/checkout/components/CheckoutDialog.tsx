@@ -31,7 +31,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
@@ -92,7 +92,9 @@ export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
     window.addEventListener("beforeunload", hold);
     return () => window.removeEventListener("beforeunload", hold);
   }, [busy]);
-  useEffect(() => {
+  // What had the focus as the dialog opened (the button that opened it, or the page itself where a click focuses no
+  // button, as in Safari) is read before anything below can move it, and is where it goes back when the dialog does.
+  useLayoutEffect(() => {
     const before = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
     ref.current?.focus();
     return () => before?.focus?.();
@@ -175,19 +177,21 @@ export function DialogShell(props: {
   );
 }
 
-/** The Credits coin as the navbar and the item page draw it (Figma shop/credits-coin), in full colour. */
-function CreditsCoin({ className }: { className: string }) {
-  return <img src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={className} />;
-}
-
 /** A MANA purchase's network: its balance and its prices carry that network's MANA mark. */
 export type DialogMana = { network: "ethereum" | "polygon" };
+
+/**
+ * The head's balance: the buyer's Credits, or their MANA on a MANA-only purchase's network. `null` when it can't be
+ * read: a dash, never an amount.
+ */
+export type DialogBalance = { credits: number | null } | ({ mana: ManaWei | null } & DialogMana);
 
 /**
  * The title, the close button (gone while a purchase runs) and the balance: the Credits, or the MANA on `mana`'s network
  * for a purchase paid only in MANA.
  */
-export function DialogHead(props: { title: string; balance: string; busy: boolean; onClose(): void; testId: string; mana?: DialogMana; children?: ReactNode }) {
+export function DialogHead(props: { title: string; balance: DialogBalance; busy: boolean; onClose(): void; testId: string; children?: ReactNode }) {
+  const balance = props.balance;
   return (
     <div className={styles.head}>
       <div className={styles.headrow}>
@@ -201,9 +205,21 @@ export function DialogHead(props: { title: string; balance: string; busy: boolea
         ) : null}
       </div>
       <div className={styles.balance} data-testid={`${props.testId}-balance`}>
-        <span className={styles.balanceLabel}>{props.mana ? TEXT.manaBalance : TEXT.balance}</span>
-        {props.mana ? <ShopManaMark network={props.mana.network} size={14} className={styles.balanceIco} /> : <CreditsCoin className={styles.balanceIco} />}
-        <span className={styles.balanceValue}>{props.balance}</span>
+        <span className={styles.balanceLabel}>{"mana" in balance ? TEXT.manaBalance : TEXT.balance}</span>
+        {"mana" in balance ? (
+          <>
+            <ShopManaMark network={balance.network} size={14} className={styles.balanceIco} />
+            <span className={styles.balanceValue}>{balance.mana === null ? "—" : formatMana(balance.mana, { group: true })}</span>
+          </>
+        ) : balance.credits === null ? (
+          // A balance that can't be read: the coin and a dash, and no amount for a screen reader to announce.
+          <>
+            <img src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={styles.balanceIco} />
+            <span className={styles.balanceValue}>—</span>
+          </>
+        ) : (
+          <ShopCatalogueCreditsAmount credits={balance.credits} colour full className={`${styles.balanceValue} ${styles.balanceAmount}`} coinClassName={styles.balanceIco} />
+        )}
       </div>
       {props.children}
     </div>
@@ -238,13 +254,15 @@ export function DialogTextButton({ onClick, children }: { onClick(): void; child
   );
 }
 
+/** Whether an item's tile carries the rarity flap: a wearable's or an emote's. */
+function flapped(category: string | undefined): boolean {
+  return category === undefined || category === "wearable" || category === "emote";
+}
+
 /**
  * An item: its artwork on its rarity's tile with the category flap, its name (and units), its creator and its price, in
  * Credits, or in MANA on its network (`priceMana`) for a purchase paid only in MANA.
  */
-function flapped(category: string | undefined): boolean {
-  return category === undefined || category === "wearable" || category === "emote";
-}
 
 export function DialogAsset({
   display,
@@ -283,15 +301,12 @@ export function DialogAsset({
           {display.creator ? <div className={styles.creator}>{creator ? `By ${creator}` : " "}</div> : null}
         </div>
         {priceMana ? (
-          <div className={styles.price} data-testid={priceTestId}>
-            <ShopManaMark network={priceMana.network} size={20} className={styles.priceIco} />
-            <span>{formatMana(priceMana.wei, { group: true })}</span>
-            <span className={styles.sr}> MANA</span>
+          <div className={styles.price}>
+            <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" testId={priceTestId} />
           </div>
         ) : (
           <div className={styles.price}>
-            <CreditsCoin className={styles.priceIco} />
-            <span>{(priceCredits * quantity).toLocaleString("en-US")}</span>
+            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} />
           </div>
         )}
       </div>
@@ -461,10 +476,7 @@ export function NoFundsBody(props: {
             ))}
           </div>
           <div className={styles.total}>
-            <div className={styles.totalCredits}>
-              <CreditsCoin className={styles.totalIco} />
-              <span data-testid="topup-total-credits">{(selected?.credits ?? 0).toLocaleString("en-US")}</span>
-            </div>
+            <ShopCatalogueCreditsAmount credits={selected?.credits ?? 0} colour full className={styles.totalCredits} coinClassName={styles.totalIco} testId="topup-total-credits" />
             <span className={styles.totalUsd}>${(selected?.usd ?? 0).toFixed(2)}</span>
           </div>
         </>

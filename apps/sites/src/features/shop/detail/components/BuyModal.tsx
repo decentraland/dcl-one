@@ -419,7 +419,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   }
 
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
-  const balance = co.balanceError ? "—" : (co.balance?.credits ?? 0).toLocaleString("en-US");
+  const balance = { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
   return (
     <DialogShell dialog={dialog} label={`Buy ${display.name || TEXT.itemFallback}`} testId="buy-modal" busy={busy} onClose={close} tall={phase === "processing" || phase === "loading"} phase={phase} method={methodMode}>
         {methodMode ? (

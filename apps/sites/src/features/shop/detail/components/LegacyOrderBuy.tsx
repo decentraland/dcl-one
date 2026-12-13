@@ -37,6 +37,7 @@ import {
   PendingBody,
   ProcessingBody,
   useDialog,
+  type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
 import { APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
@@ -161,7 +162,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
   const shown: CartLineDisplay = display ?? { name };
   const amount = `${formatMana(price, { group: true })} MANA`;
-  const balance = mana.data == null ? "—" : formatMana(mana.data as ManaWei, { group: true });
+  const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
   // What is read out as the purchase moves: each wallet step, an approval or a sale still confirming, the purchase done.
   // Failures and a moved price are announced as alerts where they are drawn.
@@ -180,7 +181,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   if (typeof document === "undefined") return null;
   return createPortal(
     <DialogShell dialog={dialog} label={`Buy ${name}`} testId="legacy-order-buy" busy={busy} onClose={close} tall={busy} phase={phase.kind} status={status}>
-      <DialogHead title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"} balance={balance} mana={{ network: manaNetwork }} busy={busy} onClose={close} testId="legacy-order-buy" />
+      <DialogHead title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"} balance={balance} busy={busy} onClose={close} testId="legacy-order-buy" />
 
       {phase.kind === "review" ? (
         <DialogBody>
@@ -238,7 +239,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={() => setPhase({ kind: "review" })} /> : null}
+      {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed ? undefined : () => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

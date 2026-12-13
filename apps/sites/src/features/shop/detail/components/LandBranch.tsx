@@ -610,8 +610,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const web3 = useLandActions();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
-  // The LAND as its buy dialog shows it: its name, its map picture and whether it is a parcel or an Estate.
-  // The LAND's map picture, from the node as its card draws it.
+  // The LAND as its buy dialog shows it: its name, its map picture (from the node, as its card draws it) and whether it
+  // is a parcel or an Estate.
   const landDisplay = { name: nft.name ?? "", thumbnail: nodeMapImage(nft.image), category: nft.category ?? undefined };
   const rentalOpen = isRentalOpen(rental);
   const isOwner = isOwnedBy(asset, account, rental);

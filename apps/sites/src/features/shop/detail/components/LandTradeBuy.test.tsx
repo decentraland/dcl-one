@@ -3,6 +3,7 @@ import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { useLocation } from "react-router";
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -110,7 +111,7 @@ describe("LandTradeBuy", () => {
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   });
 
-  it("a trade replaced while the wallet handles Buy revokes that press: the sale it held isn't sent, and Buy waits for the new trade", async () => {
+  it("a trade replaced while the wallet handles Buy revokes that press: the sale it held isn't sent, and its failure offers no Try again", async () => {
     // The executor holds at the wallet, then sends only if the press's token is still live (as its primitives do).
     let release = (): void => {};
     const sent: string[] = [];
@@ -123,13 +124,12 @@ describe("LandTradeBuy", () => {
       return `0x${"e".repeat(64)}`;
     });
     const demo = createDemo({ session: "web3" });
-    const trade2 = { ...trade, id: "trade-2" } as unknown as Trade;
-    let answerTrade2 = (_: Trade): void => {};
-    const loadTrade = (id: string) => (id === "trade-1" ? Promise.resolve(trade) : new Promise<Trade>((r) => (answerTrade2 = r)));
+    const closed = vi.fn();
+    const loadTrade = (id: string) => (id === "trade-1" ? Promise.resolve(trade) : new Promise<Trade>(() => {}));
     const dialog = (tradeId: string, changed: boolean) => (
       <DemoShell demo={demo} path="/shop/lands">
         <QueryProbe />
-        <LandTradeBuy name="Parcel 1,2" tradeId={tradeId} quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={loadTrade} changed={changed} />
+        <LandTradeBuy name="Parcel 1,2" tradeId={tradeId} quoted={PRICE as ManaWei} onClose={closed} loadTrade={loadTrade} changed={changed} />
       </DemoShell>
     );
     const view = render(dialog("trade-1", false));
@@ -141,14 +141,12 @@ describe("LandTradeBuy", () => {
     expect(token!.live()).toBe(false);
     await act(async () => release());
     expect(sent).toEqual([]);
-    // The revoked press ends on the error screen; back on the review, it says the listing changed.
+    // The revoked press ends on its failure. Its review could only say the listing changed, with Buy off: no Try again,
+    // and Cancel closes it.
     expect(screen.getByText(/This purchase changed or was closed before this step, so nothing more was sent\./)).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
-    expect(screen.getByTestId("purchase-changed")).toBeTruthy();
-    // Trade 1 was loaded, trade 2 not yet: nothing is offered for the trade the dialog now shows until it is.
-    expect(screen.getByTestId("order-buy")).toBeDisabled();
-    await act(async () => answerTrade2(trade2));
-    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    expect(closed).toHaveBeenCalledOnce();
   });
 
 
@@ -356,5 +354,135 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
       expect(here).toBe("/shop/my-items?section=land");
       cleanup();
     }
+  });
+});
+
+/** A page whose Buy opens the dialog, which closes itself: the opener a closed dialog hands the focus back to. */
+function Page({ changed = false }: { changed?: boolean }) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpened(true)}>
+        Open
+      </button>
+      {opened ? (
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} loadTrade={async () => trade} changed={changed} onClose={() => setOpened(false)} />
+      ) : null}
+    </>
+  );
+}
+
+/** Opens the dialog from the page's own button, as a buyer does, and waits for its Buy. */
+async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
+  const demo = createDemo({ session: "web3" });
+  const page = (changed: boolean) => (
+    <DemoShell demo={demo} path="/shop/lands">
+      <QueryProbe />
+      <Page changed={changed} />
+    </DemoShell>
+  );
+  const view = render(page(false));
+  const opener = screen.getByRole("button", { name: "Open" });
+  await user.click(opener);
+  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  return { opener, change: () => view.rerender(page(true)) };
+}
+
+/** Closes the open dialog by its X or by Escape. */
+async function closeBy(user: ReturnType<typeof userEvent.setup>, way: "X" | "Escape") {
+  if (way === "X") await user.click(screen.getByTestId("land-trade-buy-close"));
+  else await user.keyboard("{Escape}");
+}
+
+describe("LandTradeBuy as it closes", () => {
+  it.each(["X", "Escape"] as const)("closed by its %s on the review, it hands the focus back to the button that opened it", async (way) => {
+    const user = userEvent.setup();
+    const { opener } = await openFromPage(user);
+    await closeBy(user, way);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("closed by Cancel on its failure, it hands the focus back to the button that opened it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new Error("User rejected the request."));
+    const { opener } = await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it.each([
+    ["pending", "X"],
+    ["pending", "Escape"],
+    ["failure", "X"],
+    ["failure", "Escape"],
+  ] as const)("on its %s screen, its %s closes it", async (screenName, way) => {
+    const user = userEvent.setup();
+    if (screenName === "pending") vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+    else vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new Error("User rejected the request."));
+    const { opener } = await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await screen.findByTestId(screenName === "pending" ? "order-pending" : "buy-error");
+    await closeBy(user, way);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("while the wallet asks, Escape closes nothing and has no X to press, and the one sale goes out once", async () => {
+    const user = userEvent.setup();
+    const wallet = held<string>();
+    vi.mocked(buyTradeWithMana).mockClear();
+    vi.mocked(buyTradeWithMana).mockImplementationOnce(async () => wallet.promise);
+    await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Buy Parcel 1,2" })).toBeTruthy();
+    expect(screen.queryByTestId("land-trade-buy-close")).toBeNull();
+    await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
+    await screen.findByTestId("order-complete");
+    expect(buyTradeWithMana).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LandTradeBuy on a trade that changes", () => {
+  it.each([
+    ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
+    ["after the approval went out", "Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
+  ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
+    const user = userEvent.setup();
+    const wallet = held<void>();
+    const sent: string[] = [];
+    vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
+      await wallet.promise;
+      if (!opts.review.live()) throw new ReviewEndedError(message);
+      sent.push(opts.trade.id);
+      return `0x${"e".repeat(64)}`;
+    });
+    const { opener, change } = await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    change();
+    await act(async () => wallet.settle());
+    expect(sent).toEqual([]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("unchanged, a failed press offers Try again, whose review buys it with one more sale", async () => {
+    const user = userEvent.setup();
+    vi.mocked(buyTradeWithMana).mockClear();
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new Error("User rejected the request."));
+    await openFromPage(user);
+    await user.click(screen.getByTestId("order-buy"));
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await user.click(screen.getByTestId("order-buy"));
+    await screen.findByTestId("order-complete");
+    expect(buyTradeWithMana).toHaveBeenCalledTimes(2);
   });
 });

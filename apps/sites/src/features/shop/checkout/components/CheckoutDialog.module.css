@@ -130,6 +130,12 @@
   font-size: 14px;
   color: var(--ckm-soft-white);
 }
+/* A Credits balance is the shared amount (ShopCatalogueCreditsAmount): its coin sits 4px from the figure, as the head's
+   items do, in the head's own weight. */
+.balanceAmount {
+  gap: 4px;
+  font-weight: inherit;
+}
 
 .body {
   display: flex;
@@ -207,6 +213,10 @@
   font-size: 24px;
   font-weight: 600;
   color: var(--ckm-soft-white);
+}
+/* The shared amount inside: its mark 6px from the figure, as the price row spaces them. */
+.price > span {
+  gap: 6px;
 }
 .priceIco {
   width: 20px;
