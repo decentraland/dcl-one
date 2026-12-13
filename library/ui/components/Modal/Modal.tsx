@@ -114,10 +114,15 @@ function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
 }
 
 // A browser without modal dialogs still shows and hides the dialog; only the inert page is lost.
-function show(dialog: HTMLDialogElement) {
+function show(dialog: HTMLDialogElement, mobileBack: HTMLButtonElement | null) {
   if (dialog.open) return
-  if (typeof dialog.showModal === 'function') dialog.showModal()
-  else dialog.setAttribute('open', '')
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal()
+    // Native focus lands on Back when it is the first visible control. Keep it first in the Tab order.
+    if (mobileBack && document.activeElement === mobileBack) {
+      dialog.focus({ preventScroll: true })
+    }
+  } else dialog.setAttribute('open', '')
   nativeDialogs.add(dialog)
 }
 
@@ -192,6 +197,7 @@ export function Modal({
   const dismissLayer = () => {
     if (!dismissOverlay() && closeOnEscape) dismiss()
   }
+  const mobileBackRef = useRef<HTMLButtonElement>(null)
   const pressedOutside = useRef(false)
   // Set when a forced close only dismissed an overlay: the control to focus again once the dialog reopens.
   const reopenAfterCancel = useRef<{ focus: HTMLElement | null } | null>(null)
@@ -268,7 +274,7 @@ export function Modal({
         title.tabIndex = -1
         title.setAttribute('autofocus', '')
       }
-      show(dialog)
+      show(dialog, mobileBackRef.current)
       if (focusTitle) {
         title.removeAttribute('autofocus')
         if (document.activeElement !== title) title.focus({ preventScroll: true })
@@ -372,7 +378,7 @@ export function Modal({
         // A forced close that only dismissed an overlay keeps the dialog open.
         if (!reopen && dismissible && closeOnEscape) onClose()
         else {
-          show(dialog)
+          show(dialog, mobileBackRef.current)
           // Showing again moves focus to the dialog's first control; put it back where it was.
           const focus = reopen?.focus
           if (focus?.isConnected && dialog.contains(focus)) focus.focus()
@@ -450,7 +456,9 @@ export function Modal({
         ) : null}
         {layout === 'detail' && mobileBackLabel && closeButton ? (
           <NavArrow
+            ref={mobileBackRef}
             direction="left"
+            appearance="none"
             viewport="mobile"
             className={styles.mobileBack}
             aria-label={mobileBackLabel}

@@ -104,6 +104,64 @@ describe("when the place card is a page's own content", () => {
   })
 })
 
+describe('when a detail offers mobile back navigation', () => {
+  it.each(['layout=detail&back', 'layout=detail&back&cover-close'])(
+    'should open %s with a plain chevron and show focus when Tab reaches it',
+    async (query) => {
+      await open(query, 390, 844)
+      await browser.session.send('Page.bringToFront')
+      const arrow = () =>
+        browser.evaluate(`(() => {
+      const back = document.querySelector('button[aria-label="Back"]')
+      const style = getComputedStyle(back)
+      return {
+        width: back.getBoundingClientRect().width,
+        background: style.backgroundColor,
+        border: style.borderWidth,
+        outline: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+        focused: document.activeElement === back
+      }
+    })()`)
+      expect(
+        await browser.evaluate(
+          "document.activeElement === document.querySelector('dialog') && getComputedStyle(document.activeElement).outlineStyle === 'none'"
+        )
+      ).toBe(true)
+      expect(await arrow()).toMatchObject({
+        width: 40,
+        background: 'rgba(0, 0, 0, 0)',
+        border: '0px',
+        outline: 'none',
+        focused: false
+      })
+      for (const type of ['keyDown', 'keyUp']) {
+        await browser.session.send('Input.dispatchKeyEvent', {
+          type,
+          key: 'Tab',
+          code: 'Tab',
+          windowsVirtualKeyCode: 9
+        })
+      }
+      await expect
+        .poll(arrow)
+        .toMatchObject({ focused: true, outline: 'solid', outlineWidth: '2px' })
+    }
+  )
+
+  it('should keep the desktop close button focused', async () => {
+    await open('layout=detail&back', 1024, 768)
+    expect(
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="Back"]').getClientRects().length`
+      )
+    ).toBe(0)
+    expect(await browser.evaluate("document.activeElement.getAttribute('aria-label')")).toBe(
+      'Close'
+    )
+  })
+})
+
 const closeState = () =>
   browser.evaluate<{
     background: string
