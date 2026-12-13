@@ -25,5 +25,10 @@ export declare function browserCandidates(): (string | undefined)[]
 export declare function findBrowser(candidates?: (string | undefined)[]): Promise<string>
 export declare function openSession(
   executable: string,
-  options?: { signal?: AbortSignal; startTimeoutMs?: number }
+  options?: {
+    signal?: AbortSignal
+    startTimeoutMs?: number
+    /** Launch flags of the caller's own, after the shared ones (browser-args.mjs). */
+    args?: readonly string[]
+  }
 ): Promise<CaptureSession>

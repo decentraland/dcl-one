@@ -346,6 +346,15 @@ function canonical(value: unknown): string {
 
 const HANDOFF_POLL = 50
 
+/**
+ * Chrome's own launch flags for pixels that repeat. Partial raster redraws only the part of a tile that changed, and its
+ * edges then come out antialiased differently from a whole tile's (a round clip by a few levels); checker imaging draws
+ * a large image on its own later, so a scaled picture's tiles land differently from run to run. Each was seen to change
+ * the same commit's captures between runs. With both off, four runs of a Polygon and an Ethereum buy flow matched at
+ * each viewport, with a GPU and without one.
+ */
+const REPEATABLE_RASTER = ['--disable-partial-raster', '--disable-checker-imaging']
+
 export async function capture(
   options: CaptureOptions,
   {
@@ -385,7 +394,7 @@ export async function capture(
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const query = [backdrop ? 'backdrop' : '', search.replace(/^\?/, '')].filter(Boolean).join('&')
     const address = `${origin}/${query ? `?${query}` : ''}`
-    session = await openSession(await findBrowser())
+    session = await openSession(await findBrowser(), { args: REPEATABLE_RASTER })
     const opened = session
     const { product: browser } = (await opened.send('Browser.getVersion')) as { product: string }
     const { targetInfo } = (await opened.send('Target.getTargetInfo')) as {
@@ -519,7 +528,6 @@ export async function capture(
             found.push(`does not show ${JSON.stringify(text)}`)
           if (found.length) throw new Error(`${where}:\n${found.join('\n')}`)
 
-          // EXPERIMENT
           const shot = (await opened.send('Page.captureScreenshot', {
             format: options.format,
             ...(options.format === 'webp' ? { quality: options.quality } : {})

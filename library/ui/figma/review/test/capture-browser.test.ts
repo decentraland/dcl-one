@@ -773,6 +773,45 @@ describe('when the browser publishes its own DevTools socket', () => {
   })
 })
 
+describe('when a capture session is opened with launch flags of its own', () => {
+  it('should launch the browser with them after the shared ones, and with the shared ones alone without them', async () => {
+    const open = await stubbedOpenSession()
+    const folder = await mkdtemp(path.join(os.tmpdir(), 'capture-browser-args-'))
+    try {
+      const launched = async (options?: { args?: readonly string[] }) => {
+        const record = path.join(folder, `argv-${options ? 'with' : 'without'}.json`)
+        // It writes how it was launched before it publishes its port, so the session opens after the record exists.
+        const { file } = await script(
+          `require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv)); ${PORT_BROWSER}`
+        )
+        const session = await open(file, options)
+        try {
+          const argv = JSON.parse(await readFile(record, 'utf8')) as string[]
+          const profile = argv.find((arg) => arg.startsWith('--user-data-dir='))!.slice(16)
+          return {
+            args: argv.slice(argv.indexOf(browserArgs(profile)[0]!)),
+            shared: browserArgs(profile)
+          }
+        } finally {
+          await session.close()
+        }
+      }
+      const given = await launched({
+        args: ['--disable-partial-raster', '--disable-checker-imaging']
+      })
+      assert.deepEqual(given.args, [
+        ...given.shared,
+        '--disable-partial-raster',
+        '--disable-checker-imaging'
+      ])
+      const plain = await launched()
+      assert.deepEqual(plain.args, plain.shared)
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('when a command is sent on a capture session that can no longer answer', () => {
   it('should reject a send after close at once instead of waiting out the CDP timeout', async () => {
     const open = await stubbedOpenSession()

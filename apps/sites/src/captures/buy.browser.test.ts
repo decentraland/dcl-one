@@ -1,0 +1,77 @@
+// @vitest-environment node
+// Every buy flow (flows.tsx) walked by library/ui's capture runner over the Sites target, at both viewports and scale 1:
+// each step shows its texts and each flow does what it says it does, or the run fails naming the flow and step. One
+// Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { capture } from "../../../../library/ui/captures/capture";
+import { parseCaptureArgs } from "../../../../library/ui/captures/options";
+import { sitesTarget } from "./target";
+
+/** The buy matrix: Polygon P0–P11 and Ethereum E1–E4, by account and outcome. */
+const FLOWS = [
+  "shop/buy/polygon-web2-credits",
+  "shop/buy/polygon-signed-out",
+  "shop/buy/polygon-web2-short",
+  "shop/buy/polygon-web2-mana",
+  "shop/buy/polygon-web3-credits",
+  "shop/buy/polygon-web3-mana",
+  "shop/buy/polygon-web3-split",
+  "shop/buy/polygon-reverted",
+  "shop/buy/polygon-relay-down",
+  "shop/buy/polygon-repriced",
+  "shop/buy/polygon-sold",
+  "shop/buy/polygon-outage",
+  "shop/buy/ethereum-web3",
+  "shop/buy/ethereum-other-network",
+  "shop/buy/ethereum-declined",
+  "shop/buy/ethereum-reverted",
+  "shop/buy/ethereum-web2",
+];
+
+const RUN_TIMEOUT = 600_000;
+
+let scratch: string;
+beforeAll(async () => {
+  scratch = await mkdtemp(path.join(tmpdir(), "sites-captures-"));
+});
+afterAll(() => rm(scratch, { recursive: true, force: true }));
+
+const run = (out: string, views?: readonly string[]) =>
+  capture(
+    parseCaptureArgs(["--scale", "1", "--viewports", "desktop,mobile", ...(views ? ["--views", views.join(",")] : [])], path.join(scratch, out)),
+    { target: sitesTarget, log: () => undefined },
+  );
+
+describe("the Shop's buy flows", () => {
+  it(
+    "should walk every flow at each viewport, each step showing its texts and each flow doing what it says",
+    async () => {
+      const manifest = await run("all");
+      expect(manifest.target).toBe("sites");
+      for (const viewport of ["desktop", "mobile"]) {
+        const walked = [...new Set(manifest.captures.filter((entry) => entry.viewport === viewport).map((entry) => entry.flow))];
+        expect(walked).toEqual(FLOWS);
+      }
+      // Each flow's last step carries what it did: the runner compared it with the flow's own `effects`.
+      const ends = manifest.captures.filter((entry, index, all) => all[index + 1]?.flow !== entry.flow);
+      expect(ends).toHaveLength(FLOWS.length * 2);
+      for (const end of ends) expect(end.effects, `${end.viewport} ${end.flow}`).toBeDefined();
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "should draw a Polygon and an Ethereum flow the same when walked again from a fresh page",
+    async () => {
+      const views = ["shop/buy/polygon-web2-credits", "shop/buy/ethereum-web3"];
+      const drawn = async (out: string) => (await run(out, views)).captures.map((entry) => `${entry.file} ${entry.sha256}`);
+      const first = await drawn("first");
+      expect(first.length).toBeGreaterThan(views.length * 2);
+      expect(await drawn("second")).toEqual(first);
+    },
+    RUN_TIMEOUT,
+  );
+});

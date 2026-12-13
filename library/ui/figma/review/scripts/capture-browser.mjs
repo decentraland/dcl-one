@@ -113,7 +113,10 @@ function startupOutput(redactStartup) {
 // A loaded CI runner needs 7 to 9 seconds before Chrome writes its first log line.
 const START_TIMEOUT_MS = 30_000
 
-async function openSession(executable, { signal, startTimeoutMs = START_TIMEOUT_MS } = {}) {
+async function openSession(
+  executable,
+  { signal, startTimeoutMs = START_TIMEOUT_MS, args = [] } = {}
+) {
   const profile = await mkdtemp(path.join(os.tmpdir(), 'dcl-visual-'))
   const redactStartup = startupRedactor()
   const output = startupOutput(redactStartup)
@@ -123,7 +126,10 @@ async function openSession(executable, { signal, startTimeoutMs = START_TIMEOUT_
     firstStderr ??= Math.round(performance.now() - launchedAt)
     output.write(chunk)
   }
-  const browser = spawn(executable, browserArgs(profile), { stdio: ['ignore', 'ignore', 'pipe'] })
+  // The caller's own launch flags follow the shared ones.
+  const browser = spawn(executable, [...browserArgs(profile), ...args], {
+    stdio: ['ignore', 'ignore', 'pipe']
+  })
   browser.stderr?.on('data', recordStderr)
   let phase = 'port-file'
   let portState = 'not-read'

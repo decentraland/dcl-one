@@ -916,18 +916,19 @@
           ]
         },
         "library/ui/figma/review/scripts/capture-browser.d.mts": {
-          "sha256": "3e0fe1f9dada072ca059625ac8e4103ab94a5d8a5139dbdf4da061b74fac98b8",
+          "sha256": "407f25731dad9dd14ea970b36f57ce8239968c5a72cbb9767a7dedc39dbff871",
           "fds": null,
           "deviation": [
             "capture-removed",
             "navigation-settle",
             "start-time-limit",
             "shared-browser-candidates",
-            "capture-browser-socket"
+            "capture-browser-socket",
+            "capture-launch-flags"
           ]
         },
         "library/ui/figma/review/scripts/capture-browser.mjs": {
-          "sha256": "2418cefcaae90f4b9fd8a32cadf17933dbd5d4226fe85d5b0188151c101f012a",
+          "sha256": "0cdec82aeac54523f31676b47c83d82ad0152feea25d5b0eecee803966d246c4",
           "fds": null,
           "deviation": [
             "bot-review-279-b",
@@ -938,7 +939,8 @@
             "startup-diagnostics",
             "capture-port-readiness",
             "shared-browser-candidates",
-            "capture-browser-socket"
+            "capture-browser-socket",
+            "capture-launch-flags"
           ]
         },
         "library/ui/figma/review/scripts/capture-teardown.mjs": {
@@ -2257,7 +2259,7 @@
           }
         },
         "library/ui/figma/review/test/capture-browser.test.ts": {
-          "sha256": "73531d2e54b57da133d9012b9d583c101d71acf02752bd7a21071bc6a005c56b",
+          "sha256": "9006ccc1e15432027c4542243fa46faf77f6dbe04e3f35aae73a64e9a12b9ecb",
           "fds": null,
           "deviation": [
             "bot-review-279-b",
@@ -2267,7 +2269,8 @@
             "start-time-limit",
             "startup-diagnostics",
             "shared-browser-candidates",
-            "capture-browser-socket"
+            "capture-browser-socket",
+            "capture-launch-flags"
           ]
         },
         "library/ui/figma/review/test/capture-teardown.test.ts": {
@@ -4528,6 +4531,7 @@
         "button-figma-name": "Resolve the verified lower-case Figma button set name to the existing Button export.",
         "cache-hardening": "A capture marker that is not a JSON object is an FdsCacheError; the Figma token comes from the environment only, with no .env file; retire refuses a config whose snapshotDir is not the figma/figma-snapshot it reads; retirement writing stays (figma-design-system is retired after the POC) and runs only on a staged copy of a cache that runSync or retire verified first, proven by retirement-verified.test.ts.",
         "capture-browser-socket": "openSession's session also names the browser target's DevTools socket (browserSocketUrl), read from the second line of the same DevToolsActivePort record, or undefined when that line is not a /devtools/browser/ path. The screen-capture tool (library/ui/captures) intercepts requests and new windows at the browser level, which this tab's socket cannot reach (Target.attachToBrowserTarget is not allowed there, and a page's Fetch misses the popups it opens). The session itself is unchanged. capture-browser.test.ts covers both records.",
+        "capture-launch-flags": "openSession takes args, launch flags of the caller's own appended after browser-args.mjs; without them it launches exactly as before. The screen-capture tool (library/ui/captures) passes --disable-partial-raster and --disable-checker-imaging, because partial raster and late image decoding changed the same commit's captures from run to run. browser-args.mjs stays verbatim. capture-browser.test.ts checks the launch with and without them.",
         "capture-port-readiness": "Capture startup polls empty, partial and invalid DevTools port records with 100 ms waits within the 30-second elapsed deadline, configurable through startTimeoutMs, and reaches the endpoint only after a complete numeric port in 1..65535. Fake process and CDP regressions check readiness, exhaustion, cancellation identity and profile cleanup.",
         "capture-removed": "The Figma capture and everything derived from its imagery leave this tree (owner decision): figma/figma-snapshot, the frozen test copy figma/test/fixtures/figma-snapshot, the Review evidence (references, renders, Figma icon exports, fidelity.json), the generated image-fill assets, references.json and promotion.json. Two pins: revision stays the code base the ported files and their deviations are compared against, and snapshot.revision is the capture commit. pnpm figma fetch-source (figma/src/sources/fds-source.ts) fetches the capture commit into a temporary repository, rewrites each capture file keyless (stripFileKey, stripImageMetadata, encodePageFileName, this tree's paths), overlays this tree's orphan ledger figma/ledger/orphaned-assets.json, and accepts the result only when it matches the snapshot digest table above; at 9c6dfbe6 it reproduces the removed capture byte for byte except pages.json, which differs only in how it escapes non-ASCII text, and orphaned-assets.json, which fetch-source takes from this tree, and regeneration from it changes nothing but the image fills. Generated components take imageFills from figma.config.json: the Review uses a neutral placeholder instead of an exported image fill. The Review is a gallery of the generated components; its icons render through the generated icon components. Relocated guard, both halves named: lock-digests.mjs fails on any tracked file under figma/ that differs from, is missing from or is not pinned in files; port-verification.mjs requires library/ui/port-verification.json, the record of the real-capture checks (fetch-source, diff, check-mappings, review-manifest, navbar-bounds) for this exact lock, FDS commit and figma/ tree, whenever the lock changes. figma diff, figma guard against the base, check-mappings, promotion-verify, review-manifest and review:check no longer run in this repository's CI; they run where the capture lives. Follow-up: figma-design-system CI publishes a verdict per candidate commit and replaces the local record. Removed with the evidence they produced or checked: capture-review.mjs, capture-scope.mjs (so the aad3791 port above no longer applies), capture-animations.mjs, check-evidence.mjs, check-review.mjs, review-signature.mjs, scripts/freeze-test-snapshot.mjs, capture-retry.mjs (the staged renders/fidelity publisher) and their tests; capture-browser.mjs (which now defines its own CaptureTimeout), browser-args.mjs and capture-teardown.mjs stay for the build checks. Promotion is reduced to its eligibility rule (figma/src/promotion/eligibility.ts, used by check-mappings): the seal, its verification, promote-reviewed, their mappings and scope modules, the CLI commands promotion-manifest, promotion-verify and promote-reviewed, the guard's seal check and their tests are removed, because their input lives in figma-design-system. Unit tests read the hand-written figma/test/fixtures/synthetic-snapshot.",
         "cli-exit-flush": "The CLI exits only after stdout and stderr have flushed: process.exit dropped what a pipe had not taken yet, so port verify read the check-mappings report cut at the 64 KiB pipe buffer and failed. A test reads the library's own mapping report, which is longer than that buffer, through a pipe.",
