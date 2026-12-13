@@ -21297,11 +21297,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
-      "sha256": "be2d68189c5fd2e9a98617953d80e20f4bfa9352a72886f46e352ce9080c1e13"
+      "sha256": "2ca44c3496ad940569a9cb442b20832a229c72eba9fdf465ae645135df16cef5"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.tsx",
-      "sha256": "45bb6579d08d472cd804b251ea50ac025c8c2b794ba5842f550103dcdc43683a"
+      "sha256": "357cdc5f4d7fb7fe954f379ef5dd5e8090096990a2ecae7cbcf68400459bfad3"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.module.css",
