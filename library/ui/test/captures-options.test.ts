@@ -61,9 +61,13 @@ describe('when the capture arguments are read', () => {
     [['--out', '--views', 'a'], /--out needs a value/],
     [['--viewports', 'tablet'], /Unknown viewport tablet/],
     [['--viewports', ','], /--viewports names none/],
+    [['--viewports', 'desktop,desktop'], /--viewports names desktop twice/],
+    [['--views', ','], /--views names none/],
     [['--format', 'jpeg'], /--format is png or webp/],
     [['--quality', '101'], /--quality/],
     [['--quality', '8.5'], /--quality/],
+    [['--quality', ''], /--quality/],
+    [['--quality', ' '], /--quality/],
     [['--scale', '4'], /--scale is 1, 2 or 3/],
     [['--wat'], /Unknown argument --wat/]
   ])('should refuse %j', (argv, message) => {
@@ -113,7 +117,8 @@ describe('when the view ids are checked', () => {
     'shop/ethereum/review/',
     'shop//review',
     'shop/ethereum/re view',
-    'shop/ethereum/-review'
+    'shop/ethereum/-review',
+    'shop/ethereum/review/again'
   ])('should refuse %s', (id) => {
     expect(() => checkViewIds([id])).toThrow('is not <area>/<flow>/<state>')
   })

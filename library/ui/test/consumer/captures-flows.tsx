@@ -114,6 +114,18 @@ function Fresh() {
   )
 }
 
+/** Fails as its gate is released, once its step is captured. */
+function Late() {
+  useLayoutEffect(() => {
+    gates.set('late', () => console.error('The release broke something'))
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+    </main>
+  )
+}
+
 function Clicks({ children, onClick }: { children?: ReactNode; onClick?: () => void }) {
   const [clicked, setClicked] = useState(false)
   return (
@@ -179,7 +191,8 @@ const PAGES: Record<string, () => ReactNode> = {
     />
   ),
   noisy: () => <Clicks onClick={() => console.error('The click broke something')} />,
-  popup: () => <Clicks onClick={() => void window.open(DOCS, '_blank')} />
+  popup: () => <Clicks onClick={() => void window.open(DOCS, '_blank')} />,
+  late: () => <Late />
 }
 
 const START = { id: 'start', title: 'The page', shows: ['Start'] }
@@ -375,6 +388,12 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     page: 'noisy',
     title: 'A console error',
     steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Elsewhere'] }]
+  },
+  {
+    id: 'test/flow/late',
+    page: 'late',
+    title: 'An error once the last step is captured',
+    steps: [{ ...START, release: 'late' }]
   },
   {
     id: 'test/flow/wrong-effects',

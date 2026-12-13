@@ -29,7 +29,7 @@ export type CaptureOptions = {
 export const USAGE = `pnpm exec tsx captures/capture.ts [--views <prefix,…>] [--viewports desktop,mobile] [--out <dir>] [--format png|webp]
                 [--quality <0-100>] [--scale <1-3>] [--backdrop <image>]`
 
-const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){2,}$/
+const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){2}$/
 
 /** Throws when an id is malformed or repeated: each one names a file, and `--views` matches them by prefix. */
 export function checkViewIds(ids: readonly string[]): void {
@@ -37,7 +37,7 @@ export function checkViewIds(ids: readonly string[]): void {
   for (const id of ids) {
     if (!ID.test(id))
       throw new Error(
-        `Capture view id ${JSON.stringify(id)} is not <area>/<flow>/<state> in lowercase words`
+        `Capture view id ${JSON.stringify(id)} is not <area>/<flow>/<state>: three segments of lowercase words`
       )
     if (seen.has(id)) throw new Error(`Capture view id ${id} is used twice`)
     seen.add(id)
@@ -69,6 +69,8 @@ export function parseCaptureArgs(argv: readonly string[], defaultOut: string): C
     switch (flag) {
       case '--views':
         options.views = list(value(index++, flag)).map((prefix) => prefix.replace(/\/+$/, ''))
+        // An empty list would select every view: what a mistyped one must not do.
+        if (!options.views.length) throw new Error(`--views names none\n${USAGE}`)
         break
       case '--viewports': {
         const names = list(value(index++, flag))
@@ -79,6 +81,8 @@ export function parseCaptureArgs(argv: readonly string[], defaultOut: string): C
           return viewport
         })
         if (!options.viewports.length) throw new Error(`--viewports names none\n${USAGE}`)
+        const twice = names.find((name, at) => names.indexOf(name) !== at)
+        if (twice) throw new Error(`--viewports names ${twice} twice`)
         break
       }
       case '--out':
@@ -92,8 +96,10 @@ export function parseCaptureArgs(argv: readonly string[], defaultOut: string): C
         break
       }
       case '--quality': {
-        const quality = Number(value(index++, flag))
-        if (!Number.isInteger(quality) || quality < 0 || quality > 100)
+        const given = value(index++, flag)
+        const quality = Number(given)
+        // Digits only: Number reads an empty or blank value as 0.
+        if (!/^\d+$/.test(given) || quality > 100)
           throw new Error('--quality is a whole number from 0 to 100')
         options.quality = quality
         break

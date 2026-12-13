@@ -3,11 +3,10 @@
 // The runner walks flows: a view is a flow of one step, and a target (another app, such as Sites' buy flows) brings its
 // own build and flows, each step reached through real input. See captures/flow.ts.
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -94,7 +93,8 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
   }
 }
 
-// In the page: wait for the fonts and every image, then end each animation that ends and stop each one that loops
+// In the page: wait for the fonts and every image (a lazy one too, which would otherwise wait to be scrolled to, and
+// none that has no source to load), then end each animation that ends and stop each one that loops
 // (a spinner) at its start, until none is left, and leave a frame for the settled styles to paint. Each is written into
 // its element and dropped, so it draws as still content: a paused one keeps a layer of its own, which the browser
 // rasterized at another quality from one run to the next. A picture the browser scales can still come out otherwise on
@@ -102,7 +102,9 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
 const SETTLE = `(async () => {
   const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), 10000))])
   await within(document.fonts.ready, 'fonts did not load')
-  await within(Promise.all([...document.images].map((image) => image.decode())), 'an image did not decode')
+  const images = [...document.images].filter((image) => image.getAttribute('src') || image.getAttribute('srcset'))
+  for (const image of images) if (image.loading === 'lazy') image.loading = 'eager'
+  await within(Promise.all(images.map((image) => image.decode().catch(() => { throw new Error('an image did not decode: ' + (image.currentSrc || image.getAttribute('src'))) }))), 'an image did not decode')
   for (let round = 0; round < 20; round++) {
     const animations = document.getAnimations()
     if (!animations.length) return
@@ -274,7 +276,7 @@ async function serve(
   backdrop: Buffer | undefined,
   missing: string[]
 ): Promise<Server> {
-  const notFound = (pathname: string, response: import('node:http').ServerResponse) => {
+  const notFound = (pathname: string, response: ServerResponse) => {
     missing.push(pathname)
     response.writeHead(404).end()
   }
@@ -388,6 +390,7 @@ export async function capture(
   let session: Session | undefined
   let network: Network | undefined
   let release: (() => void) | undefined
+  let failed = false
   try {
     await target.build(scratch)
     server = await serve(target, scratch, backdrop, missing)
@@ -563,6 +566,10 @@ export async function capture(
           log(flow.view ? where : `${viewport.name} ${file.slice(viewport.name.length + 1)}`)
           if (step.release)
             await evaluate(opened, `window.captureRelease(${JSON.stringify(step.release)})`)
+          // What went wrong between the last check and here, reading the effects or releasing a gate included: the next
+          // step's marks are taken after it, and the next flow's after its page loads, so neither would see it.
+          const late = problems(opened, missing, since, left)
+          if (late.length) throw new Error(`${where}: after its capture:\n${late.join('\n')}`)
         }
       }
     }
@@ -583,10 +590,19 @@ export async function capture(
     await writeFile(pending, `${JSON.stringify(manifest, null, 2)}\n`)
     await rename(pending, path.join(options.out, MANIFEST))
     return manifest
+  } catch (error) {
+    failed = true
+    throw error
   } finally {
     release?.()
     await network?.close().catch(() => undefined)
-    await releaseHarness({ session, server, scratch })
+    // A run that failed keeps its own error: one from cleaning up after it is logged, not thrown in its place.
+    await releaseHarness({ session, server, scratch }).catch((cleanup: unknown) => {
+      if (!failed) throw cleanup
+      log(
+        `Cleaning up after the failed run failed too: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`
+      )
+    })
   }
 }
 

@@ -1,12 +1,22 @@
 // @vitest-environment node
 // captures/capture.ts end to end: the production build of captures/entry.tsx, every view at both viewports, in Chrome.
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { capture, prepareOut, stamp } from '../captures/capture'
+import { capture, prepareOut, stamp, uiTarget } from '../captures/capture'
 import {
   imageSize,
   missingTexts,
@@ -34,6 +44,14 @@ const BUSY = 'Another capture run is writing'
  * `removed` with the entry it stopped after (in mode `stop-in-emptying`), each null if it ends first; `exited` with its
  * code once its output is all read.
  */
+const children = new Set<ReturnType<typeof spawn>>()
+
+// Killed after each test, however it ended: a test that times out while waiting on one never reaches its own kill.
+afterEach(() => {
+  for (const child of children) child.kill('SIGKILL')
+  children.clear()
+})
+
 function otherProcess(out: string, ...mode: string[]) {
   const child = spawn(
     process.execPath,
@@ -42,6 +60,7 @@ function otherProcess(out: string, ...mode: string[]) {
       cwd: path.resolve(import.meta.dirname, '..')
     }
   )
+  children.add(child)
   let stdout = ''
   let stderr = ''
   child.stdout.on('data', (chunk) => (stdout += String(chunk)))
@@ -137,6 +156,75 @@ describe('when the same views are captured again', () => {
       expect(await run('second')).toEqual(first)
     },
     HARNESS_START_TIMEOUT * 4
+  )
+})
+
+describe('when one page draws a view that throws and then another', () => {
+  const cases = productionBrowser('test/consumer/captures-cases.tsx')
+
+  it('should draw the next one: each draw has its own error boundary', async () => {
+    await cases.session.navigate(cases.origin)
+    const draw = (id: string) =>
+      cases.evaluate<string>(
+        `Promise.race([
+          window.captureMount(${JSON.stringify(id)}).then(() => document.body.innerText, (error) => 'threw: ' + error.message),
+          new Promise((resolve) => setTimeout(() => resolve('never drawn'), 2000))
+        ])`
+      )
+    expect(await draw('test/captures/throws')).toMatch(/^threw: /)
+    expect(await draw('test/captures/fine')).toContain('Sunset Estate')
+  })
+})
+
+describe('when a view has a lazy picture below the window and a picture with no source', () => {
+  it(
+    'should load the one and not wait for the other',
+    async () => {
+      const manifest = await capture(
+        parseCaptureArgs(
+          ['--scale', '1', '--viewports', 'desktop', '--views', 'test/captures/lazy'],
+          path.join(scratch, 'lazy')
+        ),
+        { log: quiet, entry: 'test/consumer/captures-cases.tsx' }
+      )
+      expect(manifest.captures.map((entry) => entry.id)).toEqual(['test/captures/lazy'])
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+})
+
+describe('when views are drawn over a backdrop', () => {
+  it(
+    'should draw it behind the view: around a small one, and hidden by a page that fills the window',
+    async () => {
+      const run = async (name: string, ...backdrop: string[]) =>
+        (
+          await capture(
+            parseCaptureArgs(
+              [
+                '--scale',
+                '1',
+                '--viewports',
+                'desktop',
+                '--views',
+                'test/captures/fine,test/captures/fills',
+                ...backdrop
+              ],
+              path.join(scratch, name)
+            ),
+            { log: quiet, entry: 'test/consumer/captures-cases.tsx' }
+          )
+        ).captures.map((entry) => entry.sha256)
+      const [fineBare, fillsBare] = await run('bare')
+      const [fineOver, fillsOver] = await run(
+        'over',
+        '--backdrop',
+        path.resolve('gallery/src/examples/assets/career-mondays.webp')
+      )
+      expect(fineOver).not.toBe(fineBare)
+      expect(fillsOver).toBe(fillsBare)
+    },
+    HARNESS_START_TIMEOUT * 2
   )
 })
 
@@ -332,6 +420,50 @@ describe('when a view breaks a rule', () => {
       const manifest = await run('test/captures/fades-in,test/captures/still')
       const [faded, still] = manifest.captures
       expect(faded!.sha256).toBe(still!.sha256)
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should keep its own error when cleaning up after it fails too',
+    async () => {
+      // A build that leaves a folder its scratch cannot be emptied of, so the cleanup after the failed view fails.
+      const base = uiTarget('test/consumer/captures-cases.tsx')
+      let locked = ''
+      const lines: string[] = []
+      try {
+        await expect(
+          capture(
+            parseCaptureArgs(
+              ['--scale', '1', '--viewports', 'desktop', '--views', 'test/captures/wrong-state'],
+              path.join(scratch, 'failing')
+            ),
+            {
+              log: (line) => lines.push(line),
+              target: {
+                ...base,
+                build: async (folder) => {
+                  await base.build(folder)
+                  locked = path.join(folder, 'locked')
+                  await mkdir(locked)
+                  await writeFile(path.join(locked, 'kept'), '')
+                  await chmod(locked, 0o500)
+                }
+              }
+            }
+          )
+        ).rejects.toThrow('desktop test/captures/wrong-state:\ndoes not show "Purchase complete!"')
+        // A superuser empties the folder anyway, and then nothing fails to clean up.
+        if (process.getuid?.() !== 0)
+          expect(
+            lines.filter((line) => line.startsWith('Cleaning up after the failed run'))
+          ).toHaveLength(1)
+      } finally {
+        if (locked) {
+          await chmod(locked, 0o700).catch(() => undefined)
+          await rm(path.dirname(locked), { recursive: true, force: true })
+        }
+      }
     },
     HARNESS_START_TIMEOUT * 2
   )
@@ -539,10 +671,10 @@ describe('when a run stops while emptying a finished folder', () => {
       expect(await other.exited).toBe(null)
       // Killed after removing one viewport's images and before the other's; the folder as it was left:
       expect(['desktop', 'mobile']).toContain(removed)
-      expect(await readdir(out)).toEqual([
-        '.captures',
-        removed === 'desktop' ? 'mobile' : 'desktop'
-      ])
+      // Sorted: a directory lists in its file system's order, which on ext4 follows a hash of the names.
+      expect((await readdir(out)).sort()).toEqual(
+        ['.captures', removed === 'desktop' ? 'mobile' : 'desktop'].sort()
+      )
       const after = await capture(parseCaptureArgs(args, out), { log: quiet })
       expect(JSON.parse(await readFile(path.join(out, 'manifest.json'), 'utf8'))).toEqual(after)
       for (const entry of after.captures)

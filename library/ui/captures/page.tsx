@@ -61,16 +61,20 @@ export function mountCapturePage(views: readonly CaptureView[]): void {
             <img
               src="/backdrop"
               alt=""
+              // Under the view, whatever the view is: a dialog draws in the top layer, but a page or a card would draw
+              // under an image positioned after it.
               style={{
                 position: 'fixed',
                 inset: 0,
+                zIndex: -1,
                 width: '100vw',
                 height: '100vh',
                 objectFit: 'cover'
               }}
             />
           )}
-          <Fails onError={reject}>
+          {/* Its own boundary per draw: one that failed keeps failing every later draw on the same page. */}
+          <Fails key={id} onError={reject}>
             <Drawn view={view} onDrawn={() => resolve()} />
           </Fails>
         </div>

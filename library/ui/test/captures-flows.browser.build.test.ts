@@ -131,6 +131,11 @@ describe('when a flow breaks a rule', () => {
     ['makes a request its scenario does not answer', 'unanswered', 'not found: /api/unknown'],
     ['logs a console error', 'noisy', 'console error: The click broke something'],
     [
+      'fails after its last capture',
+      'late',
+      'desktop test/flow/late step 1 (start): after its capture:\nconsole error: The release broke something'
+    ],
+    [
       'does other than its effects say',
       'wrong-effects',
       'the flow did {"clicked":1}, not {"clicked":2}'

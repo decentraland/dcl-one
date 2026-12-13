@@ -80,7 +80,7 @@ The screens are the views in [captures/views.tsx](captures/views.tsx), one per s
 pnpm exec tsx captures/capture.ts --views shop/ethereum  # one flow (or several, comma-separated id prefixes)
 pnpm exec tsx captures/capture.ts --viewports mobile --scale 3  # one viewport, at three device pixels per CSS pixel
 pnpm exec tsx captures/capture.ts --format webp --quality 80  # smaller files
-pnpm exec tsx captures/capture.ts --backdrop page.png --out shots  # an image behind every dialog, as the page it opens over
+pnpm exec tsx captures/capture.ts --backdrop page.png --out shots  # an image behind every view, as the page a dialog opens over
 ```
 
 Each run empties its `--out` folder first, and refuses a non-empty folder it did not write. One run writes a folder at a time: a second one into the same folder fails until the first ends.

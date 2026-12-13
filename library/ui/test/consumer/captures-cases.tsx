@@ -68,6 +68,16 @@ function Spins() {
   )
 }
 
+function Lazy() {
+  return (
+    <>
+      <img alt="" />
+      <p style={{ marginTop: 3000 }}>Below the window</p>
+      <img src="/assets/career-mondays.webp" alt="" loading="lazy" width={160} height={90} />
+    </>
+  )
+}
+
 function Throws(): never {
   throw new Error('The view could not draw')
 }
@@ -130,6 +140,22 @@ mountCapturePage([
     title: 'Drawn as the fade ends',
     shows: ['Faded in'],
     render: () => <p style={card}>Faded in</p>
+  },
+  // A page, not a dialog: it draws in the page's own layers, where a backdrop positioned after it would cover it.
+  {
+    id: 'test/captures/fills',
+    title: 'A page that fills the window',
+    shows: ['Fills the window'],
+    render: () => (
+      <div style={{ ...card, minHeight: '100vh', boxSizing: 'border-box' }}>Fills the window</div>
+    )
+  },
+  // A picture far below the window that loads only once scrolled to, and one with no source at all.
+  {
+    id: 'test/captures/lazy',
+    title: 'A lazy picture below the window, and one with no source',
+    shows: ['Below the window'],
+    render: () => <Lazy />
   },
   // Taller than the window, with scrollbars that take room, as Linux draws them (styled ones do on any platform).
   {
