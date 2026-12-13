@@ -98,6 +98,7 @@ export function ShopActivityFooter({
       {count > 1 ? (
         <Pager
           variant="catalogue"
+          placement="footer"
           layout={phone ? 'counter' : undefined}
           previousLabel={previousLabel}
           nextLabel={nextLabel}
@@ -123,20 +124,25 @@ function UserCell({ address, profiles, Link, accountHref }: Routing & { address:
   )
 }
 
-/** A MANA figure, or "MANA only" for a listing the feed has no figure for (it is priced when it is bought). */
+/**
+ * A MANA figure, or "MANA only" for a listing the feed has no figure for (it is priced when it is bought). `cell` is
+ * Figma's table-cell price: the 20px mark beside the `sm` figure.
+ */
 function ManaPrice({
   mana,
   network,
-  size
+  size,
+  cell = false
 }: {
   mana: ManaWei | null
   network: ShopActivityNetwork
   size: 'sm' | 'md'
+  cell?: boolean
 }) {
-  if (mana) return <ShopCatalogueManaAmount wei={mana} network={network} size={size} />
+  if (mana) return <ShopCatalogueManaAmount wei={mana} network={network} size={size} markSize={cell ? 'lg' : undefined} />
   return (
     <span className="shop-price" data-kind="mana-at-checkout" title={t('assetCard.manaPriceOnPage')}>
-      <ShopManaMark size={14} network={network} />
+      <ShopManaMark size={cell ? 20 : 14} network={network} />
       <span>{t('assetCard.manaOnly')}</span>
     </span>
   )
@@ -347,8 +353,8 @@ export function ShopActivityListings({
             )}
           </span>
           <span role="cell" className={`${styles.cell} ${styles.desktopOnly}`}>{issueText(r.issuedId)}</span>
-          <span role="cell" className={`${styles.cell} ${styles.desktopOnly} ${styles.priceCell}`}>
-            <ManaPrice mana={r.mana} network={network} size="sm" />
+          <span role="cell" className={`${styles.cell} ${styles.desktopOnly}`}>
+            <ManaPrice mana={r.mana} network={network} size="sm" cell />
           </span>
           <span role="cell" className={`${styles.cell} ${styles.desktopOnly}`}>{r.expires}</span>
           <span role="cell" className={styles.action}>
@@ -539,8 +545,8 @@ export function ShopActivityOffers({
           <span role="cell" className={styles.cell}>
             <UserCell address={b.bidder} profiles={profiles} Link={Link} accountHref={accountHref} />
           </span>
-          <span role="cell" className={`${styles.cell} ${styles.desktopOnly} ${styles.priceCell}`}>
-            {b.mana ? <ShopCatalogueManaAmount wei={b.mana} network={network} size="sm" /> : '—'}
+          <span role="cell" className={`${styles.cell} ${styles.desktopOnly}`}>
+            {b.mana ? <ShopCatalogueManaAmount wei={b.mana} network={network} size="sm" markSize="lg" /> : '—'}
           </span>
           <span role="cell" className={`${styles.cell} ${styles.desktopOnly}`}>{b.expires}</span>
           <span role="cell" className={`${styles.action} ${styles.mobileOnly}`}>
@@ -585,11 +591,11 @@ export function ShopItemActivity({
       aria-label={pdpText('activity.label')}
     >
       <div className={styles.topBar}>
-        <TabsBar label={pdpText('activity.label')} variant="compact" className={styles.tabs}>
+        <TabsBar label={pdpText('activity.label')} variant="plain">
           {tabs.map((each) => (
             <Tabs
               key={each}
-              variant="underline"
+              variant="plain"
               label={pdpText(`activity.${each}`)}
               id={tabId(each)}
               aria-controls={panelId}
@@ -666,8 +672,8 @@ export function ShopLatestSales({
               <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
                 {s.when}
               </span>
-              <span className={`${styles.cell} ${styles.desktopOnly} ${styles.priceCell}`} role="cell">
-                <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="sm" />
+              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+                <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="sm" markSize="lg" />
               </span>
               <span className={`${styles.action} ${styles.mobileOnly}`} role="cell">
                 <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="md" />

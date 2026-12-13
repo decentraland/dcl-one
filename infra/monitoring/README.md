@@ -48,6 +48,17 @@ or replay flag determines whether a cursor can publish. Mirror age
 measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
 
+`CatalystIndexSalesReceiptsDeferred` warns when the ten-minute rate of
+deferred individual receipt retries stays positive for 15 minutes across a
+cluster's workers on one network. The window spans the five-minute retry
+interval. Workers expose zero before competing for the sales lease, so a
+scraped standby's first deferral counts immediately. If the first scrape
+comes after a deferral, the next increase starts the timer, typically one
+retry interval later. A handover that leaves a full window without a visible
+increase resets the timer. A single burst clears before the warning fires.
+Check provider batch refusals, sales transaction duration and the oldest
+unread receipt in `shop.sale_execution`. The counter includes work from rolled-back folds.
+
 An unavailable height or age is `NaN`. A configured source with no row or
 usable head, including an enabled index missing its RPC, sets
 `catalyst_index_source_observed` to zero. LAND checks the configured

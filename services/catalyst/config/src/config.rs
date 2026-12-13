@@ -736,6 +736,20 @@ impl Config {
 
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        if self.node.connector_role_leased {
+            anyhow::ensure!(
+                self.node.fleet_jobs_enabled,
+                "CONNECTOR_ROLE_LEASED is for the primary: it requires FLEET_JOBS_ENABLED=true"
+            );
+            anyhow::ensure!(
+                self.node.job_leases_enabled,
+                "CONNECTOR_ROLE_LEASED requires JOB_LEASES_ENABLED=true"
+            );
+            anyhow::ensure!(
+                Self::non_empty(&self.worlds.nats_url).is_some(),
+                "CONNECTOR_ROLE_LEASED requires NATS_URL"
+            );
+        }
         if self.node.fleet_jobs_standby {
             anyhow::ensure!(
                 !self.node.fleet_jobs_enabled,

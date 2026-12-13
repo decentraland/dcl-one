@@ -209,6 +209,15 @@ pub struct NodeConfig {
     /// here runs with this process's configuration.
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
     pub fleet_jobs_standby: bool,
+    /// Hold the connector role of the primary under a job lease
+    /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
+    /// and runs the island subscriber only while it holds the lease. When it
+    /// loses the lease session it closes its sockets with 1012, answers 503 to
+    /// upgrades and admits again once it has the lease back. Off, the primary
+    /// admits sockets from startup to shutdown whatever happens to its lease
+    /// session. Needs FLEET_JOBS_ENABLED=true, job leases and NATS.
+    #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub connector_role_leased: bool,
 
     /// Allow this serve to take the durable Comms cleanup leases even when
     /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.

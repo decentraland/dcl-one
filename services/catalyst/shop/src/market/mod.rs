@@ -129,7 +129,7 @@ pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use chain_walk::FAMILIES as CHAIN_WALK_METRICS;
-pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
+pub use sale_history::FAMILIES as SALES_METRICS;
 pub use trade_listing::FAMILIES as TRADE_LISTING_METRICS;
 pub mod sale_notices;
 pub(crate) mod sale_reads;

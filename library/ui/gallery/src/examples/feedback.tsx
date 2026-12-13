@@ -12,6 +12,7 @@ import {
   FriendEntry,
   ItemLabel,
   ItemThumb,
+  ManaAmount,
   Modal,
   ModalActions,
   ModalBackdrop,
@@ -1277,6 +1278,30 @@ export const feedbackEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'ManaAmount',
+    group: 'Feedback',
+    summary: 'A MANA amount with its network mark: Ethereum or Polygon.',
+    components: ['ManaAmount'],
+    examples: [
+      {
+        id: 'networks',
+        title: 'Ethereum and Polygon, the unit hidden and shown',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.row}>
+              <ManaAmount amount="1,250.50" />
+              <ManaAmount amount="1,250.50" network="polygon" />
+            </div>
+            <div className={layout.row}>
+              <ManaAmount amount="12.00" unit="visible" />
+              <ManaAmount amount="12.00" network="polygon" unit="visible" iconSize={24} />
+            </div>
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'RarityTag',
     group: 'Feedback',
     summary: 'A static rarity label with optional minted and total supply.',
@@ -1447,6 +1472,24 @@ export const feedbackEntries: GalleryEntry[] = [
               action={<a href="#credits">Learn more</a>}
             >
               You will need to buy 95 Credits to purchase this NAME.
+            </Alert>
+          </div>
+        )
+      },
+      {
+        id: 'control',
+        title: 'With a button at its end',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              control={
+                <Button size="sm" variant="secondary">
+                  Buy ETH
+                </Button>
+              }
+            >
+              You need more ETH for the new fee.
             </Alert>
           </div>
         )
