@@ -305,7 +305,7 @@ function applyMovement() {
   velocity.y += legacy.y;
   const ground = groundSpeed(velocity.x, velocity.z);
   velocity.y += ground.follow;
-  velocity.y = cutLanding(velocity.y);
+  velocity.y = cutLanding(velocity.y, velocity.x, velocity.z);
 
   // Track smoothed turn rate (deg/s) from the change in facing, for glide lean.
   const turnDelta = relativeDegrees(0, orientation - glidePrevOrientation);

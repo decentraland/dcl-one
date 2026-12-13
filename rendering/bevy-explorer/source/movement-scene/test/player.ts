@@ -5,7 +5,7 @@ import { heldFall, ModelState } from '../src/animation-parameters'
 import { beginTick } from '../src/clock'
 import { initParameters } from '../src/parameters'
 import { nextSlope, noSlope, Slope } from '../src/slope'
-import { GlideProp, initialVState, vadvance, VState } from '../src/vertical'
+import { GlideProp, initialVState, stunned, stunPending, vadvance, VState } from '../src/vertical'
 
 export const DT = 1 / 60
 const NEVER = initialVState().airLaunchT
@@ -91,8 +91,9 @@ export class Player {
   // The model's state after the last tick as the scene hands it to the animation parameters (src/index.ts), standing
   // still unless `o` says otherwise. While a landing's stun waits a tick, the fall holds (heldFall).
   model(onGround: boolean, o: Partial<ModelState> = {}): ModelState {
-    const held = heldFall(this.s.stunLandT !== NEVER, this.animatedVerticalSpeed, this.s.vy + this.s.ve, onGround,
-      this.s.t0 < this.s.stunEndT - 1e-6)
+    // the scene adds landingStuns(), which reads the ground the casts find under a fall: the model here has none
+    const held = heldFall(stunPending(this.s), this.animatedVerticalSpeed, this.s.vy + this.s.ve, onGround,
+      stunned(this.s))
     this.animatedVerticalSpeed = held.verticalSpeed
     return {
       gait: 'idle',
