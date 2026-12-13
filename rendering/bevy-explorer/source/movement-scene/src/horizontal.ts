@@ -244,8 +244,9 @@ export function updateHorizontalVelocity(push: { x: number, z: number } = { x: 0
   // The steps up to this frame use the previous tick's keys, but leaving an edge applies to them at once, so a release a
   // frame before an edge is a release in the air past it.
   if (leftEdge) prevInput.grounded = false;
-  // The pushes fade as on the ground only while the vertical model, which ran before, has the avatar on it this tick: a
-  // push that launches the avatar, or one that carried it off its support, fades as in the air from that tick.
+  // The pushes fade as on the ground only while the avatar was on it last tick and, after the vertical model that ran
+  // before, still is: from the tick it leaves the ground (a launching push, a step off its support, a jump) they fade as
+  // in the air.
   advance(state, prevInput, tickAdvance, prevInput.grounded && grounded);
 
   composeHorizontalReply(state.vx, state.vz, state.ex + push.x, state.ez + push.z,
