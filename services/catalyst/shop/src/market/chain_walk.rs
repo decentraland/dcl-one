@@ -720,7 +720,7 @@ impl<'a> Backfill<'a> {
 
     /// Stop between windows when cancelled or out of budget. A window can
     /// finish short of `to`. Resume from the block after `window.reached`.
-    pub async fn read(
+    pub(super) async fn read(
         &mut self,
         from: u64,
         to: u64,
@@ -730,7 +730,10 @@ impl<'a> Backfill<'a> {
             return Ok(None);
         }
         anyhow::ensure!(from <= to, "inverted backfill range");
-        // The witness at the cursor cannot verify any later block.
+        // The cursor witness only verifies history through its own block.
+        // NFT lanes end at walked_from_block - 1. Discovery records
+        // walked_from_block with the cursor advance. NftIndex::rewind
+        // removes contracts whose walked_from_block is past the rewind point.
         anyhow::ensure!(
             self.cursor.is_none_or(|(height, _)| to <= height),
             "backfill extends beyond the cursor"
@@ -1482,7 +1485,9 @@ pub struct PassOutcome {
     pub requests: usize,
     pub logs: usize,
     pub rows_written: usize,
-    /// The budget ran out before the target or shutdown interrupted the pass.
+    /// The budget ran out before the target or the caller cancelled between
+    /// windows. Only tests supply a token. The production supervisor drops
+    /// the pass on shutdown or lease loss without returning an outcome.
     pub paused: bool,
     pub reorg_rewound_to: Option<i64>,
     pub folded: bool,

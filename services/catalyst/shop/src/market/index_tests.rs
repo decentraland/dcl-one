@@ -16819,8 +16819,8 @@ mod compare_sources_tests {
         assert_eq!(get_logs, 0, "every window and lane read from the portal");
     }
 
-    /// A source whose windows charge `.1` times the requests they send: a
-    /// portal's logical charge, apart from its sends.
+    /// Each window charges `.1` times its request count to model portal costs.
+    /// If set, `.2` is the token cancelled by `lane_read` after a window.
     struct Charging<S>(S, usize, Option<tokio_util::sync::CancellationToken>);
 
     #[async_trait::async_trait]
