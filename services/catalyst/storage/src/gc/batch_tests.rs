@@ -336,6 +336,7 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
     }
     keys.sort();
     let last = keys[SLOW - 1].clone();
+    let started = Instant::now();
     let pass = {
         let (pool, storage) = (pool.clone(), storage.clone());
         tokio::spawn(async move { collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap() })
@@ -353,7 +354,9 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
 
     // The pin met its deadline. Allow the remaining holds the same time
     // as a full reclaim on this disk, since STEP guards just one gate.
-    let report = tokio::time::timeout(STEP * 3, pass).await.unwrap().unwrap();
+    let result = tokio::time::timeout(STEP * 3, pass).await;
+    eprintln!("collection pass elapsed {:?}", started.elapsed());
+    let report = result.unwrap().unwrap();
     assert_eq!(
         (report.candidates, report.removed),
         (SLOW, SLOW - 1),
