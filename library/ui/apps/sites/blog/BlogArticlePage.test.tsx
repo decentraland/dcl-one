@@ -392,7 +392,7 @@ describe('BlogArticlePage as a draft preview', () => {
     })
 
     it('should say it is an unpublished post', () => {
-      expect(screen.getByRole('note')).toHaveTextContent(
+      expect(screen.getByRole('status')).toHaveTextContent(
         'Preview ModeYou are viewing an unpublished post from Contentful'
       )
     })
@@ -403,6 +403,7 @@ describe('BlogArticlePage as a draft preview', () => {
 
     it('should offer no share links, as a draft has no public URL', () => {
       expect(screen.queryByRole('link', { name: /Share on/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Copy link' })).not.toBeInTheDocument()
     })
   })
 
@@ -412,7 +413,7 @@ describe('BlogArticlePage as a draft preview', () => {
     })
 
     it('should show no preview banner', () => {
-      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+      expect(screen.queryByText('Preview Mode')).not.toBeInTheDocument()
     })
   })
 })

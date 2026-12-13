@@ -20673,11 +20673,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "4c6c9720506ffeef9152a00b6f058b653fc8d0340b6df37e9aa98749dc59ffcc"
+      "sha256": "e67ec4b071b27d3e9191e6ae3f7980cf267bd21f81708008c715d20f5b7ce1e0"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "8012b23d15319666c493280801078052779914bb269d079d1a169042b6928dfe"
+      "sha256": "ac296d6c6d635c52b6a4c060eb8757b41e00a937a4578fb5192d2ce2553e333e"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -72269,6 +72269,21 @@
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
       "to": "library/ui/apps/sites/blog/blogModel.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
       "kind": "test:runtime"
     },
     {

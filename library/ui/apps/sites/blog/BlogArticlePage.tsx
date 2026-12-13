@@ -1,5 +1,6 @@
 // TODO(figma-ds): replace with the generated BlogArticle template when the DCL UI library lands
 import { useId } from 'react'
+import { Alert } from '../../../components/Alert/Alert'
 import { TextArrow } from '../../../components/TextArrow/TextArrow'
 import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
 import { BlogBadge } from './BlogBadge'
@@ -53,12 +54,9 @@ export function BlogArticlePage(props: BlogArticlePageProps) {
       />
       <article className={styles.article}>
         {props.preview ? (
-          <div className={styles.previewBanner} role="note">
-            <p className={styles.previewTitle}>Preview Mode</p>
-            <p className={styles.previewText}>
-              You are viewing an unpublished post from Contentful
-            </p>
-          </div>
+          <Alert className={styles.previewBanner} tone="warning" title="Preview Mode">
+            You are viewing an unpublished post from Contentful
+          </Alert>
         ) : null}
         <TextArrow
           as={BlogLink}

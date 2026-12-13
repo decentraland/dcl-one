@@ -9,8 +9,15 @@ import { loadBlogPreview, PREVIEW_HEADERS } from "@/data/lib/blog/preview";
 import type { Route } from "./+types/blog.preview";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const { status, payload } = await loadBlogPreview(request);
-  return data(payload, { status, headers: PREVIEW_HEADERS });
+  try {
+    const { status, payload } = await loadBlogPreview(request);
+    return data(payload, { status, headers: PREVIEW_HEADERS });
+  } catch (error) {
+    // An unexpected failure still answers with the preview headers: the root error page has none, and the URL holds the token.
+    request.signal.throwIfAborted();
+    console.error("blog preview failed", error instanceof Error ? error.name : typeof error);
+    return data({ state: "unavailable" } as const, { status: 503, headers: PREVIEW_HEADERS });
+  }
 }
 
 /** Every answer, a refusal included, carries the preview headers: no shared cache, index or referrer keeps a draft. */

@@ -15,7 +15,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 /** The fake cms-server, with the preview API answering `preview()`. */
 function installPreview(preview: () => Response) {
-  const fetchMock = installFakeCms(undefined, { fail: () => undefined });
+  const fetchMock = installFakeCms();
   const cms = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -27,6 +27,8 @@ const call = async (search: string) =>
   (await loader({ request: new Request(`https://sites.test/blog/preview?${search}`), params: {}, context: {} } as never)) as unknown as Result;
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
@@ -38,13 +40,25 @@ describe("/blog/preview", () => {
     ["no draft has that slug", VALID, () => json({ items: [], total: 0 }), 404, "not-found"],
     ["the preview API fails", VALID, () => json({}, 500), 503, "unavailable"],
   ])("when %s", (_name, search, preview, status, state) => {
-    let result: Result;
-
     it(`should answer ${status} with the ${state} state and every preview header`, async () => {
       installPreview(preview);
-      result = await call(search);
+      const result = await call(search);
       expect(result.init?.status).toBe(status);
       expect(result.data.state).toBe(state);
+      const sent = new Headers(result.init?.headers);
+      for (const [name, value] of Object.entries(PREVIEW_HEADERS)) expect(sent.get(name)).toBe(value);
+    });
+  });
+
+  describe("when the loader fails unexpectedly", () => {
+    it("should still answer 503 with every preview header", async () => {
+      installPreview(() => json({ items: [DRAFT], total: 1 }));
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const preview = await import("@/data/lib/blog/preview");
+      vi.spyOn(preview, "loadBlogPreview").mockRejectedValueOnce(new TypeError("bug"));
+      const result = await call(VALID);
+      expect(result.init?.status).toBe(503);
+      expect(result.data.state).toBe("unavailable");
       const sent = new Headers(result.init?.headers);
       for (const [name, value] of Object.entries(PREVIEW_HEADERS)) expect(sent.get(name)).toBe(value);
     });
