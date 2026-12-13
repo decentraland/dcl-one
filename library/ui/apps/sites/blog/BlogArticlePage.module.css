@@ -6,6 +6,24 @@
   padding: var(--dcl-space-64) var(--dcl-layout-margin-x) 0;
 }
 
+.previewBanner {
+  margin-bottom: var(--dcl-space-24);
+  padding: var(--dcl-space-16) var(--dcl-space-24);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-feedback-warning);
+  color: var(--dcl-neutrals-black);
+}
+
+.previewTitle {
+  margin: 0;
+  font-size: var(--dcl-font-size-body-lg);
+  font-weight: 700;
+}
+
+.previewText {
+  margin: var(--dcl-space-4) 0 0;
+}
+
 .back {
   align-self: flex-start;
 }
