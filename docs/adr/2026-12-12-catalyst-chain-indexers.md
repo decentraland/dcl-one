@@ -108,6 +108,12 @@ a decision when the publication is unavailable.
 
 ### Choosing the implementation
 
+**Pending integrations.** Check the target branch before using these examples.
+The static event adapter requires [#4504](https://github.com/decentraland/dcl-one/pull/4504)
+and the replay fixture requires [#4499](https://github.com/decentraland/dcl-one/pull/4499).
+Until those land, follow the concrete `ChainIndex` implementation in
+`market/committee_index.rs` and the existing index tests.
+
 | History and reader contract | Implementation | Reference |
 | --- | --- | --- |
 | One signature, static contracts, answers derived from published events | Implement `StoredEvent` and use `EventIndex<E>` | Committee membership |
@@ -148,8 +154,10 @@ lose the event that decides membership.
 ### Materialized and backfilled projections
 
 Keep the projection's existing transaction, statement settings and lock
-order. For rental, sales and NFT event logs, call `EventLog::prepare` on
-that transaction with the previous fold boundary. Use `None` for a rebuild.
+order. With [#4506](https://github.com/decentraland/dcl-one/pull/4506)
+available, rental, sales and NFT event logs share fold preparation.
+Call `EventLog::prepare` on that transaction with the previous fold boundary.
+Use `None` for a rebuild.
 The returned range supplies the lower bound used by SQL. When independent
 repairs require a query on every pass, run it even on an empty range.
 For event-driven output, `range.plan` runs the supplied probe only during
@@ -157,13 +165,17 @@ incremental work. Propagate its error. Keep the owner fence and publication
 checks outside the idle shortcut.
 
 The [rental fold](../../services/catalyst/shop/src/rentals/index.rs) rebuilds
-when Sepolia ownership changes. Expiry is a separate status job.
+on the first fold of a new cursor owner generation on Sepolia.
+Expiry is a separate status job.
 The [bid fold](../../services/catalyst/shop/src/market/sales_index.rs) processes
-late seller and acceptance repairs on both networks. NFT order and LAND
+its network's late seller and acceptance repairs. NFT order and LAND
 events can require work even if no ownership keys changed.
 
-Reset pass-local filter state in `begin_pass` for both shared and solo
-walks. Use `Backfill::read` in `lanes` for older ranges. The reader accounts
+With [#4503](https://github.com/decentraland/dcl-one/pull/4503),
+`begin_pass` resets pass-local filters for both shared and solo walks.
+Earlier solo walks reset them in `lanes`. With
+[#4505](https://github.com/decentraland/dcl-one/pull/4505), use
+`Backfill::read` in `lanes` for older ranges. The reader accounts
 for requests and checks the cursor branch when a cursor is present.
 Resume after the returned `window.reached`, even if the request asked for a
 later end. Commit rows and progress in the same fenced transaction. A stop
@@ -200,11 +212,24 @@ cargo test --locked -p catalyst-shop --features test-support --lib -- chain_walk
 cargo test --locked -p catalyst-chain-index --lib
 ```
 
-Run the committee replay tests on both chains before measuring. For the
-optional benchmark, preload `pg_stat_statements` on the disposable cluster
-and allow the scratch database user to create that extension.
+The following commands require the replay fixture from #4499. Run them
+in a shell script. Cargo can report success with zero matching tests, so
+check for both chains and the benchmark before running them. Use a quiet,
+disposable cluster with `pg_stat_statements` preloaded and a scratch
+superuser to install the extension.
 
 ```sh
+set -eu
+: "${CATALYST_TEST_DATABASE_URL:?Set a disposable PostgreSQL URL}"
+tests=$(cargo test --locked -p catalyst-shop --features test-support --lib -- --list)
+for name in polygon_committee_replay_matches_a_single_window \
+            amoy_committee_replay_matches_a_single_window \
+            benchmark_committee_replay; do
+  printf '%s\n' "$tests" | grep -F "::$name: test" >/dev/null || {
+    echo "Missing $name. Check that the replay fixture is present." >&2
+    exit 1
+  }
+done
 cargo test --locked -p catalyst-shop --features test-support --lib committee_replay_matches
 cargo test --locked -p catalyst-shop --features test-support --lib benchmark_committee_replay -- --ignored --nocapture
 ```
@@ -212,7 +237,8 @@ cargo test --locked -p catalyst-shop --features test-support --lib benchmark_com
 Compare cold and warm samples separately. For source investigations use
 `catalyst shop compare-sources` on the same network, range, index and filter
 fingerprints. The committee comparison selects Polygon mainnet. Use
-the replay tests for Amoy. Inspect coverage and equality before comparing
+the replay tests for Amoy. Inspect coverage and equality first. With
+[#4500](https://github.com/decentraland/dcl-one/pull/4500), compare
 `totals.rpc_reads`, `totals.portal_reads` and `sends`. Short pages can trigger
 alignment retries. The [measurement guide](../../METRICS.md) explains how
 to reproduce this on loopback. Neither source timings nor HTTP counts
@@ -229,7 +255,7 @@ when versions differ.
 
 Start with the [index metrics](../../services/catalyst/src/index/metrics.rs)
 for the affected source and network. Check sample time, source observation,
-whether publication is expected and whether a stop height is configured.
+whether publication is expected and whether the cursor is held at its configured stop.
 A partial history started for measurement cannot serve a full-history
 reader. Inspect the durable state with this read-only query.
 
