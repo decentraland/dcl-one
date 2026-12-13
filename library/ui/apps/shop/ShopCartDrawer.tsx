@@ -94,7 +94,7 @@ function DrawerLine({
   const { quantity, stepper } = line
   const palette = rarityCardPalette(line.rarity)
   return (
-    <li className={styles.card} data-testid="cart-drawer-line">
+    <li className={styles.card} data-testid="cart-drawer-line" data-line-id={line.id}>
       <div
         className={styles.thumb}
         data-thumb
@@ -145,11 +145,21 @@ function DrawerLine({
         onClick={line.remove}
         aria-label={`Remove ${line.name}`}
         title="Remove"
+        data-line-remove
       >
         {removeIcon}
       </button>
     </li>
   )
+}
+
+function lineIds(dialog: HTMLDialogElement): string[] {
+  return [...dialog.querySelectorAll<HTMLElement>('[data-line-id]')].map((li) => li.dataset.lineId ?? '')
+}
+
+function removeButton(dialog: HTMLDialogElement, id: string): HTMLElement | null {
+  const li = [...dialog.querySelectorAll<HTMLElement>('[data-line-id]')].find((el) => el.dataset.lineId === id)
+  return li?.querySelector<HTMLElement>('[data-line-remove]') ?? null
 }
 
 // A browser without modal dialogs still shows and hides the drawer; only the inert page is lost.
@@ -226,9 +236,47 @@ export function ShopCartDrawer({
     setDialog(element)
   }, [])
 
+  // The line holding focus (null once focus moves anywhere else: Close, another overlay), and the lines shown at the
+  // last commit, in order. A focused element that leaves the document fires no focusin, so the record outlives it.
+  const focusedLine = useRef<string | null>(null)
+  const shownLines = useRef<string[]>([])
+  // A line that leaves while it holds focus takes focus with it to the page, where a keyboard user is lost and Escape
+  // reaches the dialog only as a cancel the browser may not let it refuse. Focus goes to the next line's Remove, else
+  // the previous one's, else Close.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    const previous = shownLines.current
+    const shown = dialog ? lineIds(dialog) : []
+    shownLines.current = shown
+    const gone = focusedLine.current
+    if (!dialog || gone === null || shown.includes(gone)) return
+    focusedLine.current = null
+    const at = previous.indexOf(gone)
+    const survivor =
+      previous.slice(at + 1).find((id) => shown.includes(id)) ??
+      previous
+        .slice(0, Math.max(at, 0))
+        .reverse()
+        .find((id) => shown.includes(id))
+    const target =
+      (survivor !== undefined ? removeButton(dialog, survivor) : null) ??
+      dialog.querySelector<HTMLElement>('[data-drawer-close]')
+    target?.focus()
+  })
+
   // The dialog leaves the document only after its own close() has given focus back.
   const [mounted, setMounted] = useState(false)
   if (open && !mounted) setMounted(true)
+
+  useEffect(() => {
+    if (!mounted) return
+    const track = (event: FocusEvent) => {
+      const target = event.target as Element | null
+      focusedLine.current = target?.closest<HTMLElement>('[data-line-id]')?.dataset.lineId ?? null
+    }
+    document.addEventListener('focusin', track)
+    return () => document.removeEventListener('focusin', track)
+  }, [mounted])
 
   // A modal <dialog>: the browser moves focus into it, keeps Tab inside, makes the page inert, closes it on Escape,
   // and on close gives focus back where it was without a scroll of the page. No auto-dismiss: it stays until
@@ -273,7 +321,13 @@ export function ShopCartDrawer({
       <aside className={styles.panel} ref={panelRef}>
         <header className={styles.head}>
           <h2 className={styles.title}>{`Shopping Cart (${count})`}</h2>
-          <button type="button" className={styles.close} onClick={close} aria-label="Close">
+          <button
+            type="button"
+            className={styles.close}
+            onClick={close}
+            aria-label="Close"
+            data-drawer-close
+          >
             {icons.close}
           </button>
         </header>

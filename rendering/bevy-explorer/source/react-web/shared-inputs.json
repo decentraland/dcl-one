@@ -19430,7 +19430,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCartDrawer.tsx",
-      "sha256": "4fb22765cded7f57f362a308825a9bc4307747a131a93f950ea55accfdfcad15"
+      "sha256": "645ab9afc6f1c539aecdc05f9b70c3c33d691ed877b3a84f0aafcc9e27aa67d9"
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.module.css",

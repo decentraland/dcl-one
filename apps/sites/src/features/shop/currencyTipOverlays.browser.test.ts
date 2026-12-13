@@ -90,23 +90,99 @@ describe.each(HOSTS)("a currency tip in the $overlay overlay", ({ overlay, root,
   }, 30_000);
 });
 
-describe("a cart drawer whose focus fell to the page", () => {
-  it("closes the tip alone on the first Escape after a line's removal, and the drawer once on the next", async () => {
+describe("a cart drawer whose focused line is removed", () => {
+  const drawer = HOSTS[3]!;
+  const remove = (name: string) => `[data-testid=cart-drawer] button[aria-label='Remove ${name}']`;
+  const gone = (name: string) => page.until(`document.querySelector(${JSON.stringify(remove(name))}) === null`);
+
+  it("keeps focus in the drawer, on the next line's Remove, so every Escape meets an open tip first", async () => {
     await visit("drawer", "lines=2");
-    await page.press(await page.center("[data-testid=cart-drawer] button[aria-label='Remove Shoe']"));
-    await page.until("document.querySelector(\"[data-testid=cart-drawer] button[aria-label='Remove Shoe']\") === null");
-    // The removed line's button took focus with it: the press reaches the dialog only as its cancel.
+    await page.press(await page.center(remove("Shoe")));
+    await gone("Shoe");
+    expect(await focused()).toBe("button Remove Rainbow Hat");
+    // Two tips dismissed in a row, with no click or typing between them: a cancel the browser would no longer let the
+    // drawer refuse never comes into it.
+    for (let round = 1; round <= 2; round++) {
+      const { tips } = await hoverMark(page, drawer.mark);
+      expect(tips, `round ${round}`).toEqual(["Credits"]);
+      await pressEscape(page);
+      expect(await visibleTips(page), `round ${round}`).toEqual([]);
+      expect(await isOpen(drawer.root), `round ${round}`).toBe(true);
+      expect(await closes(), `round ${round}`).toBe(null);
+    }
+    await leaveMarks(page);
+    await pressEscape(page);
+    await page.until("document.documentElement.dataset.closed !== undefined");
+    expect(await closes()).toBe("1");
+    expect(await isOpen(drawer.root)).toBe(false);
+  }, 30_000);
+
+  it("moves focus to the previous line's Remove when the last line goes", async () => {
+    await visit("drawer", "lines=2");
+    await page.press(await page.center(remove("Rainbow Hat")));
+    await gone("Rainbow Hat");
+    expect(await focused()).toBe("button Remove Shoe");
+  }, 30_000);
+
+  it("moves focus to Close when the only line goes, and the next Escape closes the drawer once", async () => {
+    await visit("drawer", "lines=2");
+    await page.press(await page.center(remove("Shoe")));
+    await gone("Shoe");
+    await page.press(await page.center(remove("Rainbow Hat")));
+    await gone("Rainbow Hat");
+    await page.until("document.querySelector('[data-testid=cart-drawer-empty]') !== null");
+    expect(await focused()).toBe("button Close");
+    await pressEscape(page);
+    await page.until("document.documentElement.dataset.closed !== undefined");
+    expect(await closes()).toBe("1");
+  }, 30_000);
+
+  it("still closes the tip alone when focus has left for the page by some other way", async () => {
+    await visit("drawer", "lines=2");
+    // A press on the drawer's text is a user activation, which lets the drawer refuse one cancel, and focuses the
+    // dialog; focus then leaves it, and the press reaches the dialog only as its cancel.
+    await page.press(await page.center("[data-testid=cart-drawer] h2"));
+    await page.evaluate("(document.activeElement.blur(), true)");
     expect(await focused()).toBe("body ");
-    const { tips } = await hoverMark(page, HOSTS[3]!.mark);
+    const { tips } = await hoverMark(page, drawer.mark);
     expect(tips).toEqual(["Credits"]);
     await pressEscape(page);
     expect(await visibleTips(page)).toEqual([]);
-    expect(await isOpen(HOSTS[3]!.root)).toBe(true);
+    expect(await isOpen(drawer.root)).toBe(true);
     expect(await closes()).toBe(null);
     await pressEscape(page);
     await page.until("document.documentElement.dataset.closed !== undefined");
     expect(await closes()).toBe("1");
-    expect(await isOpen(HOSTS[3]!.root)).toBe(false);
+  }, 30_000);
+
+  /** Presses Tab (or Shift+Tab), as a keyboard does: focus moves, and the page fires its focus events. */
+  async function tab(shift = false) {
+    const key = { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 };
+    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  }
+
+  it("leaves focus on Close when a line it has left goes", async () => {
+    await visit("drawer", "lines=2");
+    expect(await focused()).toBe("button Close");
+    await tab();
+    expect(await focused()).toBe("button Remove Shoe");
+    await tab(true);
+    expect(await focused()).toBe("button Close");
+    // Removed while focus is elsewhere, as another tab's cart change would: no press moves focus.
+    await page.evaluate(`(document.querySelector(${JSON.stringify(remove("Shoe"))}).click(), true)`);
+    await gone("Shoe");
+    expect(await focused()).toBe("button Close");
+  }, 30_000);
+
+  it("leaves focus on another line's Remove when a line goes", async () => {
+    await visit("drawer", "lines=2");
+    await tab();
+    await tab();
+    expect(await focused()).toBe("button Remove Rainbow Hat");
+    await page.evaluate(`(document.querySelector(${JSON.stringify(remove("Shoe"))}).click(), true)`);
+    await gone("Shoe");
+    expect(await focused()).toBe("button Remove Rainbow Hat");
   }, 30_000);
 });
 
