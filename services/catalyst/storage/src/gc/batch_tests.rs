@@ -340,23 +340,7 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
         let (pool, storage) = (pool.clone(), storage.clone());
         tokio::spawn(async move { collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap() })
     };
-    // The first hold has the lock.
-    let deadline = Instant::now() + STEP;
-    loop {
-        let holding: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
-               AND mode = 'ExclusiveLock' \
-               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        if holding == 1 {
-            break;
-        }
-        assert!(!pass.is_finished() && Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    assert!(until_holding(&pool, &pass).await, "the pass took no hold");
     let asked = Instant::now();
     let pinned = HandoffPins::default()
         .pin(&pool, &storage, &last, HANDOFF_WINDOW, false)
@@ -367,7 +351,9 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
     assert!(waited < PIN_WAIT, "waited {waited:?}");
     assert!(!pass.is_finished(), "the pass goes on after the pin");
 
-    let report = tokio::time::timeout(STEP, pass).await.unwrap().unwrap();
+    // The pin met its deadline. Allow the remaining holds the same time
+    // as a full reclaim on this disk, since STEP guards just one gate.
+    let report = tokio::time::timeout(STEP * 3, pass).await.unwrap().unwrap();
     assert_eq!(
         (report.candidates, report.removed),
         (SLOW, SLOW - 1),
