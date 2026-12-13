@@ -19430,7 +19430,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCartDrawer.tsx",
-      "sha256": "741c2b9250277d150b7efa84f042ab169711764c4cfce611a466fce323e717da"
+      "sha256": "2622645ee128d52140a076fcf3e28ce77519ef8e7d718bc14a98ec62b97e8702"
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.module.css",
@@ -22162,7 +22162,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "a57cd35d3862a24d1506c7933840ff6f08ffd59094a7abe4c085d4a9e8cbc257"
+      "sha256": "7320c196b2214502334f3f156abdad6a68ace35a6424e7d98cf0ed1b05931eb7"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -22638,7 +22638,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "sha256": "ee49561d9fa6d892f4375e334e96b01cc9d15f6bcf4eae2dc7f4f3f7143c6a5a"
+      "sha256": "c206fac889600cf88e625736b76e1b1bdf1467a22445f1aa65e1044aeb375967"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
@@ -22818,7 +22818,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "9f8e73b4a0daa3648102e28f17a86bd3a41a122f54eecee3528a0fb00bff3d35"
+      "sha256": "f793ed8b037fb38f915bc5a34d38cb72caf098841fbfcead61f749e98afc7ae5"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -66378,6 +66378,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopCartDrawer.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCartDrawer.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCartDrawer.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopCartSummary.tsx",
       "to": "library/shop/model/chain.ts",
       "kind": "native:runtime"
@@ -89490,6 +89505,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {

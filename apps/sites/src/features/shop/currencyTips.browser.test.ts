@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { browserPage, type Point } from "../test-utils/browser/harness";
+import { browserPage } from "../test-utils/browser/harness";
+import { hoverMark, tipOnTop } from "../test-utils/browser/tips";
 
 const page = browserPage("/src/features/shop/currencyTips.browser.tsx", { aliases: true });
 beforeAll(async () => {
@@ -21,47 +22,6 @@ async function visit(tips: "on" | "off" | "none", dialog = false) {
   await page.until(`document.documentElement.dataset.fixture === ${JSON.stringify(state)}`);
   await page.evaluate("document.fonts.ready.then(() => true)");
   await page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished)).then(() => true)");
-}
-
-const move = (point: Point) => page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
-
-/** The text of every tip drawn and visible on the page. */
-const tips = () =>
-  page.evaluate<string[]>(`[...document.querySelectorAll('[role=tooltip]')]
-    .filter((tip) => tip.getClientRects().length && tip.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-    .map((tip) => tip.textContent)`);
-
-/**
- * Whether the tip drawn is the topmost thing at its own centre: not behind a dialog or under its backdrop. A tip takes
- * no pointer, so it takes the hit only for this read.
- */
-const tipOnTop = () =>
-  page.evaluate<boolean>(`(() => {
-    const tip = document.querySelector('[role=tooltip]');
-    const r = tip.getBoundingClientRect();
-    const was = tip.style.pointerEvents;
-    tip.style.pointerEvents = 'auto';
-    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-    tip.style.pointerEvents = was;
-    return tip === hit || tip.contains(hit);
-  })()`);
-
-/** Moves the pointer onto the centre of the mark `selector` names, as a person's pointer would, and says what is there. */
-async function hover(selector: string) {
-  const point = await page.center(selector);
-  // Off the marks first, so each hover is a fresh entry.
-  await move({ x: 1010, y: 10 });
-  await page.until("document.querySelectorAll('[role=tooltip]').length === 0");
-  await move(point);
-  // The mark or one of its shapes: an svg's paths take the hit.
-  const hit = await page.evaluate<string | true>(`(() => {
-    const mark = document.querySelector(${JSON.stringify(selector)});
-    const at = document.elementFromPoint(${point.x}, ${point.y});
-    return mark === at || mark.contains(at) || (at ? at.outerHTML.slice(0, 160) : "nothing");
-  })()`);
-  // Long enough for a tip that opens at once to be drawn, and for one that never opens to stay closed.
-  await page.evaluate("new Promise((r) => setTimeout(r, 150)).then(() => new Promise((r) => requestAnimationFrame(r))).then(() => true)");
-  return { point, hit, tips: await tips() };
 }
 
 const LOOSE = {
@@ -87,7 +47,7 @@ describe("when the Sites name the currency marks on hover", () => {
     await visit("on");
     const seen: Record<string, string[]> = {};
     for (const [key, selector] of Object.entries(LOOSE)) {
-      const { hit, tips } = await hover(selector);
+      const { hit, tips } = await hoverMark(page, selector);
       expect(hit, `${key} is the element under its own centre`).toBe(true);
       seen[key] = tips;
     }
@@ -96,7 +56,7 @@ describe("when the Sites name the currency marks on hover", () => {
 
   it("draws no tip on a card's mark, and the click still follows the card's link", async () => {
     await visit("on");
-    const { point, tips } = await hover(CARD_MARK);
+    const { point, tips } = await hoverMark(page, CARD_MARK);
     expect(tips).toEqual([]);
     await page.press(point);
     await page.until("location.hash === '#card-link'");
@@ -104,19 +64,19 @@ describe("when the Sites name the currency marks on hover", () => {
 
   it("names the full-colour coin in a dialog above the dialog, and its click still pays", async () => {
     await visit("on", true);
-    const { point, hit, tips } = await hover(DIALOG_COIN);
+    const { point, hit, tips } = await hoverMark(page, DIALOG_COIN);
     expect(hit).toBe(true);
     expect(tips).toEqual(["Credits"]);
-    expect(await tipOnTop()).toBe(true);
+    expect(await tipOnTop(page)).toBe(true);
     await page.press(point);
     await page.until("document.querySelector('[data-testid=dialog-pay]').dataset.paid === '1'");
   }, 30_000);
 
   it("names a payment option's marks, and a click on a mark still picks that option", async () => {
     await visit("on", true);
-    const credits = await hover(`${OPTION(1)} img`);
+    const credits = await hoverMark(page, `${OPTION(1)} img`);
     expect(credits.tips).toEqual(["Credits"]);
-    const mana = await hover(`${OPTION(2)} [id$="-price"] svg`);
+    const mana = await hoverMark(page, `${OPTION(2)} [id$="-price"] svg`);
     expect(mana.hit).toBe(true);
     // The option draws Ethereum's MANA: on this test build, Sepolia's.
     expect(mana.tips).toEqual(["MANA on Sepolia"]);
@@ -126,7 +86,7 @@ describe("when the Sites name the currency marks on hover", () => {
 
   it("names a disabled option's mark without making the option pickable", async () => {
     await visit("on", true);
-    const spent = await hover(`${OPTION(3)} [id$="-price"] svg`);
+    const spent = await hoverMark(page, `${OPTION(3)} [id$="-price"] svg`);
     expect(spent.tips).toEqual(["MANA on Sepolia"]);
     await page.press(spent.point);
     await page.evaluate("new Promise((r) => setTimeout(r, 100)).then(() => true)");
@@ -171,8 +131,8 @@ describe("when the Sites name the currency marks on hover", () => {
 
   it("draws no tip anywhere without the provider, as the Explorer HUD draws the marks", async () => {
     await visit("none", true);
-    for (const selector of DIALOG_MARKS) expect((await hover(selector)).tips, selector).toEqual([]);
+    for (const selector of DIALOG_MARKS) expect((await hoverMark(page, selector)).tips, selector).toEqual([]);
     await visit("none");
-    for (const selector of MARKS) expect((await hover(selector)).tips, selector).toEqual([]);
+    for (const selector of MARKS) expect((await hoverMark(page, selector)).tips, selector).toEqual([]);
   }, 60_000);
 });

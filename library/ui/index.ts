@@ -292,6 +292,8 @@ export * from './components/ModalCard/ModalCard'
 export { Toast } from './components/Toast/Toast'
 export type { ToastProps, ToastVariant } from './components/Toast/Toast'
 export { Tooltip } from './components/Tooltip/Tooltip'
+export { OverlayLayer, useOverlayLayer } from './components/Tooltip/ModalPortalContext'
+export type { OverlayLayerValue } from './components/Tooltip/ModalPortalContext'
 export {
   CurrencyTip,
   CurrencyTips,

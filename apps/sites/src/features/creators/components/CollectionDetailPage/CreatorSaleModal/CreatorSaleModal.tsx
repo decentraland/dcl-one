@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { OverlayLayer, useOverlayLayer, type OverlayLayerValue } from '@dcl/one-ui'
 import { portalRoot } from '../../../portalRoot'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoOutlinedIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
@@ -137,6 +138,9 @@ export function CreatorSaleModal({
   const [stripEdges, setStripEdges] = useState({ start: true, end: true })
   const whenPicker = useRef<RangePickerHandle>(null)
   const card = useRef<HTMLDivElement>(null)
+  // The tips inside draw into the scrim, above the page; Escape closes an open one before the dialog.
+  const [scrim, setScrim] = useState<HTMLDivElement | null>(null)
+  const { layer, dismissTop } = useOverlayLayer(scrim)
   const body = useRef<HTMLDivElement>(null)
   const whenTrigger = useRef<HTMLButtonElement>(null)
   // Where the calendar floats: over the page, on the trigger's box, so opening it never grows the card.
@@ -283,7 +287,8 @@ export function CreatorSaleModal({
     if (whenOpen || blocked || created || busy) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose()
+        if (dismissTop()) event.preventDefault()
+        else onClose()
         return
       }
       const dialog = card.current
@@ -533,7 +538,7 @@ export function CreatorSaleModal({
   if (step === 'review') {
     const shown = reviewed ?? terms
     return (
-      <div className={modal.scrim} onClick={onClose} role="presentation">
+      <SaleScrim layer={layer} scrimRef={setScrim} onClick={onClose}>
         <div
           className={styles.card}
           ref={card}
@@ -709,7 +714,7 @@ export function CreatorSaleModal({
             </Button>
           </div>
         </div>
-      </div>
+      </SaleScrim>
     )
   }
 
@@ -741,8 +746,9 @@ export function CreatorSaleModal({
   }
 
   return (
-    <div
-      className={modal.scrim}
+    <SaleScrim
+      layer={layer}
+      scrimRef={setScrim}
       // The calendar folds on the press, before this click lands (at once with reduced motion, or on a long press):
       // a click that started with it open only ever folds it, never the whole modal.
       onPointerDown={() => {
@@ -753,7 +759,6 @@ export function CreatorSaleModal({
         calendarOpenOnPress.current = false
         if (!foldedCalendar) onClose()
       }}
-      role="presentation"
     >
       <div
         className={styles.card}
@@ -1080,6 +1085,24 @@ export function CreatorSaleModal({
           </Button>
         </div>
       </div>
+    </SaleScrim>
+  )
+}
+
+/** The modal's scrim, which gives the tips inside it their layer (useOverlayLayer): above the page, outside the card. */
+function SaleScrim({
+  layer,
+  scrimRef,
+  children,
+  ...rest
+}: {
+  layer: OverlayLayerValue
+  scrimRef: (element: HTMLDivElement | null) => void
+  children: ReactNode
+} & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'role'>) {
+  return (
+    <div {...rest} className={modal.scrim} ref={scrimRef} role="presentation">
+      <OverlayLayer layer={layer}>{children}</OverlayLayer>
     </div>
   )
 }

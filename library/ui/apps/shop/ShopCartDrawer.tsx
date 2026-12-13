@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useLayoutEffect,
   useEffect,
   useRef,
@@ -9,6 +10,7 @@ import {
   type ComponentType
 } from 'react'
 import { createPortal } from 'react-dom'
+import { OverlayLayer, useOverlayLayer } from '../../components/Tooltip/ModalPortalContext'
 import { rarityCardPalette } from '../../../shop/discovery/lib/rarity'
 import styles from './ShopCartDrawer.module.css'
 
@@ -215,6 +217,14 @@ export function ShopCartDrawer({
 }: ShopCartDrawerProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const panelRef = useRef<HTMLElement>(null)
+  // The tips inside draw into the dialog, in the top layer with it and outside the panel's slide; Escape closes an
+  // open one before the drawer.
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
+  const { layer, dismissTop } = useOverlayLayer(dialog)
+  const dialogElement = useCallback((element: HTMLDialogElement | null) => {
+    dialogRef.current = element
+    setDialog(element)
+  }, [])
 
   // The dialog leaves the document only after its own close() has given focus back.
   const [mounted, setMounted] = useState(false)
@@ -241,14 +251,19 @@ export function ShopCartDrawer({
   // itself; a dialog already shown again by then stays open.
   return createPortal(
     <dialog
-      ref={dialogRef}
+      ref={dialogElement}
       className={styles.root}
       aria-label="Shopping cart"
       data-testid="cart-drawer"
+      onKeyDown={(event) => {
+        // Taken here, the press never becomes the dialog's cancel: the drawer stays open.
+        if (event.key === 'Escape' && dismissTop()) event.preventDefault()
+      }}
       onClose={() => {
         if (!dialogRef.current?.open) close()
       }}
     >
+      <OverlayLayer layer={layer}>
       <div className={styles.scrim} onClick={close} />
       <aside className={styles.panel} ref={panelRef}>
         <header className={styles.head}>
@@ -313,6 +328,7 @@ export function ShopCartDrawer({
           </footer>
         )}
       </aside>
+      </OverlayLayer>
     </dialog>,
     document.body
   )

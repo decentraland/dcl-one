@@ -35,6 +35,11 @@ export const exclusions: readonly Exclusion[] = [
       'Paints listings over the live map service atlas or tiles. The gallery loads bundled assets only; the Shop LAND map and the Creator Hub tile editor render it with live data.'
   },
   {
+    name: 'OverlayLayer',
+    reason:
+      "Gives an overlay's own layer (useOverlayLayer) to the tips and menus inside it; it draws nothing of its own. The overlays that use it (the Sites checkout, the Creators dialogs, the cart drawer) need their apps' data, and Modal, which the gallery shows, provides the same through its dialog."
+  },
+  {
     name: 'CurrencyTip',
     reason:
       "A currency mark's name on hover, drawn only under a host's CurrencyTips (the web Sites turn it on). The marks' own pages show them as the gallery and the Explorer HUD draw them, without it."
