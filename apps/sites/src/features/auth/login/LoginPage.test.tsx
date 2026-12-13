@@ -136,21 +136,31 @@ describe("the sign-in page", () => {
   });
 
   it("takes a phone's autofilled code in one box, and words a network failure as one", async () => {
-    let refuse: (err: unknown) => void = () => {};
-    auth.verifyEmailSignIn.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
-    page();
-    await openCodeModal();
-    await act(async () => {
-      fireEvent.change(screen.getByTestId("otp-input-0"), { target: { value: "654321" } });
-    });
-    // A browser drops the focus of a box that is disabled while the code is checked (jsdom keeps it, so move it away).
-    screen.getByPlaceholderText("Enter Your Email").focus();
-    expect(document.activeElement).not.toBe(screen.getByTestId("otp-input-5"));
-    await act(async () => refuse(new TypeError("Failed to fetch")));
-    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", { expirationMs: 30 * 86_400_000, rethrow: true });
-    expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
-    // The boxes come back to the reader, focused, to correct the code.
-    expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let refuse: (err: unknown) => void = () => {};
+      auth.verifyEmailSignIn.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+      page();
+      await openCodeModal();
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-0"));
+      await act(async () => {
+        fireEvent.change(screen.getByTestId("otp-input-0"), { target: { value: "654321" } });
+      });
+      // A browser drops the focus of a box that is disabled while the code is checked (jsdom keeps it, so move it away).
+      screen.getByPlaceholderText("Enter Your Email").focus();
+      expect(document.activeElement).not.toBe(screen.getByTestId("otp-input-5"));
+      await act(async () => refuse(new TypeError("Failed to fetch")));
+      expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", { expirationMs: 30 * 86_400_000, rethrow: true });
+      expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
+      // A fast refusal must keep focus on the last box even after the old opening delay.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("replaces a digit typed over a filled box rather than spilling it into the next", async () => {
@@ -889,9 +899,12 @@ describe("the mobile app's sign-in (handoff)", () => {
           await vi.advanceTimersByTimeAsync(1_000);
         });
       }
+      const resend = screen.getByRole("button", { name: /Resend Code/ });
+      resend.focus();
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: /Resend Code/ }));
+        fireEvent.click(resend);
       });
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-0"));
       expect(bffUrls(fetchMock)).toEqual([
         "https://bff.example/test-auth/send-code",
         "https://bff.example/test-auth/send-code",

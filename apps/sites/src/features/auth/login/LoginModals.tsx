@@ -229,19 +229,18 @@ export function EmailLoginModal({
   const [shake, setShake] = useState(false);
   const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  // The boxes are disabled while a code is checked, which drops the focus; a refused code hands it back.
-  const refocus = useRef(false);
   useEffect(() => {
-    if (!busy && refocus.current) {
-      refocus.current = false;
-      inputs.current[OTP_LENGTH - 1]?.focus();
-    }
-  }, [busy]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => inputs.current[0]?.focus(), 100);
-    return () => clearTimeout(timer);
+    inputs.current[0]?.focus();
   }, []);
+
+  // Wait for React to re-enable the boxes. A fast response can batch both busy updates into one render.
+  const focusOnReady = useRef<number | null>(null);
+  useEffect(() => {
+    if (busy || focusOnReady.current === null) return;
+    inputs.current[focusOnReady.current]?.focus();
+    focusOnReady.current = null;
+  });
+
   useEffect(() => {
     if (cooldown <= 0) return;
     const timer = setTimeout(() => setCooldown((s) => Math.max(s - 1, 0)), 1000);
@@ -262,7 +261,7 @@ export function EmailLoginModal({
       } catch (err) {
         setError(apiError(err, "email_login_modal.invalid_or_expired", [["failed to verify", "email_login_modal.failed_verify"]]));
         setShake(true);
-        refocus.current = true;
+        focusOnReady.current = OTP_LENGTH - 1;
       } finally {
         setBusy(false);
       }
@@ -326,7 +325,7 @@ export function EmailLoginModal({
     try {
       await resend();
       setCooldown(RESEND_COOLDOWN_SECONDS);
-      setTimeout(() => inputs.current[0]?.focus(), 100);
+      focusOnReady.current = 0;
     } catch (err) {
       setError(apiError(err, "email_login_modal.failed_resend"));
       setShake(true);
