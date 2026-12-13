@@ -95,8 +95,10 @@ export function uiTarget(entry: string = ENTRY): CaptureTarget {
 }
 
 // In the page: wait for the fonts and every image, then end each animation that ends and stop each one that loops
-// (a spinner) at its start, until none is left running, and leave a frame for the settled styles to paint. The same
-// commit then gives the same pixels.
+// (a spinner) at its start, until none is left, and leave a frame for the settled styles to paint. Each is written into
+// its element and dropped, so it draws as still content: a paused one keeps a layer of its own, which the browser
+// rasterized at another quality from one run to the next. A picture the browser scales can still come out otherwise on
+// a GPU (see the README).
 const SETTLE = `(async () => {
   const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), 10000))])
   await within(document.fonts.ready, 'fonts did not load')
@@ -170,11 +172,27 @@ function within<T>(promise: Promise<T>, milliseconds: number, label: string): Pr
   ]).finally(() => clearTimeout(timer))
 }
 
-function stamp({ cwd, paths }: CaptureTarget['stamp']): { commit: string; dirty: boolean } {
+/**
+ * The commit of the target's working tree, and whether its files differ from it: read before anything is built or
+ * written, so it describes what the run draws. The output folder is left out when it lies inside the tree: the images a
+ * run writes are not a change to what it draws. Its path is taken literally, so a folder named with a pattern's
+ * characters hides no other file, and it is inside only when its first segment is not `..` itself.
+ */
+export function stamp(
+  { cwd, paths }: CaptureTarget['stamp'],
+  out: string
+): { commit: string; dirty: boolean } {
   const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const inside = path.relative(cwd, path.resolve(out))
+  const contained =
+    inside !== '' &&
+    inside !== '..' &&
+    !inside.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(inside)
+  const own = contained ? [`:(exclude,literal)${inside.split(path.sep).join('/')}`] : []
   return {
     commit: git('rev-parse', 'HEAD'),
-    dirty: git('status', '--porcelain', '--', ...paths).length > 0
+    dirty: git('status', '--porcelain', '--', ...paths, ...own).length > 0
   }
 }
 
@@ -335,6 +353,7 @@ export async function capture(
     entry = ENTRY,
     target = uiTarget(entry),
     search = '',
+    tree,
     onCapture
   }: {
     log?: (line: string) => void
@@ -344,10 +363,14 @@ export async function capture(
     target?: CaptureTarget
     /** Added to the page's address: what a test tells its page with. */
     search?: string
+    /** The working tree the manifest describes: the target's, unless a test names a repository of its own. */
+    tree?: string
     /** Awaited after each image is written, before the next: what a test holds a run with. */
     onCapture?: (capture: ManifestEntry) => Promise<void> | void
   } = {}
 ): Promise<CaptureManifest> {
+  // First: a run that cannot say which tree it draws stops before it builds anything or empties a folder.
+  const { commit, dirty } = stamp(tree ? { cwd: tree, paths: ['.'] } : target.stamp, options.out)
   const backdrop = options.backdrop ? await readFile(options.backdrop) : undefined
   // Its own temporary folder: a build empties the folder it builds into.
   const scratch = await mkdtemp(path.join(tmpdir(), 'ui-captures-'))
@@ -389,7 +412,6 @@ export async function capture(
     )
     release = await prepareOut(options.out)
 
-    const { commit, dirty } = stamp(target.stamp)
     const captures: ManifestEntry[] = []
     for (const viewport of options.viewports) {
       await opened.send('Emulation.setDeviceMetricsOverride', {
@@ -399,7 +421,7 @@ export async function capture(
         mobile: viewport.mobile
       })
       // Scrollbars take no room and draw nothing, on every platform: Linux's take 15px of a page taller than the window
-      // and macOS's take none, so the same commit lays out (and captures) alike wherever it runs.
+      // and macOS's take none, so the same tree lays out alike wherever it runs.
       await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
       let touch = false
       for (const id of selected) {
