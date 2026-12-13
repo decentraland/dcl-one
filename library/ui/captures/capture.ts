@@ -1,5 +1,7 @@
 // captures/capture.ts (`pnpm exec tsx captures/capture.ts`): photographs every view of captures/views.tsx, at each viewport, from a production build of this
 // commit, and writes the images and a manifest.json to captures/out (or --out). See the README's "Screen captures".
+// The runner walks flows: a view is a flow of one step, and a target (another app, such as Sites' buy flows) brings its
+// own build and flows, each step reached through real input. See captures/flow.ts.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { randomUUID } from 'node:crypto'
@@ -11,11 +13,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
+import { act } from './act'
+import { checkFlow, type CaptureFlowInfo } from './flow'
+import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
 import { buildFixture } from '../test/fixture-build'
 import {
   capturePath,
   checkViewIds,
+  flowStepPath,
   imageSize,
   missingTexts,
   parseCaptureArgs,
@@ -50,7 +56,43 @@ const VIEW_TIMEOUT = 30_000
 const SHOWS_TIMEOUT = 5_000
 
 type Session = Awaited<ReturnType<typeof openSession>>
-type View = { id: string; title: string; shows: string[] }
+
+/** How a path of the page's origin is answered: a file, or the page itself. */
+export type Served = { file: string } | { html: string } | undefined
+
+/** What the runner captures: a build of an app's page that mounts flows (captures/flow.ts), and how it is served. */
+export type CaptureTarget = {
+  /** Recorded in the manifest. */
+  name: string
+  /** Builds the page into `scratch`, an empty folder of its own. */
+  build(scratch: string): Promise<void>
+  /** The answer for a path of the page's origin, other than /backdrop; undefined is a 404 the flow fails on. */
+  serve(pathname: string, scratch: string): Served
+  /** Where the working tree's changes make the captures `dirty`: a folder and the paths under it, for git. */
+  stamp: { cwd: string; paths: string[] }
+  /** Draws the page with prefers-reduced-motion: what makes a drawn-at-random celebration the same each run. */
+  reducedMotion?: boolean
+}
+
+const UI_PAGE =
+  '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script>'
+
+/** C1's views, from `entry` (a page under library/ui that mounts the capture page, as captures/entry.tsx does). */
+export function uiTarget(entry: string = ENTRY): CaptureTarget {
+  return {
+    name: 'ui',
+    build: (scratch) => buildFixture(entry, scratch),
+    serve: (pathname, scratch) => {
+      if (pathname === '/') return { html: UI_PAGE }
+      const asset = /^\/assets\/([a-z0-9-]+\.webp)$/.exec(pathname)?.[1]
+      if (asset) return { file: path.join(ASSETS, asset) }
+      if (pathname === '/fixture.js' || pathname === '/fixture.css')
+        return { file: path.join(scratch, pathname.slice(1)) }
+      return undefined
+    },
+    stamp: { cwd: ROOT, paths: ['.'] }
+  }
+}
 
 // In the page: wait for the fonts and every image, then end each animation that ends and stop each one that loops
 // (a spinner) at its start, until none is left running, and leave a frame for the settled styles to paint. The same
@@ -60,29 +102,42 @@ const SETTLE = `(async () => {
   await within(document.fonts.ready, 'fonts did not load')
   await within(Promise.all([...document.images].map((image) => image.decode())), 'an image did not decode')
   for (let round = 0; round < 20; round++) {
-    let running = 0
-    for (const animation of document.getAnimations()) {
+    const animations = document.getAnimations()
+    if (!animations.length) return
+    for (const animation of animations) {
       const timing = animation.effect?.getComputedTiming()
-      if (!timing || timing.endTime === Infinity) {
+      const loops = !timing || timing.endTime === Infinity
+      if (loops) {
         animation.pause()
         animation.currentTime = 0
-      } else if (animation.playState !== 'finished') {
-        running++
-        animation.finish()
+      } else animation.finish()
+      // Its state written into the element and the animation dropped: the browser draws it as still content, with no
+      // layer of its own that it rasterizes at another quality from one run to the next.
+      try {
+        if (loops || timing.fill === 'forwards' || timing.fill === 'both') animation.commitStyles()
+      } catch {
+        // A pseudo-element's animation has no element to write into: dropped, it draws as its own style.
       }
+      animation.cancel()
     }
+    // One that started meanwhile (a spinner the page drew again) is caught by the next round.
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    if (!running) return
   }
   throw new Error('animations kept starting')
 })()`
 
+// In the page: the text of the region a step is read in (the last shown match of `within`), or of the whole page.
+const REGION = (within: string | undefined) =>
+  within
+    ? `([...document.querySelectorAll(${JSON.stringify(within)})].filter((element) => element.getClientRects().length).at(-1)?.innerText ?? '')`
+    : 'document.body.innerText'
+
 // In the page: wait, a frame at a time, until it shows every text of `shows`, compared as missingTexts does.
-const SHOWN = (shows: readonly string[]) => `(async (shows) => {
+const SHOWN = (shows: readonly string[], within?: string) => `(async (shows) => {
   const normal = (value) => value.replace(/\\s+/g, ' ').trim().toLowerCase()
   const end = Date.now() + ${SHOWS_TIMEOUT}
   do {
-    const page = normal(document.body.innerText)
+    const page = normal(${REGION(within)})
     if (shows.every((text) => page.includes(normal(text)))) return
     await new Promise((resolve) => requestAnimationFrame(resolve))
   } while (Date.now() < end)
@@ -115,12 +170,11 @@ function within<T>(promise: Promise<T>, milliseconds: number, label: string): Pr
   ]).finally(() => clearTimeout(timer))
 }
 
-function stamp(): { commit: string; dirty: boolean } {
-  const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim()
+function stamp({ cwd, paths }: CaptureTarget['stamp']): { commit: string; dirty: boolean } {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
   return {
     commit: git('rev-parse', 'HEAD'),
-    dirty: git('status', '--porcelain', '--', '.').length > 0
+    dirty: git('status', '--porcelain', '--', ...paths).length > 0
   }
 }
 
@@ -181,8 +235,23 @@ export async function prepareOut(
   return release
 }
 
-/** Serves the build, the pictures and the backdrop; records each path it could not answer. */
+const TYPES: Record<string, string> = {
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.css': 'text/css',
+  '.html': 'text/html',
+  '.json': 'application/json',
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm'
+}
+
+/** Serves the target's build and the backdrop; records each path it could not answer. */
 async function serve(
+  target: CaptureTarget,
   scratch: string,
   backdrop: Buffer | undefined,
   missing: string[]
@@ -193,14 +262,6 @@ async function serve(
   }
   const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname
-    if (pathname === '/') {
-      response
-        .writeHead(200, { 'content-type': 'text/html' })
-        .end(
-          '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script>'
-        )
-      return
-    }
     if (pathname === '/backdrop' && backdrop) {
       response.writeHead(200, { 'content-type': 'application/octet-stream' }).end(backdrop)
       return
@@ -209,19 +270,22 @@ async function serve(
       response.writeHead(204).end()
       return
     }
-    const asset = /^\/assets\/([a-z0-9-]+\.webp)$/.exec(pathname)?.[1]
-    const file = asset
-      ? path.join(ASSETS, asset)
-      : pathname === '/fixture.js' || pathname === '/fixture.css'
-        ? path.join(scratch, pathname.slice(1))
-        : undefined
-    if (!file) {
+    const served = target.serve(pathname, scratch)
+    if (!served) {
       notFound(pathname, response)
       return
     }
-    const type = asset ? 'image/webp' : pathname.endsWith('.js') ? 'text/javascript' : 'text/css'
-    readFile(file).then(
-      (bytes) => response.writeHead(200, { 'content-type': type }).end(bytes),
+    if ('html' in served) {
+      response.writeHead(200, { 'content-type': 'text/html' }).end(served.html)
+      return
+    }
+    readFile(served.file).then(
+      (bytes) =>
+        response
+          .writeHead(200, {
+            'content-type': TYPES[path.extname(served.file)] ?? 'application/octet-stream'
+          })
+          .end(bytes),
       () => notFound(pathname, response)
     )
   })
@@ -235,56 +299,97 @@ async function serve(
 type Marks = { runtime: number; console: number; requests: number; missing: number }
 
 /** What went wrong since `since`: a capture of a page that threw or failed a request is not the screen. */
-function problems(session: Session, missing: readonly string[], since: Marks): string[] {
+function problems(
+  session: Session,
+  missing: readonly string[],
+  since: Marks,
+  left: readonly string[] = []
+): string[] {
   return [
     ...session.runtimeErrors.slice(since.runtime).map((error) => `runtime error: ${error}`),
     ...session.consoleErrors.slice(since.console).map((error) => `console error: ${error}`),
     ...session.requestFailures
       .slice(since.requests)
+      // The page going where the flow hands off is no failure: the network answered it with no content.
+      .filter((failure) => !left.some((handoff) => failure.url?.startsWith(handoff)))
       .map((failure) => `request failed: ${failure.url ?? ''} ${failure.error}`),
     ...missing.slice(since.missing).map((pathname) => `not found: ${pathname}`)
   ]
 }
+
+/** The same JSON whatever order its keys were written in. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) =>
+    inner && typeof inner === 'object' && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => a.localeCompare(b)))
+      : inner
+  )
+}
+
+const HANDOFF_POLL = 50
 
 export async function capture(
   options: CaptureOptions,
   {
     log = console.log,
     entry = ENTRY,
+    target = uiTarget(entry),
+    search = '',
     onCapture
   }: {
     log?: (line: string) => void
     /** The page to build, under library/ui: one that mounts the capture page, as captures/entry.tsx does. */
     entry?: string
+    /** What to build and capture: C1's views from `entry` unless given. */
+    target?: CaptureTarget
+    /** Added to the page's address: what a test tells its page with. */
+    search?: string
     /** Awaited after each image is written, before the next: what a test holds a run with. */
     onCapture?: (capture: ManifestEntry) => Promise<void> | void
   } = {}
 ): Promise<CaptureManifest> {
   const backdrop = options.backdrop ? await readFile(options.backdrop) : undefined
-  // Its own temporary folder: buildFixture empties the folder it builds into.
+  // Its own temporary folder: a build empties the folder it builds into.
   const scratch = await mkdtemp(path.join(tmpdir(), 'ui-captures-'))
   const missing: string[] = []
   let server: Server | undefined
   let session: Session | undefined
+  let network: Network | undefined
   let release: (() => void) | undefined
   try {
-    await buildFixture(entry, scratch)
-    server = await serve(scratch, backdrop, missing)
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/${backdrop ? '?backdrop' : ''}`
+    await target.build(scratch)
+    server = await serve(target, scratch, backdrop, missing)
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const query = [backdrop ? 'backdrop' : '', search.replace(/^\?/, '')].filter(Boolean).join('&')
+    const address = `${origin}/${query ? `?${query}` : ''}`
     session = await openSession(await findBrowser())
     const opened = session
     const { product: browser } = (await opened.send('Browser.getVersion')) as { product: string }
+    const { targetInfo } = (await opened.send('Target.getTargetInfo')) as {
+      targetInfo: { targetId: string }
+    }
+    if (!opened.browserSocketUrl) throw new Error('The capture browser named no socket of its own')
+    // Before the page loads: nothing it or a window it opens asks for leaves this machine.
+    network = await holdNetwork(opened.browserSocketUrl, origin, targetInfo.targetId)
+    const held = network
+    await opened.send('DOM.enable')
+    await opened.send('Accessibility.enable')
+    if (target.reducedMotion)
+      await opened.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
+      })
 
-    await opened.navigate(origin)
-    const views = await evaluate<View[]>(opened, 'window.captureViews()')
-    checkViewIds(views.map((view) => view.id))
+    await opened.navigate(address)
+    const flows = await evaluate<CaptureFlowInfo[]>(opened, 'window.captureFlows()')
+    checkViewIds(flows.map((flow) => flow.id))
+    for (const flow of flows) checkFlow(flow)
     const selected = selectViews(
-      views.map((view) => view.id),
+      flows.map((flow) => flow.id),
       options.views
     )
     release = await prepareOut(options.out)
 
-    const { commit, dirty } = stamp()
+    const { commit, dirty } = stamp(target.stamp)
     const captures: ManifestEntry[] = []
     for (const viewport of options.viewports) {
       await opened.send('Emulation.setDeviceMetricsOverride', {
@@ -296,71 +401,143 @@ export async function capture(
       // Scrollbars take no room and draw nothing, on every platform: Linux's take 15px of a page taller than the window
       // and macOS's take none, so the same commit lays out (and captures) alike wherever it runs.
       await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
+      let touch = false
       for (const id of selected) {
-        const view = views.find((candidate) => candidate.id === id)!
-        const where = `${viewport.name} ${id}`
-        const since = {
-          runtime: opened.runtimeErrors.length,
-          console: opened.consoleErrors.length,
-          requests: opened.requestFailures.length,
-          missing: missing.length
+        const flow = flows.find((candidate) => candidate.id === id)!
+        // A phone's flow is tapped; a view takes no input, and draws as C1 did.
+        const tapped = viewport.mobile && !flow.view
+        if (tapped !== touch) {
+          await opened.send('Emulation.setTouchEmulationEnabled', {
+            enabled: tapped,
+            maxTouchPoints: 5
+          })
+          touch = tapped
         }
-        try {
-          // A fresh page per view: nothing one view leaves behind (focus, a portal, a timer) reaches the next.
-          await opened.navigate(origin)
-          await within(
-            (async () => {
-              await evaluate(opened, `window.captureDraw(${JSON.stringify(id)})`)
-              await evaluate(opened, SHOWN(view.shows))
-              await evaluate(opened, SETTLE)
-            })(),
-            VIEW_TIMEOUT,
-            'drawing and settling'
-          )
-        } catch (error) {
-          // With what the page reported meanwhile: a picture it could not find is why one did not decode.
-          throw new Error(
-            [
-              `${where}: ${error instanceof Error ? error.message : String(error)}`,
-              ...problems(opened, missing, since)
-            ].join('\n'),
-            { cause: error }
-          )
-        }
-        const page = await evaluate<{ width: number; text: string }>(
-          opened,
-          '({ width: document.documentElement.clientWidth, text: document.body.innerText })'
-        )
-        const found = problems(opened, missing, since)
-        if (page.width !== viewport.width)
-          found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
-        for (const text of missingTexts(page.text, view.shows))
-          found.push(`does not show ${JSON.stringify(text)}`)
-        if (found.length) throw new Error(`${where}:\n${found.join('\n')}`)
-
-        const shot = (await opened.send('Page.captureScreenshot', {
-          format: options.format,
-          ...(options.format === 'webp' ? { quality: options.quality } : {})
-        })) as { data: string }
-        const file = capturePath(viewport, id, options.format)
-        const target = path.join(options.out, file)
-        await mkdir(path.dirname(target), { recursive: true })
-        await writeFile(target, Buffer.from(shot.data, 'base64'))
-        const written = await readFile(target)
-        captures.push({
-          id,
-          title: view.title,
-          viewport: viewport.name,
-          file,
-          ...imageSize(written),
-          bytes: written.length,
-          sha256: sha256(written)
+        held.answer(flow.answers ?? [])
+        // A fresh page per flow: nothing one flow leaves behind (focus, a portal, a timer) reaches the next. Storage
+        // outlives a navigation on the same origin, so it is emptied first: a purchase one flow left pending is not the
+        // next one's.
+        await opened.send('Storage.clearDataForOrigin', {
+          origin: new URL(address).origin,
+          storageTypes: 'all'
         })
-        await onCapture?.(captures.at(-1)!)
-        log(where)
+        await opened.navigate(address)
+        // A tap leaves the browser's highlight over what was tapped for a moment after it: the browser's, not the app's,
+        // and caught or missed by the timing of the capture. It is inherited, so the page's root turns it off.
+        if (touch)
+          await evaluate(
+            opened,
+            `document.documentElement.style.webkitTapHighlightColor = 'transparent'`
+          )
+        held.takeHandoffs()
+        let calledBack = 0
+        const handoffs = async () => {
+          const called = await evaluate<string[]>(opened, 'window.captureHandoffs?.() ?? []')
+          const fresh = called.slice(calledBack)
+          calledBack = called.length
+          return [...held.takeHandoffs(), ...fresh]
+        }
+        const left: string[] = []
+        for (const [index, step] of flow.steps.entries()) {
+          const where = flow.view
+            ? `${viewport.name} ${id}`
+            : `${viewport.name} ${id} step ${index + 1} (${step.id})`
+          const since = {
+            runtime: opened.runtimeErrors.length,
+            console: opened.consoleErrors.length,
+            requests: opened.requestFailures.length,
+            missing: missing.length
+          }
+          const found: string[] = []
+          try {
+            await within(
+              (async () => {
+                if (index === 0)
+                  await evaluate(opened, `window.captureMount(${JSON.stringify(id)})`)
+                if (step.act) await act(opened, step.act, { touch, timeout: SHOWS_TIMEOUT })
+                if (step.handoff) {
+                  const end = Date.now() + SHOWS_TIMEOUT
+                  while (!left.length && Date.now() < end) {
+                    left.push(...(await handoffs()))
+                    if (!left.length)
+                      await new Promise((resolve) => setTimeout(resolve, HANDOFF_POLL))
+                  }
+                  if (!left.length) throw new Error(`did not hand off to ${step.handoff}`)
+                }
+                await evaluate(opened, SHOWN(step.shows, step.within))
+                await evaluate(opened, SETTLE)
+              })(),
+              VIEW_TIMEOUT,
+              'drawing and settling'
+            )
+          } catch (error) {
+            // With what the page reported meanwhile: a picture it could not find is why one did not decode.
+            throw new Error(
+              [
+                `${where}: ${error instanceof Error ? error.message : String(error)}`,
+                ...problems(opened, missing, since, left)
+              ].join('\n'),
+              { cause: error }
+            )
+          }
+          left.push(...(await handoffs()))
+          const page = await evaluate<{ width: number; text: string }>(
+            opened,
+            `({ width: document.documentElement.clientWidth, text: ${REGION(step.within)} })`
+          )
+          found.push(...problems(opened, missing, since, left))
+          if (step.handoff) {
+            for (const handoff of new Set(left))
+              if (handoff !== step.handoff)
+                found.push(`handed off to ${handoff}, not ${step.handoff}`)
+          } else for (const handoff of left) found.push(`left the app for ${handoff}`)
+          if (page.width !== viewport.width)
+            found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
+          for (const text of missingTexts(page.text, step.shows))
+            found.push(`does not show ${JSON.stringify(text)}`)
+          if (found.length) throw new Error(`${where}:\n${found.join('\n')}`)
+
+          // EXPERIMENT
+          const shot = (await opened.send('Page.captureScreenshot', {
+            format: options.format,
+            ...(options.format === 'webp' ? { quality: options.quality } : {})
+          })) as { data: string }
+          const file = flow.view
+            ? capturePath(viewport, id, options.format)
+            : flowStepPath(viewport, id, index, step.id, options.format)
+          const destination = path.join(options.out, file)
+          await mkdir(path.dirname(destination), { recursive: true })
+          await writeFile(destination, Buffer.from(shot.data, 'base64'))
+          const written = await readFile(destination)
+          const entry: ManifestEntry = {
+            id: flow.view ? id : `${id}/${step.id}`,
+            title: flow.view ? flow.title : `${flow.title}: ${step.title}`,
+            viewport: viewport.name,
+            file,
+            ...imageSize(written),
+            bytes: written.length,
+            sha256: sha256(written),
+            ...(flow.view ? {} : { flow: id, step: step.id, index: index + 1 }),
+            ...(step.handoff ? { handoff: step.handoff } : {})
+          }
+          if (index === flow.steps.length - 1 && flow.effects !== undefined) {
+            const did = await evaluate<unknown>(opened, 'window.captureEffects?.() ?? null')
+            if (canonical(did) !== canonical(flow.effects))
+              throw new Error(
+                `${where}: the flow did ${canonical(did)}, not ${canonical(flow.effects)}`
+              )
+            entry.effects = did
+          }
+          captures.push(entry)
+          await onCapture?.(entry)
+          log(flow.view ? where : `${viewport.name} ${file.slice(viewport.name.length + 1)}`)
+          if (step.release)
+            await evaluate(opened, `window.captureRelease(${JSON.stringify(step.release)})`)
+        }
       }
     }
     const manifest: CaptureManifest = {
+      ...(target.name === 'ui' ? {} : { target: target.name }),
       commit,
       dirty,
       capturedAt: new Date().toISOString(),
@@ -378,6 +555,7 @@ export async function capture(
     return manifest
   } finally {
     release?.()
+    await network?.close().catch(() => undefined)
     await releaseHarness({ session, server, scratch })
   }
 }

@@ -1,17 +1,10 @@
-// The page captures/capture.ts serves: one view at a time over a backdrop, drawn by `window.captureDraw(id)`.
+// The page captures/capture.ts serves: one view at a time over a backdrop, drawn by `window.captureMount(id)`. Each
+// view is a flow of one step (captures/flow.ts).
 import { Component, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../foundations/foundations.css'
+import './flow'
 import type { CaptureView } from './views'
-
-declare global {
-  interface Window {
-    /** Every view's id, title and the texts it shows, in order. */
-    captureViews(): { id: string; title: string; shows: readonly string[] }[]
-    /** Draws the view `id`; resolves once it is committed. Rejects for an unknown id. */
-    captureDraw(id: string): Promise<void>
-  }
-}
 
 function Drawn({ view, onDrawn }: { view: CaptureView; onDrawn: () => void }) {
   useLayoutEffect(onDrawn, [view, onDrawn])
@@ -44,8 +37,14 @@ export function mountCapturePage(views: readonly CaptureView[]): void {
   document.body.style.background = 'var(--dcl-bg-page)'
   const root = createRoot(document.getElementById('root')!)
 
-  window.captureViews = () => views.map(({ id, title, shows }) => ({ id, title, shows }))
-  window.captureDraw = (id) => {
+  window.captureFlows = () =>
+    views.map(({ id, title, shows }) => ({
+      id,
+      title,
+      view: true,
+      steps: [{ id: 'view', title, shows }]
+    }))
+  window.captureMount = (id) => {
     const view = views.find((candidate) => candidate.id === id)
     if (!view) return Promise.reject(new Error(`No capture view ${id}`))
     return new Promise((resolve, reject) =>

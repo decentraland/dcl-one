@@ -128,6 +128,17 @@ export function capturePath(viewport: Viewport, id: string, format: CaptureForma
   return `${viewport.name}/${id}.${format}`
 }
 
+/** Where a flow's step goes: `<viewport>/<flow id>/<NN>-<step>.<format>`, numbered from 01 in the flow's order. */
+export function flowStepPath(
+  viewport: Viewport,
+  flow: string,
+  index: number,
+  step: string,
+  format: CaptureFormat
+): string {
+  return `${viewport.name}/${flow}/${String(index + 1).padStart(2, '0')}-${step}.${format}`
+}
+
 /** The texts of `shows` that `text` (a page's rendered text) lacks, compared case-insensitively, whitespace collapsed. */
 export function missingTexts(text: string, shows: readonly string[]): string[] {
   const normal = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
@@ -167,9 +178,19 @@ export type ManifestEntry = {
   bytes: number
   /** Of the bytes written. */
   sha256: string
+  /** A flow's step (a view has none): the flow, the step and its place in the flow, from 1. */
+  flow?: string
+  step?: string
+  index?: number
+  /** Where the step's action left the app. */
+  handoff?: string
+  /** On a flow's last step: what the flow did, as its page reported it and the flow declared. */
+  effects?: unknown
 }
 
 export type CaptureManifest = {
+  /** The app captured, when it is not this library's views. */
+  target?: string
   /** The commit the captures were drawn from, with `dirty` when the working tree had changes under library/ui. */
   commit: string
   dirty: boolean

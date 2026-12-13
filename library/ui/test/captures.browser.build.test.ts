@@ -256,7 +256,7 @@ describe('when each view is drawn', () => {
       texts.set(
         view.id,
         await page.evaluate<string>(
-          `window.captureDraw(${JSON.stringify(view.id)}).then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.body.innerText)))))`
+          `window.captureMount(${JSON.stringify(view.id)}).then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.body.innerText)))))`
         )
       )
     const collisions = CAPTURE_VIEWS.flatMap((expected) =>
