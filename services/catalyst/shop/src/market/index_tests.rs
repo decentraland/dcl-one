@@ -7767,6 +7767,26 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
         assert_eq!(read.requests, 3 + expected_batches);
         assert_eq!(chain.requests.load(Ordering::SeqCst), read.requests);
 
+        if !strip_hash && strip_time && prior_blocks == 0 {
+            // A log from the new fork cannot borrow the opening fork's time.
+            // Fetch its timestamp, then reject the changed closing bracket.
+            chain
+                .first_header_hash
+                .lock()
+                .insert(101, chain.hash_of(100));
+            chain.calls.lock().clear();
+            let result =
+                chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
+                    .await;
+            assert!(result.err().unwrap().to_string().contains("chain changed"));
+            assert!(
+                chain
+                    .calls
+                    .lock()
+                    .iter()
+                    .any(|tag| tag == "batch [header 101]")
+            );
+        }
         chain.first_header_time.lock().insert(101, time_of(101) + 1);
         let result =
             chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
