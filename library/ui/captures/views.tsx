@@ -185,7 +185,11 @@ const SHOP_ETHEREUM: CaptureView[] = [
   {
     id: 'shop/ethereum/fee-moved',
     title: 'The fee went up before sending: confirm the new one',
-    shows: ['up to 0.0051 · you have 0.021 Confirm the new fee'],
+    // Before anything was sent: what tells it from the fee going up after the authorization.
+    shows: [
+      'Nothing was sent and nothing was charged.',
+      'up to 0.0051 · you have 0.021 Confirm the new fee'
+    ],
     render: () => (
       <ShopEthereumSend
         state={{

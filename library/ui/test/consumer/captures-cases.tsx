@@ -2,6 +2,9 @@
 import { useEffect, useState } from 'react'
 import { ItemThumb } from '@dcl/one-ui'
 import { mountCapturePage } from '../../captures/page'
+import { CAPTURE_VIEWS } from '../../captures/views'
+
+const real = (id: string) => CAPTURE_VIEWS.find((view) => view.id === id)!
 
 function Later() {
   const [shown, setShown] = useState(false)
@@ -34,6 +37,12 @@ function Throws(): never {
 }
 
 mountCapturePage([
+  // The fee going up after the authorization, under the texts of the fee going up before anything was sent.
+  {
+    ...real('shop/ethereum/fee-moved'),
+    id: 'test/captures/fee-moved-drawn-after-approval',
+    render: real('shop/ethereum/fee-moved-after-approval').render
+  },
   {
     id: 'test/captures/fine',
     title: 'Draws what it says',

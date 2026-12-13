@@ -2,7 +2,8 @@
 // commit, and writes the images and a manifest.json to captures/out (or --out). See the README's "Screen captures".
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -29,6 +30,10 @@ const ENTRY = 'captures/entry.tsx'
 const ASSETS = path.join(ROOT, 'gallery', 'src', 'examples', 'assets')
 /** Marks a folder this tool writes, from the moment it empties it: a run that stops halfway leaves it, and no manifest. */
 const MARKER = '.captures'
+/** Held by the one run writing a folder, from before it empties it until its manifest is published: `<pid> <token>`. */
+const LOCK = '.captures.lock'
+/** The folders this process is writing, so a second run in the same process is refused as one in another would be. */
+const writing = new Set<string>()
 /** How long one view may take to draw and settle. */
 const VIEW_TIMEOUT = 30_000
 /** How long a drawn view may take to show its texts (a state some views reach after their first render). */
@@ -111,24 +116,87 @@ function stamp(): { commit: string; dirty: boolean } {
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM: it runs, as another user.
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+const code = (error: unknown) => (error as NodeJS.ErrnoException).code
+
 /**
- * Empties `out` for this run and marks it as this tool's: a new or empty folder, or one this tool wrote before. Any
- * other folder is refused untouched, so a mistyped --out never deletes someone's files.
+ * Takes `out` for this run: one writer at a time, from before it empties the folder until it releases it after
+ * publishing its manifest. A second run is refused while the first runs; the lock of a run that stopped without
+ * releasing it (its process is gone) is taken over. Then empties the folder and marks it as this tool's: a new or empty
+ * folder, or one this tool wrote before. Any other folder is refused untouched, so a mistyped --out never deletes
+ * someone's files. Resolves to the release.
  */
-export async function prepareOut(out: string): Promise<void> {
-  const entries = await readdir(out).catch((error: NodeJS.ErrnoException): string[] => {
-    if (error.code === 'ENOENT') return []
+export async function prepareOut(out: string): Promise<() => Promise<void>> {
+  const entries = await readdir(out).catch((error: unknown): string[] => {
+    if (code(error) === 'ENOENT') return []
     throw error
   })
-  if (entries.length) {
-    if (!entries.includes(MARKER))
-      throw new Error(
-        `${out} is not empty and the capture tool did not write it; give --out a new folder`
-      )
-    await rm(out, { recursive: true })
-  }
+  if (entries.length && !entries.includes(MARKER))
+    throw new Error(
+      `${out} is not empty and the capture tool did not write it; give --out a new folder`
+    )
   await mkdir(out, { recursive: true })
-  await writeFile(path.join(out, MARKER), '')
+  const key = path.resolve(out)
+  const lock = path.join(out, LOCK)
+  const busy = (holder: string) =>
+    new Error(
+      `Another capture run (process ${holder.split(' ')[0] || '?'}) is writing ${out}; wait for it, or remove ${lock} if none is`
+    )
+  if (writing.has(key)) throw busy(String(process.pid))
+  const mine = `${process.pid} ${randomUUID()}`
+  const take = async () => {
+    try {
+      await writeFile(lock, mine, { flag: 'wx' })
+      return true
+    } catch (error) {
+      if (code(error) === 'EEXIST') return false
+      throw error
+    }
+  }
+  if (!(await take())) {
+    const held = await readFile(lock, 'utf8').catch(() => '')
+    const pid = Number(held.split(' ')[0])
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid)) throw busy(held)
+    // A run that stopped without releasing it. Move its lock aside atomically: of two runs taking it over, one moves
+    // it, and the other finds it gone and races for a fresh one.
+    const aside = `${lock}.${randomUUID()}`
+    try {
+      await rename(lock, aside)
+      const moved = await readFile(aside, 'utf8')
+      if (moved !== held) {
+        // Not the stale lock: a run took it over between the read and the move. Give it back.
+        await rename(aside, lock)
+        throw busy(moved)
+      }
+      await rm(aside, { force: true })
+    } catch (error) {
+      if (code(error) !== 'ENOENT') throw error
+    }
+    if (!(await take())) throw busy(await readFile(lock, 'utf8').catch(() => ''))
+  }
+  writing.add(key)
+  const release = async () => {
+    writing.delete(key)
+    await rm(lock, { force: true })
+  }
+  try {
+    for (const entry of await readdir(out))
+      if (entry !== LOCK) await rm(path.join(out, entry), { recursive: true, force: true })
+    await writeFile(path.join(out, MARKER), '')
+  } catch (error) {
+    await release()
+    throw error
+  }
+  return release
 }
 
 /** Serves the build, the pictures and the backdrop; records each path it could not answer. */
@@ -200,11 +268,14 @@ export async function capture(
   options: CaptureOptions,
   {
     log = console.log,
-    entry = ENTRY
+    entry = ENTRY,
+    onCapture
   }: {
     log?: (line: string) => void
     /** The page to build, under library/ui: one that mounts the capture page, as captures/entry.tsx does. */
     entry?: string
+    /** Awaited after each image is written, before the next: what a test holds a run with. */
+    onCapture?: (capture: ManifestEntry) => Promise<void> | void
   } = {}
 ): Promise<CaptureManifest> {
   const backdrop = options.backdrop ? await readFile(options.backdrop) : undefined
@@ -213,6 +284,7 @@ export async function capture(
   const missing: string[] = []
   let server: Server | undefined
   let session: Session | undefined
+  let release: (() => Promise<void>) | undefined
   try {
     await buildFixture(entry, scratch)
     server = await serve(scratch, backdrop, missing)
@@ -228,7 +300,7 @@ export async function capture(
       views.map((view) => view.id),
       options.views
     )
-    await prepareOut(options.out)
+    release = await prepareOut(options.out)
 
     const { commit, dirty } = stamp()
     const captures: ManifestEntry[] = []
@@ -299,6 +371,7 @@ export async function capture(
           bytes: written.length,
           sha256: sha256(written)
         })
+        await onCapture?.(captures.at(-1)!)
         log(where)
       }
     }
@@ -312,14 +385,18 @@ export async function capture(
       backdrop: backdrop ? sha256(backdrop) : null,
       captures
     }
-    // Last, once every selected image is written: a folder without it holds an unfinished run.
-    await writeFile(
-      path.join(options.out, 'manifest.json'),
-      `${JSON.stringify(manifest, null, 2)}\n`
-    )
+    // Last, once every selected image is written, and whole: written aside, then renamed into place. A folder
+    // without it holds an unfinished run.
+    const pending = path.join(options.out, `.manifest.${randomUUID()}.json`)
+    await writeFile(pending, `${JSON.stringify(manifest, null, 2)}\n`)
+    await rename(pending, path.join(options.out, 'manifest.json'))
     return manifest
   } finally {
-    await releaseHarness({ session, server, scratch })
+    try {
+      await release?.()
+    } finally {
+      await releaseHarness({ session, server, scratch })
+    }
   }
 }
 
