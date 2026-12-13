@@ -8350,8 +8350,8 @@ transaction to refresh statistics and select the same exclusive lower bound
 for every event query. A missing bound means rebuild from the start. A
 rebuild never calls an incremental work probe. A probe failure aborts the
 transaction. An empty rental or NFT probe skips only event-driven output.
-The bid fold still drains seller and acceptance repairs on both networks
-even when the sales cursor has no new events. Ownership fences, generation
+Each network's bid fold drains that network's seller and acceptance repairs
+even when its sales cursor has no new events. Ownership fences, generation
 changes and publication checks remain in their domain-specific lock order.
 
 A catalogue database serves one Ethereum/Polygon pair. The NFT worker uses

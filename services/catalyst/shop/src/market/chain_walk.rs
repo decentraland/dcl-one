@@ -1528,7 +1528,7 @@ impl FoldRange {
         self.0 < 0
     }
 
-    /// For work that must also run on idle passes, such as bid repairs.
+    /// The exclusive lower bound for every statement of the fold (-1 for a rebuild).
     pub(crate) fn since(self) -> i64 {
         self.0
     }

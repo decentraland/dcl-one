@@ -550,8 +550,8 @@ pub async fn fold_in(
     sqlx::query("SET LOCAL statement_timeout = '3600s'")
         .execute(&mut *tx)
         .await?;
-    // The statement also drains seller and acceptance repairs on both
-    // networks, even when no sale event follows the lower bound.
+    // The statement also drains this network's seller and acceptance
+    // repairs, even when no sale event follows the lower bound.
     let range = chain_walk::EventLog::Sales.prepare(tx, since).await?;
     let bids = sqlx::query(FOLD_BIDS_SQL)
         .bind(owner.net.db_name())
