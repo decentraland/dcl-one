@@ -667,19 +667,15 @@ pub async fn fold(
     since: Option<i64>,
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<FoldCounts> {
-    let since = since.unwrap_or(-1);
     let mut tx = pool.begin().await?;
     fold_settings(&mut tx).await?;
-    // The statistics the bulk insert of a catch-up has not produced yet
-    // decide the rebuild's plan; a steady-state fold keeps the ones
-    // autovacuum maintains.
-    super::chain_walk::analyze_if_stale(&mut tx, "shop", "nft_event", since < 0).await?;
+    let range = chain_walk::EventLog::Nfts.prepare(&mut tx, since).await?;
     owner.check(&mut tx).await?;
     let contracts: Vec<String> = sqlx::query_scalar("SELECT contract_address FROM shop.nft_contract WHERE network = $1 AND refold_owed FOR UPDATE")
         .bind(net.db_name())
         .fetch_all(&mut *tx)
         .await?;
-    let plan = if since >= 0 {
+    let plan = range.plan(async |since| {
         let (touched, events): (i64, bool) = sqlx::query_as(COUNT_TOUCHED_SQL)
             .bind(net.db_name())
             .bind(since)
@@ -691,10 +687,9 @@ pub async fn fold(
                 .execute(&mut *tx)
                 .await?;
         }
-        chain_walk::FoldPlan::classify(since, events || !contracts.is_empty())
-    } else {
-        chain_walk::FoldPlan::Rebuild
-    };
+        Ok(events || !contracts.is_empty())
+    }).await?;
+    let since = range.since();
     let (nfts, orders) = if plan == chain_walk::FoldPlan::Idle {
         (0, 0)
     } else {
@@ -1387,14 +1382,9 @@ impl ChainIndex for NftIndex {
     async fn lanes(
         &self,
         pool: &PgPool,
-        source: &dyn chain_walk::LogSource,
-        _anchor: (u64, i64),
-        budget: usize,
-        chunk: &mut usize,
         owner: &chain_walk::Owner,
-        cursor: Option<(u64, &str)>,
-    ) -> anyhow::Result<chain_walk::Spent> {
-        self.reset();
+        reader: &mut chain_walk::Backfill<'_>,
+    ) -> anyhow::Result<()> {
         // The private legacy order build spends a bounded share of this
         // pass. A restart resumes at the last committed step.
         let deadline = std::time::Instant::now() + LEGACY_BOOK_REBUILD_PER_PASS;
@@ -1434,10 +1424,6 @@ impl ChainIndex for NftIndex {
                 "nft index: a backfill is owed past the ready window; the publication is withdrawn"
             );
         }
-        let mut used = chain_walk::Spent::default();
-        // The cursor block's header that closed the last lane window opens
-        // the next one: one read a window, the bracket unbroken.
-        let mut opened: Option<crate::chain_index::rpc::BlockHeader> = None;
         for contract in owed {
             let Some((mut next, last)) = contract.owed() else {
                 continue;
@@ -1447,51 +1433,16 @@ impl ChainIndex for NftIndex {
                 topics: collection_topics(self.net),
             }];
             while next <= last {
-                if used.charge >= budget {
-                    return Ok(used);
-                }
                 let to = (next + 10_000 - 1).min(last);
-                // Bracketed by the cursor block's header: rows below the
-                // cursor join its prefix only when read on its branch.
-                let before = match (cursor, opened.take()) {
-                    (Some(_), Some(last)) => Some(last),
-                    (Some((block, _)), None) => {
-                        let h = source.header(block).await?;
-                        used.read(h.requests);
-                        Some(h.value)
-                    }
-                    (None, _) => None,
-                };
-                let w = source
-                    .window(casts::to_u64(next)?, casts::to_u64(to)?, &group, chunk)
+                let Some((w, times)) = reader
+                    .read(casts::to_u64(next)?, casts::to_u64(to)?, &group)
                     .await
                     .with_context(|| {
                         format!("backfill of {} [{next}, {to}]", contract.contract_address)
-                    })?;
-                used.window(&w);
-                source.lane_read();
-                let times = source.block_times(&w.logs).await?;
-                used.read(times.requests);
-                let times = times.value;
-                if let (Some(before), Some((block, stored))) = (before, cursor) {
-                    let after = source.header(block).await?;
-                    used.read(after.requests);
-                    anyhow::ensure!(
-                        before == after.value,
-                        "chain changed while backfilling {}",
-                        contract.contract_address
-                    );
-                    if after.value.hash != stored {
-                        return Err(chain_walk::Diverged {
-                            block,
-                            stored: stored.to_string(),
-                            chain: after.value.hash,
-                            requests: used.requests,
-                        }
-                        .into());
-                    }
-                    opened = Some(after.value);
-                }
+                    })?
+                else {
+                    return Ok(());
+                };
                 let mut rows = Vec::new();
                 for log in &w.logs {
                     if let Ok(Some(row)) = decode_log(
@@ -1537,7 +1488,7 @@ impl ChainIndex for NftIndex {
             }
             tracing::info!(network = self.net.db_name(), contract = %contract.contract_address, "nft index: backfill complete; its tokens are refolded at the next fold");
         }
-        Ok(used)
+        Ok(())
     }
 }
 

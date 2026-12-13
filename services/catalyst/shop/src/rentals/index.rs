@@ -676,19 +676,17 @@ pub(super) async fn fold(
     } else {
         false
     };
-    let since = if new_generation {
-        -1
-    } else {
-        since.unwrap_or(-1)
-    };
     sqlx::query("SET LOCAL statement_timeout = '600s'")
         .execute(&mut *tx)
         .await?;
-    chain_walk::analyze_if_stale(&mut tx, "shop", "rental_event", since < 0).await?;
-    let events = since >= 0 && has_events_since(&mut tx, chain, venue, since).await?;
-    let plan = chain_walk::FoldPlan::classify(since, events);
+    let range = chain_walk::EventLog::Rentals
+        .prepare(&mut tx, if new_generation { None } else { since })
+        .await?;
+    let plan = range
+        .plan(async |since| has_events_since(&mut tx, chain, venue, since).await)
+        .await?;
     let written = if plan != chain_walk::FoldPlan::Idle {
-        let verdicts = changed_verdicts(&mut tx, chain, venue, since, None).await?;
+        let verdicts = changed_verdicts(&mut tx, chain, venue, range.since(), None).await?;
         apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
     } else {
         0

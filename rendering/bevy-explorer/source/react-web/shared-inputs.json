@@ -1491,6 +1491,10 @@
           "kind": "regular"
         },
         {
+          "name": "routes.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "routes.ts",
           "kind": "regular"
         },
@@ -15149,7 +15153,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "33432cc79edeedf66f2ceb076780ea11ae2a5bdab65d122fc534f8b064b7ffff"
+      "sha256": "5ea9efc03933d292460894afaaf86dd8384d3fcd96aa632c843d4e75fc3a8b8d"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -19685,11 +19689,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
-      "sha256": "ca5c055d79ea8fcaa12b695ef9bf3ebcf810b931b8e5fa41482691ade3f6a8bb"
+      "sha256": "9f6ec9c7a42f85994289d1d936420a142c6b32f1e69ac98376941c0436cce290"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "838a32139874564dad5e81bf6133aefb111a3d57ff820bd0ea0e007ba009646c"
+      "sha256": "de29dd3a007bcaff9cb8c18e572110f058a3acb78c2945cdf9e5cf6e4de059c4"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -20765,11 +20769,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "5cfe287860df343f3c47704c2d24c17dc49e0a0525840bcd312c6cc7a3692fcd"
+      "sha256": "87cc339f225e4ba11c3cb1f5e5dcbd3116c7b5a05a35585ce24ab639b327ef14"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "7c4c6af8318e198a7a963a909b58c13886cb5518e2d37bf0f6e01535f06b72e4"
+      "sha256": "a3a2cd693080291b73e009cc65837d6509a47ef4ad4dfc11e74aa5875309f994"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -21297,11 +21301,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
-      "sha256": "be2d68189c5fd2e9a98617953d80e20f4bfa9352a72886f46e352ce9080c1e13"
+      "sha256": "2ca44c3496ad940569a9cb442b20832a229c72eba9fdf465ae645135df16cef5"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.tsx",
-      "sha256": "45bb6579d08d472cd804b251ea50ac025c8c2b794ba5842f550103dcdc43683a"
+      "sha256": "357cdc5f4d7fb7fe954f379ef5dd5e8090096990a2ecae7cbcf68400459bfad3"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.module.css",
@@ -21381,7 +21385,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "sha256": "b1181ea72a5e17bfb2e65d683d3e888ea14126ed9b3aa84fbc9abf6bc75a28db"
+      "sha256": "4021e10994058b2cbd15fb33bf96bcfa7c96159cec4894fc582d501582d28da2"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileError.tsx",
@@ -21437,7 +21441,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "sha256": "173b6e3e07f02f4edb1a0754548a9663660049ef47e0991db78e79e6db1b81a7"
+      "sha256": "9f20797d1cf3c2d4b3d2ae3a4f9821ed853fd3e60bcd8fb87773b45e7e55049a"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileReferrals.module.css",
@@ -21965,7 +21969,7 @@
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",
-      "sha256": "464c3e02a8780ca7180b0bcb46d82fde67adc238c4930ed8a25f0537b4b2123e"
+      "sha256": "ff1e77df29a3d84b1d19e2177427295764e8e0df2345893b9c5b22e34ab5d090"
     },
     {
       "path": "library/ui/components/EquippedItemCard/EquippedItemCard.module.css",
@@ -22617,11 +22621,11 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
-      "sha256": "7f9d70272300fd70686ddca460e3fd7de968a00a9ae1bf77b5912bba6855fdd4"
+      "sha256": "74e31477d074fe91e959bee33e8b3cf78646a1bb683e4eca126435056e6b90c5"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "147f0f85beea0602bbdb90be26289480e6bdf991898b51f47b5778bb5655f126"
+      "sha256": "bb119bdcc4fd7176c1262cd4d97afa464cb177c0dae26facb00e2eafcef3aefd"
     },
     {
       "path": "library/ui/components/VideoCard/VideoCard.module.css",
@@ -69729,32 +69733,32 @@
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/foundations/icons/shop.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/foundations/icons/shop.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/foundations/icons/shop.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -73089,6 +73093,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/components/SearchBar/useSearchOptions.ts",
       "kind": "native:runtime"
     },
@@ -73115,6 +73134,21 @@
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
     {

@@ -32,7 +32,8 @@ Its internal modules and stylesheets are private, including for HUD consumers.
 A script under apps/ that imports a library/ui module by a relative path
 (`import`, `export ... from`, `import()`, `require()`, `vi.mock()`) fails the same
 way; stylesheets and the Node-only build, capture and Figma review tooling listed
-in SHARED_RELATIVE_TOOLING keep their paths.
+in SHARED_RELATIVE_TOOLING keep their paths, and so does the capture runner
+(CAPTURE_TOOLING) in the Sites capture tooling only.
 
 `--kit-ceiling` is a check: for every component kit under KIT_PATHS (app-owned
 kits whose consumers can already import library/ui/components) it fails when the
@@ -658,12 +659,16 @@ SHARED_IMPORT_KEPT = frozenset(
 SHARED_RELATIVE_TOOLING = frozenset({
     'library/ui/vite-assets.ts',  # build-time asset pruning for hosts of the shared entry
     'library/ui/figma/review/scripts/capture-browser.mjs',  # the headless browser launcher of the capture tests
-    # The screen capture runner, which an app drives with a target of its own (apps/sites/src/captures), its options
-    # and the flows it walks. Not captures/capture.ts: that is library/ui's target, built with library/ui's tooling.
+})
+# The screen capture runner, its options and the flows it walks: imported by relative path only by the Sites capture
+# tooling, which drives the runner with a target of its own. Not captures/capture.ts: that is library/ui's target, built
+# with library/ui's tooling.
+CAPTURE_TOOLING = frozenset({
     'library/ui/captures/runner.ts',
     'library/ui/captures/options.ts',
     'library/ui/captures/flow.ts',
 })
+CAPTURE_TOOLING_ROOT = 'apps/sites/src/captures/'
 STYLESHEET_SPECIFIER = re.compile(r'\.css(?:\?\S*)?$')
 
 
@@ -687,14 +692,17 @@ def module_specifiers(text):
 
 def relative_shared_imports(name, text):
     """The relative specifiers in a file's source that reach into library/ui for a module other than a stylesheet or
-    the listed tooling."""
+    the listed tooling (the capture runner's files only from the Sites capture tooling)."""
     found = []
     for specifier in module_specifiers(text):
         if not specifier.startswith(('./', '../')) or STYLESHEET_SPECIFIER.search(specifier):
             continue
         target = posixpath.normpath(posixpath.join(posixpath.dirname(name), specifier.split('?')[0]))
-        if (target == 'library/ui' or target.startswith('library/ui/')) and target not in SHARED_RELATIVE_TOOLING:
-            found.append(specifier)
+        if not (target == 'library/ui' or target.startswith('library/ui/')) or target in SHARED_RELATIVE_TOOLING:
+            continue
+        if target in CAPTURE_TOOLING and name.startswith(CAPTURE_TOOLING_ROOT):
+            continue
+        found.append(specifier)
     return found
 
 

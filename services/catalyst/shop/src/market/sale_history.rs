@@ -531,21 +531,13 @@ async fn repair_window(
     } else {
         None
     };
-    let after = source.header(anchor).await?;
-    used.read(after.requests);
-    ensure!(
-        before.value == after.value,
-        "chain changed during sales history repair"
-    );
-    if after.value.hash != hash {
-        return Err(chain_walk::Diverged {
-            block: anchor,
-            stored: hash.into(),
-            chain: after.value.hash,
-            requests: used.requests,
-        }
-        .into());
-    }
+    used.close_bracket(
+        source,
+        (anchor, hash),
+        before.value,
+        "during sales history repair",
+    )
+    .await?;
     validate_window(ix, &window.logs, &times.value)?;
     let mut tx = pool.begin().await?;
     // Book repair and folding share the cursor-first order. Trade-events

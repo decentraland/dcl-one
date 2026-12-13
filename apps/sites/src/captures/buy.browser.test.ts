@@ -2,7 +2,8 @@
 // Every buy flow (flows.tsx) walked by library/ui's capture runner over the Sites target, at both viewports and scale 1:
 // each step shows its texts and each flow does what it says it does, or the run fails naming the flow and step. One
 // Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order. A flow that
-// sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects.
+// sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects, or at the step whose
+// picked row it lost.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -79,6 +80,22 @@ describe("the Shop's buy flows", () => {
     RUN_TIMEOUT,
   );
 
+  it(
+    "should draw each width the same whichever width runs first, with each tap and click walked through",
+    async () => {
+      // The cart's flow taps and clicks Add, Checkout and Buy. A phone's tap leaves its control pressed for a moment,
+      // and a phone before a desktop left touch input on for it; either one changed the images from run to run.
+      const views = ["shop/buy/ethereum-item"];
+      const drawn = async (out: string, viewports: string) =>
+        (await run(out, views, { viewports })).captures.map((entry) => `${entry.file} ${entry.sha256}`).sort();
+      const first = await drawn("desktop-first", "desktop,mobile");
+      expect(first.some((entry) => entry.startsWith("desktop/"))).toBe(true);
+      expect(first.some((entry) => entry.startsWith("mobile/"))).toBe(true);
+      expect(await drawn("mobile-first", "mobile,desktop")).toEqual(first);
+    },
+    RUN_TIMEOUT,
+  );
+
   it.each([
     ["the Ethereum order sent to another contract", "shop/control/destination", "step 5 (complete)", '"to":"0x8e5600000000000000000000000000000000d539"'],
     ["a purchase signed for another chain", "shop/control/relay-chain", "step 4 (complete)", '"chain":1,'],
@@ -98,6 +115,26 @@ describe("the Shop's buy flows", () => {
       const [did, expected] = message.split(", not ");
       expect(did).toContain(sent);
       expect(expected).not.toContain(sent);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it.each([
+    ["an email account's", "shop/control/unpicked-mana-web2"],
+    ["a wallet's", "shop/control/unpicked-mana-web3"],
+  ])(
+    "should refuse %s MANA row a press never picks at the step that picks it, before Buy, at both widths",
+    async (_, flow) => {
+      for (const viewport of ["desktop", "mobile"]) {
+        const failure = await run("control", [flow], { viewports: viewport, search: "controls" }).then(
+          () => null,
+          (error: unknown) => error,
+        );
+        expect(failure, viewport).toBeInstanceOf(Error);
+        expect((failure as Error).message, viewport).toContain(
+          `${viewport} ${flow} step 3 (mana): checkbox /^polygon mana/i in [role="dialog"], dialog is not checked`,
+        );
+      }
     },
     RUN_TIMEOUT,
   );
