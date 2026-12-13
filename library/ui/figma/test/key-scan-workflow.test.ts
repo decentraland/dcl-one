@@ -582,6 +582,8 @@ describe('when the privileged scan reads the url allowlist', () => {
     })
     gitIn(
       job,
+      '-c',
+      'maintenance.auto=false',
       'fetch',
       '-q',
       path.join(root, 'key-scan-input/commits.bundle'),
