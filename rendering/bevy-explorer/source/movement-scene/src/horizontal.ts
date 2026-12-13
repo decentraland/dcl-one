@@ -143,7 +143,7 @@ function smoothDamp(current: number, target: number, rate: number, smoothTime: n
   return out;
 }
 
-function step(s: State, c: StepInput, h: number) {
+function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
   const prevT0 = s.t0;
   const t0 = s.t;
   s.t0 = t0;
@@ -196,7 +196,7 @@ function step(s: State, c: StepInput, h: number) {
   // step after the stun.
   if (stun) { s.vx = 0; s.vz = 0; }
 
-  const damping = c.grounded ? EXTERNAL_ENV_DRAG + EXTERNAL_GROUND_FRICTION : EXTERNAL_ENV_DRAG;
+  const damping = pushGrounded ? EXTERNAL_ENV_DRAG + EXTERNAL_GROUND_FRICTION : EXTERNAL_ENV_DRAG;
   const ef = Math.exp(-damping * h);
   s.ex *= ef; s.ez *= ef;
   const es = s.ex * s.ex + s.ez * s.ez;
@@ -225,9 +225,9 @@ function airLaunch(s: State, c: StepInput) {
   s.vz = right.z * s.ax + fwd.z * s.az;
 }
 
-function advance(s: State, c: StepInput, time: number) {
+function advance(s: State, c: StepInput, time: number, pushGrounded: boolean) {
   const n = stepsFor(time);
-  for (let k = 0; k < n; k++) step(s, c, time / n);
+  for (let k = 0; k < n; k++) step(s, c, time / n, pushGrounded);
 }
 
 // `push`: a push velocity for this tick only, which the reply carries through the cuts with the pushes this model fades
@@ -244,7 +244,9 @@ export function updateHorizontalVelocity(push: { x: number, z: number } = { x: 0
   // The steps up to this frame use the previous tick's keys, but leaving an edge applies to them at once, so a release a
   // frame before an edge is a release in the air past it.
   if (leftEdge) prevInput.grounded = false;
-  advance(state, prevInput, tickAdvance);
+  // The pushes fade as on the ground only while the vertical model, which ran before, has the avatar on it this tick: a
+  // push that launches the avatar, or one that carried it off its support, fades as in the air from that tick.
+  advance(state, prevInput, tickAdvance, prevInput.grounded && grounded);
 
   composeHorizontalReply(state.vx, state.vz, state.ex + push.x, state.ez + push.z,
     input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());
