@@ -2700,9 +2700,11 @@ pub struct EngineMovementControl {
     pub suppress_avatar_physics: HashSet<&'static str>,
     /// Scene-driven `AvatarMovement` is ignored (physics suppressed) until a tick
     /// initiated strictly after this time (engine dispatch clock, `last_sent` secs)
-    /// is received. Set by `movePlayerTo` when it imposes a facing, so the imposed
-    /// orientation survives until the controller scene reads the new transform and
-    /// echoes it back, rather than being clobbered by an in-flight stale tick.
+    /// is received. Set by `movePlayerTo` when it places the player (at once, or at the
+    /// end of a timed move), so no in-flight stale tick moves it from there, the
+    /// controller scene sees the placement as a move without a requested velocity, and
+    /// an imposed orientation survives until the scene reads the new transform and
+    /// echoes it back.
     pub accept_movement_after: f64,
 }
 

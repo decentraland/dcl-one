@@ -72,6 +72,7 @@ import roadIcon from "./landbranch-assets/road.svg";
 import districtIcon from "./landbranch-assets/district.svg";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { nodeMapImage } from "@web-core/thumbnail";
 import "./landbranch.css";
 import "./landpdp.css";
 
@@ -609,6 +610,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const web3 = useLandActions();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
+  // The LAND as its buy dialog shows it: its name, its map picture (from the node, as its card draws it) and whether it
+  // is a parcel or an Estate.
+  const landDisplay = { name: nft.name ?? "", thumbnail: nodeMapImage(nft.image), category: nft.category ?? undefined };
   const rentalOpen = isRentalOpen(rental);
   const isOwner = isOwnedBy(asset, account, rental);
   // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
@@ -765,6 +769,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
       {buying && order && priceWei && order.tradeId ? (
         <LandTradeBuy
           name={nft.name}
+          display={landDisplay}
           tradeId={order.tradeId}
           quoted={priceWei as ManaWei}
           land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
@@ -777,6 +782,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
       {buying && order && priceWei && !order.tradeId ? (
         <LegacyOrderBuy
           name={nft.name}
+          display={landDisplay}
           contractAddress={nft.contractAddress}
           tokenId={nft.tokenId}
           order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}

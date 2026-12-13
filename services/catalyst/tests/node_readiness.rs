@@ -416,10 +416,10 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     // SQL-only jobs that no cleanup standby list names and whose pass cannot
     // fail in this fixture, so their lease stays where it was first taken.
     let jobs = ["fleet-rate-limit-sweep", "storage-staging-sweep"];
-    // The backend holding both leases, and the lower of their generations.
+    // The backend holding both leases, and their generations in job name order.
     let holder = || async {
-        sqlx::query_as::<_, (i32, i64)>(
-            "SELECT l.pid, min(f.generation) FROM pg_locks l
+        sqlx::query_as::<_, (i32, Vec<i64>)>(
+            "SELECT l.pid, array_agg(f.generation ORDER BY f.name) FROM pg_locks l
              JOIN ops.job_lease_fence f ON f.namespace=$1 AND hashtext(f.name)::oid=l.objid
              WHERE l.locktype='advisory' AND l.granted AND l.objsubid=2
                AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
@@ -455,7 +455,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         None,
     )
     .await;
-    let (original, generation) = tokio::time::timeout(Duration::from_secs(60), async {
+    let (original, generations) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(held) = holder().await {
                 break held;
@@ -493,7 +493,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     );
     // The standby polls for the leases the primary holds and takes none of these.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(holder().await, Some((original, generation)));
+    assert_eq!(holder().await, Some((original, generations.clone())));
     // By lock key: every lease the primary holds once it has run for a while.
     let on_primary = leases(original).await;
     assert!(on_primary.len() > jobs.len());
@@ -508,7 +508,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let (successor, claimed) = tokio::time::timeout(Duration::from_secs(120), async {
+    let successor = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             assert!(standby.try_wait().unwrap().is_none(), "standby exited");
             let swept: bool = sqlx::query_scalar(
@@ -518,10 +518,10 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .await
             .unwrap();
             if swept
-                && let Some(held) = holder().await
-                && held.0 != original
+                && let Some((pid, _)) = holder().await
+                && pid != original
             {
-                break held;
+                break pid;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -532,10 +532,28 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         "the standby held the general leases and swept the bucket in {:?}",
         started.elapsed()
     );
-    assert!(
-        claimed > generation,
-        "the successor claimed a later generation: {claimed} after {generation}"
-    );
+    // The advisory locks are visible before the fence updates commit.
+    let mut last = None;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(standby.try_wait().unwrap().is_none(), "standby exited");
+            last = holder().await;
+            if let Some((pid, ref claimed)) = last
+                && pid == successor
+                && claimed.iter().zip(&generations).all(|(new, old)| new > old)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "standby PID {successor} failed to advance both fences past {generations:?}, \
+             last (PID, generations) was {last:?}"
+        )
+    });
     // Every lease the primary held, not only the cleanup leases, is taken here.
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {

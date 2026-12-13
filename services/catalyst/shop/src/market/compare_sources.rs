@@ -304,7 +304,9 @@ async fn rpc_read(
 ) -> anyhow::Result<AcceptedRead> {
     let before = source.header(to).await?.value;
     let window = source.window(from, to, groups, chunk).await?;
-    let times = source.block_times(&window.logs).await?.value;
+    let times = chain_walk::window_times(source, &window.logs, &before)
+        .await?
+        .value;
     let reached = if window.reached == to {
         None
     } else {
