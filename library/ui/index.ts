@@ -155,6 +155,12 @@ export type {
 
 export { ProfilePic } from './components/ProfilePic/ProfilePic'
 export type { ProfilePicProps, ProfilePicSize } from './components/ProfilePic/ProfilePic'
+export { VideoCard } from './components/VideoCard/VideoCard'
+export type {
+  VideoCardItem,
+  VideoCardLabels,
+  VideoCardProps
+} from './components/VideoCard/VideoCard'
 
 export {
   BrowseControl,
