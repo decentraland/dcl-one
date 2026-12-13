@@ -5721,7 +5721,28 @@ async fn a_pass_that_admits_a_late_collection_holds_its_fold_and_the_next_publis
         return;
     };
     let (c1_urn, late_urn) = t.urns();
+    // The same instance still holds the catalogue from its first solo pass.
+    // A second pass must discover the new contract without an explicit reset.
+    let at = t.head + 10;
+    let groups =
+        t.ix.groups(&t.db.pool, at, at, (at, time_of(at)))
+            .await
+            .unwrap();
+    assert!(
+        !groups
+            .iter()
+            .any(|g| g.addresses.iter().any(|address| address == t.late))
+    );
     let held = pass(&t.st, &t.url, &t.ix).await;
+    let groups =
+        t.ix.groups(&t.db.pool, at, at, (at, time_of(at)))
+            .await
+            .unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.addresses.iter().any(|address| address == t.late))
+    );
     assert!(!held.folded && !held.published, "{held:?}");
     let c = t.cursor().await;
     assert!(
@@ -10852,6 +10873,8 @@ mod supervisor {
             assert!(!self.abandon_panics, "a hooked index's cleanup panicked");
             self.inner().abandon()
         }
+        // Hooked exercises supervisor scheduling without backfill lanes.
+        // Solo lane tests use the concrete index directly.
         fn begin_pass(&self) {
             self.inner().begin_pass()
         }
