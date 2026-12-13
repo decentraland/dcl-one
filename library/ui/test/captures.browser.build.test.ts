@@ -29,23 +29,43 @@ afterAll(() => rm(scratch, { recursive: true, force: true }))
 const quiet = () => undefined
 const BUSY = 'Another capture run is writing'
 
-/** captures/capture.ts's prepareOut in another process: `held` once it holds `out`, `exited` with its code. */
-function otherProcess(out: string) {
+/**
+ * captures/capture.ts's prepareOut in another process (test/consumer/captures-holder.ts): `held` once it holds `out`,
+ * `removed` with the entry it stopped after (in mode `stop-in-emptying`), each null if it ends first; `exited` with its
+ * code once its output is all read.
+ */
+function otherProcess(out: string, ...mode: string[]) {
   const child = spawn(
     process.execPath,
-    ['--import', 'tsx', 'test/consumer/captures-holder.ts', out],
+    ['--import', 'tsx', 'test/consumer/captures-holder.ts', out, ...mode],
     {
       cwd: path.resolve(import.meta.dirname, '..')
     }
   )
+  let stdout = ''
   let stderr = ''
+  child.stdout.on('data', (chunk) => (stdout += String(chunk)))
   child.stderr.on('data', (chunk) => (stderr += String(chunk)))
-  const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)))
-  const held = new Promise<boolean>((resolve) => {
-    child.stdout.on('data', (chunk) => String(chunk).includes('held') && resolve(true))
-    void exited.then(() => resolve(false))
-  })
-  return { held, exited, stderr: () => stderr, kill: () => child.kill('SIGKILL') }
+  const exited = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)))
+  const said = (line: RegExp) =>
+    new Promise<string | null>((resolve) => {
+      const check = () => {
+        const match = line.exec(stdout)
+        if (match) resolve(match[1] ?? match[0])
+      }
+      child.stdout.on('data', check)
+      void exited.then(() => {
+        check()
+        resolve(null)
+      })
+    })
+  return {
+    held: said(/^held$/m).then(Boolean),
+    removed: said(/^removed (.+)$/m),
+    exited,
+    stderr: () => stderr,
+    kill: () => child.kill('SIGKILL')
+  }
 }
 
 const sha = async (file: string) =>
@@ -371,5 +391,40 @@ describe('when two runs write the same folder', () => {
       release()
     },
     HARNESS_START_TIMEOUT
+  )
+})
+
+describe('when a run stops while emptying a finished folder', () => {
+  it(
+    'should have dropped the manifest before any image, so the folder never names a file it lost',
+    async () => {
+      const out = path.join(scratch, 'stopped-emptying')
+      const args = ['--scale', '1', '--views', 'shop/ethereum/complete']
+      const before = await capture(parseCaptureArgs(args, out), { log: quiet })
+      expect(before.captures.map((entry) => entry.file)).toEqual([
+        'desktop/shop/ethereum/complete.png',
+        'mobile/shop/ethereum/complete.png'
+      ])
+      const other = otherProcess(out, 'stop-in-emptying')
+      let removed: string | null
+      try {
+        // Null if it holds the folder without stopping: nothing to wait for then, and it is killed below.
+        removed = await Promise.race([other.removed, other.held.then(() => null)])
+      } finally {
+        other.kill()
+      }
+      expect(await other.exited).toBe(null)
+      // Killed after removing one viewport's images and before the other's; the folder as it was left:
+      expect(['desktop', 'mobile']).toContain(removed)
+      expect(await readdir(out)).toEqual([
+        '.captures',
+        removed === 'desktop' ? 'mobile' : 'desktop'
+      ])
+      const after = await capture(parseCaptureArgs(args, out), { log: quiet })
+      expect(JSON.parse(await readFile(path.join(out, 'manifest.json'), 'utf8'))).toEqual(after)
+      for (const entry of after.captures)
+        expect(await sha(path.join(out, entry.file))).toBe(entry.sha256)
+    },
+    HARNESS_START_TIMEOUT * 3
   )
 })

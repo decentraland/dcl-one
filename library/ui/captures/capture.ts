@@ -42,6 +42,8 @@ const OWN = '.captures'
  */
 const LOCK = path.join(OWN, 'lock')
 const SQLITE_BUSY = 5
+/** Written last, once every image is: a folder without it holds a run that stopped. */
+const MANIFEST = 'manifest.json'
 /** How long one view may take to draw and settle. */
 const VIEW_TIMEOUT = 30_000
 /** How long a drawn view may take to show its texts (a state some views reach after their first render). */
@@ -129,7 +131,15 @@ const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
  * is refused untouched, so a mistyped --out never deletes someone's files; so is one another run is writing. Returns
  * the release.
  */
-export async function prepareOut(out: string): Promise<() => void> {
+export async function prepareOut(
+  out: string,
+  {
+    onRemove
+  }: {
+    /** Awaited after each entry is removed: what a test stops an emptying with. */
+    onRemove?: (entry: string) => Promise<void> | void
+  } = {}
+): Promise<() => void> {
   const entries = await readdir(out).catch((error: NodeJS.ErrnoException): string[] => {
     if (error.code === 'ENOENT') return []
     throw error
@@ -157,8 +167,13 @@ export async function prepareOut(out: string): Promise<() => void> {
     if (lock.isOpen) lock.close()
   }
   try {
-    for (const entry of await readdir(out))
-      if (entry !== OWN) await rm(path.join(out, entry), { recursive: true, force: true })
+    // The manifest first: from then until the next one is published, the folder names no image it may have lost.
+    const entries = (await readdir(out)).filter((entry) => entry !== OWN)
+    entries.sort((a, b) => Number(b === MANIFEST) - Number(a === MANIFEST))
+    for (const entry of entries) {
+      await rm(path.join(out, entry), { recursive: true, force: true })
+      await onRemove?.(entry)
+    }
   } catch (error) {
     release()
     throw error
@@ -356,7 +371,7 @@ export async function capture(
     // without it holds an unfinished run.
     const pending = path.join(options.out, `.manifest.${randomUUID()}.json`)
     await writeFile(pending, `${JSON.stringify(manifest, null, 2)}\n`)
-    await rename(pending, path.join(options.out, 'manifest.json'))
+    await rename(pending, path.join(options.out, MANIFEST))
     return manifest
   } finally {
     release?.()
