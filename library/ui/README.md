@@ -70,7 +70,9 @@ pnpm exec tsx captures/capture.ts  # every screen of captures/views.tsx as PNGs 
 
 ## Screen captures
 
-`pnpm exec tsx captures/capture.ts` photographs app screens in each of their states: the real components, built for production from this commit and drawn in Chrome from fixed data, at 1440×900 and 390×844 CSS pixels, twice the pixels by default. It writes `<viewport>/<id>.png` and a `manifest.json` to `captures/out`: the commit and whether `library/ui` had local changes, the browser, and each image's size and sha256. A folder without the manifest holds a run that stopped. The same commit gives the same bytes, so two runs can be compared file by file.
+`pnpm exec tsx captures/capture.ts` photographs app screens in each of their states: the real components, built for production from the working tree and drawn in Chrome from fixed data, at 1440×900 and 390×844 CSS pixels, twice the pixels by default. It writes `<viewport>/<id>.png` (`.webp` with `--format webp`) and a `manifest.json` to `captures/out`: the commit, whether `library/ui` differed from it when the run started (the output folder aside), the browser, and each image's size and sha256. A folder without the manifest holds a run that stopped.
+
+Animations are settled before each capture: one that ends is drawn ended, and one that loops (a spinner) at its start. Two runs on the same machine and browser then give the same bytes, except where the browser scales a picture: with GPU rasterization, as on a Mac, it can draw one at another quality from one run to the next. So a file-by-file comparison of two runs is not yet a reliable sign of a visual change.
 
 The screens are the views in [captures/views.tsx](captures/views.tsx), one per state, named `<area>/<flow>/<state>`. Each names the texts that tell its state apart, and a run fails when a view lacks one, throws, logs an error, misses a request or lays out at another width. Add a view where a screen or state is built. Pictures come from the gallery's (`gallery/src/examples/assets`, served at `/assets/`), since cards load only https or root-relative images.
 

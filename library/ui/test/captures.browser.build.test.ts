@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { capture, prepareOut } from '../captures/capture'
 import {
@@ -116,9 +116,10 @@ describe('when every view is captured', () => {
 })
 
 describe('when the same views are captured again', () => {
-  // A spinner, a dialog's entrance and a picture: each must come out the same, or a comparison between commits
-  // would report changes nobody made.
-  const views = ['shop/ethereum/checking', 'shop/ethereum/complete']
+  // Real screens with spinners and a dialog's entrance, which came out at another raster quality from one run to the
+  // next before animations were settled into still content. None draws a picture the browser scales: on a GPU those
+  // still can (see the README).
+  const views = ['shop/ethereum/checking', 'shop/ethereum/sending-first']
 
   it(
     'should give the same pixels',
@@ -137,6 +138,63 @@ describe('when the same views are captured again', () => {
     },
     HARNESS_START_TIMEOUT * 4
   )
+})
+
+describe('when a run says which tree it drew', () => {
+  // A repository of its own: library/ui is in whatever state the developer left it.
+  const tree = () => path.join(scratch, 'tree')
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: tree(), stdio: 'pipe' })
+  const run = (out: string, root = tree()) =>
+    capture(
+      parseCaptureArgs(
+        ['--scale', '1', '--viewports', 'desktop', '--views', 'test/captures/fine'],
+        out
+      ),
+      {
+        log: quiet,
+        entry: 'test/consumer/captures-cases.tsx',
+        tree: root
+      }
+    )
+
+  beforeAll(async () => {
+    await mkdir(path.join(tree(), 'src'), { recursive: true })
+    await writeFile(path.join(tree(), 'src', 'view.tsx'), 'export {}\n')
+    git('init', '-q')
+    git('add', '.')
+    git(
+      '-c',
+      'user.name=Captures',
+      '-c',
+      'user.email=captures@example.com',
+      'commit',
+      '-qm',
+      'start'
+    )
+  })
+
+  it(
+    'should be clean on a first run and on a rerun into a folder inside the tree, and dirty once a source changes',
+    async () => {
+      const out = path.join(tree(), 'shots')
+      expect((await run(out)).dirty).toBe(false)
+      expect((await run(out)).dirty).toBe(false)
+      await writeFile(path.join(tree(), 'src', 'view.tsx'), 'export const changed = true\n')
+      expect((await run(out)).dirty).toBe(true)
+    },
+    HARNESS_START_TIMEOUT * 4
+  )
+
+  it('should stop before it builds or empties the folder when it cannot read the tree', async () => {
+    const out = path.join(scratch, 'kept')
+    await mkdir(path.join(out, '.captures'), { recursive: true })
+    await writeFile(path.join(out, 'manifest.json'), '{}')
+    const elsewhere = path.join(scratch, 'not-a-repository')
+    await mkdir(elsewhere, { recursive: true })
+    await expect(run(out, elsewhere)).rejects.toThrow(/not a git repository/)
+    expect((await readdir(out)).sort()).toEqual(['.captures', 'manifest.json'])
+  })
 })
 
 describe('when the output folder is prepared', () => {
@@ -210,6 +268,17 @@ describe('when a view breaks a rule', () => {
       expect([taller!.width, taller!.height]).toEqual([1440, 900])
     },
     HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should stop an animation that loops where it starts, as drawn still, and draw it the same on the next run',
+    async () => {
+      const [spins, still] = (await run('test/captures/spins,test/captures/spins-still')).captures
+      expect(spins!.sha256).toBe(still!.sha256)
+      const [again] = (await run('test/captures/spins')).captures
+      expect(again!.sha256).toBe(spins!.sha256)
+    },
+    HARNESS_START_TIMEOUT * 3
   )
 
   it(

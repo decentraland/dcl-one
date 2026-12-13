@@ -1,5 +1,5 @@
-// The screens captures/capture.ts photographs: each one the real components, drawn from fixed data, so the same commit gives
-// the same pixels. Add a view where a screen or a state is built, beside the flow it belongs to.
+// The screens captures/capture.ts photographs: each one the real components, drawn from fixed data, so what they show
+// depends on the code alone. Add a view where a screen or a state is built, beside the flow it belongs to.
 import type { ReactNode } from 'react'
 import {
   ShopEthereumChecks,

@@ -22,12 +22,48 @@ const card = {
   font: '700 48px Inter, sans-serif'
 }
 
-/** A card that fades in over three seconds: a capture must show it as it ends, as `still` draws it. */
+/**
+ * A card that fades in over three seconds and stays as the fade leaves it (its own style is hidden): a capture must
+ * show it as it ends, as `still` draws it.
+ */
 function FadesIn() {
   return (
     <>
       <style>{'@keyframes captures-fade { from { opacity: 0 } to { opacity: 1 } }'}</style>
-      <p style={{ ...card, animation: 'captures-fade 3s linear' }}>Faded in</p>
+      <p style={{ ...card, opacity: 0, animation: 'captures-fade 3s linear forwards' }}>Faded in</p>
+    </>
+  )
+}
+
+const ring = {
+  width: 64,
+  height: 64,
+  margin: 48,
+  boxSizing: 'border-box',
+  border: '8px solid rgba(255, 255, 255, 0.24)',
+  borderTopColor: '#ff2d55',
+  borderRadius: '50%'
+} as const
+
+/**
+ * A ring that turns for ever from a twelfth of a turn: a capture must stop it where it starts, as `spins-still` draws
+ * it. Its text comes a moment after it starts turning, so the ring is part of the way round when the capture settles it.
+ */
+function Spins() {
+  const [turning, setTurning] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setTurning(true), 150)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <>
+      <style>
+        {
+          '@keyframes captures-turn { from { transform: rotate(30deg) } to { transform: rotate(390deg) } }'
+        }
+      </style>
+      <p>{turning ? 'Turning' : 'Starting'}</p>
+      <div style={{ ...ring, animation: 'captures-turn 700ms linear infinite' }} />
     </>
   )
 }
@@ -71,6 +107,23 @@ mountCapturePage([
     title: 'Fades in',
     shows: ['Faded in'],
     render: () => <FadesIn />
+  },
+  {
+    id: 'test/captures/spins',
+    title: 'Turns for ever',
+    shows: ['Turning'],
+    render: () => <Spins />
+  },
+  {
+    id: 'test/captures/spins-still',
+    title: 'Drawn where the turning starts',
+    shows: ['Turning'],
+    render: () => (
+      <>
+        <p>Turning</p>
+        <div style={{ ...ring, transform: 'rotate(30deg)' }} />
+      </>
+    )
   },
   {
     id: 'test/captures/still',

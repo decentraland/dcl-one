@@ -53,26 +53,35 @@ type Session = Awaited<ReturnType<typeof openSession>>
 type View = { id: string; title: string; shows: string[] }
 
 // In the page: wait for the fonts and every image, then end each animation that ends and stop each one that loops
-// (a spinner) at its start, until none is left running, and leave a frame for the settled styles to paint. The same
-// commit then gives the same pixels.
+// (a spinner) at its start, until none is left, and leave a frame for the settled styles to paint. Each is written into
+// its element and dropped, so it draws as still content: a paused one keeps a layer of its own, which the browser
+// rasterized at another quality from one run to the next. A picture the browser scales can still come out otherwise on
+// a GPU (see the README).
 const SETTLE = `(async () => {
   const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), 10000))])
   await within(document.fonts.ready, 'fonts did not load')
   await within(Promise.all([...document.images].map((image) => image.decode())), 'an image did not decode')
   for (let round = 0; round < 20; round++) {
-    let running = 0
-    for (const animation of document.getAnimations()) {
+    const animations = document.getAnimations()
+    if (!animations.length) return
+    for (const animation of animations) {
       const timing = animation.effect?.getComputedTiming()
-      if (!timing || timing.endTime === Infinity) {
+      const loops = !timing || timing.endTime === Infinity
+      if (loops) {
         animation.pause()
         animation.currentTime = 0
-      } else if (animation.playState !== 'finished') {
-        running++
-        animation.finish()
+      } else animation.finish()
+      // Its state written into the element and the animation dropped: the browser draws it as still content, with no
+      // layer of its own that it rasterizes at another quality from one run to the next.
+      try {
+        if (loops || timing.fill === 'forwards' || timing.fill === 'both') animation.commitStyles()
+      } catch {
+        // A pseudo-element's animation has no element to write into: dropped, it draws as its own style.
       }
+      animation.cancel()
     }
+    // One that started meanwhile (a spinner the page drew again) is caught by the next round.
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    if (!running) return
   }
   throw new Error('animations kept starting')
 })()`
@@ -115,12 +124,20 @@ function within<T>(promise: Promise<T>, milliseconds: number, label: string): Pr
   ]).finally(() => clearTimeout(timer))
 }
 
-function stamp(): { commit: string; dirty: boolean } {
+/**
+ * The commit of `root`'s working tree, and whether its files differ from it: read before anything is built or
+ * written, so it describes what the run draws. The output folder is left out when it lies inside `root`: the images a
+ * run writes are not a change to what it draws.
+ */
+export function stamp(root: string, out: string): { commit: string; dirty: boolean } {
   const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim()
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  const inside = path.relative(root, path.resolve(out))
+  const own =
+    inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? [`:(exclude)${inside}`] : []
   return {
     commit: git('rev-parse', 'HEAD'),
-    dirty: git('status', '--porcelain', '--', '.').length > 0
+    dirty: git('status', '--porcelain', '--', '.', ...own).length > 0
   }
 }
 
@@ -251,15 +268,20 @@ export async function capture(
   {
     log = console.log,
     entry = ENTRY,
+    tree = ROOT,
     onCapture
   }: {
     log?: (line: string) => void
     /** The page to build, under library/ui: one that mounts the capture page, as captures/entry.tsx does. */
     entry?: string
+    /** The working tree the manifest describes: library/ui, unless a test names a repository of its own. */
+    tree?: string
     /** Awaited after each image is written, before the next: what a test holds a run with. */
     onCapture?: (capture: ManifestEntry) => Promise<void> | void
   } = {}
 ): Promise<CaptureManifest> {
+  // First: a run that cannot say which tree it draws stops before it builds anything or empties a folder.
+  const { commit, dirty } = stamp(tree, options.out)
   const backdrop = options.backdrop ? await readFile(options.backdrop) : undefined
   // Its own temporary folder: buildFixture empties the folder it builds into.
   const scratch = await mkdtemp(path.join(tmpdir(), 'ui-captures-'))
@@ -284,7 +306,6 @@ export async function capture(
     )
     release = await prepareOut(options.out)
 
-    const { commit, dirty } = stamp()
     const captures: ManifestEntry[] = []
     for (const viewport of options.viewports) {
       await opened.send('Emulation.setDeviceMetricsOverride', {
@@ -294,7 +315,7 @@ export async function capture(
         mobile: viewport.mobile
       })
       // Scrollbars take no room and draw nothing, on every platform: Linux's take 15px of a page taller than the window
-      // and macOS's take none, so the same commit lays out (and captures) alike wherever it runs.
+      // and macOS's take none, so the same tree lays out alike wherever it runs.
       await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
       for (const id of selected) {
         const view = views.find((candidate) => candidate.id === id)!
