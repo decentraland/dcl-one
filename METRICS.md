@@ -267,10 +267,13 @@ expected logs are present before comparing times. A shortened page can
 force the comparator to read an RPC prefix again, so the two sides' costs
 are coupled. The command does not change production routing.
 
-The loopback fixture reads Polygon blocks 101–400 with three MANA transfers
-and a 100-block window. Each case reports the median of five runs after one
-warm-up. Both returned the same three transfers. These numbers measure
-fixture behavior. Live network latency, provider cost and publication time
+The 2026-12-12 debug build (`cargo test`, without `--release`) used a local
+PostgreSQL scratch database and loopback servers for Polygon blocks 101–400
+with three MANA transfers and a 100-block window. The median was calculated
+manually from the five samples after one warm-up. The portal limiter allows
+1,000 requests per second. Tokio rounds sleeps to whole milliseconds, so
+limiter waits account for much of the roughly 2 ms per page. Both cases returned
+the same three transfers. These numbers measure fixture behavior. Live network latency, provider cost and publication time
 require separate measurements.
 
 | Portal page limit | RPC requests | Portal pages | RPC window time | Portal window time |
