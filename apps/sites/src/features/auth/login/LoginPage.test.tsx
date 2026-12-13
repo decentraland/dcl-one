@@ -103,8 +103,8 @@ async function openCodeModal() {
 }
 
 async function waitForResend() {
-  // Each tick schedules the next one.
-  for (let second = 0; second < 90; second++) {
+  // Each tick schedules the next one. Allow one extra tick after the 90-second cooldown.
+  for (let second = 0; second < 91; second++) {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
