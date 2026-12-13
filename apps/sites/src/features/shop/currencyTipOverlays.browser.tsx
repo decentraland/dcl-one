@@ -2,7 +2,6 @@ import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/apps/sites/inter.css";
-import "../../routes/shop/frames/shoptheme.css";
 import "../creators/styles/index.css";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
