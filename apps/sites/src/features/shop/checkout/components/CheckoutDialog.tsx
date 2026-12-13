@@ -10,6 +10,7 @@
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -96,21 +97,45 @@ export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
     ref.current?.focus();
     return () => before?.focus?.();
   }, []);
+  // A screen that replaces the focused action (Buy, as the wallet is asked; Try again) takes the focus with it, to the page
+  // behind; one that disables it (the network switch while the wallet asks) leaves the focus on a control no key reaches,
+  // with no event to say so. Either way it comes back to the dialog before the screen is drawn, unless a dialog over this
+  // one holds it.
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const active = document.activeElement as (HTMLElement & { disabled?: boolean }) | null;
+    const lost = active === null || active === document.body || (active !== root && root.contains(active) && active.disabled === true);
+    if (!lost) return;
+    const modals = document.querySelectorAll('[aria-modal="true"]');
+    if (modals[modals.length - 1] === root) root.focus();
+  });
   // One handle for the dialog's life: what it holds reads the ref, so an effect depending on it runs only when it should.
   return useMemo(() => ({ ref, onKeyDown: (e: KeyboardEvent) => trapTab(ref.current, e), focus: () => ref.current?.focus() }), []);
 }
 
-/** A modal dialog keeps Tab and Shift+Tab inside it. */
+/**
+ * A modal dialog keeps Tab and Shift+Tab inside it: from its last control to its first and back, from the dialog itself to
+ * its first or last, and with no control at all (a purchase on its way) on the dialog.
+ */
 function trapTab(root: HTMLDivElement | null, e: KeyboardEvent) {
   if (e.key !== "Tab" || !root) return;
   const focusable = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-  if (focusable.length === 0) return;
+  if (focusable.length === 0) {
+    e.preventDefault();
+    root.focus();
+    return;
+  }
   const first = focusable[0]!;
   const last = focusable[focusable.length - 1]!;
-  if (e.shiftKey && (document.activeElement === first || document.activeElement === root)) {
+  const at = focusable.indexOf(document.activeElement as HTMLElement);
+  if (at === -1) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  } else if (e.shiftKey && at === 0) {
     e.preventDefault();
     last.focus();
-  } else if (!e.shiftKey && document.activeElement === last) {
+  } else if (!e.shiftKey && at === focusable.length - 1) {
     e.preventDefault();
     first.focus();
   }
@@ -127,10 +152,21 @@ export function DialogShell(props: {
   tall?: boolean;
   phase?: string;
   method?: boolean;
+  /**
+   * What the purchase is doing, announced as it changes: a status region kept mounted for the dialog's life, so each
+   * step (the wallet asked, an approval or a sale still confirming, the purchase complete) is read out. Given by the
+   * dialogs that announce through it.
+   */
+  status?: string;
   children: ReactNode;
 }) {
   return (
     <div className={styles.root} data-shop-tokens role="dialog" aria-modal="true" aria-label={props.label} data-testid={props.testId} ref={props.dialog.ref} tabIndex={-1} onKeyDown={props.dialog.onKeyDown}>
+      {props.status !== undefined ? (
+        <p className={styles.sr} role="status" aria-atomic="true" data-testid={`${props.testId}-status`}>
+          {props.status}
+        </p>
+      ) : null}
       <div className={styles.scrim} onClick={props.busy ? undefined : props.onClose} aria-hidden="true" data-testid={`${props.testId}-scrim`} />
       <div className={styles.card} data-tall={props.tall || undefined} data-phase={props.phase} data-method={props.method || undefined}>
         {props.children}
@@ -183,10 +219,10 @@ const WarningIcon = () => (
   </svg>
 );
 
-/** The warm banner with the warning glyph. */
-export function DialogWarning({ testId, status, children }: { testId?: string; status?: boolean; children: ReactNode }) {
+/** The warm banner with the warning glyph: a `status`, or an `alert` for what the buyer must act on (a price that moved). */
+export function DialogWarning({ testId, status, alert, children }: { testId?: string; status?: boolean; alert?: boolean; children: ReactNode }) {
   return (
-    <div className={styles.warning} role={status ? "status" : undefined} data-testid={testId}>
+    <div className={styles.warning} role={alert ? "alert" : status ? "status" : undefined} data-testid={testId}>
       <WarningIcon />
       <p className={styles.warningText}>{children}</p>
     </div>
@@ -554,7 +590,7 @@ export function ErrorBody({ message, onClose, onRetry, link }: { message: string
     <DialogBody>
       <div className={styles.error} data-testid="buy-error">
         <img className={styles.errorArt} src={buyErrorArt} alt="" width={64} height={80} />
-        <p className={styles.errorText}>
+        <p className={styles.errorText} role="alert">
           <b>{TEXT.errorHeadline}</b> {message ?? TEXT.errorBody}
         </p>
         {link ? (

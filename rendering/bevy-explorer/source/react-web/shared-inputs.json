@@ -1491,6 +1491,10 @@
           "kind": "regular"
         },
         {
+          "name": "routes.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "routes.ts",
           "kind": "regular"
         },

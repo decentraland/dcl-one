@@ -163,17 +163,29 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const amount = `${formatMana(price, { group: true })} MANA`;
   const balance = mana.data == null ? "—" : formatMana(mana.data as ManaWei, { group: true });
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
+  // What is read out as the purchase moves: each wallet step, an approval or a sale still confirming, the purchase done.
+  // Failures and a moved price are announced as alerts where they are drawn.
+  const status =
+    phase.kind === "working"
+      ? STEP_TEXT[phase.step]
+      : phase.kind === "pending"
+        ? SALE_STILL_PENDING
+        : phase.kind === "approval-pending"
+          ? APPROVAL_STILL_PENDING
+          : phase.kind === "success"
+            ? `Purchase complete. ${name} is on its way to your wallet.`
+            : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
   return createPortal(
-    <DialogShell dialog={dialog} label={`Buy ${name}`} testId="legacy-order-buy" busy={busy} onClose={close} tall={busy} phase={phase.kind}>
+    <DialogShell dialog={dialog} label={`Buy ${name}`} testId="legacy-order-buy" busy={busy} onClose={close} tall={busy} phase={phase.kind} status={status}>
       <DialogHead title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"} balance={balance} mana={{ network: manaNetwork }} busy={busy} onClose={close} testId="legacy-order-buy" />
 
       {phase.kind === "review" ? (
         <DialogBody>
           {moved ? (
-            <DialogWarning testId="order-price-moved">
+            <DialogWarning alert testId="order-price-moved">
               <label>
                 <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />{" "}
                 The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.

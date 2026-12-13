@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useLocation } from "react-router";
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
+import type { ManaWei } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import LegacyOrderBuy from "./LegacyOrderBuy";
 
@@ -78,7 +81,7 @@ describe("LegacyOrderBuy", () => {
       throw new TxPendingError(SALE, "The purchase");
     });
     await buy();
-    await screen.findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
     expect(invalidated(balance)).toBe(true);
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });
@@ -87,7 +90,7 @@ describe("LegacyOrderBuy", () => {
     // The MANA approval's wait ran out: the sale was never sent, so onSubmitted never ran.
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
     await buy();
-    await screen.findByText(APPROVAL_STILL_PENDING);
+    await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING);
     // The approval to watch, on the order's chain.
     expect(screen.getByRole("link", { name: "View transaction" }).getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
     expect(screen.queryByText(/The purchase was sent/)).toBeNull();
@@ -111,5 +114,156 @@ describe("LegacyOrderBuy", () => {
     await buy();
     await screen.findByText(/Nothing was bought/);
     expect(invalidated(balance)).toBe(false);
+  });
+});
+
+/** A wallet request the test holds open, and settles when it chooses. */
+function held<T>() {
+  let settle!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, settle };
+}
+
+/** Where the page is: what My items navigates to. */
+let here = "";
+function LocationProbe() {
+  const location = useLocation();
+  here = location.pathname + location.search;
+  return null;
+}
+
+const ORDER = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 };
+
+/**
+ * The dialog over a page that has a control of its own, which Tab must never reach while the dialog is open. `display` is
+ * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on.
+ */
+function open({ display, walletChainId, quoted = null }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null } = {}) {
+  const demo = createDemo({ session: "web3", ...(walletChainId ? { walletChainId } : {}) });
+  render(
+    <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
+      <QueryProbe />
+      <button type="button">Page action</button>
+      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={quoted as ManaWei | null} onClose={() => {}} />
+    </DemoShell>,
+  );
+  return screen.getByRole("dialog", { name: "Buy Vintage Jacket" });
+}
+
+/** Tab and Shift+Tab, three of each, never leave the dialog: the page's own control behind it is never reached. */
+async function tabsStayInside(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) {
+  for (const shift of [false, false, false, true, true, true]) {
+    await user.tab({ shift });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  }
+  expect(screen.getByRole("button", { name: "Page action" })).not.toHaveFocus();
+}
+
+/** Presses `button` from the keyboard: focused, then Enter. */
+async function press(user: ReturnType<typeof userEvent.setup>, button: HTMLElement) {
+  act(() => button.focus());
+  await user.keyboard("{Enter}");
+}
+
+describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
+  it("Buy pressed from the keyboard keeps the focus in the dialog while the wallet asks, and after the purchase", async () => {
+    const user = userEvent.setup();
+    const wallet = held<string>();
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async () => wallet.promise);
+    const dialog = open();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await press(user, screen.getByTestId("order-buy"));
+    // Buy and Close are gone while the wallet asks: the focus they held is the dialog's.
+    await screen.findByText("Allow the marketplace to use your MANA in your wallet…", { selector: "div" });
+    expect(document.activeElement).toBe(dialog);
+    await tabsStayInside(user, dialog);
+
+    await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
+    await screen.findByTestId("order-complete");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await tabsStayInside(user, dialog);
+  });
+
+  it("Try again pressed from the keyboard brings the review back with the focus still in the dialog", async () => {
+    const user = userEvent.setup();
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    const dialog = open();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await press(user, screen.getByTestId("order-buy"));
+    // The failure is announced as an alert.
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Nothing was bought/);
+    await press(user, screen.getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("order-buy");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await tabsStayInside(user, dialog);
+  });
+
+  it("the network switch pressed from the keyboard keeps the focus in the dialog while the wallet asks", async () => {
+    const user = userEvent.setup();
+    const dialog = open({ walletChainId: 1 });
+    const change = await screen.findByTestId("order-switch");
+    await press(user, change);
+    await tabsStayInside(user, dialog);
+  });
+
+  it("each step is announced as it comes: the wallet's two asks, then the purchase done", async () => {
+    let step!: (step: "approving" | "confirming" | "pending") => void;
+    const wallet = held<string>();
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      step = opts.onPhase!;
+      return wallet.promise;
+    });
+    open();
+    const status = screen.getByTestId("legacy-order-buy-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent(/^$/);
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…");
+    act(() => step("confirming"));
+    expect(status).toHaveTextContent("Confirm the purchase in your wallet…");
+    await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
+    expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet.");
+    // The same region the whole time: a screen reader keeps reading the one it was given.
+    expect(status.isConnected).toBe(true);
+  });
+
+  it("an approval still confirming and a sale still confirming are announced apart", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
+    await buy();
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(APPROVAL_STILL_PENDING));
+    cleanup();
+
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      throw new TxPendingError(SALE, "The purchase");
+    });
+    await buy();
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(SALE_STILL_PENDING));
+    expect(APPROVAL_STILL_PENDING).not.toBe(SALE_STILL_PENDING);
+  });
+
+  it("a price that moved since the review is an alert", async () => {
+    open({ quoted: 9n * 10n ** 17n });
+    expect(await screen.findByTestId("order-price-moved")).toHaveAttribute("role", "alert");
+  });
+
+  it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {
+    for (const [category, section] of [
+      ["parcel", "land"],
+      ["estate", "land"],
+      ["wearable", "wearables"],
+    ] as const) {
+      here = "";
+      open({ display: { name: "Vintage Jacket", category } });
+      await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      await screen.findByTestId("order-complete");
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "My items" })));
+      expect(here).toBe(`/shop/my-items?section=${section}`);
+      cleanup();
+    }
   });
 });
