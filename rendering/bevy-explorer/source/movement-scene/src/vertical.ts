@@ -76,15 +76,16 @@ export function updateVerticalVelocity() {
 // The engine's last move left the avatar held on the ground where the casts find none (updateVerticalVelocity).
 var heldOffGround = false;
 
-// The vertical reply `vy` of a fall, cut so that it reaches the walkable ground the capsule cast hit (`hit`) and goes no
-// further: asked to move into the face, collide-and-slide turns the rest of the step into a slide along it, which on a
-// slope moves the avatar sideways at each landing. The engine applies the reply for a step (`step`) from where the cast
-// was made, with the horizontal reply (`vx`, `vz`), so the cut follows the hit's face under that move: down it as far as
-// the face falls, and less far as the face rises, but never up. The face is taken as a plane, so a crease in it is
-// missed for a step, until the next cast finds the face beyond. A frame the scene misses applies the reply again, and a
-// next frame longer than `step` carries it past the ground too, so both still slide. The model keeps its own speed for
-// the landing. On a steep face (`slopeAngle` over 0, or a face the cast finds too steep to stand on) the fall goes out
-// whole, since the slide down the face is the engine's.
+// The vertical reply `vy` of a fall, cut so that it reaches the walkable ground the capsule cast hit (`hit`) and goes
+// no further: asked to move into the face, collide-and-slide turns the rest of the step into a slide along it, which on
+// a slope moves the avatar sideways at each landing. A bounce pad that fires above the ground does not stop the
+// landing, since its push reaches this scene a tick after the falling reply goes out. The engine applies the reply for
+// a step (`step`) from where the cast was made, with the horizontal reply (`vx`, `vz`), so the cut follows the hit's
+// face under that move: down it as far as the face falls, and less far as the face rises, but never up. The face is
+// taken as a plane, so a crease in it is missed for a step, until the next cast finds the face beyond. A frame the
+// scene misses applies the reply again, and a next frame longer than `step` carries it past the ground too, so both
+// still slide. The model keeps its own speed for the landing. On a steep face (`slopeAngle` over 0, or a face the cast
+// finds too steep to stand on) the fall goes out whole, since the slide down the face is the engine's.
 export function landingReply(
   vy: number, vx: number, vz: number, hit: GroundHit | undefined, slopeAngle: number, step: number,
 ): number {
@@ -490,10 +491,10 @@ function heldUntil(s: VState, pressed: boolean): number {
 }
 
 // Advances the model by `time` (s) in steps of the frame's length, on `slope` (src/slope.ts). A landing that stuns
-// stuns from its step on the next tick, unless a push launches the avatar (`pushLaunched`) by then: a push the landing
-// set off, as a bounce pad's trigger does, reaches the scene a tick after the landing. A push that reaches it later
-// comes after the stun has started. The horizontal model reads the stun on the landing tick, before it is set, so the
-// stun stops the move from the tick after.
+// stuns from its step on the next tick, unless a push launches the avatar (`pushLaunched`) by then: scenes run in
+// parallel, so a bounce pad's push reaches this scene a tick after the pad's scene saw the avatar, which can be after
+// the landing it fired ahead of. A push that reaches it later comes after the stun has started. The horizontal model
+// reads the stun on the landing tick, before it is set, so the stun stops the move from the tick after.
 export function vadvance(
   s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number,
   slope: Slope = NO_SLOPE, pushLaunched = false,
