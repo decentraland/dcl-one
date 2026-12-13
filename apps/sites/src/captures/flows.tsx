@@ -1,6 +1,6 @@
 // The buy flows Sites' capture page mounts: each one the real item or token route for one buyer (scenario.tsx), walked
 // through real input by library/ui's capture runner. Their `shows` are the texts the page renders, as drawn (CSS case).
-import type { CaptureAnswer, CaptureFlowInfo } from "../../../../library/ui/captures/flow";
+import type { CaptureAnswer, CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts";
 import { BOOK, serverOffer, storeMint, TOKEN } from "@shop/payment/fixtures";
 import { itemAsset, tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";

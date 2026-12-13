@@ -152,6 +152,19 @@ class UiStandardsTest(unittest.TestCase):
             "import { helper } from '../../../../../library/ui/vite-helpers.ts'\n")),
             ['../../../../../library/ui/vite-helpers.ts'])
 
+    def test_relative_shared_imports_allow_only_the_capture_runner_and_its_data(self):
+        driver = 'apps/sites/src/captures/run.ts'
+        self.assertEqual(ui_standards.relative_shared_imports(driver, (
+            'import { capture } from "../../../../library/ui/captures/runner.ts"\n'
+            'import { parseCaptureArgs } from "../../../../library/ui/captures/options.ts"\n'
+            'import type { CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts"\n')), [])
+        self.assertEqual(ui_standards.relative_shared_imports(driver, (
+            'import { uiTarget } from "../../../../library/ui/captures/capture.ts"\n'
+            'import { capture } from "../../../../library/ui/captures/runner"\n'
+            'import { VIEWS } from "../../../../library/ui/captures/views.tsx"\n')),
+            ['../../../../library/ui/captures/capture.ts', '../../../../library/ui/captures/runner',
+             '../../../../library/ui/captures/views.tsx'])
+
     def test_relative_shared_imports_resolve_against_the_file(self):
         specifier = 'import { x } from "../../library/ui/index.ts"\n'
         self.assertEqual(ui_standards.relative_shared_imports('apps/sites/check.mts', specifier),

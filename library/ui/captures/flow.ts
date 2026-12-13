@@ -1,5 +1,5 @@
 // A capture flow: a page as a user walks it, one image per step. Shared by the page that mounts flows (C1's views,
-// Sites' buy flows) and captures/capture.ts, which drives them; plain data both ways, so it imports nothing.
+// Sites' buy flows) and captures/runner.ts, which drives them; plain data both ways, so it imports nothing.
 
 /** An accessible name: the exact text, whitespace collapsed, or a pattern the runner applies (the protocol takes text). */
 export type CaptureName = string | { pattern: string; flags?: string }

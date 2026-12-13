@@ -7,8 +7,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { capture } from "../../../../library/ui/captures/capture";
-import { parseCaptureArgs } from "../../../../library/ui/captures/options";
+import { capture } from "../../../../library/ui/captures/runner.ts";
+import { parseCaptureArgs } from "../../../../library/ui/captures/options.ts";
 import { sitesTarget } from "./target";
 
 /** The buy matrix: Polygon P0–P11, Ethereum E1–E4 and the Ethereum item route, by account and outcome. */

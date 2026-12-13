@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, loadConfigFromFile, type Plugin, type PluginOption } from "vite";
-import type { CaptureTarget } from "../../../../library/ui/captures/capture";
+import type { CaptureTarget } from "../../../../library/ui/captures/runner.ts";
 
 const SITES = fileURLToPath(new URL("../..", import.meta.url));
 const REPO = path.resolve(SITES, "../..");
