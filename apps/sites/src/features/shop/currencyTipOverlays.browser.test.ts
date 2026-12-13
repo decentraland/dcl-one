@@ -90,6 +90,26 @@ describe.each(HOSTS)("a currency tip in the $overlay overlay", ({ overlay, root,
   }, 30_000);
 });
 
+describe("a cart drawer whose focus fell to the page", () => {
+  it("closes the tip alone on the first Escape after a line's removal, and the drawer once on the next", async () => {
+    await visit("drawer", "lines=2");
+    await page.press(await page.center("[data-testid=cart-drawer] button[aria-label='Remove Shoe']"));
+    await page.until("document.querySelector(\"[data-testid=cart-drawer] button[aria-label='Remove Shoe']\") === null");
+    // The removed line's button took focus with it: the press reaches the dialog only as its cancel.
+    expect(await focused()).toBe("body ");
+    const { tips } = await hoverMark(page, HOSTS[3]!.mark);
+    expect(tips).toEqual(["Credits"]);
+    await pressEscape(page);
+    expect(await visibleTips(page)).toEqual([]);
+    expect(await isOpen(HOSTS[3]!.root)).toBe(true);
+    expect(await closes()).toBe(null);
+    await pressEscape(page);
+    await page.until("document.documentElement.dataset.closed !== undefined");
+    expect(await closes()).toBe("1");
+    expect(await isOpen(HOSTS[3]!.root)).toBe(false);
+  }, 30_000);
+});
+
 describe("an overlay's controls with its tips", () => {
   it("still pays from the checkout after a tip has shown", async () => {
     await visit("checkout");

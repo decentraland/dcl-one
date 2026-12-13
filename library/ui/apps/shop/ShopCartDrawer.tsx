@@ -259,6 +259,11 @@ export function ShopCartDrawer({
         // Taken here, the press never becomes the dialog's cancel: the drawer stays open.
         if (event.key === 'Escape' && dismissTop()) event.preventDefault()
       }}
+      onCancel={(event) => {
+        // A press whose keydown missed the dialog, as when focus fell to the page after a removed line's button left,
+        // reaches it only as this cancel: an open tip still closes first, and the drawer stays.
+        if (dismissTop()) event.preventDefault()
+      }}
       onClose={() => {
         if (!dialogRef.current?.open) close()
       }}
