@@ -428,6 +428,7 @@ describe('when the privileged scan reads the url allowlist', () => {
   beforeEach(async () => {
     await mkdir(path.join(root, 'trusted/library/ui/figma'), { recursive: true })
     git('init', '-q', '-b', 'main')
+    git('config', 'maintenance.auto', 'false')
     await writeFile(
       path.join(root, 'trusted/library/ui/figma/key-guard.mjs'),
       await readFile(path.join(repo, 'library/ui/figma/key-guard.mjs'))
