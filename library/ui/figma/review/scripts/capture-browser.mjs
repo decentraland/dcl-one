@@ -157,6 +157,7 @@ async function openSession(executable, { signal, startTimeoutMs = START_TIMEOUT_
   }
   try {
     let port
+    let browserPath
     pollingStartedAt = performance.now()
     const deadline = pollingStartedAt + startTimeoutMs
     while (performance.now() < deadline) {
@@ -167,7 +168,7 @@ async function openSession(executable, { signal, startTimeoutMs = START_TIMEOUT_
       try {
         polls += 1
         const contents = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
-        port = contents.split('\n')[0]
+        ;[port, browserPath] = contents.split('\n')
         lastFsError = null
         const complete = contents.includes('\n')
         validPortObserved =
@@ -266,6 +267,11 @@ async function openSession(executable, { signal, startTimeoutMs = START_TIMEOUT_
       for (const waiter of loadWaiters) if (waiter.ready()) waiter.resolve()
     }
     const session = {
+      // The browser target's own socket, which the port record names on its second line: what reaches every tab and
+      // window the browser opens (Fetch at the browser level, new targets), as this tab's socket cannot.
+      browserSocketUrl: /^\/devtools\/browser\/[\w-]+$/.test(browserPath ?? '')
+        ? `ws://127.0.0.1:${port}${browserPath}`
+        : undefined,
       requests: [],
       requestFailures: [],
       runtimeErrors: [],

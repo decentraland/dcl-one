@@ -1,4 +1,6 @@
 type CaptureSession = {
+  /** The browser target's DevTools socket, from the port record; undefined when the record names none. */
+  browserSocketUrl?: string
   requests: { url: string; type: string; initiator: string }[]
   requestFailures: { url?: string; type?: string; initiator?: string; error: string }[]
   runtimeErrors: string[]
