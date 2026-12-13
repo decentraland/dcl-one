@@ -1662,44 +1662,64 @@ async fn stalled_retries_share_a_deadline_even_after_a_successful_probe() {
     }
 }
 
-#[tokio::test]
-async fn a_slow_archive_read_keeps_its_narrowed_range_for_the_next_pass() {
+/// One group succeeds. The next narrows twice before its deadline
+/// interrupts a third request. Only archive reads have a finite budget.
+async fn second_group_deadline(archive: bool) -> RpcError {
     let (url, seen) = scripted_rpc(vec![
+        json!({"result":[]}),
         json!({"advance":45, "status":400, "error":{"message":"query timeout"}}),
         json!({"advance":45, "error":{"message":"query timeout"}}),
         json!({"hold":true}),
-        json!({"result":[]}),
     ])
     .await;
     let http = crate::http::Outbound::for_tests();
     let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
-    let groups = [group(&[A], json!([T0]))];
+    let groups = [group(&[A], json!([T0])), group(&[B], json!([T1]))];
     let mut chunk = 1000;
     tokio::time::pause();
     // Keep the clock under the server's control while loopback I/O is pending.
-    let read = source.archive_window(100, 10_099, &groups, &mut chunk, 8);
-    tokio::pin!(read);
+    let mut read = if archive {
+        source.archive_window(100, 10_099, &groups, &mut chunk, 8)
+    } else {
+        source.window(100, 10_099, &groups, &mut chunk)
+    };
     tokio::select! {
-        result = &mut read => panic!("read ended before the stall: {:?}", result.err()),
+        result = &mut read => panic!("read ended before the stall: {result:?}"),
         () = async {
-            while seen.load(Ordering::SeqCst) < 3 {
+            while seen.load(Ordering::SeqCst) < 4 {
                 tokio::task::yield_now().await;
             }
         } => {}
     }
     tokio::time::advance(Duration::from_secs(31)).await;
-    let read = read.await;
+    let error = read.await.unwrap_err();
     tokio::time::resume();
-    let Err(crate::rpc::RpcError::Budget { upper, requests }) = read else {
+    assert_eq!(seen.load(Ordering::SeqCst), 4);
+    error
+}
+
+#[tokio::test]
+async fn an_unbounded_window_keeps_its_transport_error_after_the_first_group() {
+    let error = second_group_deadline(false).await;
+    assert!(matches!(error, RpcError::Transport(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_slow_archive_read_keeps_its_narrowed_range_for_the_next_pass() {
+    let RpcError::Budget { upper, requests } = second_group_deadline(true).await else {
         panic!("the deadline lost the narrowed range");
     };
-    assert_eq!((upper, requests), (2599, 3));
+    assert_eq!((upper, requests), (2599, 4));
+    let (url, seen) = scripted_rpc(vec![json!({"result":[]}); 2]).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
+    let groups = [group(&[A], json!([T0])), group(&[B], json!([T1]))];
     let window = source
         .archive_window(100, upper, &groups, &mut 1000, 8)
         .await
         .unwrap();
-    assert_eq!((window.reached, window.requests), (2599, 1));
-    assert_eq!(seen.load(Ordering::SeqCst), 4);
+    assert_eq!((window.reached, window.requests), (2599, 2));
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
