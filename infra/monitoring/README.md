@@ -1,8 +1,9 @@
 # Catalyst alerts
 
-The repository structure check runs both rule suites with Prometheus 3.5.0
-when a rule file, its tests or the check's workflow changes. The commands
-below run each suite locally from this directory.
+The repository structure check runs every rule suite with Prometheus 3.5.0
+when a rule file, its tests or the check's workflow changes. Each `*.rules.yml` file
+requires a corresponding `*.test.yml` file in this directory. The commands
+below run each suite locally.
 
 ## Index alerts
 
