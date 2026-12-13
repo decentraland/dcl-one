@@ -22,19 +22,13 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
+use crate::serve::{self, free_port, tail};
+
 const ADMIN_TOKEN: &str = "storage-two-processes-admin-token";
 const UPLOAD_PATH: &str = "/camera-reel-service/api/images";
 const HOLDER_ROOT: &str = "STORAGE_TWO_PROCESSES_HOLDER_ROOT";
 const HOLDER_HASH: &str = "STORAGE_TWO_PROCESSES_HOLDER_HASH";
 const HOLDER_OUT: &str = "STORAGE_TWO_PROCESSES_HOLDER_OUT";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 struct Node {
     /// Killed on drop.
@@ -59,7 +53,7 @@ async fn start_on(
     name: &str,
     content: &Path,
     extra: &[(&str, &str)],
-    mut port: u16,
+    port: u16,
 ) -> Node {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
@@ -86,63 +80,15 @@ async fn start_on(
         .env("IGNORE_BLOCKCHAIN_ACCESS_CHECKS", "true")
         .env("TEMP", &home)
         .env("TMP", &home)
-        .env("TMPDIR", &home)
-        .kill_on_drop(true);
+        .env("TMPDIR", &home);
     for plane in ["CONTENT", "CREATE", "DATA", "SOCIAL", "WORLDS", "OPS"] {
         cmd.env(format!("{plane}_WRITES_ENABLED"), "true");
     }
     for (key, value) in extra {
         cmd.env(key, value);
     }
-    let log = home.join("serve.log");
-    let client = client();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        for _ in 0..5 {
-            let addr = format!("127.0.0.1:{port}");
-            let url = format!("http://{addr}");
-            // Start each attempt with a fresh log of both streams.
-            let file = std::fs::File::create(&log).unwrap();
-            cmd.env("HTTP_SERVER_PORT", port.to_string())
-                .stdout(file.try_clone().unwrap())
-                .stderr(file);
-            let mut child = cmd.spawn().unwrap();
-            loop {
-                if child.try_wait().unwrap().is_some() {
-                    let last = tail(&log);
-                    assert!(
-                        last.contains(&format!(
-                            "binding {addr} (HTTP_SERVER_HOST + HTTP_SERVER_PORT)"
-                        )) && last.contains("Address already in use"),
-                        "serve {name} exited during startup: {last}"
-                    );
-                    port = free_port();
-                    break;
-                }
-                // The port was free only at selection time. Read this child's
-                // bind confirmation before asking any listener for health.
-                let listening = std::fs::read_to_string(&log).is_ok_and(|text| {
-                    text.lines()
-                        .any(|line| line.contains("catalyst listening") && line.contains(&addr))
-                });
-                if listening
-                    && let Ok(resp) = client.get(format!("{url}/health")).send().await
-                    && resp.status() == StatusCode::OK
-                {
-                    return Node { child, url };
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-        panic!("serve {name} lost the port race 5 times");
-    })
-    .await
-    .unwrap_or_else(|_| panic!("serve {name} did not become healthy: {}", tail(&log)))
-}
-
-fn tail(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(15)..].join("\n")
+    let (child, url) = serve::start(cmd, name, &home.join("serve.log"), port).await;
+    Node { child, url }
 }
 
 fn client() -> reqwest::Client {
