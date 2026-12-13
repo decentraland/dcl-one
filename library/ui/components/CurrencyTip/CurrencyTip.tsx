@@ -4,7 +4,7 @@
 // its box and its baseline. The mark stays decorative (aria-hidden): its amount names the currency for assistive
 // technology, and the tip only repeats it for the pointer.
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Tooltip } from '../Tooltip/Tooltip'
 
 /** The chains a host's MANA is on, so a mark that knows only its network names the host's (Sepolia, Polygon Amoy). */
@@ -20,7 +20,11 @@ const TipsContext = createContext<Tips>({ on: false, chains: {} })
  */
 export function CurrencyTips({ on = true, chains, children }: { on?: boolean; chains?: CurrencyTipChains; children?: ReactNode }) {
   const outer = useContext(TipsContext)
-  return <TipsContext.Provider value={{ on, chains: chains ?? outer.chains }}>{children}</TipsContext.Provider>
+  const { ethereum, polygon } = chains ?? outer.chains
+  // One value while the switch and the chain ids stay: a host re-rendering (each navigation, for the Sites root) with
+  // the same ones re-renders no mark below it.
+  const value = useMemo(() => ({ on, chains: { ethereum, polygon } }), [on, ethereum, polygon])
+  return <TipsContext.Provider value={value}>{children}</TipsContext.Provider>
 }
 
 /** Whether currency marks here name their currency on hover. */

@@ -1054,7 +1054,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
           {sales.error ? (
             <ActivityFailed what="sales" onRetry={sales.refetch} />
           ) : (
-            <ActivityEmpty icon={<ShopManaMark size={32} network="ethereum" />} title="No sales yet" subtitle="This LAND's sales will show here." action={null} />
+            <ActivityEmpty icon={<ShopManaMark size={32} network="ethereum" tip={false} />} title="No sales yet" subtitle="This LAND's sales will show here." action={null} />
           )}
         </div>
       </div>

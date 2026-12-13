@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CurrencyTips } from "@dcl/one-ui";
@@ -34,21 +35,19 @@ function show() {
 const tips = () => screen.queryAllByRole("tooltip").map((tip) => tip.textContent);
 
 describe("when the item page's payment panel draws its price under the Sites' currency tips", () => {
-  it("should name a Credits price's mark on hover", () => {
+  it("should name a Credits price's mark on hover", async () => {
     show();
     const mark = screen.getByTestId("item-price").querySelector("svg, img")!;
-    fireEvent.mouseEnter(mark);
+    await userEvent.hover(mark);
     expect(tips()).toEqual(["Credits"]);
   });
 
-  it("should keep the MANA price's own tip as the only one, its mark drawing none", () => {
+  it("should keep the MANA price's own tip as the only one, its mark drawing none", async () => {
+    const user = userEvent.setup();
     show();
-    fireEvent.click(screen.getByTestId("pay-mana"));
-    const price = screen.getByTestId("price-network");
+    await user.click(screen.getByTestId("pay-mana"));
     // The pointer enters the focusable price, then its mark inside it.
-    fireEvent.mouseEnter(price.parentElement!);
-    fireEvent.mouseEnter(price);
-    fireEvent.mouseEnter(price.querySelector("svg")!);
+    await user.hover(screen.getByTestId("price-network").querySelector("svg")!);
     expect(tips()).toEqual(["MANA on Polygon"]);
   });
 });

@@ -297,16 +297,11 @@ export type { OverlayLayerValue } from './components/Tooltip/ModalPortalContext'
 export {
   CurrencyTip,
   CurrencyTips,
-  currencyTipLabel,
   useCurrencyName,
   useCurrencyTip,
   useCurrencyTipsOn
 } from './components/CurrencyTip/CurrencyTip'
-export type {
-  CurrencyTipChains,
-  CurrencyTipRef,
-  TipCurrency
-} from './components/CurrencyTip/CurrencyTip'
+export type { CurrencyTipChains, TipCurrency } from './components/CurrencyTip/CurrencyTip'
 export type { TooltipAlign, TooltipProps, TooltipSide } from './components/Tooltip/Tooltip'
 export { VoiceBars } from './components/VoiceBars/VoiceBars'
 export type { VoiceBarsProps } from './components/VoiceBars/VoiceBars'

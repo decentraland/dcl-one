@@ -40,16 +40,6 @@ export const exclusions: readonly Exclusion[] = [
       "Gives an overlay's own layer (useOverlayLayer) to the tips and menus inside it; it draws nothing of its own. The overlays that use it (the Sites checkout, the Creators dialogs, the cart drawer) need their apps' data, and Modal, which the gallery shows, provides the same through its dialog."
   },
   {
-    name: 'CurrencyTip',
-    reason:
-      "A currency mark's name on hover, drawn only under a host's CurrencyTips (the web Sites turn it on). The marks' own pages show them as the gallery and the Explorer HUD draw them, without it."
-  },
-  {
-    name: 'CurrencyTips',
-    reason:
-      "Turns the currency marks' hover names on or off for what it wraps; it draws nothing of its own."
-  },
-  {
     name: 'ChromeBody',
     reason: 'App chrome frame for a host page; it draws nothing of its own without the host layout.'
   },

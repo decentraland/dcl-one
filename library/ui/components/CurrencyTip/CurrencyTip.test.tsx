@@ -1,7 +1,13 @@
+import { memo } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import { ShopCatalogueCreditsAmount, ShopCatalogueManaAmount } from '../../apps/shop/ShopCataloguePrice'
+import {
+  ShopCatalogueCreditsAmount,
+  ShopCatalogueManaAmount,
+  ShopCataloguePrice
+} from '../../apps/shop/ShopCataloguePrice'
+import { ShopEthereumChecks } from '../../apps/shop/ShopEthereumChecks'
 import { ShopCreditMark } from '../../apps/shop/ShopCreditMark'
 import { ShopManaMark } from '../../apps/shop/ShopManaMark'
 import type { ManaWei } from '../../../shop/model/money'
@@ -9,7 +15,7 @@ import { ManaAmount } from '../ManaAmount/ManaAmount'
 import { NavBar } from '../NavBar/NavBar'
 import { PaymentOption } from '../PaymentOption/PaymentOption'
 import { ShopCard } from '../ShopCard/ShopCard'
-import { CurrencyTip, CurrencyTips, currencyTipLabel } from './CurrencyTip'
+import { CurrencyTip, CurrencyTips, currencyTipLabel, useCurrencyName, type CurrencyTipChains } from './CurrencyTip'
 
 const ONE_MANA = 10n ** 18n as ManaWei
 
@@ -64,16 +70,18 @@ describe('when a host has not turned the tips on', () => {
 })
 
 describe('when a host turns the tips on', () => {
-  it('should name a MANA mark on hover and describe it, with the mark still hidden from assistive technology', async () => {
-    const { container } = render(
+  it('should name a MANA mark on hover, the mark staying decorative and its amount naming the unit before any hover', async () => {
+    render(
       <CurrencyTips chains={{ ethereum: 1, polygon: 137 }}>
-        <ShopManaMark network="polygon" />
+        <ShopCatalogueManaAmount wei={ONE_MANA} network="polygon" testId="mana" />
       </CurrencyTips>
     )
-    const mark = container.querySelector('svg')!
-    expect(await hoverTip(mark)).toEqual(['MANA on Polygon'])
+    const amount = screen.getByTestId('mana')
+    const mark = amount.querySelector('svg')!
+    expect(screen.queryAllByRole('tooltip')).toEqual([])
+    expect(amount.textContent).toBe('1 MANA')
     expect(mark.getAttribute('aria-hidden')).toBe('true')
-    expect(mark.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id)
+    expect(await hoverTip(mark)).toEqual(['MANA on Polygon'])
   })
 
   it('should name a Credits mark on hover', async () => {
@@ -310,5 +318,86 @@ describe('when a provider is nested', () => {
       </CurrencyTips>
     )
     expect(await hoverTip(container.querySelector('svg')!)).toEqual(['MANA on Polygon Amoy'])
+  })
+})
+
+describe('when the host re-renders', () => {
+  it('should re-render no memoized mark below it while the switch and the chain ids stay, and rename on a new chain', () => {
+    let renders = 0
+    const Name = memo(function Name() {
+      renders++
+      return <span data-testid="name">{useCurrencyName({ network: 'polygon' })}</span>
+    })
+    // A fresh chains object each time, as a host building it inline passes.
+    const tree = (chains: CurrencyTipChains) => (
+      <CurrencyTips chains={{ ...chains }}>
+        <Name />
+      </CurrencyTips>
+    )
+    const { rerender } = render(tree({ polygon: 137 }))
+    expect(screen.getByTestId('name').textContent).toBe('MANA on Polygon')
+    rerender(tree({ polygon: 137 }))
+    expect(renders).toBe(1)
+    rerender(tree({ polygon: 80002 }))
+    expect(screen.getByTestId('name').textContent).toBe('MANA on Polygon Amoy')
+    expect(renders).toBe(2)
+  })
+})
+
+describe('when a MANA price is set at checkout', () => {
+  const note = 'Priced in MANA at checkout'
+
+  it('should put its note on the text under the tips, so hovering the mark shows only its tip', async () => {
+    render(
+      <CurrencyTips>
+        <ShopCataloguePrice price={{ kind: 'manaAtCheckout' }} network="polygon" />
+      </CurrencyTips>
+    )
+    const mark = screen.getByTestId('card-price').querySelector('svg')!
+    for (let node: Element | null = mark; node; node = node.parentElement)
+      expect(node.hasAttribute('title'), node.tagName).toBe(false)
+    expect(screen.getByText('MANA').getAttribute('title')).toBe(note)
+    expect(await hoverTip(mark)).toEqual(['MANA on Polygon'])
+  })
+
+  it('should keep its note on the whole price without the tips, and on an item card', () => {
+    const { unmount } = render(<ShopCataloguePrice price={{ kind: 'manaAtCheckout' }} />)
+    expect(screen.getByTestId('card-price').getAttribute('title')).toBe(note)
+    expect(screen.getByText('MANA').hasAttribute('title')).toBe(false)
+    unmount()
+    render(
+      <CurrencyTips>
+        <ShopCard name="Hat" rarity="common" price={<ShopCataloguePrice price={{ kind: 'manaAtCheckout' }} />} />
+      </CurrencyTips>
+    )
+    expect(screen.getByTestId('card-price').getAttribute('title')).toBe(note)
+    expect(screen.getByText('MANA').hasAttribute('title')).toBe(false)
+  })
+})
+
+describe('when a MANA mark is an illustration', () => {
+  it('should draw no tip with tip={false}, beside a mark that still names its MANA', async () => {
+    const { container } = render(
+      <CurrencyTips>
+        <span data-testid="illustration">
+          <ShopManaMark network="ethereum" size={32} tip={false} />
+        </span>
+        <span data-testid="amount">
+          <ShopManaMark network="ethereum" />
+        </span>
+      </CurrencyTips>
+    )
+    expect(await hoverTip(container.querySelector('[data-testid="illustration"] svg')!)).toEqual([])
+    expect(await hoverTip(container.querySelector('[data-testid="amount"] svg')!)).toEqual(['MANA on Ethereum'])
+  })
+
+  it("should draw no tip on the Ethereum checks' MANA row icon, its label already naming it", async () => {
+    render(
+      <CurrencyTips>
+        <ShopEthereumChecks subject="This item" funds="checking" onContinue={() => {}} onRetry={() => {}} onClose={() => {}} />
+      </CurrencyTips>
+    )
+    const row = screen.getByText('MANA on Ethereum').closest('li')!
+    expect(await hoverTip(row.querySelector('svg[data-network="ethereum"]')!)).toEqual([])
   })
 })

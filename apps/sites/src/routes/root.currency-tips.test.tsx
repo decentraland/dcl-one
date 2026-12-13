@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Every Sites page names its currency marks on hover, on the build's own chains: the root draws the provider.
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRoutesStub } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShopManaMark } from "@dcl/one-ui";
@@ -42,10 +43,11 @@ function page() {
 async function names() {
   const marks = (await screen.findByTestId("marks")).querySelectorAll("svg");
   const seen: (string | null)[] = [];
+  const user = userEvent.setup();
   for (const mark of marks) {
-    fireEvent.mouseEnter(mark);
+    await user.hover(mark);
     seen.push(...screen.queryAllByRole("tooltip").map((tip) => tip.textContent));
-    fireEvent.mouseLeave(mark);
+    await user.unhover(mark);
   }
   return seen;
 }

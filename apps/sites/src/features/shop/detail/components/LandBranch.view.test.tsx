@@ -3,6 +3,7 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { CurrencyTips, type CurrencyTipChains } from "@dcl/one-ui";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -10,6 +11,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { textWithoutHidden } from "../../../test-utils/visible-text";
 import LandBranch, { LandTokenDetails } from "./LandBranch";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 
@@ -626,15 +628,25 @@ describe("a LAND page's MANA amounts, for a reader before any hover", () => {
   ] as const)("reads a listing's price on %s with the MANA its mark names", async (network, name) => {
     renderLand({ nft: listed(network), chains: TEST_CHAINS });
     const price = await screen.findByTestId("land-price");
-    expect(readText(price)).toMatch(new RegExp(`^1,500 ${name}\\b`));
-    fireEvent.mouseEnter(price.querySelector("svg")!);
+    expect(textWithoutHidden(price)).toMatch(new RegExp(`^1,500 ${name}\\b`));
+    await userEvent.hover(price.querySelector("svg")!);
     expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toEqual([name]);
+  });
+
+  it("draws no tip on the empty sales' illustration, while the listing's price still names its MANA", async () => {
+    renderLand({ nft: listed("ETHEREUM"), answers: { ...NO_ACTIVITY, "/v1/sales": { data: [], total: 0 } }, chains: TEST_CHAINS });
+    const sales = await screen.findByTestId("land-sales");
+    await within(sales).findByText("No sales yet");
+    await userEvent.hover(sales.querySelector("svg")!);
+    expect(screen.queryAllByRole("tooltip")).toEqual([]);
+    await userEvent.hover((await screen.findByTestId("land-price")).querySelector("svg")!);
+    expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toEqual(["MANA on Sepolia"]);
   });
 
   it("reads the rental price per day with its MANA", async () => {
     renderLand({ nft: parcel({ rental: listing("open", EARLIER_OWNER) }), chains: TEST_CHAINS });
     const price = (await screen.findByText("/day")).parentElement!;
-    expect(readText(price)).toMatch(/^1 MANA on Sepolia\/day/);
+    expect(textWithoutHidden(price)).toMatch(/^1 MANA on Sepolia\/day/);
   });
 
   it("reads each sale's price with its own network's MANA", async () => {
@@ -642,20 +654,13 @@ describe("a LAND page's MANA amounts, for a reader before any hover", () => {
     renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [sale(0, "ETHEREUM"), sale(1, "MATIC")], total: 2 } }, chains: TEST_CHAINS });
     const sales = await screen.findByTestId("land-sales");
     await waitFor(() => expect(within(sales).getAllByRole("row")).toHaveLength(3));
-    const [, first, second] = within(sales).getAllByRole("row").map(readText);
+    const [, first, second] = within(sales).getAllByRole("row").map(textWithoutHidden);
     expect(first).toContain("1 MANA on Sepolia");
     expect(second).toContain("1 MANA on Polygon Amoy");
   });
 
   it("names the MANA on the production chains with no host", async () => {
     renderLand({ nft: listed("ETHEREUM") });
-    expect(readText(await screen.findByTestId("land-price"))).toMatch(/^1,500 MANA on Ethereum\b/);
+    expect(textWithoutHidden(await screen.findByTestId("land-price"))).toMatch(/^1,500 MANA on Ethereum\b/);
   });
 });
-
-/** What a screen reader reads of an element: its text without aria-hidden subtrees. A title is an attribute, never read. */
-function readText(element: Element): string {
-  const walk = (node: Node): string =>
-    node.nodeType === Node.TEXT_NODE ? (node.textContent ?? "") : node instanceof Element && node.getAttribute("aria-hidden") === "true" ? "" : [...node.childNodes].map(walk).join("");
-  return walk(element).replace(/\s+/g, " ").trim();
-}

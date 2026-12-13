@@ -19454,7 +19454,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.tsx",
-      "sha256": "a54ec4915ee369c4e279ecd55e760c99d3ff50add29764bb722947c5bcca7802"
+      "sha256": "70d99f82b9536f184f27d0b5a52c1d0619d1c1a81f10e2eb0b8c0493bd0f3cd9"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
@@ -19498,7 +19498,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumChecks.tsx",
-      "sha256": "9bc4bf025018cc09d21ecc07310e6ef72fee85110084edbcea8c128f947c2d3f"
+      "sha256": "e44625d6492ba8a7fa8ced42669887b1ca023b9a899bab65817e0bb00f6589ca"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -19586,7 +19586,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "79bb79dd52e054992278e692a2d268cba0c29c0a38dcae3cd07e9c565cdcdcd1"
+      "sha256": "9ebb9e48dcc9dace93d779c34a221692552b69811e0b8fa1da1b6e7f21e50d7f"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -19630,7 +19630,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopManaMark.tsx",
-      "sha256": "79bd8b3a07a37f9b2bf46ead9aff15abfa1e57a181ef7a556e200686b62f16b5"
+      "sha256": "f709be989593af432beb80783e917edcd9ea99dd242da77621b42a5e335bf07d"
     },
     {
       "path": "library/ui/apps/shop/ShopManaNotice.module.css",
@@ -21950,7 +21950,7 @@
     },
     {
       "path": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
-      "sha256": "a5a29a7a1a80ea9d971911133224d17c847196eb2aac2bdc88330e4daa05c455"
+      "sha256": "35bc81b770102cef8a9556b9becafadd7edf95b2a35fa35fcf1728da07bda45c"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
@@ -22818,7 +22818,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "f793ed8b037fb38f915bc5a34d38cb72caf098841fbfcead61f749e98afc7ae5"
+      "sha256": "2f54975a9f51d699617afdd6042be09052d55eeb1510ebf77deea0b273d50ffd"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -68565,6 +68565,21 @@
     {
       "from": "library/ui/apps/shop/ShopItemActivity.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
       "kind": "test:runtime"
     },
     {

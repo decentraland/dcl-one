@@ -141,6 +141,9 @@ export function ShopCataloguePrice({
     | { kind: 'creditsUnavailable' | 'manaAtCheckout' | 'soldOut' | 'notForSale' }
   network?: 'polygon' | 'ethereum'
 }) {
+  // Under the tips the mark names its MANA on hover: the note on its checkout price moves to the text, so the two never
+  // show on one hover.
+  const tips = useCurrencyTipsOn()
   switch (price.kind) {
     case 'credits':
       return (
@@ -179,10 +182,10 @@ export function ShopCataloguePrice({
           className={`${styles.price} shop-price`}
           data-kind="mana-at-checkout"
           data-testid="card-price"
-          title={t('assetCard.manaPriceOnPage')}
+          title={tips ? undefined : t('assetCard.manaPriceOnPage')}
         >
           <ShopManaMark size={14} network={network} className={`${styles.mark} shop-price__mark`} />
-          <span>{t('assetCard.manaOnly')}</span>
+          <span title={tips ? t('assetCard.manaPriceOnPage') : undefined}>{t('assetCard.manaOnly')}</span>
         </span>
       )
     case 'soldOut':
