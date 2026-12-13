@@ -302,6 +302,11 @@ describe('when a flow breaks a rule', () => {
       'step 2 (pick): checkbox "MANA" is not checked'
     ],
     [
+      'expects a control checked that settling unchecks',
+      'unpicked-late',
+      'step 1 (start):\ncheckbox "MANA" is not checked once the page settled'
+    ],
+    [
       'clicks a target something covers',
       'covered',
       'step 2 (under): button "Under" is covered by div[data-testid=veil]'

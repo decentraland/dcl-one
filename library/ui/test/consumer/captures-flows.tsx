@@ -1,5 +1,5 @@
 // Flows for captures/capture.ts's test: `walk` and `focus` keep the runner's rules, each other one breaks one of them.
-import { useLayoutEffect, useState, type FocusEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { CaptureFlowInfo } from '../../captures/flow'
 
@@ -373,6 +373,28 @@ function Picker({ dead = false }: { dead?: boolean }) {
   )
 }
 
+/** A box checked as the page opens, which a late picture unchecks as it loads: after its step's first check, as it settles. */
+function LateUnpick() {
+  const box = useRef<HTMLInputElement>(null)
+  return (
+    <main>
+      <h1>Start</h1>
+      <label>
+        <input ref={box} type="checkbox" defaultChecked /> MANA
+      </label>
+      <img
+        alt="Late"
+        src="/late/picture.webp"
+        width={20}
+        height={20}
+        onLoad={() => {
+          if (box.current) box.current.checked = false
+        }}
+      />
+    </main>
+  )
+}
+
 const PAGES: Record<string, () => ReactNode> = {
   walk: () => <Walk />,
   focus: () => <Focus />,
@@ -389,6 +411,7 @@ const PAGES: Record<string, () => ReactNode> = {
   pressed: () => <Pressed />,
   hovers: () => <Hovers />,
   'dead-picker': () => <Picker dead />,
+  'late-unpick': () => <LateUnpick />,
   disabled: () => (
     <Clicks>
       <button type="button" disabled>
@@ -616,6 +639,12 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     page: 'dead-picker',
     title: 'A row a press never picks',
     steps: [START, PICK]
+  },
+  {
+    id: 'test/flow/unpicked-late',
+    page: 'late-unpick',
+    title: 'A row checked until a late picture unchecks it',
+    steps: [{ ...START, checked: { role: 'checkbox', name: 'MANA' } }]
   },
   {
     id: 'test/flow/disabled',

@@ -135,13 +135,13 @@ const CREDITS_SALE = {
 };
 const OPEN = { id: "item", title: "The item page", shows: ["Nacho Hat"] };
 const TOKEN_OPEN = { id: "token", title: "The token page", shows: ["Nacho Hat #42"] };
+// The dialog's Polygon MANA row. Picking it adds no text (the row's name is on the dialog either way), so the step that
+// picks it requires the row checked: a press that never picks it fails there, not at the Buy after it.
+const MANA_ROW = { pattern: "^polygon mana", flags: "i" };
 /**
  * The page's Buy, where the buyer sees it: the payment panel's on a desktop, and on a phone the bar pinned to the bottom
  * while the panel's buttons are below the fold. Both are drawn on a phone, so the flow names which by viewport.
  */
-// The dialog's Polygon MANA row. Picking it adds no text (the row's name is on the dialog either way), so the step that
-// picks it requires the row checked: a press that never picks it fails there, not at the Buy after it.
-const MANA_ROW = { pattern: "^polygon mana", flags: "i" };
 const BUY_NOW = { click: { role: "button", name: { pattern: "^buy", flags: "i" }, within: { desktop: '[data-testid="payment-panel"]', mobile: '[data-testid="buy-bar"]' } } } as const;
 
 export const FLOWS: BuyFlow[] = [

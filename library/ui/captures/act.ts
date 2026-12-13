@@ -146,41 +146,63 @@ async function target(
   }
 }
 
+type CheckedControl = NonNullable<CaptureStep['checked']>
+
+/** Why the one node `control` names in `within` is not checked now, or null when it is (as aria-checked or a checkbox's own). */
+async function uncheckedNow(
+  session: Session,
+  control: CheckedControl,
+  within: string | undefined
+): Promise<string | null> {
+  const matched = await match(session, control.role, control.name, within).catch(
+    (error: unknown): { not: string } => {
+      if (replacedNode(error)) return { not: 'was replaced while it was looked up' }
+      throw error
+    }
+  )
+  if ('not' in matched) return matched.not
+  const state = matched.node.properties?.find((property) => property.name === 'checked')?.value
+    .value
+  if (String(state) === 'true') return null
+  return state === 'mixed' ? 'is partly checked' : 'is not checked'
+}
+
+const describeControl = (control: CheckedControl, within: string | undefined) =>
+  `${describeTarget(control.role, control.name)}${within ? ` in ${within}` : ''}`
+
 /**
- * Waits, while the page settles, until the one node of `role` named `name` in `within` is checked (its accessibility
- * state, as aria-checked or a checkbox's own); then, once `timeout` ms pass, names what is wrong with it.
+ * Waits, while the page settles, until the one node of `control`'s role and name in its scope is checked; then, once
+ * `timeout` ms pass, names what is wrong with it.
  */
 export async function whenChecked(
   session: Session,
-  control: NonNullable<CaptureStep['checked']>,
+  control: CheckedControl,
   { timeout, viewport }: { timeout: number; viewport: string }
 ): Promise<void> {
   const within = scopeOn(control.within, viewport)
   const end = Date.now() + timeout
   for (;;) {
-    const matched = await match(session, control.role, control.name, within).catch(
-      (error: unknown): { not: string } => {
-        if (replacedNode(error)) return { not: 'was replaced while it was looked up' }
-        throw error
-      }
-    )
-    const state =
-      'node' in matched
-        ? matched.node.properties?.find((property) => property.name === 'checked')?.value.value
-        : undefined
-    if (String(state) === 'true') return
-    if (Date.now() >= end)
-      throw new Error(
-        `${describeTarget(control.role, control.name)}${within ? ` in ${within}` : ''} ${
-          'not' in matched
-            ? matched.not
-            : state === 'mixed'
-              ? 'is partly checked'
-              : 'is not checked'
-        }`
-      )
+    const unchecked = await uncheckedNow(session, control, within)
+    if (unchecked === null) return
+    if (Date.now() >= end) throw new Error(`${describeControl(control, within)} ${unchecked}`)
     await new Promise((resolve) => setTimeout(resolve, POLL))
   }
+}
+
+/**
+ * Reads `control` once more, as the settled frame is about to be taken: settling (a late picture, an animation's end) may
+ * have unchecked it since `whenChecked` saw it checked. Null when it still is, or what is wrong with it, named.
+ */
+export async function stillChecked(
+  session: Session,
+  control: CheckedControl,
+  { viewport }: { viewport: string }
+): Promise<string | null> {
+  const within = scopeOn(control.within, viewport)
+  const unchecked = await uncheckedNow(session, control, within)
+  return unchecked === null
+    ? null
+    : `${describeControl(control, within)} ${unchecked} once the page settled`
 }
 
 /** How long a tapped control may stay drawn pressed after the touch ends, and how often that is looked at. */

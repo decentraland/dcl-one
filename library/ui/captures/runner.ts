@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
-import { act, whenChecked } from './act'
+import { act, stillChecked, whenChecked } from './act'
 import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from './flow'
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
@@ -673,6 +673,16 @@ export async function capture(
             found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
           for (const text of missingTexts(page.text, step.shows))
             found.push(`does not show ${JSON.stringify(text)}`)
+          // Read again just before the frame: the settled page is the one captured.
+          if (step.checked) {
+            const control = step.checked
+            const unchecked = await within(
+              stillChecked(opened, control, { viewport: viewport.name }),
+              VIEW_TIMEOUT,
+              'reading its checked control again'
+            )
+            if (unchecked) found.push(unchecked)
+          }
           if (found.length) throw new Error(`${where}:\n${found.join('\n')}`)
 
           const shot = (await opened.send('Page.captureScreenshot', {
