@@ -343,23 +343,23 @@ pub(super) async fn insert_events(
              ON CONFLICT (network, block_number, log_index) DO NOTHING",
         )
         .bind(chain.event_network())
-        .bind(chunk.iter().map(|r| r.block_number).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.log_index).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.block_time).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.rentals_address.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.kind.to_string()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.contract_address.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.token_id.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.signer.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.tenant.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.operator.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.rental_days).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.price_per_day.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.is_extension).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.sender.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.signature.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.new_index.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.tx_hash.clone()).collect::<Vec<_>>())
+        .bind(chain_walk::event_column(chunk, |r| r.block_number))
+        .bind(chain_walk::event_column(chunk, |r| r.log_index))
+        .bind(chain_walk::event_column(chunk, |r| r.block_time))
+        .bind(chain_walk::event_column(chunk, |r| r.rentals_address.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.kind))
+        .bind(chain_walk::event_column(chunk, |r| r.contract_address.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.token_id.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.signer.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.tenant.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.operator.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.rental_days))
+        .bind(chain_walk::event_column(chunk, |r| r.price_per_day.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.is_extension))
+        .bind(chain_walk::event_column(chunk, |r| r.sender.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.signature.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.new_index.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.tx_hash.as_str()))
         .execute(&mut *conn)
         .await?;
         written += usize::try_from(r.rows_affected()).unwrap_or(usize::MAX);
@@ -685,7 +685,9 @@ pub(super) async fn fold(
         .execute(&mut *tx)
         .await?;
     chain_walk::analyze_if_stale(&mut tx, "shop", "rental_event", since < 0).await?;
-    let written = if since < 0 || has_events_since(&mut tx, chain, venue, since).await? {
+    let events = since >= 0 && has_events_since(&mut tx, chain, venue, since).await?;
+    let plan = chain_walk::FoldPlan::classify(since, events);
+    let written = if plan != chain_walk::FoldPlan::Idle {
         let verdicts = changed_verdicts(&mut tx, chain, venue, since, None).await?;
         apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
     } else {
@@ -2407,18 +2409,12 @@ pub(crate) mod tests {
         assert_eq!(fold_since(Some(9_299)).await.unwrap(), 1);
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
 
-        let mut locker = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *locker)
-            .await
-            .unwrap();
-        let idle =
-            tokio::time::timeout(std::time::Duration::from_secs(10), fold_since(Some(9_300))).await;
-        locker.rollback().await.unwrap();
-        assert!(
-            matches!(idle, Ok(Ok(0))),
-            "an idle fold read the listings (it waited on their lock): {idle:?}"
-        );
+        chain_walk::assert_idle_without_output(
+            &pool,
+            "LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE",
+            fold_since(Some(9_300)),
+        )
+        .await;
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
 
         // A reorg removes the bump: an incremental fold past it sees nothing
