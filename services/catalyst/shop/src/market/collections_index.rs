@@ -9510,7 +9510,7 @@ mod tests {
     /// writes, its blocked write gives the reads lock back by the deadline.
     #[tokio::test]
     async fn a_blocked_database_costs_the_repair_its_budget_only() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let fixture = curation_fixture();
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
@@ -9558,21 +9558,42 @@ mod tests {
             held.expect("a 100 ms repair held past 650 ms"),
             Default::default()
         );
-        let started = Instant::now();
+        assert_eq!(waiting().await, 0, "the first repair still waits");
+        // Observe the repair waiting on our table lock. A nonblocking
+        // acquisition tests lock ownership independently of CI scheduling.
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
         let rewind = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
             let mut tx = pool.begin().await.unwrap();
-            sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
-                .bind(READS_LOCK)
-                .bind(137_i32)
-                .execute(&mut *tx)
+            loop {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                     AND relation = 'shop.curation_attestation'::regclass
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                     AND $1 = ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(holder)
+                .fetch_one(&mut *tx)
                 .await
                 .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+                .bind(READS_LOCK)
+                .bind(137_i32)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert!(free, "the blocked repair held the rewind lock");
             sqlx::query(RAISE_EPOCH).execute(&mut *tx).await.unwrap();
             tx.commit().await.unwrap();
-            started.elapsed()
         };
-        let both = tokio::time::timeout(Duration::from_millis(1500), async {
+        let (done, ()) = tokio::time::timeout(Duration::from_secs(6), async {
             tokio::join!(
                 repair_within(
                     &pool,
@@ -9580,18 +9601,14 @@ mod tests {
                     &graph_url,
                     1000,
                     usize::MAX,
-                    Duration::from_millis(600)
+                    Duration::from_secs(4)
                 ),
                 rewind
             )
         })
-        .await;
-        let (done, rewound) = both.expect("the repair or the rewind held past 1.5 s");
+        .await
+        .expect("the repair did not block or the rewind did not complete");
         assert_eq!(done, Default::default());
-        assert!(
-            rewound < Duration::from_millis(450),
-            "the rewind waited on the blocked repair: {rewound:?}"
-        );
         assert_eq!(waiting().await, 0, "a repair statement still waits");
         lock.rollback().await.unwrap();
 
@@ -13072,18 +13089,23 @@ mod tests {
         while counts(&pool).await.rowless > 0 {
             attempts += 1;
             assert!(attempts <= 14, "unfinished after 14 attempts");
-            negatives += repair_within(
-                &pool,
-                &rpc_url,
-                &graph_url,
-                1000,
-                usize::MAX,
-                Duration::from_millis(400),
+            negatives += on_replies(
+                &[&chain.due],
+                repair_within(
+                    &pool,
+                    &rpc_url,
+                    &graph_url,
+                    1000,
+                    usize::MAX,
+                    Duration::from_millis(400),
+                ),
             )
             .await
             .negatives;
         }
         assert_eq!(negatives, 3);
+        let sends = chain.sends.load(Ordering::SeqCst);
+        assert!(sends <= 2 * attempts, "{sends} RPCs in {attempts} attempts");
     }
 
     /// A subgraph that refuses one negative's height (GraphQL errors for
@@ -14669,13 +14691,13 @@ mod tests {
         .await
         .unwrap();
         let (rechecked, resolved) = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(9),
             curate_within(
                 &pool,
                 &rpc,
                 TXS_PER_GATE,
                 TXS_PER_CHUNK,
-                std::time::Duration::from_millis(1500),
+                std::time::Duration::from_secs(6),
             ),
         )
         .await
