@@ -459,6 +459,17 @@ describe('when a flow breaks a rule', () => {
   )
 
   it(
+    'should refuse a host callback the page makes as its window is closed, while its page is closed',
+    async () => {
+      await refuses(
+        'test/flow/closing-host',
+        'desktop test/flow/closing-host: as its page was closed:\nleft the app for host:sign-in'
+      )
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
     'should refuse an answer the browser cannot give, naming the request, instead of leaving it to time out',
     async () => {
       const failure = await run('test/flow/unanswerable', { out: 'failing' }).then(

@@ -485,9 +485,10 @@ export async function capture(
       handoffs: () => Promise<string[]>,
       left: readonly string[] = []
     ) => {
-      // Read while the page is live: its own channel goes with it.
-      const strays = await handoffs()
+      // Its windows first: closing one runs the page's own code (a window's pagehide listener), which may hand off.
       await within(held.closePopups(), VIEW_TIMEOUT, 'closing the windows it opened')
+      // Then its channel, while the page is still live: its own goes with it.
+      const strays = await handoffs()
       const live = problems(opened, held, missing, since, { left: [...left, ...strays] })
       const closing = marks()
       await opened.navigate('about:blank')

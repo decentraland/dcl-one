@@ -297,21 +297,23 @@ function Asks({ paths }: { paths: string[] }) {
  * Opens a window of the page's origin, which says once it is there, and stays open. A window of its own, not a tab: a tab
  * would hide the page, whose frames then stop.
  */
-function Opens({ noisy = false }: { noisy?: boolean }) {
+function Opens({ onClose }: { onClose?: 'error' | 'host' }) {
   const [alive, setAlive] = useState(false)
   useLayoutEffect(() => {
     const listen = (event: MessageEvent) => {
       if (event.data !== 'alive') return
       setAlive(true)
-      // With `noisy`, the page fails as its window is closed: while the runner closes its page.
-      if (noisy)
-        (event.source as Window).addEventListener('pagehide', () =>
-          console.error('Its window was closed')
-        )
+      // With `onClose`, the page fails (`error`) or hands off to its host (`host`) as its window is closed: while the
+      // runner closes its page, which is still live.
+      if (onClose)
+        (event.source as Window).addEventListener('pagehide', () => {
+          if (onClose === 'error') console.error('Its window was closed')
+          else handoffs.push('host:sign-in')
+        })
     }
     window.addEventListener('message', listen)
     return () => window.removeEventListener('message', listen)
-  }, [noisy])
+  }, [onClose])
   return (
     <Clicks onClick={() => void window.open('/popup/page', '_blank', 'popup,width=320,height=240')}>
       {alive && <p>Popup alive</p>}
@@ -395,7 +397,8 @@ const PAGES: Record<string, () => ReactNode> = {
   falsy: () => <Asks paths={['/api/null', '/api/false', '/api/zero']} />,
   unanswerable: () => <Asks paths={['/api/broken']} />,
   'late-write': () => <WritesOnLeave />,
-  'closing-noisy': () => <Opens noisy />,
+  'closing-noisy': () => <Opens onClose="error" />,
+  'closing-host': () => <Opens onClose="host" />,
   late: () => <Late />,
   'noisy-effects': () => <NoisyEffects />,
   'leaving-effects': () => <LeavingEffects />,
@@ -673,6 +676,12 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     id: 'test/flow/closing-noisy',
     page: 'closing-noisy',
     title: 'An error as its page is closed, when its window is',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Popup alive'] }]
+  },
+  {
+    id: 'test/flow/closing-host',
+    page: 'closing-host',
+    title: 'A host callback as its page is closed, when its window is',
     steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Popup alive'] }]
   },
   {
