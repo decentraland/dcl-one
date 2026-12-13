@@ -77,9 +77,8 @@ impl EndpointFailure {
     }
 }
 
-fn log_range_hint(message: &str) -> bool {
+fn explicit_log_range(message: &str) -> bool {
     message.contains("[0x") && suggested_upper_bound(message).is_some()
-        || message.contains("range") && suggested_range_limit(message).is_some()
         || message.contains("limited to a")
             && (message.contains("block range") || message.contains("blocks range"))
 }
@@ -104,7 +103,10 @@ fn endpoint_failure(method: &str, status: u16, answer: &Value) -> Option<Endpoin
     } else if matches!(status, 502 | 503) || method != "eth_getLogs" && matches!(status, 504 | 524)
     {
         Some(EndpointFailure::Unavailable)
-    } else if method == "eth_getLogs" && log_range_hint(&message) {
+    } else if method == "eth_getLogs"
+        && (explicit_log_range(&message)
+            || message.contains("range") && suggested_range_limit(&message).is_some())
+    {
         // A filter hint can mention plan rate limits. Explicit endpoint
         // statuses above still take priority over a suggested range.
         None
@@ -133,7 +135,9 @@ pub enum RpcError {
         requests: usize,
         source: Box<RpcError>,
     },
-    #[error("RPC request budget exhausted at range ending {upper}")]
+    /// A send or time limit stopped this pass. Retry through `upper`
+    /// from the same starting block without advancing the cursor.
+    #[error("RPC read budget exhausted at range ending {upper}")]
     Budget { upper: u64, requests: usize },
     /// The provider explicitly returned a null result for this numbered block.
     #[error("eth_getBlockByNumber {0} returned null")]
@@ -375,7 +379,7 @@ impl<'a> Rpc<'a> {
                 && let Some(message) = answer.pointer("/error/message").and_then(Value::as_str)
                 && {
                     let lower = message.to_ascii_lowercase();
-                    log_range_hint(&lower)
+                    explicit_log_range(&lower)
                         || suggested_range_limit(&lower).is_some()
                         || is_address_limit(message)
                 }
@@ -681,6 +685,10 @@ impl<'a> Rpc<'a> {
         // A successful probe is still complete for its one block.
         match single {
             Some(logs) => Ok((logs, from, requests)),
+            // A bounded pass can retain the narrower window across attempts.
+            // Without that hint, slow refusals can consume every pass
+            // rediscovering the same limit.
+            None if upper < to && budget != usize::MAX => Err(RpcError::Budget { upper, requests }),
             None => Err(RpcError::Transport(
                 "eth_getLogs read deadline exceeded".into(),
             )),

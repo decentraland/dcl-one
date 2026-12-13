@@ -1365,6 +1365,9 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
                 count.fetch_add(1, Ordering::SeqCst);
                 let request: Value = serde_json::from_slice(&buf[head_end..]).unwrap_or_default();
                 let next = script.lock().unwrap().pop_front();
+                if let Some(seconds) = next.as_ref().and_then(|v| v["advance"].as_u64()) {
+                    tokio::time::advance(Duration::from_secs(seconds)).await;
+                }
                 if next.as_ref().is_some_and(|a| a["hold"] == json!(true)) {
                     // Stay open until the client abandons the request.
                     let _ = sock.read(&mut tmp).await;
@@ -1591,8 +1594,16 @@ async fn a_persistent_gateway_timeout_stops_at_the_single_block_probe() {
 
 #[tokio::test]
 async fn stalled_retries_share_a_deadline_even_after_a_successful_probe() {
+    let recorder = dcl_metrics::Registry::new(&[crate::rpc::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let http = crate::http::Outbound::for_tests();
-    for probe in [false, true] {
+    // Two stalls per case and three gateway refusals before the probe.
+    for (probe, budget, count) in [(false, usize::MAX, 2), (false, 8, 4), (true, 8, 9)] {
         let mut script = Vec::new();
         if probe {
             script.extend(vec![json!({"status":504,"html":true}); 3]);
@@ -1605,10 +1616,12 @@ async fn stalled_retries_share_a_deadline_even_after_a_successful_probe() {
         let rpc = crate::rpc::Rpc::at(&http, &url);
         let address = json!([A]);
         let topics = json!([T0]);
-        let read = rpc.get_logs_matching(100, 10_099, &address, &topics);
+        let read = rpc.get_logs_bounded(100, 10_099, &address, &topics, budget);
         tokio::pin!(read);
         tokio::time::pause();
-        for attempt in first_stall..=first_stall + 1 {
+        // Poll the first client timeout at 80 s. The second request's
+        // own timer expires at 140 s, well after the shared deadline.
+        for (attempt, seconds) in [(first_stall, 80), (first_stall + 1, 41)] {
             tokio::select! {
                 result = &mut read => panic!("read ended before stall {attempt}: {result:?}"),
                 () = async {
@@ -1617,19 +1630,76 @@ async fn stalled_retries_share_a_deadline_even_after_a_successful_probe() {
                     }
                 } => {}
             }
-            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::advance(Duration::from_secs(seconds)).await;
         }
+        let read = tokio::time::timeout(Duration::from_secs(1), read)
+            .await
+            .expect("the shared deadline cancels the second stall");
         tokio::time::resume();
-        let read = read.await;
         if probe {
             let (logs, upper, sent) = read.unwrap();
             assert!(logs.is_empty());
             assert_eq!((upper, sent), (100, 6));
+        } else if budget == usize::MAX {
+            assert!(matches!(read, Err(crate::rpc::RpcError::Transport(_))));
         } else {
-            assert!(read.is_err());
+            assert!(
+                matches!(
+                    read,
+                    Err(crate::rpc::RpcError::Budget {
+                        upper: 5099,
+                        requests: 2
+                    })
+                ),
+                "{read:?}"
+            );
         }
         assert_eq!(seen.load(Ordering::SeqCst), first_stall + 1);
+        let expected =
+            format!(r#"catalyst_chain_rpc_refusals_total{{reason="log_transport"}} {count}"#);
+        let scrape = handle.render();
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
     }
+}
+
+#[tokio::test]
+async fn a_slow_archive_read_keeps_its_narrowed_range_for_the_next_pass() {
+    let (url, seen) = scripted_rpc(vec![
+        json!({"advance":45, "status":400, "error":{"message":"query timeout"}}),
+        json!({"advance":45, "error":{"message":"query timeout"}}),
+        json!({"hold":true}),
+        json!({"result":[]}),
+    ])
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
+    let groups = [group(&[A], json!([T0]))];
+    let mut chunk = 1000;
+    tokio::time::pause();
+    // Keep the clock under the server's control while loopback I/O is pending.
+    let read = source.archive_window(100, 10_099, &groups, &mut chunk, 8);
+    tokio::pin!(read);
+    tokio::select! {
+        result = &mut read => panic!("read ended before the stall: {:?}", result.err()),
+        () = async {
+            while seen.load(Ordering::SeqCst) < 3 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    tokio::time::advance(Duration::from_secs(31)).await;
+    let read = read.await;
+    tokio::time::resume();
+    let Err(crate::rpc::RpcError::Budget { upper, requests }) = read else {
+        panic!("the deadline lost the narrowed range");
+    };
+    assert_eq!((upper, requests), (2599, 3));
+    let window = source
+        .archive_window(100, upper, &groups, &mut 1000, 8)
+        .await
+        .unwrap();
+    assert_eq!((window.reached, window.requests), (2599, 1));
+    assert_eq!(seen.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
