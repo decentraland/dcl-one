@@ -426,7 +426,10 @@ pub fn decode_window(
 }
 
 /// Appends `executions` (`ON CONFLICT DO NOTHING`), the logs of `manager`'s
-/// NAME executors; returns the rows written.
+/// NAME executor, each stamped with the routes this node issued for its call
+/// (`credits.name_routes` by data hash, sender, chain and manager): their
+/// authorizations and NAME. Settlement reads only the execution, so a route's
+/// row may be purged once its execution is indexed. Returns the rows written.
 pub async fn insert_executions(
     conn: &mut PgConnection,
     chain_id: i64,
@@ -441,10 +444,17 @@ pub async fn insert_executions(
         let closings: Vec<i32> = chunk.iter().map(|e| e.credits_used_log_index).collect();
         let result = sqlx::query(
             "INSERT INTO credits.name_route_executions \
-                 (chain_id, block_number, log_index, executor, manager, tx_hash, sender, credits_used_log_index, data_hash, fee_wei) \
-             SELECT $1, b, i, ex, $2, tx, s, c, d, f::numeric \
+                 (chain_id, block_number, log_index, executor, manager, tx_hash, sender, credits_used_log_index, data_hash, fee_wei, \
+                  route_authorizations, route_name) \
+             SELECT $1, e.b, e.i, e.ex, $2, e.tx, e.s, e.c, e.d, e.f::numeric, r.authorizations, r.name \
              FROM UNNEST($3::bigint[], $4::int[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[]) \
                   AS e(b, i, ex, tx, s, c, d, f) \
+             CROSS JOIN LATERAL ( \
+                 SELECT COALESCE(array_agg(DISTINCT n.authorization_id ORDER BY n.authorization_id), '{}') AS authorizations, \
+                        min(n.name) AS name \
+                 FROM credits.name_routes n \
+                 WHERE n.data_hash = e.d AND n.sender = e.s AND n.chain_id = $1 AND n.manager = $2 \
+                   AND n.authorization_id IS NOT NULL) r \
              ON CONFLICT (chain_id, block_number, log_index) DO NOTHING",
         )
         .bind(chain_id)
@@ -777,20 +787,27 @@ pub struct UsageIndex {
     ceiling: AtomicU64,
     replay_requested: AtomicBool,
     chain_checked: AtomicBool,
-    /// dcl-one's NAME executors on the chain (lowercase), whose `Executed`
-    /// logs the index reads with the manager's whenever the registry lists
-    /// one, whether routes are on or not: a route issued before a restart
-    /// that turned them off can still be spent within its life.
+    /// The NAME executor the registry pairs with this index's manager
+    /// (lowercase), whose `Executed` logs the index reads with the manager's
+    /// whenever the registry lists it, whether routes are on or not: a route
+    /// issued before a restart that turned them off can still be spent within
+    /// its life. Empty for any other manager: another manager's executor runs
+    /// inside `useCredits` calls whose `CreditsUsed` this index never asks for.
     name_executors: Vec<String>,
 }
 
 impl UsageIndex {
     pub fn new(credits: Credits, http: Outbound, settings: Settings) -> Self {
+        let manager = settings
+            .contract
+            .as_deref()
+            .and_then(|c| c.parse::<alloy_primitives::Address>().ok());
         let name_executors = u64::try_from(settings.chain_id)
-            .map(super::name_route::registry_executors)
-            .unwrap_or_default()
-            .iter()
+            .ok()
+            .zip(manager)
+            .and_then(|(chain, manager)| super::name_route::registry_executor(chain, manager))
             .map(|a| format!("{a:#x}"))
+            .into_iter()
             .collect();
         Self {
             pool: credits.pool.clone(),

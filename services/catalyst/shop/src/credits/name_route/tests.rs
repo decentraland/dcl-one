@@ -997,8 +997,8 @@ async fn an_expired_route_is_not_relayed_and_the_tick_purges_it_a_day_later() {
         .unwrap();
     assert_eq!(stored(&lane.pool).await, 0, "purged a day past its expiry");
 
-    // A route whose execution was indexed is the record settlement matches
-    // that execution's credits against: kept.
+    // The stored data hash is the signed call's data's: the usage index
+    // matches the executor's log against it.
     let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let data =
@@ -1012,25 +1012,6 @@ async fn an_expired_route_is_not_relayed_and_the_tick_purges_it_a_day_later() {
         format!("{:#x}", super::route::data_hash(&data)),
         "the stored hash is the signed call's data's"
     );
-    sqlx::query(
-        "INSERT INTO credits.name_route_executions (chain_id, block_number, log_index, executor, manager, tx_hash, sender, credits_used_log_index, data_hash, fee_wei) \
-         SELECT r.chain_id, 1, 0, $1, r.manager, $2, r.sender, 2, r.data_hash, 1 FROM credits.name_routes r",
-    )
-    .bind(format!("{:#x}", super::TEST_EXECUTOR))
-    .bind(format!("0x{}", "cd".repeat(32)))
-    .execute(&lane.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE credits.name_routes SET expires_at = timezone('UTC', now()) - interval '25 hours'",
-    )
-    .execute(&lane.pool)
-    .await
-    .unwrap();
-    crate::credits::maintenance::run_once(&credits)
-        .await
-        .unwrap();
-    assert_eq!(stored(&lane.pool).await, 1, "an executed route is kept");
 }
 
 #[tokio::test]

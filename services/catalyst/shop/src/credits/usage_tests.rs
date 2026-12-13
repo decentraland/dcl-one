@@ -1497,7 +1497,9 @@ fn credits_used_log(contract: &str, block: u64, index: u64, tx: &str, sender: &s
 /// an alert, and no feed line or purchase event. The route's own credit, and
 /// an honest purchase in a second `useCredits` of the same transaction,
 /// settle as purchases. Each reader of the settlements treats the kind as
-/// written, and a second pass moves nothing.
+/// written, and a second pass moves nothing. Settlement reads only the
+/// executions, stamped with their routes when indexed: the routes' rows are
+/// purged between the index and the fold.
 #[tokio::test]
 async fn a_credit_spent_through_a_name_route_not_issued_for_it_is_flagged_not_bought() {
     let Some(db) = OwnDatabase::create("usage_name_route").await else {
@@ -1526,7 +1528,8 @@ async fn a_credit_spent_through_a_name_route_not_issued_for_it_is_flagged_not_bo
         .unwrap();
     }
     let chain_id = 137i64;
-    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    // The manager the registry pairs with the (test) executor.
+    let contract = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
     let executor = format!("{:#x}", super::name_route::TEST_EXECUTOR);
     let (swap, fee) = (vec![7u8; 100], 12_505_475_327_361_825_191u128);
     let data = super::name_route::route::execute_data(
@@ -1584,11 +1587,9 @@ async fn a_credit_spent_through_a_name_route_not_issued_for_it_is_flagged_not_bo
     let mut captured = super::events::capture::events();
     assert!(index.credits.attach_revenue_events(captured.events.clone()));
 
-    let out = index.run_pass(None, true).await.unwrap();
-    assert!(
-        out.published && out.consumed == 4 && out.failed == 0,
-        "{out:?}"
-    );
+    // Indexed, not folded yet.
+    let out = index.run_pass(None, false).await.unwrap();
+    assert!(!out.published && out.consumed == 0, "{out:?}");
     let (addresses, topics) = chain.lock().unwrap().last_filter.clone().unwrap();
     assert_eq!(addresses, json!([contract, executor]));
     assert_eq!(
@@ -1598,6 +1599,32 @@ async fn a_credit_spent_through_a_name_route_not_issued_for_it_is_flagged_not_bo
             super::usage::CREDITS_USED_TOPIC,
             super::usage::EXECUTED_TOPIC
         ]])
+    );
+    let stamps: Vec<(Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT route_authorizations, route_name FROM credits.name_route_executions ORDER BY block_number",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stamps,
+        [
+            (vec![route_credit.clone()], Some("routename".to_string())),
+            (vec![route_credit.clone()], Some("routename".to_string())),
+            (vec![], None),
+        ],
+        "each execution carries the routes issued for its call, and none for a call this node never signed"
+    );
+    // The tick purges a route a day past its expiry: settlement no longer
+    // needs its row.
+    sqlx::query("DELETE FROM credits.name_routes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(
+        out.published && out.consumed == 4 && out.failed == 0,
+        "{out:?}"
     );
     let executions: Vec<(i64, i32, String, i32, String, String)> = sqlx::query_as(
         "SELECT block_number, log_index, sender, credits_used_log_index, data_hash, fee_wei::text \
@@ -1769,7 +1796,7 @@ async fn without_a_listed_executor_the_index_asks_for_credit_used_alone() {
     let Some(db) = OwnDatabase::create("usage_no_executor").await else {
         return;
     };
-    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let contract = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
     let (index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
     let index = index.with_name_executors(vec![]);
     index.run_pass(None, true).await.unwrap();
@@ -1777,4 +1804,39 @@ async fn without_a_listed_executor_the_index_asks_for_credit_used_alone() {
     assert_eq!(addresses, json!([contract]));
     assert_eq!(topics, json!([[super::usage::CREDIT_USED_TOPIC]]));
     db.drop().await;
+}
+
+/// The index reads the executor the registry pairs with its own manager, and
+/// none for another manager on the same chain: that executor's `Executed`
+/// would arrive in calls whose `CreditsUsed` this index never asks for.
+#[tokio::test]
+async fn the_index_reads_only_the_executor_paired_with_its_manager() {
+    let paired = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let other = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let executor = format!("{:#x}", super::name_route::TEST_EXECUTOR);
+    for (contract, addresses, topics) in [
+        (
+            &paired,
+            json!([paired, executor]),
+            json!([[
+                super::usage::CREDIT_USED_TOPIC,
+                super::usage::CREDITS_USED_TOPIC,
+                super::usage::EXECUTED_TOPIC
+            ]]),
+        ),
+        (
+            &other,
+            json!([other]),
+            json!([[super::usage::CREDIT_USED_TOPIC]]),
+        ),
+    ] {
+        let Some(db) = OwnDatabase::create("usage_paired_executor").await else {
+            return;
+        };
+        let (index, chain) = stub_index(&db.pool, 137, contract, vec![]).await;
+        index.run_pass(None, true).await.unwrap();
+        let filter = chain.lock().unwrap().last_filter.clone().unwrap();
+        assert_eq!(filter, (addresses, topics), "{contract}");
+        db.drop().await;
+    }
 }

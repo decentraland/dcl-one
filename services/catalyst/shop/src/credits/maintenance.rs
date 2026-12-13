@@ -2,9 +2,7 @@
 //! authorizations (`credits.authorizations`, the expiry bound of
 //! `usage::expiry_bound_sql`), queues the alerts that expiry shows
 //! (`alerts::expiry_ctes`) and purges expired captcha challenges and NAME
-//! routes (`credits.name_routes`; a route whose execution was indexed is kept,
-//! the record settlement matches that execution's credits against), in one
-//! statement ([`TICK_SQL`]). Every node runs it; one process at a time holds
+//! routes (`credits.name_routes`), in one statement ([`TICK_SQL`]). Every node runs it; one process at a time holds
 //! the lease.
 
 use std::time::Duration;
@@ -33,11 +31,7 @@ pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
             SELECT ctid FROM credits.captcha_challenges WHERE expires_at < $2 ORDER BY expires_at LIMIT $3)) RETURNING 1),
         routes_purged AS (
         DELETE FROM credits.name_routes WHERE ctid = ANY (ARRAY(
-            SELECT r.ctid FROM credits.name_routes r WHERE r.expires_at < $2
-              AND NOT EXISTS (SELECT 1 FROM credits.name_route_executions e
-                              WHERE e.data_hash = r.data_hash AND e.sender = r.sender
-                                AND e.chain_id = r.chain_id AND e.manager = r.manager)
-            ORDER BY r.expires_at LIMIT $3)) RETURNING 1)
+            SELECT ctid FROM credits.name_routes WHERE expires_at < $2 ORDER BY expires_at LIMIT $3)) RETURNING 1)
         SELECT count(*) FILTER (WHERE status='expired') AS expired,
                count(*) FILTER (WHERE status='released') AS released,
                (SELECT count(*) FROM submitted_unconsumed) + (SELECT count(*) FROM repeated_expiry) AS alerted,

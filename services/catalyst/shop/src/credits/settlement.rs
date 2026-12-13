@@ -712,16 +712,11 @@ pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
 /// The NAME executor's execution the CreditUsed log at `(block, log)` of
 /// `tx` was spent in, if any: an indexed `Executed` before it in the same
 /// `useCredits` (after it, the call's closing `CreditsUsed`). With the hash
-/// of the call's data, whether a route this node issued for that call names
-/// `$5` (the log's salt) as its authorization, and that route's NAME.
-const EXECUTION_SQL: &str = "SELECT e.data_hash, \
-        EXISTS (SELECT 1 FROM credits.name_routes r \
-                WHERE r.data_hash = e.data_hash AND r.sender = e.sender AND r.chain_id = e.chain_id \
-                  AND r.manager = e.manager AND r.authorization_id = $5) AS own, \
-        (SELECT r.name FROM credits.name_routes r \
-         WHERE r.data_hash = e.data_hash AND r.sender = e.sender AND r.chain_id = e.chain_id \
-           AND r.manager = e.manager \
-         ORDER BY r.authorization_id = $5 DESC, r.created_at DESC LIMIT 1) AS name \
+/// of the call's data, whether the routes this node issued for that call
+/// (stamped on the execution when it was indexed) name `$5` (the log's salt)
+/// as their authorization, and their NAME.
+const EXECUTION_SQL: &str = "SELECT e.data_hash, $5::text = ANY (e.route_authorizations) AS own, \
+        e.route_name AS name \
      FROM credits.name_route_executions e \
      WHERE e.chain_id = $1 AND e.block_number = $2 AND e.manager = $3 AND e.tx_hash = $4 \
        AND e.log_index < $6 AND $6 < e.credits_used_log_index \

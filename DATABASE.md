@@ -6711,19 +6711,19 @@ expiry, the authorization it was issued for (`authorization_id`) and the
 `keccak256` of the call's `data` (`data_hash`). No route body or signature is
 kept. A buyer asks for a route a few times per NAME (a retry takes a new
 quote, at most 10 a minute per wallet), so the table holds about one row per
-NAME bought, each for its 10-minute life plus a day, and the route of each
-NAME bought through the executor for good.
+NAME bought, each for its 10-minute life plus a day.
 
-A route is issued only for the signer's live NAME authorization: before
-anything is quoted, one `SELECT` of `credits.authorizations` by the signer,
+A route is issued only for the signer's live NAME authorization: after the
+issuance gate and before anything is quoted, one `SELECT` of
+`credits.authorizations` by the signer,
 chain and manager (`authorizations_address_status_expiry_idx`) for an
 `authorized`, unexpired row with a `primary_name_registration` line naming
 the NAME (case-insensitive): the credit the request names (`creditId`, by
 `id`), else the latest to expire. The condition is one SQL
 fragment (`live_name_authorization!`) shared with the relay. The row is
-written after every refusal (the request, the names index, the
-authorization, the issuance gate, the signer's code, the rate and the route's
-checks) and before the co-signature, in one `INSERT` by primary key. The
+written after every refusal (the request, the names index, a contract
+wallet's signature, the issuance gate, the authorization, the signer's code,
+the rate and the route's checks) and before the co-signature, in one `INSERT` by primary key. The
 relay reads and spends it in one statement before it relays a `useCredits` to
 the NAME executor (`name_route::guard_relayed`): an `UPDATE ... SET
 relayed_at` by `call_hash` that matches the sender, chain and manager, an
@@ -6735,28 +6735,31 @@ fails takes a new route rather than freeing this one.
 
 The chain does not bind a route to one credit: a wallet that sends
 `useCredits` itself may pay its route with another credit of its own. So the
-CreditUsed index also reads, whenever the registry lists dcl-one's executor
-on its chain (routes on or not), that executor's `Executed` logs and the
+CreditUsed index also reads, whenever the registry pairs dcl-one's executor
+with the index's own manager (routes on or not), that executor's `Executed`
+logs and the
 manager's `CreditsUsed` logs, in the same `eth_getLogs` request (two
 addresses, three topics). Each `Executed` is one row of
 `credits.name_route_executions`, keyed like `credits.usages` by `(chain_id,
 block_number, log_index)` and written in the window's transaction: the
 executor and manager, the transaction, the closing `CreditsUsed` log's index
-and sender, the `data_hash` re-encoded from the log, and the fee buffer. The
-executor runs only for its manager, inside one `useCredits`, so the credits a
+and sender, the `data_hash` re-encoded from the log, the fee buffer, and the
+routes this node issued for that call: one probe of `name_routes_data_hash_idx`
+per row (the routes of that `data_hash`, sender, chain and manager) stamps
+their authorizations (`route_authorizations`) and NAME (`route_name`) on it.
+The executor runs only for its manager, inside one `useCredits`, so the credits a
 route spent are the CreditUsed logs between its `Executed` and that closing
 log; a second `useCredits` in the same transaction is outside it. A window
 holding an `Executed` that no `CreditsUsed` closes, or a log it did not ask
 for, is refused. The table grows by one row per route spent, append-only.
 
 Settlement (`settlement::settle_usage`) reads, inside each log's transaction,
-the execution whose window holds the log: one row by the primary key's prefix
-(`chain_id`, `block_number`) and the transaction, and the routes of its
-`data_hash` and sender (a scan of `credits.name_routes`, small). When the log's
-credit is not the `authorization_id` of any route issued for that call (or no
-route of this node's matches), the settlement's `kind` is
+only the execution whose window holds the log: one row by the primary key's
+prefix (`chain_id`, `block_number`) and the transaction. When the log's credit
+is not in its `route_authorizations` (empty for a call no route of this
+node's was issued for), the settlement's `kind` is
 `name_route_other_credit` instead of `purchase` or `remainder`, with the
-route's NAME in `route_name` when this node issued it. It is debited, keyed
+execution's `route_name` (the NAME, when this node issued the route). It is debited, keyed
 and consumed as the purchase or remainder it would have been, and its
 revocation is queued, but no `purchase_settled` feed line or purchase event is
 written: the `name_route_other_credit` alert is. The readers of
@@ -6768,10 +6771,10 @@ audit, the unpaid-usage gauge and `cap_near_limit` sum it like any
 settlement; the fold's own replay reads the recorded kind and moves nothing.
 
 The maintenance tick purges rows a day past `expires_at`, oldest first, in
-batches of the captcha purge's size, by `name_routes_expires_idx`, except a
-route with an indexed execution (one probe of
-`name_route_executions_data_hash_idx` per row): settlement matches that
-execution's credits against it.
+batches of the captcha purge's size, by `name_routes_expires_idx`. A route
+purged after its execution was indexed is already on the execution. One
+purged before it (the index more than a day behind) leaves its own credit's
+spend flagged: an alert, not money.
 
 Invariants: a route row names one sender, chain and manager, and is relayed at
 most once and only before its expiry, with the credit of its own
@@ -6782,7 +6785,8 @@ Migration step `0137_credits_name_route_settlement` adds `authorization_id`
 and `data_hash` (with its shape check) to an applied `credits.name_routes`,
 and `route_name` with the wider kind check (and the check tying the two) to
 `credits.usage_settlements`; it rewrites no row. `credits.name_route_executions`
-is new, created by the schema's object pass.
+is new, and `name_routes_data_hash_idx` is new on the applied table, both
+created by the schema's object pass.
 
 ## Relayer nonce lock
 
