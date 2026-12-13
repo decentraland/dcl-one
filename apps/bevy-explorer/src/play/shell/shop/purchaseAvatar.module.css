@@ -13,12 +13,25 @@
   justify-content: center;
 }
 
-/* An emote's STOP / PLAY over the avatar's feet, as Unity's: a pill on Transparencies/Black 40. */
+/* The paint above the cut: over the window, at the HUD's scale from its top left, as the window is. It takes no press:
+   the overlay under it does, a press on STOP's paint included. */
+.paint {
+  position: absolute;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+/* An emote's STOP / PLAY over the avatar's feet, as Unity's: a pill on Transparencies/Black 40. The button (in the dialog,
+   in the cut, so never drawn) and its paint above the cut take this same box. */
 /* Under the avatar's feet, which end about 56px above the window's bottom. */
 .play {
   position: absolute;
   bottom: 12px;
   left: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   min-width: 128px;
   height: 32px;
   padding: 0 20px;
@@ -31,13 +44,12 @@
   font-weight: var(--fw-semibold);
   text-transform: uppercase;
   transform: translateX(-50%);
-  cursor: pointer;
 }
-.play:hover {
+.play[data-hover] {
   background: var(--black-60);
 }
-/* Inside the button's own box: the window is cut open right around it, so a ring outside would not be drawn. */
-.play:focus-visible {
+/* The button's keyboard ring, on its paint: inside its box, as the design's own. */
+.play[data-ring] {
   outline: 2px solid var(--text);
   outline-offset: -4px;
 }

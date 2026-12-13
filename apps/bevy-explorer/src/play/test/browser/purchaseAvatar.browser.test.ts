@@ -1,8 +1,9 @@
 // @vitest-environment node
 // The purchase dialog's avatar window over the page under it: the dialog is cut open where the engine's avatar shows,
-// yet a press there still lands on the dialog, never on the page under it, and an emote's STOP still takes its own. A drag
-// there turns the avatar and the wheel zooms it, passed to the app from the dialog; until then a hint says so, drawn in
-// the dialog, and a drag that starts on it turns the avatar too.
+// yet a press there still lands on the dialog, never on the page under it, and a press on an emote's STOP is still STOP's.
+// A drag there turns the avatar and the wheel zooms it, passed to the app from the dialog; until then a hint says so, and a
+// drag that starts on it turns the avatar too. STOP and the hint are painted above the cut: their pills alone, with the
+// page (here; the engine's avatar in-world) showing around them, at any HUD scale.
 // jsdom has no layout or hit-testing, so this drives Chrome or Chromium.
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,6 +37,26 @@ const avatarWindow = () =>
 /** STOP / PLAY's own box. */
 const playButton = () =>
   evaluate<Box>(`(() => { const r = (${PLAY_BUTTON}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+/** STOP / PLAY's paint above the cut. */
+const STOP_PAINT = "[...document.querySelectorAll('[data-shell-dialog] [aria-hidden=true] span')].find((s) => s.textContent === 'Stop' || s.textContent === 'Play')";
+const stopPaint = () =>
+  evaluate<Box>(`(() => { const r = (${STOP_PAINT}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+/** The hint's box, wherever it is drawn. */
+const hintBox = () =>
+  evaluate<Box>(`(() => { const r = document.querySelector('span[data-over-play]').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+/** One screen pixel, as a PNG: two of them are the same colour when their PNGs are the same. */
+const pixel = async (x: number, y: number) =>
+  ((await page.send("Page.captureScreenshot", { format: "png", clip: { x, y, width: 1, height: 1, scale: 1 } })) as { data: string }).data;
+/** A box's two opposite corner pixels, inside it but outside any pill's rounding. */
+const corners = (b: Box) => [
+  [Math.ceil(b.x), Math.ceil(b.y)],
+  [Math.floor(b.x + b.width) - 1, Math.floor(b.y + b.height) - 1],
+] as const;
+/** The window at a viewport size: the HUD's scale follows it (1920×1080 is 1), and the window is measured again. */
+async function viewport(width: number, height: number): Promise<void> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  for (let i = 0; i < 3; i++) await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+}
 /** What the pointer reaches at a point: the overlay itself, the page under it, or what in the dialog. */
 const hit = (x: number, y: number) =>
   evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button') === (${PLAY_BUTTON}) ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
@@ -63,25 +84,45 @@ describe("the purchase dialog's avatar window", () => {
     expect(await evaluate("window.appPresses")).toBe(0);
   });
 
-  it("leaves STOP drawn and pressed in the dialog, inside the window", async () => {
-    const stop = await playButton();
+  it("paints STOP and the hint above the cut, the page showing at their boxes' corners, at the HUD's scale too", async () => {
+    for (const [width, height, scale] of [[1920, 1080, "1.0000"], [1440, 810, "0.7500"]] as const) {
+      await viewport(width, height);
+      expect(await evaluate("document.documentElement.style.getPropertyValue('--ui-scale')")).toBe(scale);
+      const w = await avatarWindow();
+      // what shows through the open window: the page under the dialog
+      const open = await pixel(Math.round(w.x + 20), Math.round(w.y + 60));
+      // Around each pill, inside its box (STOP's is the button's): the page, not the dialog's scrim or card kept back there.
+      const stop = await playButton();
+      for (const box of [stop, await hintBox()])
+        for (const [x, y] of corners(box)) expect(await pixel(x, y), `${width}: (${x}, ${y})`).toBe(open);
+      // the pills themselves are drawn
+      expect(await pixel(Math.round(stop.x + stop.width / 2), Math.round(stop.y + 4))).not.toBe(open);
+      // STOP's paint stands where the button does (the button itself is in the cut, where Tab reaches it)
+      const paint = await stopPaint();
+      for (const key of ["x", "y", "width", "height"] as const) expect(Math.abs(paint[key] - stop[key])).toBeLessThan(0.5);
+    }
+    await viewport(1920, 1080);
+  });
+
+  it("takes a real press on STOP's paint from the overlay, as STOP's, never the page's", async () => {
+    const stop = await stopPaint();
     const at = { x: stop.x + stop.width / 2, y: stop.y + stop.height / 2 };
-    expect(await hit(at.x, at.y)).toBe("stop");
+    // the paint takes no press and the button is in the cut: the overlay is what the pointer reaches
+    expect(await hit(at.x, at.y)).toBe("overlay");
     await press(at.x, at.y);
     expect(await evaluate("window.playing")).toBe(false);
     expect(await evaluate("window.appPresses")).toBe(0);
   });
 
-  it("draws the hint in the dialog over STOP, turns the avatar with a real drag that starts on it, then opens its box", async () => {
+  it("paints the hint over STOP, turns the avatar with a real drag that starts on it, then takes it away", async () => {
     const at = await evaluate<{ x: number; y: number; over: number }>(`(() => {
       const r = document.querySelector('span[data-over-play]').getBoundingClientRect();
       const stop = (${PLAY_BUTTON}).getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, over: stop.top - r.bottom };
     })()`);
     expect(at.over).toBe(8);
-    const underHint = `document.elementFromPoint(${at.x}, ${at.y}) === (${PLAY_BUTTON}).parentElement`;
-    // Its box is shut again in the cut, and it takes no press: the window under it is what the pointer reaches.
-    expect(await evaluate(underHint)).toBe(true);
+    // It takes no press: the overlay under it is what the pointer reaches.
+    expect(await hit(at.x, at.y)).toBe("overlay");
     await evaluate("window.hands = []");
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: "none", buttons: 0 });
     await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
@@ -133,36 +174,57 @@ describe("the purchase dialog's avatar window", () => {
     expect(await evaluate("window.wheelKept")).toBe(true);
   });
 
-  it("draws STOP's keyboard focus ring inside its own box, which the cut leaves drawn", async () => {
-    const stop = await playButton();
-    const clip = { ...stop, scale: 1 };
-    const shot = async () => ((await page.send("Page.captureScreenshot", { format: "png", clip })) as { data: string }).data;
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
-    await evaluate("document.activeElement?.blur()");
-    await frames();
-    const atRest = await shot();
-    // To the control before it and back, by the keyboard.
-    await evaluate(`(${PLAY_BUTTON}).focus()`);
-    for (const modifiers of [8, 0])
+  it("rings STOP's paint when the keyboard reaches the button, inside its box, and presses it with Enter, at the HUD's scale too", async () => {
+    for (const [width, height] of [[1920, 1080], [1440, 810]] as const) {
+      await viewport(width, height);
+      const paint = await stopPaint();
+      const shot = async () => ((await page.send("Page.captureScreenshot", { format: "png", clip: { ...paint, scale: 1 } })) as { data: string }).data;
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await evaluate("document.activeElement?.blur()");
+      await frames();
+      const atRest = await shot();
+      // Focused after a pointer press (on the card, the press its own), it is not rung, as the browser rings no button so.
+      const card = await avatarWindow();
+      await press(card.x + card.width + 40, card.y + 60);
+      await evaluate(`(${PLAY_BUTTON}).focus()`);
+      await frames();
+      expect(await evaluate(`(${PLAY_BUTTON}).matches(':focus-visible')`)).toBe(false);
+      expect(await evaluate(`getComputedStyle(${STOP_PAINT}).outlineStyle`)).toBe("none");
+      // To the control before it and back, by the keyboard.
+      await evaluate(`(${PLAY_BUTTON}).focus()`);
+      for (const modifiers of [8, 0])
+        for (const type of ["keyDown", "keyUp"])
+          await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers });
+      await frames();
+      expect(
+        await evaluate<{ stop: boolean; visible: boolean; ring: string; inside: boolean }>(`(() => {
+          const el = document.activeElement;
+          const s = getComputedStyle(${STOP_PAINT});
+          return {
+            stop: el === (${PLAY_BUTTON}),
+            visible: el.matches(':focus-visible'),
+            ring: s.outlineStyle + ' ' + s.outlineWidth,
+            inside: parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth) <= 0,
+          };
+        })()`),
+        `${width}`,
+      ).toEqual({ stop: true, visible: true, ring: "solid 2px", inside: true });
+      // ...and it is there to see.
+      expect(await shot()).not.toBe(atRest);
+      // Enter presses it, the paint saying what the next press does.
+      const playing = await evaluate<boolean>("window.playing");
+      const label = await evaluate<string>(`(${STOP_PAINT}).textContent`);
       for (const type of ["keyDown", "keyUp"])
-        await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers });
-    await frames();
-    expect(
-      await evaluate<{ stop: boolean; visible: boolean; ring: string; inside: boolean }>(`(() => {
-        const el = document.activeElement;
-        const s = getComputedStyle(el);
-        return {
-          stop: el === (${PLAY_BUTTON}),
-          visible: el.matches(':focus-visible'),
-          ring: s.outlineStyle + ' ' + s.outlineWidth,
-          inside: parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth) <= 0,
-        };
-      })()`),
-    ).toEqual({ stop: true, visible: true, ring: "solid 2px", inside: true });
-    // ...and it is there to see: the box STOP keeps out of the cut looks different focused.
-    expect(await shot()).not.toBe(atRest);
-    expect(await hit(stop.x + stop.width / 2, stop.y + stop.height / 2)).toBe("stop");
-    await evaluate("document.activeElement?.blur()");
+        await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
+      await frames();
+      expect(await evaluate("window.playing")).toBe(!playing);
+      expect(await evaluate(`(${STOP_PAINT}).textContent`)).not.toBe(label);
+      // the ring goes with the focus
+      await evaluate("document.activeElement?.blur()");
+      await frames();
+      expect(await evaluate(`getComputedStyle(${STOP_PAINT}).outlineStyle`)).toBe("none");
+    }
+    await viewport(1920, 1080);
   });
 });
 

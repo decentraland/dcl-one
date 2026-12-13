@@ -4,10 +4,12 @@
 // dialog (its scrim and its card), so the engine's picture shows through. The dialog's overlay is not cut: a press in
 // the window still lands on the dialog, never on the page under it, and is passed to the app from there: a drag turns
 // the avatar and the wheel zooms it toward the pointer, as the Shop's TRY ON does. Until the buyer first does either, a
-// hint at the avatar's feet says so. An emote's STOP / PLAY and the hint stay drawn here, kept out of the cut. An avatar
-// that can't be drawn, or an app that never answers, leaves the window empty.
+// hint at the avatar's feet says so. An emote's STOP / PLAY and the hint are painted above the cut, over the avatar:
+// only their pills, never the dialog's scrim or card around them. An avatar that can't be drawn, or an app that never
+// answers, leaves the window empty.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Spinner } from '@dcl/one-ui'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM } from '@explorer-core/engine/protocol'
 import { holeClip } from '@explorer-core/lib/holeClip'
@@ -47,24 +49,6 @@ type Measured = ShopPreviewRect & { scale: number }
 const sameRect = (a: Measured | null, b: Measured): boolean =>
   a != null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.scale === b.scale
 
-/** A box on screen, as getBoundingClientRect gives it. */
-type Box = { left: number; top: number; right: number; bottom: number }
-
-/**
- * The cut, in the dialog's layers' own pixels (they fill the page from its top left, unscaled): the window, rounded,
- * open; each box (the button, the hint, where they are) closed again inside it, so what it holds is still drawn here.
- * The boxes must not overlap: evenodd would open their overlap again.
- */
-export function windowCut(rect: ShopPreviewRect, radius: number, boxes: readonly Box[] = []): string {
-  const hole = holeClip(rect, { topLeft: radius, topRight: radius, bottomRight: radius, bottomLeft: radius }).clipPath as string
-  if (boxes.length === 0) return hole
-  // evenodd: a box inside the hole is inside the shape again. The path goes back to 0 0 after each.
-  const shut = boxes.map(({ left, top, right, bottom }) =>
-    [`${left}px ${top}px`, `${right}px ${top}px`, `${right}px ${bottom}px`, `${left}px ${bottom}px`, `${left}px ${top}px`, '0 0'].join(', ')
-  )
-  return hole.replace(/, 0 0\)$/, `, 0 0, ${shut.join(', ')})`)
-}
-
 export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink; urn: string; category?: string }): React.JSX.Element {
   const emote = category === 'emote'
   const [id] = useState(() => nextId++)
@@ -72,8 +56,15 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   const [playing, setPlaying] = useState(true)
   const [rect, setRect] = useState<Measured | null>(null)
   const self = useRef<HTMLDivElement>(null)
+  // STOP / PLAY itself: in the dialog, where Tab and a screen reader reach it, but in the cut, so never drawn. Its paint
+  // is drawn above the cut (`paint`), and a press there is taken from the overlay and given to it.
   const button = useRef<HTMLButtonElement>(null)
-  const hint = useRef<HTMLSpanElement>(null)
+  const paint = useRef<HTMLSpanElement>(null)
+  const [hover, setHover] = useState(false)
+  const [ring, setRing] = useState(false)
+  // The dialog's overlay, whole over the page: what the paint above the cut is drawn in.
+  const [overlay, setOverlay] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => setOverlay(self.current?.closest<HTMLElement>('[data-shell-dialog]') ?? null), [])
   // The buyer has turned or zoomed the avatar: the hint has said its part.
   const [handled, setHandled] = useState(false)
 
@@ -122,9 +113,9 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   }, [link, id, urn, emote, category, rect, playing])
   useEffect(() => () => link.post({ type: SHOP_PREVIEW_EVENT, v: SHOP_PREVIEW_PROTOCOL, open: null }), [link])
 
-  // The buyer's hand on the drawn avatar. A press in the window lands on the dialog's overlay itself (its layers are cut
-  // there; STOP is not, and takes its own), or on the window where the hint's box is shut again (the hint takes no
-  // press); from there a drag turns the avatar, and the wheel zooms it.
+  // The buyer's hand on the drawn avatar. A press in the window lands on the dialog's overlay itself: its layers are cut
+  // there, and the paint above the cut takes none. From there a press on STOP's paint is STOP's, a drag anywhere else
+  // (the hint's included) turns the avatar, and the wheel zooms it.
   const zoom = useRef(1)
   // An avatar drawn again (a passport took the stage meanwhile) starts at the whole body: so does the wheel's count.
   useEffect(() => {
@@ -138,13 +129,19 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   useEffect(() => {
     const root = self.current?.closest<HTMLElement>('[data-shell-dialog]')
     if (state !== 'ready' || !measured || root == null) return
-    const pane = self.current
     const inside = (e: MouseEvent): boolean => {
       const at = where.current
-      return at != null && (e.target === root || e.target === pane) && e.clientX >= at.x && e.clientX < at.x + at.width && e.clientY >= at.y && e.clientY < at.y + at.height
+      return at != null && e.target === root && e.clientX >= at.x && e.clientX < at.x + at.width && e.clientY >= at.y && e.clientY < at.y + at.height
+    }
+    // On STOP's paint, which stands in the window, where only the overlay is there to take a press.
+    const onStop = (e: MouseEvent): boolean => {
+      const box = paint.current?.getBoundingClientRect()
+      return box != null && e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom
     }
     const hand = (h: ShopPreviewHand): void => link.post({ type: SHOP_PREVIEW_INPUT, v: SHOP_PREVIEW_PROTOCOL, id, hand: h })
     let drag: { pointer: number; x: number } | null = null
+    // A press on STOP's paint, until it is let go: on the paint still, it is STOP's click.
+    let pressing: number | null = null
     // Sent at most once a frame: the drag since the last one (in screen pixels: the engine turns the avatar a degree a
     // pixel), and the zoom last asked for.
     const pending = { dx: 0, since: 0, zoom: null as { zoom: number; anchor: number } | null, frame: 0 }
@@ -161,12 +158,18 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       if (pending.frame === 0) pending.frame = requestAnimationFrame(flush)
     }
     const grab = (e: PointerEvent): void => {
-      root.style.cursor = drag != null ? 'grabbing' : inside(e) ? 'grab' : ''
+      const stop = drag == null && onStop(e)
+      setHover(stop)
+      root.style.cursor = drag != null ? 'grabbing' : stop ? 'pointer' : inside(e) ? 'grab' : ''
     }
     const down = (e: PointerEvent): void => {
       if (e.button !== 0 || drag != null || !inside(e)) return
       // the focus stays where it is, and nothing is selected
       e.preventDefault()
+      if (onStop(e)) {
+        pressing = e.pointerId
+        return
+      }
       drag = { pointer: e.pointerId, x: e.clientX }
       pending.since = performance.now()
       // kept while the pointer leaves the window mid-drag, as a turntable is
@@ -183,9 +186,18 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       grab(e)
     }
     const up = (e: PointerEvent): void => {
+      if (pressing === e.pointerId) {
+        pressing = null
+        if (onStop(e)) button.current?.click()
+        return
+      }
       if (drag?.pointer !== e.pointerId) return
       drag = null
       grab(e)
+    }
+    const cancel = (e: PointerEvent): void => {
+      if (pressing === e.pointerId) pressing = null
+      up(e)
     }
     const wheel = (e: WheelEvent): void => {
       const at = where.current
@@ -201,16 +213,17 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
     root.addEventListener('pointerdown', down)
     root.addEventListener('pointermove', move)
     root.addEventListener('pointerup', up)
-    root.addEventListener('pointercancel', up)
-    root.addEventListener('lostpointercapture', up)
+    root.addEventListener('pointercancel', cancel)
+    root.addEventListener('lostpointercapture', cancel)
     root.addEventListener('wheel', wheel, { passive: false })
     return () => {
       root.removeEventListener('pointerdown', down)
       root.removeEventListener('pointermove', move)
       root.removeEventListener('pointerup', up)
-      root.removeEventListener('pointercancel', up)
-      root.removeEventListener('lostpointercapture', up)
+      root.removeEventListener('pointercancel', cancel)
+      root.removeEventListener('lostpointercapture', cancel)
       root.removeEventListener('wheel', wheel)
+      setHover(false)
       // what is waiting for its frame goes now: the avatar is no longer drawn here, or the dialog closed
       if (pending.frame !== 0) {
         cancelAnimationFrame(pending.frame)
@@ -224,13 +237,17 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   useLayoutEffect(() => {
     const layers = self.current?.closest<HTMLElement>('[data-shell-dialog-layers]')
     if (state !== 'ready' || rect == null || layers == null) return
-    const kept = [button.current, hint.current].flatMap((el) => (el == null ? [] : [el.getBoundingClientRect()]))
-    layers.style.clipPath = windowCut(rect, RADIUS * rect.scale, kept)
+    // The window, rounded, and nothing kept in it: the scrim and the card are both open over the whole of it.
+    const radius = RADIUS * rect.scale
+    layers.style.clipPath = holeClip(rect, { topLeft: radius, topRight: radius, bottomRight: radius, bottomLeft: radius }).clipPath ?? ''
     return () => {
       layers.style.clipPath = ''
     }
-  }, [state, rect, playing, handled])
+  }, [state, rect])
 
+  // STOP's keyboard ring, shown on its paint: the button itself is in the cut.
+  const ringed = (e: React.SyntheticEvent<HTMLButtonElement>): void => setRing(e.currentTarget.matches(':focus-visible'))
+  const label = playing ? 'Stop' : 'Play'
   return (
     <div ref={self} className={styles.window}>
       {state === 'loading' && (
@@ -240,15 +257,42 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       )}
       {state === 'ready' && emote && (
         // Named for what a press does (Stop while it plays, Play while stopped): no pressed state, which would read "Stop, pressed".
-        <button ref={button} type="button" className={styles.play} onClick={() => setPlaying((on) => !on)}>
-          {playing ? 'Stop' : 'Play'}
+        <button
+          ref={button}
+          type="button"
+          className={styles.play}
+          onClick={() => setPlaying((on) => !on)}
+          onFocus={ringed}
+          onBlur={() => setRing(false)}
+        >
+          {label}
         </button>
       )}
-      {state === 'ready' && !handled && (
-        <span ref={hint} className={styles.hint} data-over-play={emote || undefined} aria-hidden="true">
-          Drag to rotate · Scroll to zoom
-        </span>
-      )}
+      {state === 'ready' &&
+        rect != null &&
+        overlay != null &&
+        (emote || !handled) &&
+        createPortal(
+          // Over the window, in the design's pixels at the HUD's scale, as the window itself is: the pills alone, taking
+          // no press (the overlay under them does).
+          <div
+            className={styles.paint}
+            aria-hidden="true"
+            style={{ left: rect.x, top: rect.y, width: rect.width / rect.scale, height: rect.height / rect.scale, transform: `scale(${rect.scale})` }}
+          >
+            {emote && (
+              <span ref={paint} className={styles.play} data-hover={hover || undefined} data-ring={ring || undefined}>
+                {label}
+              </span>
+            )}
+            {!handled && (
+              <span className={styles.hint} data-over-play={emote || undefined}>
+                Drag to rotate · Scroll to zoom
+              </span>
+            )}
+          </div>,
+          overlay
+        )}
     </div>
   )
 }

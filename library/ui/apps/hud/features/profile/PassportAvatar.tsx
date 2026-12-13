@@ -136,6 +136,8 @@ export function PassportAvatar({
   onLiveRef.current = onLive
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  // It waves on its first ask only: drawn anew when it takes the stage back (a dialog or another passport over it, gone),
+  // it is the same passport still on show.
   const waveRef = useRef(wave)
 
   useLayoutEffect(() => {
@@ -178,7 +180,7 @@ export function PassportAvatar({
       // the column's outer corners are the panel's own rounded ones, at the HUD's scale
       const radius = panel != null ? (parseFloat(getComputedStyle(panel).borderTopLeftRadius) || 0) * (box.width / (el.offsetWidth || box.width)) : 0
       reported = true
-      send.current({ kind: 'passportPreview', open: { id, look: lookRef.current, rect, dpr: window.devicePixelRatio || 1, background: backgroundRef.current, wave: waveRef.current } })
+      send.current({ kind: 'passportPreview', open: { id, look: lookRef.current, rect, dpr: window.devicePixelRatio || 1, background: backgroundRef.current, wave: waveRef.current && id === claim } })
       // The layers under the panel open a little further right than the column, under the panel's own
       // background: an opening that ended at the column's edge would shade that edge's pixels with their own.
       setEngineWindow({ popup, rect: { ...rect, width: rect.width + WINDOW_BLEED }, round: { topLeft: radius, bottomLeft: radius } })

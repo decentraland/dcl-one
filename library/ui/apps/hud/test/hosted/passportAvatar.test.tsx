@@ -207,8 +207,8 @@ describe('when another passport opens over it', () => {
     expect(opens(sent).at(-1)).not.toBeNull()
     over.unmount()
     await settle()
-    // its avatar drawn anew, under a new ask: no answer to its first one counts for it
-    expect(lastOpen(sent)).toMatchObject({ look: LOOK, background: 'overview' })
+    // its avatar drawn anew, under a new ask: no answer to its first one counts for it, and it does not wave again
+    expect(lastOpen(sent)).toMatchObject({ look: LOOK, background: 'overview', wave: false })
     expect(lastOpen(sent)!.id).not.toBe(first.id)
   })
 })
@@ -241,6 +241,12 @@ describe('when the purchase dialog takes the stage and gives it back before the 
     expect(screen.getByRole('status')).toBeInTheDocument()
     show({ id: again, state: 'ready' })
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('should not wave again: it is the same passport, still on show', async () => {
+    const { sent, first, again } = await quickCancel()
+    expect(opens(sent).find((open) => open?.id === first)).toMatchObject({ wave: true })
+    expect(lastOpen(sent)).toMatchObject({ id: again, wave: false })
   })
 
   it('should show the picture when the new ask is never answered', async () => {

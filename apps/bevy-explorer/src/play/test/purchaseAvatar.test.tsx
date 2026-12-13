@@ -2,10 +2,9 @@
 // for, when it opens the dialog over the engine's picture, the hint at the avatar's feet, and STOP / PLAY for an emote.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { holeClip } from '@explorer-core/lib/holeClip'
 import { SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, type ShopPreviewEvent, type ShopPreviewInput, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
 import { createShopOverlay } from '../shell/shop/overlay'
-import { ANSWER_TIMEOUT_MS, windowCut, type ShopPreviewLink } from '../shell/shop/purchaseAvatar'
+import { ANSWER_TIMEOUT_MS, type ShopPreviewLink } from '../shell/shop/purchaseAvatar'
 
 const URN = 'urn:decentraland:matic:collections-v2:0xabc:1'
 const hat = { name: "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits: 13, urn: URN, category: 'hat' }
@@ -32,6 +31,32 @@ const overlayRoot = () => document.querySelector<HTMLElement>('[data-shell-dialo
 const dialogRoot = () => document.querySelector<HTMLElement>('[data-shell-dialog-layers]')!
 const HINT = 'Drag to rotate · Scroll to zoom'
 const hint = () => screen.queryByText(HINT)
+/** STOP / PLAY's paint, above the cut (the button itself is in the dialog, in the cut). */
+const stopPaint = (label = 'Stop') => screen.getByText(label, { selector: 'span' })
+
+/**
+ * The cut is the window alone, rounded by 12px, read back point by point (not rebuilt with the code under test): the
+ * whole page, then the window's outline, every point of it on the window's edge or one of its corner arcs, and nothing
+ * after. A box kept back in the window (the dialog drawn there again) would add points inside it.
+ */
+function expectBareWindow(clip: string, w = WINDOW, radius = 12): void {
+  const inner = /^polygon\(evenodd, (.*)\)$/.exec(clip)?.[1]
+  expect(inner).toBeDefined()
+  const points = inner!.split(', ')
+  expect(points.slice(0, 5)).toEqual(['0 0', '100% 0', '100% 100%', '0 100%', '0 0'])
+  expect(points.at(-1)).toBe('0 0')
+  const outline = points.slice(5, -1).map((point) => point.split(' ').map((v) => parseFloat(v)))
+  expect(outline.at(-1)).toEqual(outline[0])
+  const xs = outline.map(([x]) => x!)
+  const ys = outline.map(([, y]) => y!)
+  expect([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]).toEqual([w.x, w.x + w.width, w.y, w.y + w.height])
+  for (const [x, y] of outline) {
+    // the nearest point of the window shrunk by the radius: an outline point is exactly the radius away from it
+    const cx = Math.min(Math.max(x!, w.x + radius), w.x + w.width - radius)
+    const cy = Math.min(Math.max(y!, w.y + radius), w.y + w.height - radius)
+    expect(Math.abs(Math.hypot(x! - cx, y! - cy) - radius)).toBeLessThan(0.01)
+  }
+}
 
 describe('the purchase dialog’s avatar window', () => {
   beforeEach(() => {
@@ -62,8 +87,8 @@ describe('the purchase dialog’s avatar window', () => {
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: id + 1, state: 'ready' })
     expect(root.style.clipPath).toBe('')
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
-    // Open, but for the hint's box (here the mocked window's).
-    expect(root.style.clipPath).toBe(windowCut(WINDOW, 12, [hint()!.getBoundingClientRect()]))
+    // Open over the whole window: the hint is painted above the cut, not kept back in it.
+    expectBareWindow(root.style.clipPath)
     expect(screen.queryByRole('status', { name: 'Loading your avatar' })).toBeNull()
     await act(async () => ui.hide())
     expect(l.posted.at(-1)).toMatchObject({ open: null })
@@ -80,32 +105,63 @@ describe('the purchase dialog’s avatar window', () => {
     expect(hint()).toBeNull()
   })
 
-  it('plays an emote, stops it with STOP and plays it again with PLAY, keeping the button out of the opening', async () => {
+  it('plays an emote, stops it with STOP and plays it again with PLAY, painted above the opening', async () => {
     const l = link()
     const ui = createShopOverlay(vi.fn(), l)
     await act(async () => ui.show({ step: 'confirm', items: [emote], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
     expect(opened(l)).toMatchObject({ urn: URN, emote: true, category: null, playing: true })
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
+    // The button stays in the dialog, where Tab and a screen reader reach it, named for what a press does, with no
+    // pressed state to read as "Stop, pressed"...
     const stop = screen.getByRole('button', { name: 'Stop' })
-    // named for what a press does, with no pressed state to read as "Stop, pressed"
+    expect(screen.getByRole('dialog')).toContainElement(stop)
     expect(stop).not.toHaveAttribute('aria-pressed')
-    // The button's own box and the hint's (here the mocked window's) are shut again inside the opening; the hint stands
-    // over the button.
-    expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [stop.getBoundingClientRect(), hint()!.getBoundingClientRect()]))
-    expect(dialogRoot().style.clipPath).not.toBe(windowCut(WINDOW, 12))
+    // ...and the window is open over all of it: the button and the hint are painted above the cut, hidden from a screen
+    // reader, outside the dialog's cut layers, the hint over the button.
+    expectBareWindow(dialogRoot().style.clipPath)
+    const paint = stopPaint()
+    expect(paint.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(dialogRoot().contains(paint)).toBe(false)
+    expect(dialogRoot().contains(hint())).toBe(false)
     expect(hint()).toHaveAttribute('data-over-play')
-    // a press on it is the button's, not a drag of the avatar
-    fireEvent.pointerDown(stop, { pointerId: 1, button: 0, clientX: 200, clientY: 620 })
-    fireEvent.pointerMove(overlayRoot(), { pointerId: 1, clientX: 240, clientY: 620 })
-    fireEvent.pointerUp(stop, { pointerId: 1, clientX: 240, clientY: 620 })
+    // STOP's paint where it stands; the window around it is the mocked one
+    vi.spyOn(paint, 'getBoundingClientRect').mockReturnValue({ x: 180, y: 600, left: 180, top: 600, right: 308, bottom: 632, width: 128, height: 32, toJSON: () => null } as DOMRect)
+    const root = overlayRoot()
+    // Over it, the pointer says it is a button; next to it, the avatar's.
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 240, clientY: 616 })
+    expect(root.style.cursor).toBe('pointer')
+    expect(paint).toHaveAttribute('data-hover')
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 240, clientY: 580 })
+    expect(root.style.cursor).toBe('grab')
+    expect(paint).not.toHaveAttribute('data-hover')
+    // A press on it, taken by the overlay: the button's, not a drag of the avatar.
+    expect(fireEvent.pointerDown(root, { pointerId: 2, button: 0, clientX: 200, clientY: 616 })).toBe(false)
+    fireEvent.pointerMove(root, { pointerId: 2, clientX: 240, clientY: 616 })
+    fireEvent.pointerUp(root, { pointerId: 2, clientX: 240, clientY: 616 })
     await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
     expect(hands(l)).toEqual([])
-    fireEvent.click(stop)
     expect(opened(l)).toMatchObject({ playing: false })
     expect(screen.getByRole('button', { name: 'Play' })).not.toHaveAttribute('aria-pressed')
+    expect(stopPaint('Play')).toBe(paint)
+    // A press on it let go elsewhere does nothing, nor does a press next to it.
+    fireEvent.pointerDown(root, { pointerId: 3, button: 0, clientX: 200, clientY: 616 })
+    fireEvent.pointerUp(root, { pointerId: 3, clientX: 200, clientY: 560 })
+    fireEvent.pointerDown(root, { pointerId: 4, button: 0, clientX: 200, clientY: 560 })
+    // a drag of the avatar that crosses it stays a drag
+    fireEvent.pointerMove(root, { pointerId: 4, clientX: 200, clientY: 616 })
+    expect(root.style.cursor).toBe('grabbing')
+    expect(paint).not.toHaveAttribute('data-hover')
+    fireEvent.pointerUp(root, { pointerId: 4, clientX: 200, clientY: 616 })
+    expect(opened(l)).toMatchObject({ playing: false })
+    // A cancelled press on it does nothing either.
+    fireEvent.pointerDown(root, { pointerId: 5, button: 0, clientX: 200, clientY: 616 })
+    fireEvent.pointerCancel(root, { pointerId: 5, clientX: 200, clientY: 616 })
+    expect(opened(l)).toMatchObject({ playing: false })
+    // The button itself, as the keyboard presses it.
     fireEvent.click(screen.getByRole('button', { name: 'Play' }))
     expect(opened(l)).toMatchObject({ playing: true })
+    expect(stopPaint()).toBe(paint)
   })
 
   it('stops waiting when the app never answers, and still opens for a late answer', async () => {
@@ -124,7 +180,7 @@ describe('the purchase dialog’s avatar window', () => {
       expect(dialogRoot().style.clipPath).toBe('')
       expect(hint()).toBeNull()
       l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
-      expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [hint()!.getBoundingClientRect()]))
+      expectBareWindow(dialogRoot().style.clipPath)
     } finally {
       vi.useRealTimers()
     }
@@ -138,7 +194,7 @@ describe('the purchase dialog’s avatar window', () => {
       await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
       l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
       act(() => vi.advanceTimersByTime(2 * ANSWER_TIMEOUT_MS))
-      expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, [hint()!.getBoundingClientRect()]))
+      expectBareWindow(dialogRoot().style.clipPath)
     } finally {
       vi.useRealTimers()
     }
@@ -194,19 +250,21 @@ describe('the purchase dialog’s avatar window', () => {
     const id = opened(l)!.id
     l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
     const shown = hint()!
-    expect(shown).toHaveAttribute('aria-hidden', 'true')
+    // painted above the cut, hidden from a screen reader
+    expect(shown.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(dialogRoot().contains(shown)).toBe(false)
     expect(shown).not.toHaveAttribute('data-over-play')
-    // Where its box is shut again, a press lands on the window under the hint (which takes none): still the avatar's.
-    const pane = shown.parentElement!
-    fireEvent.pointerDown(pane, { pointerId: 1, button: 0, clientX: 240, clientY: 630 })
+    expectBareWindow(dialogRoot().style.clipPath)
+    // A press where it is lands on the overlay under it (it takes none): still the avatar's.
+    fireEvent.pointerDown(overlayRoot(), { pointerId: 1, button: 0, clientX: 240, clientY: 630 })
     // a press alone says nothing yet
     expect(hint()).not.toBeNull()
     fireEvent.pointerMove(overlayRoot(), { pointerId: 1, clientX: 260, clientY: 630 })
     await waitFor(() => expect(hands(l)).toHaveLength(1))
     expect(hands(l)[0]).toMatchObject({ id, hand: { kind: 'drag', dx: 20 } })
-    // turned once: the hint is gone, and the window open where it was
+    // turned once: the hint is gone, and the window still open
     expect(hint()).toBeNull()
-    expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12))
+    expectBareWindow(dialogRoot().style.clipPath)
     fireEvent.pointerUp(overlayRoot(), { pointerId: 1, clientX: 260, clientY: 630 })
   })
 
@@ -317,26 +375,5 @@ describe('the purchase dialog’s avatar window', () => {
     await act(async () => alone.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
     expect(screen.getByRole('group', { name: "Santa's Hat" })).toBeVisible()
     expect(screen.queryByRole('status', { name: 'Loading your avatar' })).toBeNull()
-  })
-})
-
-describe('windowCut', () => {
-  it('is the rounded window alone, without a box', () => {
-    expect(windowCut(WINDOW, 12)).toBe(holeClip(WINDOW, { topLeft: 12, topRight: 12, bottomRight: 12, bottomLeft: 12 }).clipPath)
-    expect(windowCut(WINDOW, 12, [])).toBe(windowCut(WINDOW, 12))
-  })
-
-  it('shuts the button’s box again inside the window (evenodd), back at the corner after it', () => {
-    const cut = windowCut(WINDOW, 12, [{ left: 180, top: 600, right: 308, bottom: 632 }])
-    expect(cut.startsWith('polygon(evenodd,')).toBe(true)
-    expect(cut.endsWith(', 0 0, 180px 600px, 308px 600px, 308px 632px, 180px 632px, 180px 600px, 0 0)')).toBe(true)
-  })
-
-  it('shuts each box in turn, back at the corner after each', () => {
-    const cut = windowCut(WINDOW, 12, [
-      { left: 180, top: 600, right: 308, bottom: 632 },
-      { left: 150, top: 570, right: 340, bottom: 592 }
-    ])
-    expect(cut.endsWith(', 0 0, 180px 600px, 308px 600px, 308px 632px, 180px 632px, 180px 600px, 0 0, 150px 570px, 340px 570px, 340px 592px, 150px 592px, 150px 570px, 0 0)')).toBe(true)
   })
 })
