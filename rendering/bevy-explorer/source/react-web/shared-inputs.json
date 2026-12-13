@@ -20673,11 +20673,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "d09cff09a42e339eaf68b5bec660add307505249f2d21bf1505de586d1224a01"
+      "sha256": "e67ec4b071b27d3e9191e6ae3f7980cf267bd21f81708008c715d20f5b7ce1e0"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "bbe0449d5292a521671f83025916ada65bb0a8e5629a838a32dbda0fe33987d1"
+      "sha256": "ac296d6c6d635c52b6a4c060eb8757b41e00a937a4578fb5192d2ce2553e333e"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -20709,7 +20709,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "sha256": "29e536779e029416b9d11810efb9f3cf623553a3a5c42af0c627f5983c2a7457"
+      "sha256": "f26e99b79595f2e609a7ebaad4c0124789f1699174e0c49fa97a7d04a9e8d85b"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogPostCard.tsx",
@@ -20765,7 +20765,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/index.ts",
-      "sha256": "11d55aada58ebae5ca9070d0ed6000ff9cf71d72113a8d545d7ef35931eedfc0"
+      "sha256": "8126bc550158fbe4255fb3b93271613661c90cb22205317fd8b6da2069e6309e"
     },
     {
       "path": "library/ui/apps/sites/cast/CastProgress.module.css",
@@ -21185,7 +21185,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "620d6b30c37abbfc84c962fb7c2b4b6bbcdeb44532c7167fd9ac0a95520d913c"
+      "sha256": "6f101b55ebf5f452b16c6548dd2b4136463146a0e6a28d8ba082689f124f9e13"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -72269,6 +72269,21 @@
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
       "to": "library/ui/apps/sites/blog/blogModel.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
       "kind": "test:runtime"
     },
     {

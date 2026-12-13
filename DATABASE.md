@@ -8703,6 +8703,14 @@ heights, so they run only when both read Polygon mainnet. The tips' global
 cap evicts by the MANA index's newest block only while that cursor is bound
 and out of quarantine.
 
+An incremental NFT fold counts the touched keys under the cursor lock.
+When that count is zero the same statement compares the network's maximum
+block number with the fold boundary using the primary key. An order or
+LAND update alone can require a fold. Only an empty range with no
+contract awaiting refold skips the NFT, order and LAND
+statements. The legacy order book still checks its own marker and queue,
+and the backfill and publication checks still run. Rebuilds always fold.
+
 **Reorgs.** Each window is read inside a bracket: the header at its end
 (`to`) before and after its logs, and between them the header at the block
 the window actually reached (an endpoint may narrow it) and the header at

@@ -1492,6 +1492,27 @@ pub fn target_block(safe: u64, stop: Option<u64>) -> u64 {
     stop.map_or(safe, |s| s.min(safe))
 }
 
+/// Classify only the event-driven part of a projection. Its owner fence,
+/// independent repair queues and publication checks still run on idle passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldPlan {
+    Rebuild,
+    Incremental,
+    Idle,
+}
+
+impl FoldPlan {
+    pub(crate) fn classify(since: i64, work_due: bool) -> Self {
+        if since < 0 {
+            Self::Rebuild
+        } else if work_due {
+            Self::Incremental
+        } else {
+            Self::Idle
+        }
+    }
+}
+
 /// Whether a fold at `indexed` may be published against a head read after it.
 pub fn within_publish_lag(net: ChainNet, head: u64, indexed: u64) -> bool {
     head.saturating_sub(indexed) <= net.confirmations() + net.publish_lag()
@@ -3048,6 +3069,27 @@ pub(crate) async fn close(
     Ok(())
 }
 
+/// Verify that an idle projection can commit without touching its output
+/// tables. Hold a competing lock until the fold has returned.
+#[cfg(test)]
+pub(crate) async fn assert_idle_without_output<T: std::fmt::Debug + Default + PartialEq>(
+    pool: &PgPool,
+    lock_sql: &'static str,
+    fold: impl std::future::Future<Output = anyhow::Result<T>>,
+) {
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(lock_sql))
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), fold).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(
+        result.expect("idle fold waited on output").unwrap(),
+        T::default()
+    );
+}
+
 /// The owner of `ix`'s projection for a test that walks or folds it outside
 /// a job: claimed on the pool, as a process without leases claims it.
 #[cfg(test)]
@@ -3064,6 +3106,16 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
+        use super::FoldPlan;
+        for work_due in [false, true] {
+            assert_eq!(FoldPlan::classify(-1, work_due), FoldPlan::Rebuild);
+        }
+        assert_eq!(FoldPlan::classify(0, false), FoldPlan::Idle);
+        assert_eq!(FoldPlan::classify(0, true), FoldPlan::Incremental);
+    }
+
     #[test]
     fn legacy_topic_decoders_preserve_prefix_width_and_integer_boundaries() {
         let address = format!("0x{}{}", "F".repeat(24), "AB".repeat(20));
