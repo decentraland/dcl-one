@@ -4455,7 +4455,7 @@
           ]
         },
         "library/ui/figma/test/key-scan-workflow.test.ts": {
-          "sha256": "38de885f382014ea4f876eb3de0fb9058e81c0f60a73dc985e5fb1c3815628ac",
+          "sha256": "bbff659cda2531af70cd1675bb2550562f8a36107fe50cf3ed23f23d703e3c12",
           "fds": null,
           "deviation": [
             "dcl-one-only",
