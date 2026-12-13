@@ -50,6 +50,27 @@ jobs:
         run: |
           python3 -m unittest discover -s tooling/tests -p test_migration_immutable_check.py
           python3 tooling/migration-immutable-check.py
+      - name: Check and test the Prometheus rules
+        if: success() || failure()
+        timeout-minutes: 5
+        env:
+          MONITORING_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$MONITORING_BASE" HEAD -- .github/workflows/structure.yml \
+            infra/monitoring/{index,reads}.{rules,test}.yml; then
+            echo 'No monitoring rules or tests changed.'
+            exit 0
+          fi
+          # Prometheus v3.5.0
+          promtool() {
+            docker run --rm --read-only --network none --tmpfs /tmp:size=128m --entrypoint /bin/promtool \
+              --volume "$PWD/infra/monitoring:/rules:ro" --workdir /rules \
+              quay.io/prometheus/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 "$@"
+          }
+          promtool check rules index.rules.yml reads.rules.yml
+          promtool test rules index.test.yml reads.test.yml
       - name: Check UI standards
         if: success() || failure()
         env:
