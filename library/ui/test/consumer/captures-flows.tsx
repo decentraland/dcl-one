@@ -13,12 +13,17 @@ const effects: Record<string, unknown> = {}
 /** What reading the effects does besides, on a page that sets it. */
 let onEffects: (() => void) | undefined
 const search = new URLSearchParams(location.search)
-// With `?loud`, the page logs an error as it loads, before any flow is drawn.
-if (search.has('loud')) console.error('Loading broke something')
+// With `?loud`, a flow's page logs an error as it loads, before the flow is drawn (the page that lists the flows does
+// not: the window's name tells the two apart, as below).
+if (search.has('loud') && window.name === 'listed') console.error('Loading broke something')
 // With `?leave=listing` the page goes elsewhere as the runner lists its flows, its first load; with `?leave=load`, as a
 // flow's page loads. The window's name outlives the page, so it tells the two apart.
 if (search.get('leave') === (window.name === 'listed' ? 'load' : 'listing')) location.assign(DOCS)
 window.name = 'listed'
+// With `?write-on-leave`, every page of the origin writes to its storage as it is closed: the one that lists the flows
+// too, which is closed before the first flow loads.
+if (search.has('write-on-leave'))
+  window.addEventListener('pagehide', () => localStorage.setItem('visited', 'late'))
 
 function Walk() {
   const [name, setName] = useState('')
@@ -243,6 +248,91 @@ function Clicks({ children, onClick }: { children?: ReactNode; onClick?: () => v
 
 const leakPort = () => new URLSearchParams(location.search).get('leak')
 
+/**
+ * Waits for the test to open its gap (a request its server holds), once its step is checked, and then does `does` in
+ * it: an error, a host callback, or leaving the app. Then it tells the test it did (captures-flows.browser.build.test.ts).
+ */
+function Gap({ does }: { does: 'error' | 'host' | 'leave' }) {
+  useLayoutEffect(() => {
+    void fetch('/gap/hold').then(() => {
+      if (does === 'error') console.error('The gap broke something')
+      else if (does === 'host') handoffs.push('host:sign-in')
+      else location.assign(DOCS)
+      // The handoff's request is under way before the test hears it is done.
+      setTimeout(() => void fetch('/gap/done'), does === 'leave' ? 100 : 0)
+    })
+  }, [does])
+  return (
+    <main>
+      <h1>Start</h1>
+    </main>
+  )
+}
+
+/** Asks for each of `paths` on Go, and shows what each answered, its status and its body. */
+function Asks({ paths }: { paths: string[] }) {
+  const [got, setGot] = useState<string | null>(null)
+  const ask = () =>
+    void Promise.all(
+      paths.map(async (path) => {
+        const answer = await fetch(path)
+        return `${answer.status}:${await answer.text()}`
+      })
+    ).then(
+      (answers) => setGot(answers.join(' ')),
+      () => setGot('failed')
+    )
+  return (
+    <main>
+      <h1>Start</h1>
+      <button type="button" onClick={ask}>
+        Go
+      </button>
+      {got && <p>Answered {got}</p>}
+    </main>
+  )
+}
+
+/**
+ * Opens a window of the page's origin, which says once it is there, and stays open. A window of its own, not a tab: a tab
+ * would hide the page, whose frames then stop.
+ */
+function Opens({ noisy = false }: { noisy?: boolean }) {
+  const [alive, setAlive] = useState(false)
+  useLayoutEffect(() => {
+    const listen = (event: MessageEvent) => {
+      if (event.data !== 'alive') return
+      setAlive(true)
+      // With `noisy`, the page fails as its window is closed: while the runner closes its page.
+      if (noisy)
+        (event.source as Window).addEventListener('pagehide', () =>
+          console.error('Its window was closed')
+        )
+    }
+    window.addEventListener('message', listen)
+    return () => window.removeEventListener('message', listen)
+  }, [noisy])
+  return (
+    <Clicks onClick={() => void window.open('/popup/page', '_blank', 'popup,width=320,height=240')}>
+      {alive && <p>Popup alive</p>}
+    </Clicks>
+  )
+}
+
+/** Writes to its storage as its page is closed. */
+function WritesOnLeave() {
+  useLayoutEffect(() => {
+    const leave = () => localStorage.setItem('visited', 'late')
+    window.addEventListener('pagehide', leave)
+    return () => window.removeEventListener('pagehide', leave)
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+    </main>
+  )
+}
+
 const PAGES: Record<string, () => ReactNode> = {
   walk: () => <Walk />,
   focus: () => <Focus />,
@@ -286,6 +376,26 @@ const PAGES: Record<string, () => ReactNode> = {
   ),
   noisy: () => <Clicks onClick={() => console.error('The click broke something')} />,
   popup: () => <Clicks onClick={() => void window.open(DOCS, '_blank')} />,
+  // A window of the page's own origin that asks another origin for something.
+  'popup-leak': () => (
+    <Clicks
+      onClick={() =>
+        void window
+          .open('', '_blank')
+          ?.fetch(`http://127.0.0.1:${leakPort()}/hit`)
+          .catch(() => undefined)
+      }
+    />
+  ),
+  'popup-alive': () => <Opens />,
+  gap: () => <Gap does="error" />,
+  'gap-host': () => <Gap does="host" />,
+  'gap-leave': () => <Gap does="leave" />,
+  empty: () => <Asks paths={['/api/empty']} />,
+  falsy: () => <Asks paths={['/api/null', '/api/false', '/api/zero']} />,
+  unanswerable: () => <Asks paths={['/api/broken']} />,
+  'late-write': () => <WritesOnLeave />,
+  'closing-noisy': () => <Opens noisy />,
   late: () => <Late />,
   'noisy-effects': () => <NoisyEffects />,
   'leaving-effects': () => <LeavingEffects />,
@@ -380,6 +490,19 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
       START,
       { id: 'pressed', title: 'Pressed', act: click('Press'), shows: ['Pressed by mouse'] }
     ]
+  },
+  // Before `fresh`, which a test runs after each (flows run in this list's order).
+  {
+    id: 'test/flow/popup-alive',
+    page: 'popup-alive',
+    title: 'A window of the page that stays open',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Popup alive'] }]
+  },
+  {
+    id: 'test/flow/late-write',
+    page: 'late-write',
+    title: 'A write as its page is closed',
+    steps: [START]
   },
   {
     id: 'test/flow/fresh',
@@ -489,6 +612,70 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Leak failed'] }]
   },
   {
+    id: 'test/flow/popup-leak',
+    page: 'popup-leak',
+    title: 'A window of the page that asks another origin',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Elsewhere'] }]
+  },
+  {
+    id: 'test/flow/gap',
+    page: 'gap',
+    title: 'An error once a step is captured, before a step with no action',
+    steps: [START, { id: 'still', title: 'Still', shows: ['Start'] }]
+  },
+  {
+    id: 'test/flow/gap-last',
+    page: 'gap',
+    title: 'An error once the last step is captured',
+    steps: [START]
+  },
+  {
+    id: 'test/flow/gap-host',
+    page: 'gap-host',
+    title: 'A host callback once the last step is captured',
+    steps: [START]
+  },
+  {
+    id: 'test/flow/gap-leave',
+    page: 'gap-leave',
+    title: 'Leaving the app once the last step is captured',
+    steps: [START]
+  },
+  {
+    id: 'test/flow/empty',
+    page: 'empty',
+    title: 'An answer with no body',
+    answers: [{ path: '/api/empty', status: 204 }],
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Answered 204:'] }]
+  },
+  {
+    id: 'test/flow/falsy',
+    page: 'falsy',
+    title: 'Answers of null, false and 0',
+    answers: [
+      { path: '/api/null', body: null },
+      { path: '/api/false', body: false },
+      { path: '/api/zero', body: 0 }
+    ],
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Answered 200:null 200:false 200:0'] }]
+  },
+  {
+    id: 'test/flow/unanswerable',
+    page: 'unanswerable',
+    title: 'An answer the browser cannot give',
+    answers: [{ path: '/api/broken', status: 299 }],
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Answered failed'] }]
+  },
+  // A view and a flow whose first step write one file: the view's path is the flow's first step's.
+  { id: 'test/flow/collide/01-start', page: 'plain', title: 'A view', view: true, steps: [START] },
+  { id: 'test/flow/collide', page: 'plain', title: 'A flow', steps: [START] },
+  {
+    id: 'test/flow/closing-noisy',
+    page: 'closing-noisy',
+    title: 'An error as its page is closed, when its window is',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Popup alive'] }]
+  },
+  {
     id: 'test/flow/noisy',
     page: 'noisy',
     title: 'A console error',
@@ -591,9 +778,10 @@ function Mounted({ children, onMounted }: { children: ReactNode; onMounted: () =
 const root = createRoot(document.getElementById('root')!)
 // The flows as the runner reads them: without the page each one mounts.
 window.captureFlows = () =>
-  FLOWS.map(({ id, title, steps, answers, effects: expected }) => ({
+  FLOWS.map(({ id, title, view, steps, answers, effects: expected }) => ({
     id,
     title,
+    view,
     steps,
     answers,
     effects: expected

@@ -16,10 +16,10 @@ import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from '
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
 import {
-  capturePath,
+  checkOutputFiles,
   checkViewIds,
-  flowStepPath,
   imageSize,
+  outputFile,
   missingTexts,
   selectViews,
   type CaptureManifest,
@@ -300,24 +300,41 @@ async function serve(
   return server
 }
 
-type Marks = { runtime: number; console: number; requests: number; missing: number }
+type Marks = {
+  runtime: number
+  console: number
+  requests: number
+  missing: number
+  refused: number
+  unanswered: number
+}
 
-/** What went wrong since `since`: a capture of a page that threw or failed a request is not the screen. */
+/**
+ * What went wrong since `since`: a capture of a page that threw, or had a request fail or refused, is not the screen.
+ * `left` is where the flow handed off so far, whose own requests are no failure; with `requests: false`, the page's
+ * failed requests are left out, as when its closing cancels them. A refusal counts from any window of the page's: one
+ * it opened reports its failed requests to no session of the runner's.
+ */
 function problems(
   session: Session,
+  network: Network,
   missing: readonly string[],
   since: Marks,
-  left: readonly string[] = []
+  { left = [], requests = true }: { left?: readonly string[]; requests?: boolean } = {}
 ): string[] {
   return [
     ...session.runtimeErrors.slice(since.runtime).map((error) => `runtime error: ${error}`),
     ...session.consoleErrors.slice(since.console).map((error) => `console error: ${error}`),
-    ...session.requestFailures
-      .slice(since.requests)
-      // The page going where the flow hands off is no failure: the network answered it with no content.
-      .filter((failure) => !left.some((handoff) => failure.url?.startsWith(handoff)))
-      .map((failure) => `request failed: ${failure.url ?? ''} ${failure.error}`),
-    ...missing.slice(since.missing).map((pathname) => `not found: ${pathname}`)
+    ...(requests
+      ? session.requestFailures
+          .slice(since.requests)
+          // The page going where the flow hands off is no failure: the network answered it with no content.
+          .filter((failure) => !left.some((handoff) => failure.url?.startsWith(handoff)))
+          .map((failure) => `request failed: ${failure.url ?? ''} ${failure.error}`)
+      : []),
+    ...missing.slice(since.missing).map((pathname) => `not found: ${pathname}`),
+    ...network.refused.slice(since.refused).map((request) => `refused: ${request.url}`),
+    ...network.failures.slice(since.unanswered).map((failure) => `could not answer: ${failure}`)
   ]
 }
 
@@ -408,18 +425,22 @@ export async function capture(
     const address = `${origin}/${query ? `?${query}` : ''}`
     session = await openSession(await findBrowser(), { args: REPEATABLE_RASTER })
     const opened = session
+    // Read synchronously: the network's lists are read once it is held, before the first page loads.
     const marks = (): Marks => ({
       runtime: opened.runtimeErrors.length,
       console: opened.consoleErrors.length,
       requests: opened.requestFailures.length,
-      missing: missing.length
+      missing: missing.length,
+      refused: network?.refused.length ?? 0,
+      unanswered: network?.failures.length ?? 0
     })
     const { product: browser } = (await opened.send('Browser.getVersion')) as { product: string }
     const { targetInfo } = (await opened.send('Target.getTargetInfo')) as {
       targetInfo: { targetId: string }
     }
     if (!opened.browserSocketUrl) throw new Error('The capture browser named no socket of its own')
-    // Before the page loads: nothing it or a window it opens asks for leaves this machine.
+    // Before the page loads: no HTTP(S) request it or a window it opens makes leaves this machine (WebSockets are not
+    // held).
     network = await holdNetwork(opened.browserSocketUrl, origin, targetInfo.targetId)
     const held = network
     await opened.send('DOM.enable')
@@ -429,6 +450,8 @@ export async function capture(
         features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
       })
 
+    // The page the flows are listed on is a page like a flow's: what it does is checked, and it is closed the same way.
+    const listing = marks()
     await opened.navigate(address)
     const flows = await evaluate<CaptureFlowInfo[]>(opened, 'window.captureFlows()')
     checkViewIds(flows.map((flow) => flow.id))
@@ -442,6 +465,47 @@ export async function capture(
         flows.find((flow) => flow.id === id)!,
         options.viewports.map((viewport) => viewport.name)
       )
+    checkOutputFiles(
+      selected.map((id) => flows.find((flow) => flow.id === id)!),
+      options.viewports,
+      options.format
+    )
+
+    /**
+     * Closes the live page before anything changes for the next one, so nothing it still does reaches it: its windows are
+     * closed and awaited, it goes to about:blank, and every request it left paused is answered. What it did since `since`
+     * (taken at its last check) fails `where`: an error, a request refused, failed or not answered, a path not found, a
+     * handoff by either channel. The requests its own closing cancels are no failure, nor are those of where it handed
+     * off (`left`, its flow's handoffs so far). Returns the marks the next page's first step starts from, so nothing
+     * falls between the two.
+     */
+    const closePage = async (
+      where: string,
+      since: Marks,
+      handoffs: () => Promise<string[]>,
+      left: readonly string[] = []
+    ) => {
+      // Read while the page is live: its own channel goes with it.
+      const strays = await handoffs()
+      await within(held.closePopups(), VIEW_TIMEOUT, 'closing the windows it opened')
+      const live = problems(opened, held, missing, since, { left: [...left, ...strays] })
+      const closing = marks()
+      await opened.navigate('about:blank')
+      await within(held.settled(), VIEW_TIMEOUT, 'answering the requests it left')
+      strays.push(...held.takeHandoffs())
+      const found = [
+        ...live,
+        ...problems(opened, held, missing, closing, { requests: false }),
+        ...[...new Set(strays)].map((handoff) => `left the app for ${handoff}`)
+      ]
+      if (found.length) throw new Error(`${where}: as its page was closed:\n${found.join('\n')}`)
+      return marks()
+    }
+    // Carried from one check to the next: every event is one check's.
+    let since = await closePage("the flows' list", listing, async () => [
+      ...held.takeHandoffs(),
+      ...(await evaluate<string[]>(opened, 'window.captureHandoffs?.() ?? []'))
+    ])
     release = await prepareOut(options.out)
 
     const captures: ManifestEntry[] = []
@@ -456,8 +520,6 @@ export async function capture(
       // and macOS's take none, so the same tree lays out alike wherever it runs.
       await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
       let touch = false
-      // What the last check covered, so a handoff after it is named by where it came from.
-      let checked = 'the capture page loaded'
       for (const id of selected) {
         const flow = flows.find((candidate) => candidate.id === id)!
         // A phone's flow is tapped; a view takes no input, and draws as C1 did.
@@ -469,23 +531,15 @@ export async function capture(
           })
           touch = tapped
         }
-        // A handoff after the last check (the flows listed, the previous flow accepted) fails the run here: it is no
-        // flow's to keep, and none is dropped.
-        const stray = held.takeHandoffs()
-        if (stray.length)
-          throw new Error(
-            `${viewport.name}: after ${checked}, the app left for ${[...new Set(stray)].join(', ')}`
-          )
-        held.answer(flow.answers ?? [])
         // A fresh page per flow: nothing one flow leaves behind (focus, a portal, a timer) reaches the next. Storage
-        // outlives a navigation on the same origin, so it is emptied first: a purchase one flow left pending is not the
-        // next one's.
+        // outlives a navigation on the same origin, so it is emptied first, once the last page is closed and can write
+        // no more: a purchase one flow left pending is not the next one's.
         await opened.send('Storage.clearDataForOrigin', {
           origin: new URL(address).origin,
           storageTypes: 'all'
         })
-        // The first step's, taken before the page loads: what goes wrong as it loads is that step's.
-        const loading = marks()
+        held.answer(flow.answers ?? [])
+        // What goes wrong as the page loads is its first step's: `since` is carried from the last page's closing.
         await opened.navigate(address)
         // A tap leaves the browser's highlight over what was tapped for a moment after it: the browser's, not the app's,
         // and caught or missed by the timing of the capture. It is inherited, so the page's root turns it off.
@@ -503,11 +557,11 @@ export async function capture(
           return [...held.takeHandoffs(), ...fresh]
         }
         const left: string[] = []
+        let where = ''
         for (const [index, step] of flow.steps.entries()) {
-          const where = flow.view
+          where = flow.view
             ? `${viewport.name} ${id}`
             : `${viewport.name} ${id} step ${index + 1} (${step.id})`
-          const since = index === 0 ? loading : marks()
           const found: string[] = []
           // What the step was doing, for a step that runs out of time.
           let doing = 'mounting the flow'
@@ -546,7 +600,7 @@ export async function capture(
             throw new Error(
               [
                 `${where}: ${error instanceof Error ? error.message : String(error)}`,
-                ...problems(opened, missing, since, left)
+                ...problems(opened, held, missing, since, { left })
               ].join('\n'),
               { cause: error }
             )
@@ -556,7 +610,7 @@ export async function capture(
             opened,
             `({ width: document.documentElement.clientWidth, text: ${REGION(step.within)} })`
           )
-          found.push(...problems(opened, missing, since, left), ...leaving(step, left))
+          found.push(...problems(opened, held, missing, since, { left }), ...leaving(step, left))
           if (page.width !== viewport.width)
             found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
           for (const text of missingTexts(page.text, step.shows))
@@ -578,12 +632,16 @@ export async function capture(
           // The image is taken only if nothing went wrong, and the app went nowhere else, while it was captured or the
           // effects were read.
           left.push(...(await handoffs()))
-          const during = [...problems(opened, missing, since, left), ...leaving(step, left)]
+          const during = [
+            ...problems(opened, held, missing, since, { left }),
+            ...leaving(step, left)
+          ]
           if (during.length)
             throw new Error(`${where}: while it was captured:\n${during.join('\n')}`)
-          const file = flow.view
-            ? capturePath(viewport, id, options.format)
-            : flowStepPath(viewport, id, index, step.id, options.format)
+          // At once, with nothing awaited since the check: what goes wrong from here on (the image written, onCapture, the
+          // log, a released gate) is the next check's.
+          since = marks()
+          const file = outputFile(viewport, flow, index, options.format)
           const destination = path.join(options.out, file)
           await mkdir(path.dirname(destination), { recursive: true })
           await writeFile(destination, Buffer.from(shot.data, 'base64'))
@@ -605,14 +663,26 @@ export async function capture(
           log(flow.view ? where : `${viewport.name} ${file.slice(viewport.name.length + 1)}`)
           if (step.release) {
             await evaluate(opened, `window.captureRelease(${JSON.stringify(step.release)})`)
-            // What went wrong as the gate opened: the next step's marks are taken after it.
             left.push(...(await handoffs()))
-            const late = [...problems(opened, missing, since, left), ...leaving(step, left)]
+            const late = [
+              ...problems(opened, held, missing, since, { left }),
+              ...leaving(step, left)
+            ]
             if (late.length)
               throw new Error(`${where}: as it released ${step.release}:\n${late.join('\n')}`)
+            since = marks()
           }
         }
-        checked = `${viewport.name} ${id}`
+        // The last step has no next one to answer for what happened once it was captured: it is checked here, while
+        // its page is live.
+        const lastStep = flow.steps.at(-1)!
+        left.push(...(await handoffs()))
+        const after = [
+          ...problems(opened, held, missing, since, { left }),
+          ...leaving(lastStep, left)
+        ]
+        if (after.length) throw new Error(`${where}: after it was captured:\n${after.join('\n')}`)
+        since = await closePage(`${viewport.name} ${id}`, marks(), handoffs, left)
       }
     }
     manifest = {

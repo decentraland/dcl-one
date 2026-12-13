@@ -145,6 +145,45 @@ export function flowStepPath(
   return `${viewport.name}/${flow}/${String(index + 1).padStart(2, '0')}-${step}.${format}`
 }
 
+/** What a run writes its images for: a view (one step), or a flow of steps. */
+type Written = { id: string; view?: boolean; steps: readonly { id: string }[] }
+
+/** The file a flow's step (or a view) is written to, under the output folder: the one path the run writes it at. */
+export function outputFile(
+  viewport: Viewport,
+  flow: Written,
+  index: number,
+  format: CaptureFormat
+): string {
+  return flow.view
+    ? capturePath(viewport, flow.id, format)
+    : flowStepPath(viewport, flow.id, index, flow.steps[index]!.id, format)
+}
+
+/**
+ * Throws, before any image is written, when two images of a run would land on one file: a view and a flow can name the
+ * same path (the view `a/b/c/01-view` and the flow `a/b/c`'s first step `view`), which their ids alone do not show.
+ */
+export function checkOutputFiles(
+  flows: readonly Written[],
+  viewports: readonly Viewport[],
+  format: CaptureFormat
+): void {
+  const writers = new Map<string, string>()
+  for (const viewport of viewports)
+    for (const flow of flows)
+      for (const [index, step] of flow.steps.entries()) {
+        const file = outputFile(viewport, flow, index, format)
+        const writer = flow.view
+          ? `the view ${flow.id}`
+          : `the flow ${flow.id}'s step ${index + 1} (${step.id})`
+        const first = writers.get(file)
+        if (first)
+          throw new Error(`Capture images collide: ${first} and ${writer} both write ${file}`)
+        writers.set(file, writer)
+      }
+}
+
 /** The texts of `shows` that `text` (a page's rendered text) lacks, compared case-insensitively, whitespace collapsed. */
 export function missingTexts(text: string, shows: readonly string[]): string[] {
   const normal = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()

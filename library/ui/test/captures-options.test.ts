@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CAPTURE_VIEWS } from '../captures/views'
 import {
   capturePath,
+  checkOutputFiles,
   checkViewIds,
   imageSize,
   missingTexts,
@@ -138,6 +139,28 @@ describe('when a capture is named', () => {
     expect(capturePath(VIEWPORTS[1]!, 'shop/ethereum/review', 'webp')).toBe(
       'mobile/shop/ethereum/review.webp'
     )
+  })
+})
+
+describe('when the images a run writes are checked before any is', () => {
+  const view = { id: 'a/b/c/01-view', view: true, steps: [{ id: 'view' }] }
+  const flow = { id: 'a/b/c', steps: [{ id: 'view' }, { id: 'next' }] }
+
+  it('should refuse a view and a flow step that write one file, naming both', () => {
+    expect(() => checkOutputFiles([view, flow], VIEWPORTS, 'png')).toThrow(
+      "Capture images collide: the view a/b/c/01-view and the flow a/b/c's step 1 (view) both write desktop/a/b/c/01-view.png"
+    )
+  })
+
+  it('should take them apart when their files differ: another step, or the view alone', () => {
+    expect(() =>
+      checkOutputFiles(
+        [view, { ...flow, steps: [{ id: 'start' }, { id: 'view' }] }],
+        VIEWPORTS,
+        'png'
+      )
+    ).not.toThrow()
+    expect(() => checkOutputFiles([view], VIEWPORTS, 'webp')).not.toThrow()
   })
 })
 

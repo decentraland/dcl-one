@@ -1,21 +1,22 @@
-// The network a capture runs on, held at the browser target so it reaches every window the page opens: the page's own
-// origin is served, the scenario answers the paths it declares, and nothing else gets out. A page (or a window it
-// opens) going elsewhere is a handoff: recorded by origin and path, answered 204 so the app stays as it was, and its
-// window closed. Any other request out is refused, which the page sees as a failed request.
+// The HTTP(S) requests a capture makes, held at the browser target so they include every window the page opens: the
+// page's own origin is served, the scenario answers the paths it declares, and no other HTTP(S) request gets out. A page
+// (or a window it opens) going elsewhere is a handoff: recorded by origin and path, answered 204 so the app stays as it
+// was, and its window closed. Any other HTTP(S) request out is refused, which the page sees as a failed request and the
+// run reads in `refused`. WebSocket connections are not held here.
 import type { CaptureAnswer } from './flow'
 import { handoffOf } from './flow'
 
 type TargetInfo = { targetId: string; type: string; openerId?: string }
 type Paused = {
   requestId: string
-  request: { url: string }
+  request: { url: string; method?: string }
   frameId?: string
   resourceType: string
 }
 type Message = {
   id?: number
   method?: string
-  params?: { targetInfo?: TargetInfo } & Partial<Paused>
+  params?: { targetInfo?: TargetInfo; targetId?: string } & Partial<Paused>
   result?: unknown
   error?: { message: string }
 }
@@ -27,6 +28,12 @@ export type Network = {
   takeHandoffs(): string[]
   /** Every request refused, with the frame it came from. */
   readonly refused: readonly { url: string; frameId?: string }[]
+  /** Every request that could not be answered as held, with what failed: the request itself is failed too. */
+  readonly failures: readonly string[]
+  /** Once every request paused so far is answered, continued or failed. */
+  settled(): Promise<void>
+  /** Closes each window the page opened that is still open, once each is gone. */
+  closePopups(): Promise<void>
   close(): Promise<void>
 }
 
@@ -72,17 +79,33 @@ export async function holdNetwork(
   let answers: readonly CaptureAnswer[] = []
   let handoffs: string[] = []
   const refused: { url: string; frameId?: string }[] = []
-  // Windows the page opened: their top frame's id is their target's.
+  const failures: string[] = []
+  // Windows the page opened: their top frame's id is their target's. `open` is those not closed yet, and `closing` what
+  // waits for one to go.
   const opened = new Set<string>()
+  const open = new Set<string>()
+  const closing = new Map<string, () => void>()
+  const addOpened = (targetId: string) => {
+    opened.add(targetId)
+    open.add(targetId)
+  }
+  const gone = (targetId: string) => {
+    open.delete(targetId)
+    closing.get(targetId)?.()
+    closing.delete(targetId)
+  }
   const isOpened = async (frameId: string) => {
     if (opened.has(frameId)) return true
     // The window's first request can come before its creation is reported: ask.
     const info = await send<{ targetInfo: TargetInfo }>('Target.getTargetInfo', {
       targetId: frameId
     }).catch(() => null)
-    if (info?.targetInfo?.type === 'page' && info.targetInfo.openerId === page) opened.add(frameId)
+    if (info?.targetInfo?.type === 'page' && info.targetInfo.openerId === page) addOpened(frameId)
     return opened.has(frameId)
   }
+  // Requests paused and not answered yet, and what waits for there to be none.
+  let inFlight = 0
+  let idle: (() => void)[] = []
 
   const paused = async ({ requestId, request, frameId, resourceType }: Paused) => {
     const url = new URL(request.url)
@@ -93,11 +116,13 @@ export async function holdNetwork(
           : url.pathname === candidate.path
       )
       if (!answer) return send('Fetch.continueRequest', { requestId })
+      // An answer with no body (a 204) is empty; null, false and 0 are bodies of their own.
+      const body = answer.body === undefined ? '' : JSON.stringify(answer.body)
       return send('Fetch.fulfillRequest', {
         requestId,
         responseCode: answer.status ?? 200,
         responseHeaders: [{ name: 'content-type', value: 'application/json' }],
-        body: Buffer.from(JSON.stringify(answer.body)).toString('base64')
+        body: Buffer.from(body).toString('base64')
       })
     }
     if (url.protocol === 'data:' || url.protocol === 'blob:')
@@ -120,12 +145,40 @@ export async function holdNetwork(
     if (message.id) return pending.get(message.id)?.(message)
     if (message.method === 'Target.targetCreated') {
       const info = message.params?.targetInfo
-      if (info?.type === 'page' && info.openerId === page) opened.add(info.targetId)
-    } else if (message.method === 'Fetch.requestPaused')
-      // A request whose answer fails stays paused until its page goes; the page then reports it as failed.
-      void paused(message.params as Paused).catch(() => undefined)
+      if (info?.type === 'page' && info.openerId === page) addOpened(info.targetId)
+    } else if (message.method === 'Target.targetDestroyed') {
+      if (message.params?.targetId) gone(message.params.targetId)
+    } else if (message.method === 'Fetch.requestPaused') {
+      const request = message.params as Paused
+      inFlight++
+      paused(request)
+        .catch(async (error: unknown) => {
+          // Recorded with the request it was for, and the request failed rather than left paused, so the step that made
+          // it fails on what went wrong, not on a page that never settles.
+          failures.push(
+            `${request.request.method ?? 'GET'} ${request.request.url}: ${error instanceof Error ? error.message : String(error)}`
+          )
+          await send('Fetch.failRequest', {
+            requestId: request.requestId,
+            errorReason: 'Failed'
+          }).catch(() => undefined)
+        })
+        .finally(() => {
+          inFlight--
+          if (inFlight) return
+          const waiting = idle
+          idle = []
+          for (const resolve of waiting) resolve()
+        })
+    }
   })
   await send('Target.setDiscoverTargets', { discover: true })
+  // The browser opens a tab of its own as it starts (its new-tab page, which asks Google's servers for its bar). It is
+  // closed before anything is held, so every request held is the capture page's or a window's it opened.
+  const { targetInfos } = await send<{ targetInfos: TargetInfo[] }>('Target.getTargets')
+  for (const info of targetInfos)
+    if (info.type === 'page' && info.targetId !== page && info.openerId !== page)
+      await send('Target.closeTarget', { targetId: info.targetId }).catch(() => undefined)
   await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
 
   return {
@@ -138,6 +191,21 @@ export async function holdNetwork(
       return taken
     },
     refused,
+    failures,
+    settled: () =>
+      inFlight ? new Promise<void>((resolve) => void idle.push(resolve)) : Promise.resolve(),
+    closePopups: async () => {
+      await Promise.all(
+        [...open].map(
+          (targetId) =>
+            new Promise<void>((resolve) => {
+              closing.set(targetId, resolve)
+              // One already gone answers with an error, and was or will be reported destroyed.
+              send('Target.closeTarget', { targetId }).catch(() => gone(targetId))
+            })
+        )
+      )
+    },
     close: async () => {
       for (const resolve of pending.values()) resolve({ error: { message: 'closed' } })
       pending.clear()

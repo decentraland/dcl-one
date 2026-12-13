@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { capture, uiTarget, type CaptureTarget } from '../captures/capture'
-import { parseCaptureArgs } from '../captures/options'
+import { parseCaptureArgs, type ManifestEntry } from '../captures/options'
 import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 let scratch: string
@@ -21,21 +21,72 @@ const ENTRY = 'test/consumer/captures-flows.tsx'
 const pages = uiTarget(ENTRY)
 /** The flows' pages, with a picture that arrives a second and a half after it is asked for. */
 const LATE_PICTURE = path.resolve('gallery/src/examples/assets/career-mondays.webp')
+
+/**
+ * The gap a page waits on (test/consumer/captures-flows.tsx's Gap): its request is held until the test opens it, and
+ * the page says when it did what it does there.
+ */
+function newGap() {
+  let open!: () => void
+  let did!: () => void
+  const held = new Promise<void>((resolve) => (open = resolve))
+  const done = new Promise<void>((resolve) => (did = resolve))
+  return { held, open, done, did }
+}
+let gap = newGap()
+/** Opens the gap as the flow's first step is handed on, and waits for the page to have done its part in it. */
+const inTheGap = async (entry: ManifestEntry) => {
+  if (entry.step !== 'start') return
+  gap.open()
+  await gap.done
+}
+/** The pings of the window a flow opens (test/flow/popup-alive), which stops only once it is closed. */
+let pings = 0
+const POPUP = `<script>opener.postMessage('alive', '*'); setInterval(() => fetch('/popup/alive'), 50)</script>`
+
 const target: CaptureTarget = {
   ...pages,
-  serve: (pathname, scratch) =>
-    pathname === '/late/picture.webp'
-      ? new Promise((resolve) => setTimeout(() => resolve({ file: LATE_PICTURE }), 1500))
-      : pages.serve(pathname, scratch)
+  serve: (pathname, scratch) => {
+    if (pathname === '/late/picture.webp')
+      return new Promise((resolve) => setTimeout(() => resolve({ file: LATE_PICTURE }), 1500))
+    if (pathname === '/gap/hold') return gap.held.then(() => ({ html: '' }))
+    if (pathname === '/gap/done') {
+      gap.did()
+      return { html: '' }
+    }
+    if (pathname === '/popup/page') return { html: POPUP }
+    if (pathname === '/popup/alive') {
+      pings++
+      return { html: '' }
+    }
+    return pages.serve(pathname, scratch)
+  }
 }
-const run = (flows: string, { viewports = 'desktop', search = '', out = 'out' } = {}) =>
+const run = (
+  flows: string,
+  {
+    viewports = 'desktop',
+    search = '',
+    out = 'out',
+    onCapture
+  }: {
+    viewports?: string
+    search?: string
+    out?: string
+    onCapture?: (entry: ManifestEntry) => Promise<void> | void
+  } = {}
+) =>
   capture(
     parseCaptureArgs(
       ['--scale', '1', '--viewports', viewports, '--views', flows],
       path.join(scratch, out)
     ),
-    { log: quiet, target, search }
+    { log: quiet, target, search, onCapture }
   )
+const refuses = async (flows: string, message: string, options: Parameters<typeof run>[1] = {}) => {
+  await expect(run(flows, { out: 'failing', ...options })).rejects.toThrow(message)
+  await expect(stat(path.join(scratch, 'failing', 'manifest.json'))).rejects.toThrow()
+}
 
 describe('when a flow keeps the rules', () => {
   it(
@@ -120,6 +171,56 @@ describe('when a flow keeps the rules', () => {
       // At first the picture is outside the window, so the page draws as one with none; scrolled to, it is drawn.
       expect(readyPicture).toBe(readyBlank)
       expect(shownPicture).not.toBe(shownBlank)
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should answer with no body as an empty one, and keep null, false and 0 as the bodies they are',
+    async () => {
+      expect((await run('test/flow/empty')).captures).toHaveLength(2)
+      expect((await run('test/flow/falsy')).captures).toHaveLength(2)
+    },
+    HARNESS_START_TIMEOUT * 3
+  )
+
+  it(
+    'should close the page of a flow before the next one clears its storage: a write as it closes is not kept',
+    async () => {
+      const manifest = await run('test/flow/late-write,test/flow/fresh')
+      expect(manifest.captures.map((entry) => entry.id)).toEqual([
+        'test/flow/late-write/start',
+        'test/flow/fresh/start'
+      ])
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    "should close the page that lists the flows before the first flow clears its storage, as a flow's page",
+    async () => {
+      expect((await run('test/flow/fresh', { search: 'write-on-leave' })).captures).toHaveLength(1)
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should close the windows a flow opened, and wait until they are gone, before the next flow',
+    async () => {
+      pings = 0
+      let during: [number, number] | null = null
+      await run('test/flow/popup-alive,test/flow/fresh', {
+        onCapture: async (entry) => {
+          if (entry.flow !== 'test/flow/fresh') return
+          const before = pings
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          during = [before, pings]
+        }
+      })
+      // The window pinged while its flow ran, and not once while the next one did.
+      expect(during).not.toBeNull()
+      expect(during![0]).toBeGreaterThan(0)
+      expect(during![1]).toBe(during![0])
     },
     HARNESS_START_TIMEOUT * 2
   )
@@ -244,7 +345,7 @@ describe('when a flow breaks a rule', () => {
       await expect(
         run('test/flow/fresh', { search: 'leave=listing', out: 'failing' })
       ).rejects.toThrow(
-        'desktop: after the capture page loaded, the app left for https://docs.example.com/guide'
+        "the flows' list: as its page was closed:\nleft the app for https://docs.example.com/guide"
       )
     },
     HARNESS_START_TIMEOUT * 3
@@ -299,6 +400,98 @@ describe('when a flow breaks a rule', () => {
       await expect(run('test/flow/walk', { search: 'loud', out: 'failing' })).rejects.toThrow(
         'desktop test/flow/walk step 1 (start):\nconsole error: Loading broke something'
       )
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse what a page does once a step is captured, as the next step, when that step takes no action',
+    async () => {
+      gap = newGap()
+      await refuses(
+        'test/flow/gap',
+        'desktop test/flow/gap step 2 (still):\nconsole error: The gap broke something',
+        { onCapture: inTheGap }
+      )
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it.each([
+    ['an error', 'gap-last', 'console error: The gap broke something'],
+    ['a host callback', 'gap-host', 'left the app for host:sign-in'],
+    ['leaving the app', 'gap-leave', 'left the app for https://docs.example.com/guide']
+  ])(
+    'should refuse %s once the last step of the last flow is captured, with no flow after it',
+    async (_, flow, message) => {
+      gap = newGap()
+      await refuses(
+        `test/flow/${flow}`,
+        `desktop test/flow/${flow} step 1 (start): after it was captured:\n${message}`,
+        {
+          onCapture: inTheGap
+        }
+      )
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse a view and a flow that write one file before any image, leaving the folder as it was',
+    async () => {
+      await expect(run('test/flow/collide', { out: 'collide' })).rejects.toThrow(
+        "Capture images collide: the view test/flow/collide/01-start and the flow test/flow/collide's step 1 (start) both write desktop/test/flow/collide/01-start.png"
+      )
+      await expect(stat(path.join(scratch, 'collide'))).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse an error as the page of the last flow is closed, before the manifest is written',
+    async () => {
+      await refuses(
+        'test/flow/closing-noisy',
+        'desktop test/flow/closing-noisy: as its page was closed:\nconsole error: Its window was closed'
+      )
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse an answer the browser cannot give, naming the request, instead of leaving it to time out',
+    async () => {
+      const failure = await run('test/flow/unanswerable', { out: 'failing' }).then(
+        () => null,
+        (error: unknown) => error as Error
+      )
+      expect(failure?.message).toMatch(
+        /step 2 \(go\):\n(?:.*\n)*could not answer: GET http:\/\/127\.0\.0\.1:\d+\/api\/broken: Fetch\.fulfillRequest: /
+      )
+      // The page was told at once that its request failed, so it shows so: it was not left waiting for an answer.
+      expect(failure?.message).not.toContain('does not show')
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should refuse a request to another origin from a window the page opened, which reports to no page session',
+    async () => {
+      let hits = 0
+      const other = createServer((_, response) => {
+        hits++
+        response.end('reached')
+      })
+      await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+      const { port } = other.address() as AddressInfo
+      try {
+        await refuses('test/flow/popup-leak', `refused: http://127.0.0.1:${port}/hit`, {
+          search: `leak=${port}`
+        })
+        expect(hits).toBe(0)
+      } finally {
+        await new Promise((resolve) => other.close(resolve))
+      }
     },
     HARNESS_START_TIMEOUT * 2
   )

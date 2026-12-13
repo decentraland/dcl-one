@@ -35,8 +35,11 @@ export type CaptureStep = {
   handoff?: string
 }
 
-/** A same-origin request the flow's page makes that the scenario answers (an endpoint the app reads directly). */
-export type CaptureAnswer = { path: string; status?: number; body: unknown }
+/**
+ * A same-origin request the flow's page makes that the scenario answers (an endpoint the app reads directly), as JSON.
+ * With no body, the answer is empty (a 204's); null, false and 0 are bodies of their own.
+ */
+export type CaptureAnswer = { path: string; status?: number; body?: unknown }
 
 export type CaptureFlowInfo = {
   /** `<area>/<flow>/<variant>`. */

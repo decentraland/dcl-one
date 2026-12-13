@@ -17,6 +17,20 @@ type Point = { x: number; y: number }
 
 const POLL = 100
 
+/**
+ * The protocol's answers for a node the page replaced or took out while it was looked up (a re-render between two of the
+ * lookup's calls): the lookup starts over. Any other failure is the page's, or the browser's, and is not retried.
+ */
+const REPLACED =
+  /no node with given id|no node found for given backend id|could not find node with given id|node is detached|node with given id does not belong to the document/i
+
+function replacedNode(error: unknown): boolean {
+  const cdp = (error as { cdp?: { message?: unknown } } | null)?.cdp?.message
+  return REPLACED.test(
+    typeof cdp === 'string' ? cdp : error instanceof Error ? error.message : String(error)
+  )
+}
+
 /** Why the target is not ready for input yet, or where to give it. */
 type Found = { point: Point; objectId: string } | { not: string }
 
@@ -95,7 +109,10 @@ async function find(
   return { point, objectId }
 }
 
-/** Finds the target, retrying while the page settles, until `timeout` ms pass; then names what is wrong with it. */
+/**
+ * Finds the target, retrying while the page settles (a node replaced as it was looked up too), until `timeout` ms pass;
+ * then names what is wrong with it. Only the lookup is retried: no input is sent until it is found.
+ */
 async function target(
   session: Session,
   role: string,
@@ -105,7 +122,10 @@ async function target(
 ): Promise<{ point: Point; objectId: string }> {
   const end = Date.now() + timeout
   for (;;) {
-    const found = await find(session, role, name, within)
+    const found = await find(session, role, name, within).catch((error: unknown): Found => {
+      if (replacedNode(error)) return { not: 'was replaced while it was looked up' }
+      throw error
+    })
     if ('point' in found) return found
     if (Date.now() >= end)
       throw new Error(`${describeTarget(role, name)}${within ? ` in ${within}` : ''} ${found.not}`)
