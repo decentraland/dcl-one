@@ -803,6 +803,7 @@ test('a slide that reaches the ground lands there with no stun, however far it s
   q.ticks(30, true)
   q.ticks(90, false)
   q.tick(false, 1, reaching(85))
+  q.tick(false, 1, on(85))
   assert.ok(q.s.stunEndT > q.s.t0, 'stunned')
 })
 

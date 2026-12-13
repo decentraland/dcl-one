@@ -123,6 +123,11 @@ function recordGroundState() {
 // and its face's normal.
 export type GroundHit = { length: number, normal: Vector3 };
 
+// The capsule cast's first hit this tick, in the air too (groundNormal is zero there); undefined: none.
+export function capsuleHitThisTick(): GroundHit | undefined {
+    return capsuleHitTick == tick ? capsuleHit : undefined;
+}
+
 function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
     if (hit === undefined) return false;
     into.length = hit.length;
