@@ -298,10 +298,10 @@ export const FLOWS: BuyFlow[] = [
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, holds: ["wallet"] }),
     steps: [
       TOKEN_OPEN,
-      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Nacho Hat", "Ethereum"], within: DIALOG },
-      { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy for 12 mana$", flags: "i" }, within: DIALOG } }, shows: ["Allow the marketplace to use your MANA in your wallet…"], within: DIALOG, release: "wallet" },
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat", "Paid with MANA from your wallet on Ethereum"], within: DIALOG },
+      { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Allow the marketplace to use your MANA in your wallet…"], within: DIALOG, release: "wallet" },
       { id: "confirming", title: "Then to send the purchase", shows: ["Confirm the purchase in your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "complete", title: "The purchase completes", shows: ["Purchase complete. Nacho Hat is on its way to your wallet."], within: DIALOG },
+      { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is on its way to your wallet."], within: DIALOG },
     ],
   },
   {
@@ -324,8 +324,8 @@ export const FLOWS: BuyFlow[] = [
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: true }),
     steps: [
       TOKEN_OPEN,
-      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Nacho Hat"], within: DIALOG },
-      { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy for 12 mana$", flags: "i" }, within: DIALOG } }, shows: ["You cancelled the request in your wallet. Nothing was bought."], within: DIALOG },
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
+      { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["You cancelled the request in your wallet. Nothing was bought."], within: DIALOG },
     ],
   },
   {
@@ -336,8 +336,8 @@ export const FLOWS: BuyFlow[] = [
     scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, mined: ["success", "reverted"] }),
     steps: [
       TOKEN_OPEN,
-      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Nacho Hat"], within: DIALOG },
-      { id: "failed", title: "Buy, and the sale reverts on chain: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy for 12 mana$", flags: "i" }, within: DIALOG } }, shows: ["The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought."], within: DIALOG },
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
+      { id: "failed", title: "Buy, and the sale reverts on chain: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought."], within: DIALOG },
     ],
   },
   {
