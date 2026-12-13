@@ -178,7 +178,8 @@ const PAGES: Record<string, () => ReactNode> = {
       }
     />
   ),
-  noisy: () => <Clicks onClick={() => console.error('The click broke something')} />
+  noisy: () => <Clicks onClick={() => console.error('The click broke something')} />,
+  popup: () => <Clicks onClick={() => void window.open(DOCS, '_blank')} />
 }
 
 const START = { id: 'start', title: 'The page', shows: ['Start'] }
@@ -267,6 +268,21 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     page: 'fresh',
     title: 'A page with nothing kept',
     steps: [{ id: 'start', title: 'The page', shows: ['First visit'] }]
+  },
+  {
+    id: 'test/flow/popup',
+    page: 'popup',
+    title: 'A window the page opens',
+    steps: [
+      START,
+      {
+        id: 'go',
+        title: 'Go',
+        act: GO,
+        shows: ['Elsewhere'],
+        handoff: 'https://docs.example.com/guide'
+      }
+    ]
   },
   {
     id: 'test/flow/missing-target',

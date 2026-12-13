@@ -64,6 +64,18 @@ describe('when a flow keeps the rules', () => {
   )
 
   it(
+    'should take a window the page opens as a handoff, without loading it',
+    async () => {
+      const manifest = await run('test/flow/popup')
+      expect(manifest.captures.map((entry) => entry.handoff ?? null)).toEqual([
+        null,
+        'https://docs.example.com/guide'
+      ])
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
     'should tap on a phone and click on a desktop',
     async () => {
       expect((await run('test/flow/tapped', { viewports: 'mobile' })).captures).toHaveLength(2)
