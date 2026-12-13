@@ -293,8 +293,10 @@ export function capSpeed(v: Vector3.MutableVector3) {
 
 function applyMovement() {
   updateVerticalVelocity();
-  updateHorizontalVelocity();
-  Vector3.addToRef(velocity, stepLegacy(tickTime, grounded, isGliding), velocity);
+  // the legacy pushes step after the vertical model; their horizontal part goes through the horizontal model's cuts
+  const legacy = stepLegacy(tickTime, grounded, isGliding);
+  updateHorizontalVelocity(legacy);
+  velocity.y += legacy.y;
   const ground = groundSpeed(velocity.x, velocity.z);
   velocity.y += ground.follow;
 

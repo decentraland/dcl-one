@@ -230,7 +230,9 @@ function advance(s: State, c: StepInput, time: number) {
   for (let k = 0; k < n; k++) step(s, c, time / n);
 }
 
-export function updateHorizontalVelocity() {
+// `push`: a push velocity for this tick only, which the reply carries through the cuts with the pushes this model fades
+// (state.ex, state.ez)
+export function updateHorizontalVelocity(push: { x: number, z: number } = { x: 0, z: 0 }) {
   readInput();
   launchTime = airLaunchTime();
   stunEnd = stunEndTime();
@@ -244,7 +246,7 @@ export function updateHorizontalVelocity() {
   if (leftEdge) prevInput.grounded = false;
   advance(state, prevInput, tickAdvance);
 
-  composeHorizontalReply(state.vx, state.vz, state.ex, state.ez,
+  composeHorizontalReply(state.vx, state.vz, state.ex + push.x, state.ez + push.z,
     input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());
 
   copyInput(input, prevInput);

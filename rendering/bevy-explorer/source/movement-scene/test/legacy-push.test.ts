@@ -18,7 +18,7 @@ const up = (y: number) => Vector3.create(0, y, 0)
 function rise(fps: number, seconds: number, impulse: Vector3 | undefined, force: Vector3 | undefined, gliding = false): number {
   resetLegacy()
   const h = 1 / fps
-  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 2 }
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 2, y: 0 }
   let y = 0
   for (let i = 0; i < Math.round(seconds * fps); i++) {
     arriveLegacy(i === 0 ? impulse : undefined, force)
@@ -75,12 +75,12 @@ test('gliding, a legacy force is 1.5 times as strong and the fall stops at the s
 
 test('an upward legacy impulse stops the fall and gives the jumps back near the ground', () => {
   resetLegacy()
-  const model = { vy: -12, vg: -12, ve: -1, jumpCount: 2 }
+  const model = { vy: -12, vg: -12, ve: -1, jumpCount: 2, y: 0 }
   arriveLegacy(up(6), undefined)
   assert.ok(legacyLaunches(false))
   handOver(model, 0.5)
-  assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 0 })
-  const high = { vy: -12, vg: -12, ve: 0, jumpCount: 2 }
+  assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 0, y: 0 })
+  const high = { vy: -12, vg: -12, ve: 0, jumpCount: 2, y: 0 }
   arriveLegacy(up(6), undefined)
   handOver(high, 5)
   assert.equal(high.jumpCount, 2)
@@ -88,11 +88,11 @@ test('an upward legacy impulse stops the fall and gives the jumps back near the 
 
 test('a legacy force takes the vertical speed from the model, and gives the fall back once it ends', () => {
   resetLegacy()
-  const model = { vy: -5, vg: -5, ve: 1, jumpCount: 1 }
+  const model = { vy: -5, vg: -5, ve: 1, jumpCount: 1, y: 0 }
   arriveLegacy(undefined, up(5))
   assert.ok(legacyHoldsGravity(model, false))
   handOver(model, 10)
-  assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 1 })
+  assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 1, y: 0 })
   stepLegacy(0.11, false, false)
   arriveLegacy(undefined, undefined)
   assert.ok(!legacyHoldsGravity(model, false))
@@ -107,7 +107,7 @@ test('a legacy force takes the vertical speed from the model, and gives the fall
 function onGround(fps: number, seconds: number, impulse: Vector3 | undefined, force: Vector3 | undefined): Vector3 {
   resetLegacy()
   const h = 1 / fps
-  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0, y: 0 }
   const travel = Vector3.Zero()
   for (let i = 0; i < Math.round(seconds * fps); i++) {
     arriveLegacy(i === 0 ? impulse : undefined, force)
@@ -133,7 +133,7 @@ test('on the ground a legacy force under g leaves the player standing', () => {
 test('a reset drops every legacy push and the fixed tick starts again', () => {
   // a force half a fixed tick in, an impulse, then a reset: nothing carries on, and a fresh force steps from a whole tick
   resetLegacy()
-  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0, y: 0 }
   arriveLegacy(Vector3.create(5, 5, 5), up(50))
   handOver(model, 10)
   stepLegacy(0.01, false, false)
@@ -141,7 +141,20 @@ test('a reset drops every legacy push and the fixed tick starts again', () => {
   assert.ok(!legacyHoldsGravity(model, false))
   assert.ok(!legacyLaunches(false))
   assert.deepEqual(stepLegacy(0.1, false, false), Vector3.Zero())
-  assert.equal(rise(50, 0.1, undefined, up(50)), (() => { resetLegacy(); return rise(50, 0.1, undefined, up(50)) })())
+  // the fixed tick starts again: after a force half a tick in and a reset, 50 N over five whole ticks moves what it
+  // moves from a fresh start, F - g on the first tick and F - 4g on each after: 0.02 * (0 + 0.8 + 1.0 + 1.2 + 1.4)
+  arriveLegacy(undefined, up(50))
+  handOver(model, 10)
+  stepLegacy(0.01, false, false)
+  resetLegacy()
+  let y = 0
+  for (let i = 0; i < 5; i++) {
+    arriveLegacy(undefined, up(50))
+    legacyHoldsGravity(model, false)
+    handOver(model, 10)
+    y += stepLegacy(0.02, false, false).y * 0.02
+  }
+  assert.ok(Math.abs(y - 0.088) < 1e-9, `${y}`)
 })
 
 // Peak height of a jump from the ground under a steady legacy force `F` (none if undefined) at `fps`, the key held
@@ -152,7 +165,7 @@ function jumpPeak(fps: number, F: number | undefined, holdKey: number): number {
   resetLegacy()
   const h = 1 / fps
   const s: VState = initialVState()
-  let ground = true, legacyY = 0, top = 0
+  let ground = true, top = 0
   for (let i = 0; i < Math.round(2 * fps); i++) {
     beginTick(h, h)
     s.launched = false
@@ -163,8 +176,9 @@ function jumpPeak(fps: number, F: number | undefined, holdKey: number): number {
     vadvance(s, i * h < holdKey, false, ground, noGravity, h)
     if (i === 0) s.triggerT = s.t
     if (s.launched) ground = false
-    legacyY += stepLegacy(h, ground, false).y * h
-    top = Math.max(top, s.y + legacyY)
+    stepLegacy(h, ground, false)
+    // the model's height carries the legacy travel
+    top = Math.max(top, s.y)
   }
   return top
 }
@@ -199,7 +213,7 @@ test('a legacy force over 4g builds no speed past the cap on the speed sent', ()
   // 60 m/s² for 5 s would build about 100 m/s; capped at 50, the player stops rising about 1.25 s after the force ends
   resetLegacy()
   const h = 1 / 60
-  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0, y: 0 }
   let rising = 0
   for (let i = 0; i < 20 * 60; i++) {
     arriveLegacy(undefined, i * h < 5 ? up(60) : undefined)
@@ -215,7 +229,7 @@ test('a legacy force over 4g builds no speed past the cap on the speed sent', ()
 test('a jump launched under a legacy force keeps that tick\'s force, and replaces the speed the force had built', () => {
   // in the air, a 30 N force builds 0.4 m/s on its first tick
   resetLegacy()
-  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 1 }
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 1, y: 0 }
   arriveLegacy(undefined, up(30))
   legacyHoldsGravity(model, false)
   handOver(model, 10)
@@ -241,7 +255,7 @@ test('a zero-length tick leaves no gravity decision behind for the next one', ()
   // standing under 5 N the model keeps gravity; after a zero-length tick an engine-driven tick, which decides nothing,
   // steps the force against gravity in the air: (5 - 10) * 0.02
   resetLegacy()
-  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0 }
+  const model = { vy: 0, vg: 0, ve: 0, jumpCount: 0, y: 0 }
   arriveLegacy(undefined, up(5))
   assert.ok(!legacyHoldsGravity(model, true))
   handOver(model, 0)
@@ -284,4 +298,32 @@ test('a standing player under a legacy force of g or more rises as from rest in 
       assert.ok(Math.abs(y - air) < 1e-9, `${F} N at ${fps} fps: ${y} against ${air}`)
     }
   }
+})
+
+test('after an upward legacy impulse the model\'s height follows the avatar, so an air jump is allowed', () => {
+  // a 15 m/s impulse from standing on flat ground at 0, then a jump press at 0.5 s, high in the air
+  resetLegacy()
+  const h = 1 / 60
+  const s: VState = initialVState()
+  s.ground = 0
+  let ground = true, avatar = 0, airJumped = false
+  for (let i = 0; i < 60; i++) {
+    beginTick(h, h)
+    s.launched = false
+    s.airLaunched = false
+    arriveLegacy(i === 0 ? up(15) : undefined, undefined)
+    const launched = legacyLaunches(false)
+    const noGravity = legacyHoldsGravity(s, ground)
+    handOver(s, ground ? 0 : 10)
+    const before = s.y
+    vadvance(s, false, false, ground, noGravity, h)
+    if (i === 30) s.triggerT = s.t
+    if (launched) ground = false
+    const own = s.y - before
+    avatar += own + stepLegacy(h, ground, false).y * h
+    assert.ok(Math.abs(s.y - avatar) < 1e-9, `${i}: model ${s.y} against avatar ${avatar}`)
+    airJumped ||= s.airLaunched
+  }
+  assert.ok(avatar > 2, `${avatar}`)
+  assert.ok(airJumped)
 })

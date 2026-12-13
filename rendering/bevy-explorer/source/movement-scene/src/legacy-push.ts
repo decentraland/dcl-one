@@ -1,6 +1,6 @@
-// Legacy pushes: the `vector` of PhysicsCombinedImpulse and PhysicsCombinedForce, which scenes built before the
-// `physicsVector` pushes rely on. They keep their own rules, held here apart from the physical model (vertical.ts,
-// horizontal.ts), which takes the other pushes:
+// Legacy pushes: the `vector` of PhysicsCombinedImpulse and PhysicsCombinedForce, under the push rules deployed scenes
+// rely on. They keep their own rules, held here apart from the physical model (vertical.ts, horizontal.ts), which takes
+// the other pushes:
 //  - impulses, and the horizontal part of forces, build a push velocity of their own (`side`) that fades at
 //    LEGACY_DRAG per second, LEGACY_DRAG + LEGACY_GROUND_FRICTION on the ground, on every axis and either way, capped at
 //    MAX_EXTERNAL_SPEED as a whole vector. Its vertical part is dropped on the ground. The glider leaves it alone.
@@ -30,7 +30,9 @@ var holds = false; // `lift` carries the vertical speed
 var held = false; // ... and did on the previous tick, which handOver reads
 var jumpRises = false; // ... while the model's own jump rises: `lift` takes only the force, the model its gravity
 var modelGravity = false; // the model keeps its gravity this tick (legacyHoldsGravity), so `lift` takes none
-var model: { vy: number } | undefined; // the model's speeds, from handOver: stepLegacy finds a jump launched on its tick
+// the model's state, from handOver: stepLegacy finds a jump launched on its tick, and moves the model's height with the
+// legacy vertical travel, which the model's checks of the height (air jumps, the glider) read
+var model: { vy: number, y: number } | undefined;
 var clock = 0; // s since the last fixed tick
 const force = Vector3.Zero();
 var upward = false; // an upward impulse arrived this tick
@@ -57,11 +59,6 @@ export function resetLegacy() {
   upward = false;
 }
 
-// An upward impulse arrived this tick.
-export function legacyUpward(): boolean {
-  return upward;
-}
-
 // The legacy pushes lift the player off the ground this tick, or keep it off.
 export function legacyLaunches(gliding: boolean): boolean {
   return upward || (holds && (lift > 0 || force.y * forceScale(gliding) >= G));
@@ -81,7 +78,7 @@ export function legacyVerticalSpeed(): number {
   return side.y + lift;
 }
 
-type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number };
+type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number, y: number };
 
 // Before the model's tick: an upward impulse stops the fall (the model's and `lift`'s) and, near the ground, gives the
 // jumps back. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
@@ -155,6 +152,7 @@ export function stepLegacy(h: number, grounded: boolean, gliding: boolean): Vect
     clock = (clock + h) % LEGACY_TICK;
   }
 
+  if (model !== undefined) model.y += y.dy + liftTravel;
   out.x = x.dy / h;
   out.y = (y.dy + liftTravel) / h;
   out.z = z.dy / h;
