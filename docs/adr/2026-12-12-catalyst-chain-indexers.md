@@ -145,7 +145,7 @@ when versions differ.
 
 Start with the [index metrics](../../services/catalyst/src/index/metrics.rs)
 for the affected source and network. Check sample time, source observation,
-whether publication is expected and whether a stop height is configured.
+whether publication is expected and whether the cursor is held at its configured stop.
 A partial history started for measurement cannot serve a full-history
 reader. Inspect the durable state with this read-only query.
 
