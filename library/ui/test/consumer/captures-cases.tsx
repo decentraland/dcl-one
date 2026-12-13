@@ -78,6 +78,18 @@ mountCapturePage([
     shows: ['Faded in'],
     render: () => <p style={card}>Faded in</p>
   },
+  // Taller than the window, with scrollbars that take room, as Linux draws them (styled ones do on any platform).
+  {
+    id: 'test/captures/taller',
+    title: 'Taller than the window, with scrollbars that take room',
+    shows: ['Taller'],
+    render: () => (
+      <>
+        <style>{'::-webkit-scrollbar { width: 15px; height: 15px }'}</style>
+        <p style={{ ...card, height: 2000 }}>Taller</p>
+      </>
+    )
+  },
   {
     id: 'test/captures/throws',
     title: 'Throws while drawing',

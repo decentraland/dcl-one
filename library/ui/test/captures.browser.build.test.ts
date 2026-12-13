@@ -204,6 +204,15 @@ describe('when a view breaks a rule', () => {
   )
 
   it(
+    "should lay out a view taller than the window at the window's width, whatever room scrollbars take",
+    async () => {
+      const [taller] = (await run('test/captures/taller')).captures
+      expect([taller!.width, taller!.height]).toEqual([1440, 900])
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
     'should capture an animation that ends as it ends, not part of the way',
     async () => {
       const manifest = await run('test/captures/fades-in,test/captures/still')

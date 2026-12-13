@@ -293,6 +293,9 @@ export async function capture(
         deviceScaleFactor: options.scale,
         mobile: viewport.mobile
       })
+      // Scrollbars take no room and draw nothing, on every platform: Linux's take 15px of a page taller than the window
+      // and macOS's take none, so the same commit lays out (and captures) alike wherever it runs.
+      await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
       for (const id of selected) {
         const view = views.find((candidate) => candidate.id === id)!
         const where = `${viewport.name} ${id}`
