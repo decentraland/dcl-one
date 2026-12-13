@@ -50,16 +50,25 @@ async fn start(
     content: &Path,
     extra: &[(&str, &str)],
 ) -> Node {
+    start_on(db, root, name, content, extra, free_port()).await
+}
+
+async fn start_on(
+    db: &OwnedDatabase,
+    root: &Path,
+    name: &str,
+    content: &Path,
+    extra: &[(&str, &str)],
+    mut port: u16,
+) -> Node {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
-    let port = free_port();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
         .current_dir(&home)
         .env("DATABASE_URL", &db.url)
         .env("HTTP_SERVER_HOST", "127.0.0.1")
-        .env("HTTP_SERVER_PORT", port.to_string())
         .env("SERVE_METRICS_BIND", "127.0.0.1:0")
         .env("FLEET_JOBS_ENABLED", "false")
         .env("LIVEKIT_ALLOW_DEV_CREDS", "true")
@@ -79,36 +88,55 @@ async fn start(
         .env("TMP", &home)
         .env("TMPDIR", &home)
         .kill_on_drop(true);
-    // One file for both streams: the log goes to stdout, a panic to stderr.
-    let log = std::fs::File::create(home.join("serve.log")).unwrap();
-    cmd.stdout(log.try_clone().unwrap()).stderr(log);
     for plane in ["CONTENT", "CREATE", "DATA", "SOCIAL", "WORLDS", "OPS"] {
         cmd.env(format!("{plane}_WRITES_ENABLED"), "true");
     }
     for (key, value) in extra {
         cmd.env(key, value);
     }
-    let mut child = cmd.spawn().unwrap();
-    let url = format!("http://127.0.0.1:{port}");
+    let log = home.join("serve.log");
     let client = client();
     tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "serve {name} exited during startup: {}",
-                tail(&home.join("serve.log"))
-            );
-            if let Ok(resp) = client.get(format!("{url}/health")).send().await
-                && resp.status() == StatusCode::OK
-            {
-                return;
+        for _ in 0..5 {
+            let addr = format!("127.0.0.1:{port}");
+            let url = format!("http://{addr}");
+            // Start each attempt with a fresh log of both streams.
+            let file = std::fs::File::create(&log).unwrap();
+            cmd.env("HTTP_SERVER_PORT", port.to_string())
+                .stdout(file.try_clone().unwrap())
+                .stderr(file);
+            let mut child = cmd.spawn().unwrap();
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    let last = tail(&log);
+                    assert!(
+                        last.contains(&format!(
+                            "binding {addr} (HTTP_SERVER_HOST + HTTP_SERVER_PORT)"
+                        )) && last.contains("Address already in use"),
+                        "serve {name} exited during startup: {last}"
+                    );
+                    port = free_port();
+                    break;
+                }
+                // The port was free only at selection time. Read this child's
+                // bind confirmation before asking any listener for health.
+                let listening = std::fs::read_to_string(&log).is_ok_and(|text| {
+                    text.lines()
+                        .any(|line| line.contains("catalyst listening") && line.contains(&addr))
+                });
+                if listening
+                    && let Ok(resp) = client.get(format!("{url}/health")).send().await
+                    && resp.status() == StatusCode::OK
+                {
+                    return Node { child, url };
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        panic!("serve {name} lost the port race 5 times");
     })
     .await
-    .expect("serve did not become healthy");
-    Node { child, url }
+    .unwrap_or_else(|_| panic!("serve {name} did not become healthy: {}", tail(&log)))
 }
 
 fn tail(log: &Path) -> String {
@@ -140,6 +168,27 @@ async fn fixture(tag: &str) -> Option<(OwnedDatabase, PathBuf, PathBuf, Storage)
     std::fs::create_dir_all(&content).unwrap();
     let storage = Storage::from_config(&content).await.unwrap();
     Some((db, root, content, storage))
+}
+
+/// A metrics listener can take the selected port before serve binds its HTTP
+/// listener. Its health check succeeds even though it has no upload route.
+#[tokio::test]
+async fn a_healthy_listener_on_the_chosen_port_cannot_satisfy_startup() {
+    let Some((db, root, content, _)) = fixture("storage-port-race").await else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let metrics = tokio::spawn(async move {
+        let app = axum::Router::new().route("/health", axum::routing::get(|| async { "OK" }));
+        axum::serve(listener, app).await.unwrap();
+    });
+    let node = start_on(&db, &root, "a", &content, &[], addr.port()).await;
+    assert_ne!(node.url, format!("http://{addr}"));
+    upload(&node.url, &PrivateKeySigner::random(), &png(51, 14, 6)).await;
+    drop(node);
+    metrics.abort();
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn png(width: u32, height: u32, seed: u8) -> Vec<u8> {
