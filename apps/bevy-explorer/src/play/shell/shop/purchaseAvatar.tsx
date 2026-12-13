@@ -245,8 +245,34 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
     }
   }, [state, rect])
 
-  // STOP's keyboard ring, shown on its paint: the button itself is in the cut.
-  const ringed = (e: React.SyntheticEvent<HTMLButtonElement>): void => setRing(e.currentTarget.matches(':focus-visible'))
+  // STOP holds the focus (and whether it is rung), from its focus to its blur. A button taken out of the page fires no
+  // blur, so this is what still says it had the focus once it is gone.
+  const focused = useRef<{ ring: boolean } | null>(null)
+  const onFocus = (e: React.FocusEvent<HTMLButtonElement>): void => {
+    const rung = e.currentTarget.matches(':focus-visible')
+    focused.current = { ring: rung }
+    // its keyboard ring, shown on its paint: the button itself is in the cut
+    setRing(rung)
+  }
+  const onBlur = (): void => {
+    focused.current = null
+    setRing(false)
+  }
+  // STOP goes when the avatar does (a passport took the stage): the focus it held would fall to the page, where the
+  // dialog's Escape and Tab no longer reach. It goes to the dialog's first action instead (CANCEL, which spends nothing),
+  // rung as STOP was. Focus already elsewhere stays there; STOP back later does not take it. (STOP shown anew holds
+  // nothing yet: nothing to do then.)
+  const shown = state === 'ready' && emote
+  useLayoutEffect(() => {
+    setRing(false)
+    const had = focused.current
+    focused.current = null
+    const active = document.activeElement
+    if (had == null || (active != null && active !== document.body)) return
+    const action = self.current?.closest<HTMLElement>('[data-shell-dialog]')?.querySelector<HTMLElement>('[data-dialog-actions] button:not([disabled])')
+    action?.focus({ focusVisible: had.ring } as FocusOptions)
+  }, [shown])
+
   const label = playing ? 'Stop' : 'Play'
   return (
     <div ref={self} className={styles.window}>
@@ -255,16 +281,9 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
           <Spinner variant="thin" size={48} />
         </span>
       )}
-      {state === 'ready' && emote && (
+      {shown && (
         // Named for what a press does (Stop while it plays, Play while stopped): no pressed state, which would read "Stop, pressed".
-        <button
-          ref={button}
-          type="button"
-          className={styles.play}
-          onClick={() => setPlaying((on) => !on)}
-          onFocus={ringed}
-          onBlur={() => setRing(false)}
-        >
+        <button ref={button} type="button" className={styles.play} onClick={() => setPlaying((on) => !on)} onFocus={onFocus} onBlur={onBlur}>
           {label}
         </button>
       )}

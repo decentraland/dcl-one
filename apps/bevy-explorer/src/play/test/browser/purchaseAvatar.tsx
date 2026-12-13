@@ -11,13 +11,19 @@ import type { ShopPreviewLink } from '../../shell/shop/purchaseAvatar'
 document.documentElement.style.setProperty('--ui-scale', '1')
 document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
 
-type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null; hands: ShopPreviewHand[]; wheelKept: boolean | null }
-const probe = window as unknown as Probe & { renderPurchase: (kind: 'hat' | 'emote') => void; showMethod: (name?: string) => void }
+type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null; hands: ShopPreviewHand[]; wheelKept: boolean | null; closes: number }
+const probe = window as unknown as Probe & {
+  renderPurchase: (kind: 'hat' | 'emote') => void
+  showMethod: (name?: string) => void
+  /** The app's answer for the avatar last asked for: a passport taking the stage is `failed`, its avatar back `ready`. */
+  answer: (state: 'ready' | 'failed') => void
+}
 probe.appPresses = 0
 probe.pressedOn = null
 probe.playing = null
 probe.hands = []
 probe.wheelKept = null
+probe.closes = 0
 
 // Where each press lands, before anything handles it.
 addEventListener(
@@ -32,6 +38,8 @@ addEventListener(
 addEventListener('wheel', (e) => void (probe.wheelKept = e.defaultPrevented), { passive: true })
 
 const listeners = new Set<(state: ShopPreviewState) => void>()
+let asked = 0
+probe.answer = (state) => listeners.forEach((listener) => listener({ type: 'bevy-app:shop-preview', v: 1, id: asked, state }))
 const link: ShopPreviewLink = {
   post(event: ShopPreviewEvent | ShopPreviewInput) {
     if (event.type === SHOP_PREVIEW_INPUT) {
@@ -41,6 +49,7 @@ const link: ShopPreviewLink = {
     if (event.open == null) return
     probe.playing = event.open.playing
     const id = event.open.id
+    asked = id
     setTimeout(() => listeners.forEach((listener) => listener({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })))
   },
   listen(listener) {
@@ -53,7 +62,7 @@ const URN = 'urn:decentraland:matic:collections-v2:0xabc:1'
 probe.renderPurchase = (kind) => {
   const ui = createShopOverlay(() => {}, link)
   const item = { name: kind === 'emote' ? 'Backflip' : "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits: 13, urn: URN, category: kind === 'emote' ? 'emote' : 'hat' }
-  ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: () => {}, onConfirm: () => {} })
+  ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: () => void (probe.closes += 1), onConfirm: () => {} })
   // The same item's Buy Item with both payment options, in the same dialog (under another name, where one is given).
   probe.showMethod = (name) =>
     ui.show(

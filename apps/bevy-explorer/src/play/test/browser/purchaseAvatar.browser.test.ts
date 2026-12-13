@@ -226,6 +226,55 @@ describe("the purchase dialog's avatar window", () => {
     }
     await viewport(1920, 1080);
   });
+
+  it("gives the focus to CANCEL when STOP goes with it (a passport took the stage), where Tab and Escape still work", async () => {
+    // To STOP by the keyboard: rung.
+    await evaluate(`(${PLAY_BUTTON}).focus()`);
+    for (const modifiers of [8, 0])
+      for (const type of ["keyDown", "keyUp"])
+        await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers });
+    await frames();
+    expect(await evaluate(`document.activeElement === (${PLAY_BUTTON}) && document.activeElement.matches(':focus-visible')`)).toBe(true);
+    const focus = () =>
+      evaluate<{ text: string; action: boolean; dialog: boolean; rung: boolean }>(`(() => {
+        const el = document.activeElement;
+        return { text: el.textContent.trim().toLowerCase(), action: el.closest('[data-dialog-actions]') != null, dialog: el.closest('[data-shell-dialog]') != null, rung: el.matches(':focus-visible') };
+      })()`);
+    // The app answers `failed`: STOP goes, and the focus it held goes to the dialog's first action, rung as STOP was.
+    await evaluate("window.answer('failed')");
+    await frames();
+    expect(await evaluate(`(${PLAY_BUTTON}) == null`)).toBe(true);
+    expect(await focus()).toEqual({ text: "cancel", action: true, dialog: true, rung: true });
+    // Tab still cycles in the dialog...
+    for (const type of ["keyDown", "keyUp"])
+      await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 0 });
+    await frames();
+    expect((await focus()).dialog).toBe(true);
+    // ...and Escape still closes it.
+    const closes = await evaluate<number>("window.closes");
+    for (const type of ["keyDown", "keyUp"])
+      await page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await frames();
+    expect(await evaluate("window.closes")).toBe(closes + 1);
+    // The avatar back: STOP with it, neither taking the focus nor rung.
+    const before = await focus();
+    await evaluate("window.answer('ready')");
+    await frames();
+    expect(await evaluate(`(${PLAY_BUTTON}) != null`)).toBe(true);
+    expect(await focus()).toEqual(before);
+    expect(await evaluate(`getComputedStyle(${STOP_PAINT}).outlineStyle`)).toBe("none");
+    // STOP focused after a pointer press, unrung: CANCEL takes the focus unrung too.
+    const card = await avatarWindow();
+    await press(card.x + card.width + 40, card.y + 60);
+    await evaluate(`(${PLAY_BUTTON}).focus()`);
+    await frames();
+    expect(await evaluate(`document.activeElement === (${PLAY_BUTTON}) && !document.activeElement.matches(':focus-visible')`)).toBe(true);
+    await evaluate("window.answer('failed')");
+    await frames();
+    expect(await focus()).toEqual({ text: "cancel", action: true, dialog: true, rung: false });
+    await evaluate("window.answer('ready')");
+    await frames();
+  });
 });
 
 // The compact Preview dialog, so it stands clear of a 1080px window's edges: 40px above and below, the panel 24px under

@@ -164,6 +164,65 @@ describe('the purchase dialog’s avatar window', () => {
     expect(stopPaint()).toBe(paint)
   })
 
+  // STOP goes when the avatar does: a passport taking the stage, which the app answers `failed`.
+  describe.each([
+    ['Buy Item', (ui: ReturnType<typeof createShopOverlay>) => ui.show({ step: 'confirm', items: [emote], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() })],
+    [
+      'its payment options',
+      (ui: ReturnType<typeof createShopOverlay>) =>
+        ui.show(
+          { step: 'method', items: [emote], credits: { price: 13, balance: 82, pays: true }, mana: { price: 25n * 10n ** 18n, balance: 318n * 10n ** 18n, pays: true } },
+          { onClose: vi.fn(), onPay: vi.fn() }
+        )
+    ],
+    ['Insufficient Funds', (ui: ReturnType<typeof createShopOverlay>) => ui.show({ step: 'insufficient', items: [emote], balance: 4, need: 9 }, { onClose: vi.fn(), onBuyCredits: vi.fn() })]
+  ])('when STOP goes in %s', (_, show) => {
+    async function drawn(): Promise<{ l: ReturnType<typeof link>; answer: (state: 'ready' | 'failed') => void }> {
+      const l = link()
+      const ui = createShopOverlay(vi.fn(), l)
+      await act(async () => show(ui))
+      const answer = (state: 'ready' | 'failed') => l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state })
+      answer('ready')
+      return { l, answer }
+    }
+    const cancel = () => screen.getByRole('button', { name: 'Cancel' })
+
+    it('gives the focus it held to CANCEL, the dialog’s first action, and none when STOP is back', async () => {
+      const { answer } = await drawn()
+      const stop = screen.getByRole('button', { name: 'Stop' })
+      act(() => stop.focus())
+      expect(stop).toHaveFocus()
+      answer('failed')
+      expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+      expect(cancel()).toHaveFocus()
+      expect(cancel().closest('[data-dialog-actions]')!.querySelector('button')).toBe(cancel())
+      answer('ready')
+      expect(screen.getByRole('button', { name: 'Stop' })).not.toHaveFocus()
+      expect(cancel()).toHaveFocus()
+      // that focus was handed over once: STOP going again, holding none, takes nothing from the page
+      act(() => cancel().blur())
+      answer('failed')
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('leaves the focus where it is when STOP goes without it', async () => {
+      const { answer } = await drawn()
+      const close = screen.getByRole('button', { name: 'Close' })
+      act(() => close.focus())
+      answer('failed')
+      expect(close).toHaveFocus()
+    })
+
+    it('takes nothing back for a STOP blurred before it went', async () => {
+      const { answer } = await drawn()
+      const stop = screen.getByRole('button', { name: 'Stop' })
+      act(() => stop.focus())
+      act(() => stop.blur())
+      answer('failed')
+      expect(document.activeElement).toBe(document.body)
+    })
+  })
+
   it('stops waiting when the app never answers, and still opens for a late answer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

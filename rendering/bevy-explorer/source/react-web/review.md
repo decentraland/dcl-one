@@ -188,8 +188,10 @@ logout via the profile chip.
 The 3D nametags, the pointer-lock crosshair, and projected proximity tips are drawn **in the engine**
 (the nametags by `crates/avatar/src/nametag`, the rest by the bridge scene), not the DOM, so `?mock=1`
 can't show them and screenshots can't be deterministic. Verify these by hand (or have an agent drive
-the Chrome extension against a live world) after any change to `crates/avatar/src/nametag` or
-`bridge-scene/src/domains/{pointer,proximity,avatarPointer}.*`. `/nametag_state` reports every shown
+the Chrome extension against a live world) after any change to `crates/avatar/src/nametag`,
+`bridge-scene/src/domains/{pointer,proximity,avatarPointer,passportPreview}.*`,
+`apps/bevy-explorer/src/play/shell/shop/purchaseAvatar.*`, `library/ui/apps/hud/features/profile/PassportAvatar.tsx`
+or `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`. `/nametag_state` reports every shown
 tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test bubble:
 
 - [ ] **Nametags** appear above every avatar's head, follow them while walking, and **face the camera**.
@@ -306,12 +308,14 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       closes, empty; once the passport closes the avatar is drawn anew at the whole body and the
       wheel starts over. A passport open under the dialog shows its picture until the dialog closes,
       then gets its avatar back, its spinner up until the engine draws it anew. STOP / PLAY shows a
-      ring inside its own box when Tab reaches it. An avatar that can't be drawn, or no answer from
+      ring inside its own box when Tab reaches it; with the keyboard on it when the avatar goes (a
+      passport takes the stage), the focus moves to CANCEL, where Tab and Escape keep working, and STOP
+      back does not take it. An avatar that can't be drawn, or no answer from
       the engine within 15 seconds (the app's deadline; the shell gives up after 20 if the app itself
       never answers, its frame reloaded), leaves the window closed and empty; the purchase still
       works. Covered by `apps/bevy-explorer/src/play/test/purchaseAvatar.test.tsx` and
-      `test/browser/purchaseAvatar.browser.test.ts` (the cut, real presses, drags, the wheel, STOP's
-      focus ring and Enter in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
+      `apps/bevy-explorer/src/play/test/browser/purchaseAvatar.browser.test.ts` (the cut, real presses,
+      drags, the wheel, STOP's focus ring, Enter and its focus handed to CANCEL in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
       and `passportAvatar.test.tsx` (the stage shared with the passport). No visual baseline: the dialog
       is drawn by the `/play` shell, not by `?mock=1`; the browser test checks its paint instead (what is
       under the window shows at the corners of STOP's and the hint's boxes, at HUD scales 1 and 0.75).
