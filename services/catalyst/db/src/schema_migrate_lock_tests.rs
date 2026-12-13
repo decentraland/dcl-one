@@ -2231,4 +2231,13 @@ const MAIN_STEP_LOCKS: &str = r#"
 0134 -
 0135 shop.land_data ACCESS EXCLUSIVE
 0136 -
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.name_routes constraint name_routes_data_hash_check
+0137 credits.name_routes ACCESS EXCLUSIVE
+0137 credits.usage_settlements ACCESS EXCLUSIVE
+0137 credits.usage_settlements constraint usage_settlements_kind_check
+0137 credits.usage_settlements ACCESS EXCLUSIVE
+0137 credits.usage_settlements constraint usage_settlements_route_name_check
+0137 credits.usage_settlements ACCESS EXCLUSIVE
 "#;

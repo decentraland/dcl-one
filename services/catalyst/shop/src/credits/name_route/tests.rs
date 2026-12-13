@@ -53,6 +53,8 @@ struct Recorded {
     change: Mutex<Option<fn(&mut SwapAndDepositData)>>,
     /// Seconds from now the quote expires at.
     expires_in: Mutex<Option<u64>>,
+    /// The answer names no expiry.
+    no_expiry: Mutex<bool>,
     down: Mutex<bool>,
 }
 
@@ -82,7 +84,8 @@ impl Quotes for Recorded {
             to: pins.periphery,
             chain_id: pins.origin_chain_id,
             data,
-            expires_at: Some(now_s() + self.expires_in.lock().unwrap().unwrap_or(300)),
+            expires_at: (!*self.no_expiry.lock().unwrap())
+                .then(|| now_s() + self.expires_in.lock().unwrap().unwrap_or(300)),
             expected_fill_time: 7,
         })
     }
@@ -133,6 +136,64 @@ impl IssuanceGate for NoNameRoutes {
     }
 }
 
+/// A manager that allows everything, reading every account's code as given.
+struct AccountCode(Result<bool, String>);
+
+#[async_trait]
+impl IssuanceGate for AccountCode {
+    async fn check(&self, _manager: Address, _signer: Address) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn check_publication(&self, _: Address, _: Address, _: Address) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn check_name_route(
+        &self,
+        _: Address,
+        _: Address,
+        _: Address,
+        _: Address,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        self.0.clone()
+    }
+}
+
+/// A contract wallet that accepts every signature: what lets a test sign in
+/// as one.
+struct AnyContract;
+
+#[async_trait]
+impl crate::auth::Eip1654Validator for AnyContract {
+    fn fresh_validator(&self) -> Option<&dyn crate::auth::Eip1654Validator> {
+        Some(self)
+    }
+
+    async fn validate_signature(
+        &self,
+        _contract_address: &str,
+        _hash: &[u8],
+        _signature: &[u8],
+    ) -> Result<bool, crate::auth::AuthError> {
+        Ok(true)
+    }
+
+    async fn validate_signature_at_block(
+        &self,
+        _contract_address: &str,
+        _hash: &[u8],
+        _signature: &[u8],
+        _block: u64,
+    ) -> Result<bool, crate::auth::AuthError> {
+        Ok(true)
+    }
+}
+
 fn settings(
     recovery: Option<Address>,
     co_signer_key: Option<String>,
@@ -179,6 +240,10 @@ struct Lane {
 struct Without {
     recovery: bool,
     name_route_grant: bool,
+    /// Reads every account's code as this instead.
+    plain_accounts: Option<Result<bool, String>>,
+    /// The MANA/USD rate the market answers, instead of 0.05.
+    mana_usd: Option<&'static str>,
 }
 
 async fn lane(without: Without) -> Option<Lane> {
@@ -193,10 +258,10 @@ async fn lane(without: Without) -> Option<Lane> {
         .unwrap();
     let across = Arc::new(Recorded::default());
     let held = Arc::new(Held::default());
-    let gate: Arc<dyn IssuanceGate> = if without.name_route_grant {
-        Arc::new(NoNameRoutes)
-    } else {
-        Arc::new(FixedGate(Ok(())))
+    let gate: Arc<dyn IssuanceGate> = match (without.name_route_grant, without.plain_accounts) {
+        (true, _) => Arc::new(NoNameRoutes),
+        (false, Some(code)) => Arc::new(AccountCode(code)),
+        (false, None) => Arc::new(FixedGate(Ok(()))),
     };
     let state: SharedState = Arc::new(
         State::with_sources(
@@ -207,9 +272,9 @@ async fn lane(without: Without) -> Option<Lane> {
                 Some(co_signer_key),
                 signer_key,
             ),
-            Arc::new(FakeMarket::default().with_mana_usd("0.05")),
+            Arc::new(FakeMarket::default().with_mana_usd(without.mana_usd.unwrap_or("0.05"))),
             Arc::new(MockPayments::default()),
-            None,
+            Some(Arc::new(AnyContract)),
         )
         .with_gate(gate)
         .with_name_route_quotes(across.clone())
@@ -605,6 +670,8 @@ async fn a_route_expires_within_its_ttl_whatever_the_quote_says() {
     let Some(lane) = lane(Without::default()).await else {
         return;
     };
+    let (status, credit) = name_credit(&lane, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{credit}");
     *lane.across.expires_in.lock().unwrap() = Some(3_600);
     let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -613,29 +680,280 @@ async fn a_route_expires_within_its_ttl_whatever_the_quote_says() {
         (now_s() + super::ROUTE_TTL_SECS - 10..=now_s() + super::ROUTE_TTL_SECS).contains(&expires),
         "a quote valid for an hour makes a route valid for the TTL: {expires}"
     );
+    *lane.across.expires_in.lock().unwrap() = None;
+    *lane.across.no_expiry.lock().unwrap() = true;
+    let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let expires = answer["externalCall"]["expiresAt"].as_u64().unwrap();
+    assert!(
+        (now_s() + super::ROUTE_TTL_SECS - 10..=now_s() + super::ROUTE_TTL_SECS).contains(&expires),
+        "a quote without an expiry makes a route valid for the TTL: {expires}"
+    );
 }
 
 #[tokio::test]
-async fn a_route_for_another_name_than_the_credit_is_not_relayed() {
+async fn a_route_is_issued_only_for_the_signers_live_authorization_of_that_name() {
     let Some(lane) = lane(Without::default()).await else {
         return;
     };
-    let (status, credit) = name_credit(&lane, "othername").await;
-    assert_eq!(status, StatusCode::OK, "{credit}");
+    let refused = async |lane: &Lane, why: &str| {
+        let (status, v) = route(lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (StatusCode::CONFLICT, Some("NAME_NOT_AUTHORIZED")),
+            "{why}: {v}"
+        );
+    };
+    refused(&lane, "no authorization").await;
+
+    let (status, other_name) = name_credit(&lane, "othername").await;
+    assert_eq!(status, StatusCode::OK, "{other_name}");
+    refused(&lane, "an authorization for another NAME").await;
+
+    let other = scratch_wallet();
+    seed_wallet(&lane.pool, &other.address, "0", "3000").await;
+    let (status, theirs) = call(
+        &lane.app,
+        &other,
+        "post",
+        "/credits/credits/authorize",
+        &[],
+        Some(json!({ "usdPriceCents": NAME_CENTS, "name": NAME })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    refused(&lane, "another account's authorization").await;
+
+    let (status, ours) = name_credit(&lane, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{ours}");
+    let id = ours["credit"]["id"].as_str().unwrap().to_string();
+    for (change, why) in [
+        (
+            "UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = $1",
+            "an expired authorization",
+        ),
+        (
+            "UPDATE credits.authorizations SET status = 'consumed' WHERE id = $1",
+            "a consumed authorization",
+        ),
+        (
+            "UPDATE credits.authorizations SET status = 'released' WHERE id = $1",
+            "a released authorization",
+        ),
+    ] {
+        let issued: (String, chrono::NaiveDateTime) =
+            sqlx::query_as("SELECT status, expires_at FROM credits.authorizations WHERE id = $1")
+                .bind(&id)
+                .fetch_one(&lane.pool)
+                .await
+                .unwrap();
+        sqlx::query(change)
+            .bind(&id)
+            .execute(&lane.pool)
+            .await
+            .unwrap();
+        refused(&lane, why).await;
+        sqlx::query("UPDATE credits.authorizations SET status = $2, expires_at = $3 WHERE id = $1")
+            .bind(&id)
+            .bind(&issued.0)
+            .bind(issued.1)
+            .execute(&lane.pool)
+            .await
+            .unwrap();
+    }
+    assert!(
+        lane.across.asked.lock().unwrap().is_empty(),
+        "nothing was quoted"
+    );
+    assert_eq!(stored(&lane.pool).await, 0, "nothing was stored or signed");
+
     let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    let stored_for: Option<String> =
+        sqlx::query_scalar("SELECT authorization_id FROM credits.name_routes")
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored_for.as_deref(),
+        Some(id.as_str()),
+        "the route names its authorization"
+    );
     let buyer: Address = lane.buyer.address.parse().unwrap();
-    let relay = UseCredits::new(&lane.buyer.address, &credit, &sent(buyer, &answer));
+    let relay = UseCredits::new(&lane.buyer.address, &other_name, &sent(buyer, &answer));
     assert!(
         relay.relayed(&lane.pool).await.is_err(),
         "a credit for another NAME pays no route"
     );
-    let relayed: Option<chrono::NaiveDateTime> =
-        sqlx::query_scalar("SELECT relayed_at FROM credits.name_routes")
+}
+
+#[tokio::test]
+async fn the_relay_spends_only_the_authorization_the_route_was_issued_for() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = name_credit(&lane, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, second) = name_credit(&lane, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let (status, other_name) = name_credit(&lane, "othername").await;
+    assert_eq!(status, StatusCode::OK, "{other_name}");
+    let id = |credit: &Value| credit["credit"]["id"].as_str().unwrap().to_string();
+    let bound = async |lane: &Lane| -> String {
+        sqlx::query_scalar(
+            "SELECT authorization_id FROM credits.name_routes ORDER BY created_at DESC, call_hash LIMIT 1",
+        )
+        .fetch_one(&lane.pool)
+        .await
+        .unwrap()
+    };
+
+    // Moves `second`'s stored expiry, so the lookup's order is known.
+    let shift = async |lane: &Lane, credit: &Value, by: &str| {
+        sqlx::query(
+            "UPDATE credits.authorizations SET expires_at = expires_at + $2::interval WHERE id = $1",
+        )
+        .bind(id(credit))
+        .bind(by)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+    };
+
+    // `second` expires last: only the named credit can bind the first route.
+    shift(&lane, &second, "1 minute").await;
+    // Named: the route is for that credit, whichever expires last.
+    let (status, answer) = route(
+        &lane,
+        LEGACY,
+        &format!(
+            "name={NAME}&chainId=137&creditId={}",
+            id(&first).to_uppercase().replace("0X", "0x")
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(bound(&lane).await, id(&first));
+    // Back to the expiry `second` was signed with, so the relay below can
+    // only refuse it for not being the route's authorization.
+    shift(&lane, &second, "-1 minute").await;
+    let buyer: Address = lane.buyer.address.parse().unwrap();
+    let call = sent(buyer, &answer);
+    assert!(
+        UseCredits::new(&lane.buyer.address, &second, &call)
+            .relayed(&lane.pool)
+            .await
+            .is_err(),
+        "another live NAME authorization for the same NAME does not pay this route"
+    );
+    let relayed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM credits.name_routes WHERE relayed_at IS NOT NULL")
             .fetch_one(&lane.pool)
             .await
             .unwrap();
-    assert_eq!(relayed, None, "the refused relay left the route unspent");
+    assert_eq!(relayed, 0, "the refused relay left the route unspent");
+    UseCredits::new(&lane.buyer.address, &first, &call)
+        .relayed(&lane.pool)
+        .await
+        .unwrap();
+
+    // Unnamed: the live NAME authorization that expires last.
+    shift(&lane, &second, "1 minute").await;
+    let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(bound(&lane).await, id(&second));
+
+    for (credit, expected, why) in [
+        (
+            id(&other_name),
+            StatusCode::CONFLICT,
+            "a credit for another NAME",
+        ),
+        (
+            format!("0x{}", "ab".repeat(32)),
+            StatusCode::CONFLICT,
+            "no such credit",
+        ),
+        (
+            "0x1234".to_string(),
+            StatusCode::BAD_REQUEST,
+            "not a credit id",
+        ),
+    ] {
+        let (status, v) = route(
+            &lane,
+            LEGACY,
+            &format!("name={NAME}&chainId=137&creditId={credit}"),
+        )
+        .await;
+        assert_eq!(status, expected, "{why}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn a_contract_wallet_gets_no_route() {
+    let Some(contract) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, credit) = name_credit(&contract, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{credit}");
+    let mut headers = signed_headers(&contract.buyer, "get", LEGACY).await;
+    let link_header = format!("{}1", crate::shared::signed_fetch::AUTH_CHAIN_HEADER_PREFIX);
+    let mut link: Value =
+        serde_json::from_str(headers.get(&link_header).unwrap().to_str().unwrap()).unwrap();
+    link["type"] = json!("ECDSA_EIP_1654_SIGNED_ENTITY");
+    link["signature"] = json!("0x00");
+    headers.insert(
+        axum::http::HeaderName::from_bytes(link_header.as_bytes()).unwrap(),
+        axum::http::HeaderValue::from_str(&link.to_string()).unwrap(),
+    );
+    let (status, _, v) = send(
+        &contract.app,
+        "GET",
+        &format!("{LEGACY}?name={NAME}&chainId=137"),
+        headers,
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CONTRACT_WALLET")),
+        "a signature a contract validated: {v}"
+    );
+    assert!(contract.across.asked.lock().unwrap().is_empty());
+    assert_eq!(stored(&contract.pool).await, 0);
+
+    for (code, expected, why) in [
+        (
+            Ok(true),
+            (StatusCode::BAD_REQUEST, "CONTRACT_WALLET"),
+            "code at the signer's address",
+        ),
+        (
+            Err("eth_getCode timed out".to_string()),
+            (StatusCode::SERVICE_UNAVAILABLE, "ROUTE_UNAVAILABLE"),
+            "code that cannot be read",
+        ),
+    ] {
+        let Some(lane) = lane(Without {
+            plain_accounts: Some(code),
+            ..Without::default()
+        })
+        .await
+        else {
+            return;
+        };
+        let (status, credit) = name_credit(&lane, NAME).await;
+        assert_eq!(status, StatusCode::OK, "{credit}");
+        let (status, v) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (expected.0, Some(expected.1)),
+            "{why}: {v}"
+        );
+        assert!(lane.across.asked.lock().unwrap().is_empty(), "{why}");
+        assert_eq!(stored(&lane.pool).await, 0, "{why}");
+    }
 }
 
 #[tokio::test]
@@ -678,6 +996,41 @@ async fn an_expired_route_is_not_relayed_and_the_tick_purges_it_a_day_later() {
         .await
         .unwrap();
     assert_eq!(stored(&lane.pool).await, 0, "purged a day past its expiry");
+
+    // A route whose execution was indexed is the record settlement matches
+    // that execution's credits against: kept.
+    let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let data =
+        alloy_primitives::hex::decode(answer["externalCall"]["data"].as_str().unwrap()).unwrap();
+    let data_hash: String = sqlx::query_scalar("SELECT data_hash FROM credits.name_routes")
+        .fetch_one(&lane.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        data_hash,
+        format!("{:#x}", super::route::data_hash(&data)),
+        "the stored hash is the signed call's data's"
+    );
+    sqlx::query(
+        "INSERT INTO credits.name_route_executions (chain_id, block_number, log_index, executor, manager, tx_hash, sender, credits_used_log_index, data_hash, fee_wei) \
+         SELECT r.chain_id, 1, 0, $1, r.manager, $2, r.sender, 2, r.data_hash, 1 FROM credits.name_routes r",
+    )
+    .bind(format!("{:#x}", super::TEST_EXECUTOR))
+    .bind(format!("0x{}", "cd".repeat(32)))
+    .execute(&lane.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE credits.name_routes SET expires_at = timezone('UTC', now()) - interval '25 hours'",
+    )
+    .execute(&lane.pool)
+    .await
+    .unwrap();
+    crate::credits::maintenance::run_once(&credits)
+        .await
+        .unwrap();
+    assert_eq!(stored(&lane.pool).await, 1, "an executed route is kept");
 }
 
 #[tokio::test]
@@ -760,6 +1113,8 @@ async fn a_route_that_fails_a_check_is_answered_unavailable_and_never_signed() {
     let Some(lane) = lane(Without::default()).await else {
         return;
     };
+    let (status, credit) = name_credit(&lane, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{credit}");
     type Case = (fn(&mut SwapAndDepositData), &'static str, &'static str);
     let cases: [Case; 3] = [
         (
@@ -943,6 +1298,18 @@ fn the_settings_refuse_what_could_overpay_or_leak() {
         Some("https://app.across.to/api")
     );
     assert_eq!(ok.integrator_id, [0xdc, 0x1d]);
+    for edge in [super::MIN_MAX_OVERHEAD_MANA, super::MAX_MAX_OVERHEAD_MANA] {
+        assert!(
+            RouteSettings::parse(None, url, "0xdc1d", edge, 1000).is_ok(),
+            "{edge} MANA is a cap"
+        );
+    }
+    assert_eq!(
+        alloy_primitives::U256::from(super::MIN_MAX_OVERHEAD_MANA)
+            * alloy_primitives::U256::from(10u8).pow(alloy_primitives::U256::from(18u8)),
+        route::MIN_FEE_BUFFER_WEI,
+        "the smallest cap is the fee buffer's floor, so a buffer never exceeds its cap"
+    );
     assert_eq!(RouteSettings::default().recovery, None);
     assert_eq!(
         RouteSettings::default().across_api_url,
@@ -978,6 +1345,15 @@ fn the_settings_refuse_what_could_overpay_or_leak() {
         (None, url, "dc1d", 40, 1000, "no 0x"),
         (None, url, "0xdc1d00", 40, 1000, "three bytes"),
         (None, url, "0xdc1d", 0, 1000, "no overhead"),
+        (
+            None,
+            url,
+            "0xdc1d",
+            1,
+            1000,
+            "a cap under the fee buffer's floor",
+        ),
+        (None, url, "0xdc1d", 51, 1000, "over half the NAME"),
         (None, url, "0xdc1d", 100, 1000, "a second NAME's worth"),
         (None, url, "0xdc1d", 40, 5001, "over half the NAME"),
     ] {
@@ -1118,4 +1494,147 @@ fn the_shops_route_vector_is_the_one_this_node_builds() {
         text,
         "the Shop's vector drifted from the node: regenerate it with NAME_ROUTE_WRITE_FIXTURE=1"
     );
+}
+
+/// Step 0137 on a database with the first NAME route tables: `credits.name_routes` without the
+/// authorization and data hash, `credits.usage_settlements` with the two-kind
+/// check. The rows written before it keep their values, the new kind and its
+/// NAME are accepted only together, a malformed data hash is refused, and a
+/// second migrate applies nothing.
+#[tokio::test]
+async fn the_name_route_settlement_step_widens_an_applied_database() {
+    let Some(db) = OwnDatabase::create("name_route_step").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::raw_sql(
+        "ALTER TABLE credits.name_routes DROP CONSTRAINT name_routes_data_hash_check, \
+             DROP COLUMN data_hash, DROP COLUMN authorization_id;
+         ALTER TABLE credits.usage_settlements DROP CONSTRAINT usage_settlements_route_name_check, \
+             DROP CONSTRAINT usage_settlements_kind_check, DROP COLUMN route_name;
+         ALTER TABLE credits.usage_settlements \
+             ADD CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder'));
+         DELETE FROM meta.schema_steps WHERE step = '0137_credits_name_route_settlement';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let sender = format!("0x{}", "11".repeat(20));
+    sqlx::query(
+        "INSERT INTO credits.name_routes (call_hash, sender, chain_id, manager, name, quote_id, expires_at) \
+         VALUES ($1, $2, 137, $2, 'before', 'q', timezone('UTC', now()))",
+    )
+    .bind(format!("0x{}", "aa".repeat(32)))
+    .bind(&sender)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref) \
+         VALUES (137, 1, 0, 'a', $1, 'purchase', 1, 1, 'credit-used:a')",
+    )
+    .bind(&sender)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let done =
+        crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert_eq!(done.steps, ["0137_credits_name_route_settlement"]);
+    let route: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT name, authorization_id, data_hash FROM credits.name_routes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(route, ("before".to_string(), None, None));
+    let settled: (String, Option<String>) =
+        sqlx::query_as("SELECT kind, route_name FROM credits.usage_settlements")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(settled, ("purchase".to_string(), None));
+
+    let settle = |log: i32, kind: &'static str, name: Option<&'static str>| {
+        sqlx::query(
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name) \
+             VALUES (137, 2, $1, 'b', $2, $3, 1, 1, 'credit-used:b', $4)",
+        )
+        .bind(log)
+        .bind(&sender)
+        .bind(kind)
+        .bind(name)
+        .execute(&pool)
+    };
+    settle(
+        0,
+        super::super::settlement::NAME_ROUTE_OTHER_CREDIT,
+        Some("routename"),
+    )
+    .await
+    .expect("the new kind, with its NAME");
+    settle(1, super::super::settlement::NAME_ROUTE_OTHER_CREDIT, None)
+        .await
+        .expect("the new kind, with no NAME known");
+    assert!(
+        settle(2, "purchase", Some("routename")).await.is_err(),
+        "a NAME on another kind"
+    );
+    assert!(settle(3, "other", None).await.is_err(), "an unknown kind");
+    assert!(
+        sqlx::query("UPDATE credits.name_routes SET data_hash = '0x12'")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "a malformed data hash"
+    );
+    let again =
+        crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert!(again.steps.is_empty(), "{:?}", again.steps);
+    db.drop().await;
+}
+
+/// A MANA/USD rate that is no positive decimal leaves the route unavailable
+/// (503), with nothing stored or signed. The buyer's NAME authorization is
+/// written directly: authorizing reads the same rate first.
+#[tokio::test]
+async fn a_malformed_oracle_rate_answers_unavailable() {
+    for rate in ["abc", "0", "-0.05"] {
+        let Some(lane) = lane(Without {
+            mana_usd: Some(rate),
+            ..Without::default()
+        })
+        .await
+        else {
+            return;
+        };
+        let id = format!("0x{}", "5a".repeat(32));
+        sqlx::query(
+            "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at, chain_id, contract) \
+             VALUES ($1, $2, $3, 1, 'authorized', timezone('UTC', now()) + interval '5 minutes', 137, $4)",
+        )
+        .bind(&id)
+        .bind(&lane.buyer.address)
+        .bind(NAME_CENTS)
+        .bind(manager())
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, registered_name) \
+             VALUES ($1, 0, $2, $2, 'primary_name_registration', 'name', 1, '0x00000000000000000000000000000000000000c1', $3)",
+        )
+        .bind(&id)
+        .bind(NAME_CENTS)
+        .bind(NAME)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+        let (status, v) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rate}: {v}");
+        assert_eq!(stored(&lane.pool).await, 0, "{rate}");
+    }
 }

@@ -6217,6 +6217,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
     so the fold's retries add nothing;
+  - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
+    through a NAME route that was not issued for it (the settlement's kind of
+    the same name, "Credits NAME route workload");
 - **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the
   `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
@@ -6703,32 +6706,83 @@ reserved like any purchase authorization, and then asks for the route it pays
 through (`GET /credits/credits-name-route`, `shop/src/credits/name_route`).
 Each answered route is one row of `credits.name_routes`: the manager's hash of
 the co-signed custom external call (`call_hash`, the primary key), the sender,
-chain and manager it was signed for, the NAME, Across's quote id and the
-call's expiry. No route body or signature is kept. A buyer asks for a route a
-few times per NAME (a retry takes a new quote, at most 10 a minute per wallet),
-so the table holds about one row per NAME bought, each for its 10-minute life
-plus a day.
+chain and manager it was signed for, the NAME, Across's quote id, the call's
+expiry, the authorization it was issued for (`authorization_id`) and the
+`keccak256` of the call's `data` (`data_hash`). No route body or signature is
+kept. A buyer asks for a route a few times per NAME (a retry takes a new
+quote, at most 10 a minute per wallet), so the table holds about one row per
+NAME bought, each for its 10-minute life plus a day, and the route of each
+NAME bought through the executor for good.
 
-The row is written after every refusal (the request, the names index, the
-issuance gate, the rate and the route's checks) and before the co-signature,
-in one `INSERT` by primary key. The relay reads and spends it in one
-statement before it relays a `useCredits` to the NAME executor
-(`name_route::guard_relayed`): an `UPDATE ... SET relayed_at` by `call_hash`
-that matches the sender, chain and manager, an unexpired `expires_at`, a null
-`relayed_at`, and the authorization of the call's one credit by `id` with a
-`primary_name_registration` line naming the same NAME (case-insensitive).
-Two relays of one route race on that row lock; the second finds `relayed_at`
-set and is refused. The row is spent before the transaction is simulated, so
-a send that fails takes a new route rather than freeing this one.
+A route is issued only for the signer's live NAME authorization: before
+anything is quoted, one `SELECT` of `credits.authorizations` by the signer,
+chain and manager (`authorizations_address_status_expiry_idx`) for an
+`authorized`, unexpired row with a `primary_name_registration` line naming
+the NAME (case-insensitive): the credit the request names (`creditId`, by
+`id`), else the latest to expire. The condition is one SQL
+fragment (`live_name_authorization!`) shared with the relay. The row is
+written after every refusal (the request, the names index, the
+authorization, the issuance gate, the signer's code, the rate and the route's
+checks) and before the co-signature, in one `INSERT` by primary key. The
+relay reads and spends it in one statement before it relays a `useCredits` to
+the NAME executor (`name_route::guard_relayed`): an `UPDATE ... SET
+relayed_at` by `call_hash` that matches the sender, chain and manager, an
+unexpired `expires_at`, a null `relayed_at`, and the call's one credit being
+the row's `authorization_id`, still live under the same fragment. Two relays
+of one route race on that row lock; the second finds `relayed_at` set and is
+refused. The row is spent before the transaction is simulated, so a send that
+fails takes a new route rather than freeing this one.
+
+The chain does not bind a route to one credit: a wallet that sends
+`useCredits` itself may pay its route with another credit of its own. So the
+CreditUsed index also reads, whenever the registry lists dcl-one's executor
+on its chain (routes on or not), that executor's `Executed` logs and the
+manager's `CreditsUsed` logs, in the same `eth_getLogs` request (two
+addresses, three topics). Each `Executed` is one row of
+`credits.name_route_executions`, keyed like `credits.usages` by `(chain_id,
+block_number, log_index)` and written in the window's transaction: the
+executor and manager, the transaction, the closing `CreditsUsed` log's index
+and sender, the `data_hash` re-encoded from the log, and the fee buffer. The
+executor runs only for its manager, inside one `useCredits`, so the credits a
+route spent are the CreditUsed logs between its `Executed` and that closing
+log; a second `useCredits` in the same transaction is outside it. A window
+holding an `Executed` that no `CreditsUsed` closes, or a log it did not ask
+for, is refused. The table grows by one row per route spent, append-only.
+
+Settlement (`settlement::settle_usage`) reads, inside each log's transaction,
+the execution whose window holds the log: one row by the primary key's prefix
+(`chain_id`, `block_number`) and the transaction, and the routes of its
+`data_hash` and sender (a scan of `credits.name_routes`, small). When the log's
+credit is not the `authorization_id` of any route issued for that call (or no
+route of this node's matches), the settlement's `kind` is
+`name_route_other_credit` instead of `purchase` or `remainder`, with the
+route's NAME in `route_name` when this node issued it. It is debited, keyed
+and consumed as the purchase or remainder it would have been, and its
+revocation is queued, but no `purchase_settled` feed line or purchase event is
+written: the `name_route_other_credit` alert is. The readers of
+`usage_settlements` take the kind as follows: the buyer's purchases history
+shows a credit whose first settlement has the kind as the NAME registration it
+paid (`route_name`, no item); the daily summary counts it as no item,
+checkout or buyer, and its credits and MANA in the day's totals; the purchase
+audit, the unpaid-usage gauge and `cap_near_limit` sum it like any
+settlement; the fold's own replay reads the recorded kind and moves nothing.
 
 The maintenance tick purges rows a day past `expires_at`, oldest first, in
-batches of the captcha purge's size, by `name_routes_expires_idx`.
+batches of the captcha purge's size, by `name_routes_expires_idx`, except a
+route with an indexed execution (one probe of
+`name_route_executions_data_hash_idx` per row): settlement matches that
+execution's credits against it.
 
 Invariants: a route row names one sender, chain and manager, and is relayed at
-most once and only before its expiry. It references no authorization by key:
-the relay joins the credit's authorization when it spends the route, so either
-can expire or be purged first. No migration step: the table is new, created by
-the schema's object pass.
+most once and only before its expiry, with the credit of its own
+authorization. It references no authorization by key: the issuance and the
+relay join the authorization by `id`, so either can expire or be purged
+first. An execution row names the call its manager ran; it is never updated.
+Migration step `0137_credits_name_route_settlement` adds `authorization_id`
+and `data_hash` (with its shape check) to an applied `credits.name_routes`,
+and `route_name` with the wider kind check (and the check tying the two) to
+`credits.usage_settlements`; it rewrites no row. `credits.name_route_executions`
+is new, created by the schema's object pass.
 
 ## Relayer nonce lock
 

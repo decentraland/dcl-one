@@ -368,8 +368,21 @@ pub async fn name_credit_route(
     axum::extract::Query(query): axum::extract::Query<crate::credits::name_route::Query>,
 ) -> Result<Json<Value>, crate::credits::name_route::RouteError> {
     let signer = signer_from(&state, &headers, "get", "/credits-name-route", &original).await?;
+    // Verified above, so the chain parses: an EIP-1654 link means the signer
+    // is a contract wallet.
+    let contract_wallet = crate::shared::signed_fetch::extract_auth_chain(&headers)
+        .map(|chain| {
+            chain.iter().any(|link| {
+                matches!(
+                    link.link_type,
+                    crate::auth::AuthLinkType::EcdsaEip1654Ephemeral
+                        | crate::auth::AuthLinkType::EcdsaEip1654SignedEntity
+                )
+            })
+        })
+        .unwrap_or(true);
     let now_s = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
-    crate::credits::name_route::issue(&state, signer.as_str(), &query, now_s)
+    crate::credits::name_route::issue(&state, signer.as_str(), contract_wallet, &query, now_s)
         .await
         .map(Json)
 }

@@ -120,12 +120,12 @@ export function creditsChainFor(ethereumChainId: ChainId): ChainId {
 
 export async function fetchNameCreditRoute(
   name: string,
-  opts: { chainId?: ChainId; provider?: NameRouteProvider; client?: ShopClient; signal?: AbortSignal } = {},
+  opts: { chainId?: ChainId; provider?: NameRouteProvider; creditId?: string; client?: ShopClient; signal?: AbortSignal } = {},
 ): Promise<NameCreditRoute> {
   const client = opts.client ?? shopClient();
   const chainId = opts.chainId ?? creditsChainFor(landChainId());
   try {
-    return await client.credits.nameRoute<NameCreditRoute>({ name, chainId, provider: opts.provider ?? "across" }, { signal: opts.signal });
+    return await client.credits.nameRoute<NameCreditRoute>({ name, chainId, provider: opts.provider ?? "across", creditId: opts.creditId }, { signal: opts.signal });
   } catch (e) {
     const code = isShopApiError(e) ? (e.body as { code?: unknown } | null)?.code : undefined;
     if (code === "ROUTE_COST_TOO_HIGH") throw new NameRouteCostTooHighError();
@@ -362,10 +362,11 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   let origin: "unsent" | "sent" | "unobservable" = "unsent";
   progress("preparing");
   try {
-    const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", client });
     assertReviewLive(input.review);
     const authorized: CreditAuthorization = await client.authorizations.authorize({ usdPriceCents: input.creditsCents, name: input.name, source: "website" }, { review: input.review });
     salt = authorized.credit.id;
+    // The node signs a route only for a live NAME credit, and binds it to the one named here.
+    const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", creditId: salt, client });
     if (!payingWithMana && BigInt(authorized.maxCreditedValue) < NAME_PRICE_WEI) throw new Error("Credit under-sized for the name price");
     if (payingWithMana) {
       const gap = NAME_PRICE_WEI - BigInt(authorized.credit.availableAmount);

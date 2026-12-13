@@ -1467,7 +1467,8 @@ describe("the NAME buy dialog", () => {
   });
 
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
-    setup({ session: "web3", chainId: 137, extra: { "GET /shop-api/v1/names/credit-route": { status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } } } });
+    const closed = creditRoute({ status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } });
+    setup({ session: "web3", chainId: 137, extra: { ...closed.extra, "POST /shop-api/v1/credit-authorizations/cancel": { body: { released: 1, retired: 0, spendableAtSeconds: null } } } });
     const dialog = await open();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));

@@ -73,6 +73,9 @@ pub const PACK_REVERSED: &str = "pack_reversed";
 pub const REVERSAL_UNMATCHED: &str = "reversal_unmatched";
 /// Feed: an item purchase settled on chain.
 pub const PURCHASE_SETTLED: &str = "purchase_settled";
+/// A credit spent through a NAME route that was not issued for it
+/// (`settlement::NAME_ROUTE_OTHER_CREDIT`).
+pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
 
 /// Stripe's published card rate (2.9% plus 30 cents), the estimate of what a
 /// pack payment cost: the real fee is on Stripe's balance transaction, which
@@ -741,6 +744,16 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             ":warning: *Unmatched {}* — PaymentIntent `{}` matched no paid purchase; recorded, and applied if that purchase is credited later",
             text("reason"),
             text("paymentIntent").replace('`', "'"),
+        ),
+        NAME_ROUTE_OTHER_CREDIT => format!(
+            ":warning: Credits: credit {salt} paid a NAME route {} that was not issued for it. Wallet {address} was debited {} credits, and no item is reported bought; tx {tx}, call data hash {}.",
+            payload["name"]
+                .as_str()
+                .map_or("this node did not issue".to_string(), |name| format!(
+                    "for {name}"
+                )),
+            text("debitedCredits"),
+            text("dataHash"),
         ),
         PURCHASE_SETTLED => settled_message(&[payload], shop),
         super::daily_summary::DAILY_SUMMARY => super::daily_summary::message(payload),

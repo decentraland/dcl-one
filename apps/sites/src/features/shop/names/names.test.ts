@@ -170,6 +170,10 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(stages).toEqual(["preparing", "awaiting-confirmation", "confirming", "registering"]);
     const authorize = client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!;
     expect(JSON.parse(authorize.body!)).toEqual({ usdPriceCents: 5000, name: "Nacho", source: "website" });
+    const paths = client.requests.map((r) => new URL(r.url).pathname);
+    expect(paths.indexOf("/shop-api/v1/credit-authorizations")).toBeLessThan(paths.indexOf("/shop-api/v1/names/credit-route"));
+    const routeRequest = new URL(client.requests.find((r) => r.url.includes("/names/credit-route"))!.url);
+    expect(routeRequest.searchParams.get("creditId")).toBe(CREDIT.id);
     expect(wallet.sent[0]).toMatchObject({ to: CREDIT.contract, fn: "useCredits" });
     await vi.waitFor(() => expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/submitted"))).toBe(true), { timeout: 10_000 });
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
@@ -200,11 +204,15 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
   });
 
-  it("stops before submitting when the credit route is closed, and never reserves", async () => {
+  it("stops before submitting when the credit route is closed, and releases the reservation", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON });
-    const client = stubClient({ "GET /shop-api/v1/names/credit-route": { status: 404, body: { code: "NAMES_DISABLED", error: "Name registration is not enabled" } } });
+    const client = stubClient({
+      "POST /shop-api/v1/credit-authorizations": { body: { credit: CREDIT, maxCreditedValue: "102000000000000000000", usdCents: 5000, oracleRate: "1" } },
+      "GET /shop-api/v1/names/credit-route": { status: 404, body: { code: "NAMES_DISABLED", error: "Name registration is not enabled" } },
+      "POST /shop-api/v1/credit-authorizations/cancel": { body: { released: 1, retired: 0, spendableAtSeconds: null } },
+    });
     await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client })).rejects.toBeInstanceOf(NameCreditsClosedError);
-    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual(["/shop-api/v1/names/credit-route"]);
+    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual(["/shop-api/v1/credit-authorizations", "/shop-api/v1/names/credit-route", "/shop-api/v1/credit-authorizations/cancel"]);
     expect(wallet.sent).toEqual([]);
   });
 
