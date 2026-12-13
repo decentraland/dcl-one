@@ -222,6 +222,44 @@ struct FakeChain {
     gate_at: Mutex<Option<(u64, Arc<tokio::sync::Semaphore>)>>,
     /// Requests that carried an `x-api-key` header (a portal's credential).
     api_keys: AtomicUsize,
+    /// Receipt requests (a single call, or a batch holding one) being
+    /// answered now, and the most answered at once.
+    receipts_in_flight: AtomicUsize,
+    receipts_peak: AtomicUsize,
+    /// Hold each receipt request until two overlap or this long has passed,
+    /// so that overlapping reads show in `receipts_peak`.
+    hold_receipts: Mutex<Option<std::time::Duration>>,
+    /// The first receipt request waits this long, in real time, before it
+    /// is answered (an endpoint that answers one read slowly).
+    stall_receipt: Mutex<Option<std::time::Duration>>,
+    /// Every request being answered now, as [`call_tag`] names it.
+    open: Mutex<Vec<String>>,
+    /// A height whose single header reads are watched, and the requests
+    /// open when each of those reads arrived.
+    watch_header: Mutex<Option<u64>>,
+    open_at_header: Mutex<Vec<Vec<String>>>,
+}
+
+/// Decrements its counter when the request it counts is answered, whatever
+/// way the handler returns.
+struct Answering<'a>(&'a AtomicUsize);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Removes its request from [`FakeChain::open`] once answered.
+struct Open<'a>(&'a FakeChain, String);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        let mut open = self.0.open.lock();
+        if let Some(i) = open.iter().position(|t| *t == self.1) {
+            open.swap_remove(i);
+        }
+    }
 }
 
 /// The logs and the fork a fork lasting one log read restores.
@@ -303,6 +341,13 @@ impl FakeChain {
             gate_after: Mutex::new(None),
             gate_at: Mutex::new(None),
             api_keys: AtomicUsize::new(0),
+            receipts_in_flight: AtomicUsize::new(0),
+            receipts_peak: AtomicUsize::new(0),
+            hold_receipts: Mutex::new(None),
+            stall_receipt: Mutex::new(None),
+            open: Mutex::new(Vec::new()),
+            watch_header: Mutex::new(None),
+            open_at_header: Mutex::new(Vec::new()),
         })
     }
 
@@ -418,6 +463,16 @@ async fn rpc(
         ),
         one => call_tag(one),
     };
+    if let Value::Object(_) = &body
+        && body["method"] == "eth_getBlockByNumber"
+        && let Some(watched) = *chain.watch_header.lock()
+        && body["params"][0] == format!("0x{watched:x}")
+    {
+        let open = chain.open.lock().clone();
+        chain.open_at_header.lock().push(open);
+    }
+    chain.open.lock().push(tag.clone());
+    let _open = Open(&chain, tag.clone());
     chain.calls.lock().push(tag);
     let finalized_gate = chain.finalized_gate.lock().clone();
     if let Some(gate) = finalized_gate
@@ -466,6 +521,31 @@ async fn rpc(
             return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32000, "message": "header unavailable" } })).into_response();
         }
     }
+    let is_receipt = |v: &Value| v["method"] == "eth_getTransactionReceipt";
+    let _receipt = if body
+        .as_array()
+        .map_or_else(|| is_receipt(&body), |calls| calls.iter().any(is_receipt))
+    {
+        let now = chain.receipts_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        chain.receipts_peak.fetch_max(now, Ordering::SeqCst);
+        let stall = chain.stall_receipt.lock().take();
+        if let Some(stall) = stall {
+            tokio::time::sleep(stall).await;
+        }
+        let hold = *chain.hold_receipts.lock();
+        if let Some(hold) = hold {
+            let until = tokio::time::Instant::now() + hold;
+            while chain.receipts_peak.load(Ordering::SeqCst) < 2
+                && tokio::time::Instant::now() < until
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Some(Answering(&chain.receipts_in_flight))
+    } else {
+        None
+    };
     if chain.fail_receipt_batch.load(Ordering::SeqCst)
         && body.as_array().is_some_and(|req| {
             req.iter()
@@ -3293,6 +3373,8 @@ async fn legacy_default_mirrors_require_an_explicit_testnet_rebind() {
     for (setup, reason) in [
         ("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id)
             VALUES ('matic',1,0,1,'transfer','asset','asset',1)", "NFT history"),
+        ("INSERT INTO shop.collection_projection(network,owned_at,projected_through)
+            VALUES ('matic',now(),100)", "collections index owns"),
         ("UPDATE shop.mirror_state SET source_url='custom'", "legacy mainnet default"),
         ("UPDATE shop.mirror_state SET pass_block_hash='pin'", "legacy mainnet default"),
         ("UPDATE shop.mirror_state SET chain_id=80002", "legacy mainnet default"),
@@ -3310,6 +3392,11 @@ async fn legacy_default_mirrors_require_an_explicit_testnet_rebind() {
             .await
             .is_err()
     );
+    // A hand-back keeps the projection row but releases catalogue ownership.
+    sqlx::query("INSERT INTO shop.collection_projection(network, owned_at, projected_through, generation) VALUES ('matic', NULL, NULL, 2)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     sqlx::raw_sql(REBIND).execute(&mut *conn).await.unwrap();
     test.check_catalogue_db(&db.pool, true, [None, None])
         .await
@@ -6671,6 +6758,331 @@ async fn a_land_data_fold_past_since_equals_a_rebuild() {
         rows().await,
         incremental,
         "the incremental fold's result is the rebuild's"
+    );
+    db.drop().await;
+}
+
+/// The Ethereum NFT history the guarded-rebuild tests fold: a LAND sold
+/// through a legacy order (owner, buyer and `sold_at` set) with a data
+/// document, a LAND with an open order and a malformed document, a burned
+/// wearable with its issue and a cancelled order, and a NAME. It returns
+/// the network's nft cursor owner, with the cursor published at block 200.
+async fn seed_guarded_nft_fold(pool: &PgPool) -> chain_walk::Owner {
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    let market = Deployments::mainnet(ChainNet::Ethereum).markets[0].0;
+    let wearable = "0x00000000000000000000000000000000000000c2";
+    let names = "0x00000000000000000000000000000000000000c3";
+    // (block, log, kind, contract, token, from, to, amount, detail); a
+    // block's time is its number, and the Marketplace emits the orders.
+    let rows = format!(
+        "(100, 0, 'transfer', '{land}', 1, '{ZERO}', '{ALICE}', NULL, NULL),
+         (105, 0, 'land_data', '{land}', 1, NULL, NULL, NULL, '0,\"North\",\"\"'),
+         (110, 0, 'transfer', '{land}', 1, '{ALICE}', '{BOB}', NULL, NULL),
+         (111, 0, 'order_created', '{land}', 1, '{BOB}', NULL, 50, 'o1'),
+         (112, 0, 'order_successful', '{land}', 1, '{BOB}', '{DAVE}', 50, 'o1'),
+         (112, 1, 'transfer', '{land}', 1, '{BOB}', '{DAVE}', NULL, NULL),
+         (101, 0, 'transfer', '{land}', 2, '{ZERO}', '{ALICE}', NULL, NULL),
+         (120, 0, 'order_created', '{land}', 2, '{ALICE}', NULL, 70, 'o2'),
+         (121, 0, 'land_data', '{land}', 2, NULL, NULL, NULL, 'bad'),
+         (102, 0, 'transfer', '{wearable}', 5, '{ZERO}', '{ALICE}', NULL, NULL),
+         (102, 1, 'issue_v1', '{wearable}', 5, NULL, NULL, 3, 'hat'),
+         (130, 0, 'order_created', '{wearable}', 5, '{ALICE}', NULL, 9, 'o3'),
+         (131, 0, 'order_cancelled', '{wearable}', 5, '{ALICE}', NULL, NULL, 'o3'),
+         (132, 0, 'transfer', '{wearable}', 5, '{ALICE}', '{ZERO}', NULL, NULL),
+         (103, 0, 'transfer', '{names}', 9, '{ZERO}', '{BOB}', NULL, NULL),
+         (103, 1, 'name_registered', '{names}', 9, NULL, NULL, NULL, 'bob')"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address, amount, expires_at, detail)
+         SELECT 'ethereum', b, l, b, k, CASE WHEN k LIKE 'order%' THEN '{market}' ELSE c END, c, t, f, o, a,
+                CASE WHEN k = 'order_created' THEN 4102444800000 END, d
+         FROM (VALUES {rows}) AS v (b, l, k, c, t, f, o, a, d)"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id)
+         VALUES ('nft', 'ethereum', 0, 200, 200, timezone('UTC', now()), true, 1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    chain_walk::test_owner(
+        pool,
+        &NftIndex::new(ChainNet::Ethereum),
+        &IndexSettings::default(),
+    )
+    .await
+}
+
+/// Every row of the three tables the NFT fold upserts, by table and key:
+/// its version (`xmin`) and its whole value.
+async fn nft_fold_rows(pool: &PgPool) -> Vec<(String, String, String, String)> {
+    sqlx::query_as(
+        "SELECT 'nft', contract_address || ':' || token_id, xmin::text, t::text FROM shop.nft t
+         UNION ALL SELECT 'nft_order', contract_address || ':' || token_id, xmin::text, t::text FROM shop.nft_order t
+         UNION ALL SELECT 'land_data', token_address || ':' || token_id, xmin::text, t::text FROM shop.land_data t
+         ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Whether the network's `nft` and `nft_order` projections hold a write no
+/// publication has acknowledged.
+async fn nft_projections_pending(pool: &PgPool) -> (bool, bool) {
+    let (nft, orders): (Option<bool>, Option<bool>) = sqlx::query_as(
+        "SELECT bool_or(pending) FILTER (WHERE projection = 'nft'),
+                bool_or(pending) FILTER (WHERE projection = 'nft_order')
+         FROM shop.projection_write WHERE indexer = 'nft' AND network = 'ethereum'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (
+        nft.expect("missing nft projection acknowledgement"),
+        orders.expect("missing nft_order projection acknowledgement"),
+    )
+}
+
+async fn publish_nft_fold(pool: &PgPool) {
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET folded_at = folded_at + interval '1 second'
+         WHERE indexer = 'nft' AND network = 'ethereum'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_polygon_rebuild_repairs_each_part_of_the_token_id() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let net = ChainNet::Matic;
+    let owner = chain_walk::test_owner(pool, &NftIndex::new(net), &IndexSettings::default()).await;
+    sqlx::query(
+        "INSERT INTO shop.nft_event
+            (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address)
+         VALUES ('matic', 1, 0, 100, 'transfer', $1, $1, $2::text::numeric + 7, $3)",
+    )
+    .bind(ALICE)
+    .bind(crate::shared::collections::ITEM_SHIFT)
+    .bind(BOB)
+    .execute(pool).await.unwrap();
+    assert_eq!(
+        nft_index::fold(pool, net, None, &owner).await.unwrap().nfts,
+        1
+    );
+    for edit in [
+        "UPDATE shop.nft SET item_id = NULL WHERE network = 'matic'",
+        "UPDATE shop.nft SET issued_id = NULL WHERE network = 'matic'",
+    ] {
+        sqlx::query(edit).execute(pool).await.unwrap();
+        assert_eq!(
+            nft_index::fold(pool, net, None, &owner).await.unwrap().nfts,
+            1
+        );
+        let ids: (i64, i64) = sqlx::query_as(
+            "SELECT item_id::bigint, issued_id::bigint FROM shop.nft WHERE network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, (1, 7));
+    }
+    assert_eq!(
+        nft_index::fold(pool, net, None, &owner).await.unwrap().nfts,
+        0
+    );
+    db.drop().await;
+}
+
+/// A rebuild (`since` -1, the fold after a rewind cleared `fold_through`)
+/// over rows that already hold its result rewrites none of them: no row of
+/// `shop.nft`, `shop.nft_order` or `shop.land_data` gets a new version, the
+/// counts are zero and no projection is marked pending.
+#[tokio::test]
+async fn a_rebuild_over_unchanged_rows_rewrites_none() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let owner = seed_guarded_nft_fold(pool).await;
+    let first = nft_index::fold(pool, ChainNet::Ethereum, None, &owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        (first.nfts, first.orders, first.land_data),
+        (4, 3, 2),
+        "the two LANDs, the burned wearable (kept with no owner) and the NAME"
+    );
+    publish_nft_fold(pool).await;
+    assert_eq!(nft_projections_pending(pool).await, (false, false));
+    let before = nft_fold_rows(pool).await;
+    assert_eq!(before.len(), 4 + 3 + 2, "{before:#?}");
+
+    let rebuild = nft_index::fold(pool, ChainNet::Ethereum, None, &owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            rebuild.nfts,
+            rebuild.orders,
+            rebuild.legacy_orders,
+            rebuild.land_data
+        ),
+        (0, 0, 0, 0),
+        "a rebuild over unchanged rows writes none"
+    );
+    assert_eq!(
+        nft_fold_rows(pool).await,
+        before,
+        "no row gets a new version"
+    );
+    assert_eq!(
+        nft_projections_pending(pool).await,
+        (false, false),
+        "an unchanged rebuild leaves nothing for a publication to acknowledge"
+    );
+    db.drop().await;
+}
+
+/// A rebuild rewrites exactly the rows whose fold result differs from the
+/// stored row: a token with a new event, and a row edited by hand in any one
+/// column of its upsert's SET list (a NULL set or cleared included), which it
+/// restores. Every other row keeps its version.
+#[tokio::test]
+async fn a_rebuild_rewrites_exactly_the_changed_rows() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let owner = seed_guarded_nft_fold(pool).await;
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    nft_index::fold(pool, ChainNet::Ethereum, None, &owner)
+        .await
+        .unwrap();
+    let baseline = nft_fold_rows(pool).await;
+    let nullable = |value: &str| format!("CASE WHEN {{c}} IS NULL THEN {value} END");
+    let address = format!("'{CARL}'");
+    // Every column of each upsert's SET list, edited on LAND 1's row.
+    let edits: Vec<(&str, &str, String)> = vec![
+        ("nft", "owner", nullable(&address)),
+        ("nft", "item_id", nullable("7")),
+        ("nft", "issued_id", nullable("7")),
+        ("nft", "wearable_id", nullable("'x'")),
+        ("nft", "ens_subdomain", nullable("'x'")),
+        ("nft", "minted_block", "{c} + 1".into()),
+        ("nft", "minted_at", "{c} + 1".into()),
+        ("nft", "transferred_block", "{c} + 1".into()),
+        ("nft", "transferred_log", "{c} + 1".into()),
+        ("nft", "transferred_at", "{c} + 1".into()),
+        ("nft", "sold_at", nullable("1")),
+        ("nft_order", "order_id", "{c} || 'x'".into()),
+        ("nft_order", "marketplace_address", address.clone()),
+        (
+            "nft_order",
+            "status",
+            "CASE WHEN {c} = 'open' THEN 'cancelled' ELSE 'open' END".into(),
+        ),
+        ("nft_order", "seller", address.clone()),
+        ("nft_order", "buyer", nullable(&address)),
+        ("nft_order", "price", "{c} + 1".into()),
+        ("nft_order", "expires_at", "{c} + 1".into()),
+        ("nft_order", "created_at", "{c} + 1".into()),
+        ("nft_order", "updated_at", "{c} + 1".into()),
+        ("nft_order", "updated_block", "{c} + 1".into()),
+        ("nft_order", "updated_log", "{c} + 1".into()),
+        ("land_data", "name", nullable("'x'")),
+        ("land_data", "description", nullable("'x'")),
+        ("land_data", "updated_block", "{c} + 1".into()),
+        ("land_data", "updated_log", "{c} + 1".into()),
+        ("land_data", "updated_time", nullable("1")),
+        ("land_data", "updated_time_block", nullable("1")),
+    ];
+    for (table, column, expr) in &edits {
+        let contract = if *table == "land_data" {
+            "token_address"
+        } else {
+            "contract_address"
+        };
+        let set = expr.replace("{c}", column);
+        let edited = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.{table} SET {column} = {set} WHERE {contract} = $1 AND token_id = 1"
+        )))
+        .bind(land)
+        .execute(pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(edited, 1, "{table}.{column}");
+        let drifted = nft_fold_rows(pool).await;
+        assert_ne!(
+            drifted.iter().map(|r| &r.3).collect::<Vec<_>>(),
+            baseline.iter().map(|r| &r.3).collect::<Vec<_>>(),
+            "the edit of {table}.{column} changes the row"
+        );
+        let counts = nft_index::fold(pool, ChainNet::Ethereum, None, &owner)
+            .await
+            .unwrap();
+        let expected = match *table {
+            "nft" => (1, 0, 0),
+            "nft_order" => (0, 1, 0),
+            _ => (0, 0, 1),
+        };
+        assert_eq!(
+            (counts.nfts, counts.orders, counts.land_data),
+            expected,
+            "{table}.{column}"
+        );
+        let after = nft_fold_rows(pool).await;
+        assert_eq!(
+            after.iter().map(|r| &r.3).collect::<Vec<_>>(),
+            baseline.iter().map(|r| &r.3).collect::<Vec<_>>(),
+            "the rebuild restores {table}.{column}"
+        );
+        for (was, now) in drifted.iter().zip(&after) {
+            let target = was.0 == *table && was.1 == format!("{land}:1");
+            assert_eq!(
+                was.2 != now.2,
+                target,
+                "{table}.{column}: only the edited row is rewritten ({was:?})"
+            );
+        }
+    }
+
+    // A new event on one token among unchanged ones: the burned wearable
+    // minted again to BOB.
+    publish_nft_fold(pool).await;
+    let before = nft_fold_rows(pool).await;
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address)
+         VALUES ('ethereum', 140, 0, 140, 'transfer', $1, $1, 5, $2, $3)",
+    )
+    .bind("0x00000000000000000000000000000000000000c2")
+    .bind(ZERO)
+    .bind(BOB)
+    .execute(pool)
+    .await
+    .unwrap();
+    let counts = nft_index::fold(pool, ChainNet::Ethereum, None, &owner)
+        .await
+        .unwrap();
+    assert_eq!((counts.nfts, counts.orders, counts.land_data), (1, 0, 0));
+    let after = nft_fold_rows(pool).await;
+    for (was, now) in before.iter().zip(&after) {
+        let target = was.0 == "nft" && was.1.ends_with("c2:5");
+        assert_eq!(was.2 != now.2, target, "{was:?} -> {now:?}");
+    }
+    assert_eq!(
+        nft_projections_pending(pool).await,
+        (true, false),
+        "the changed token's write awaits a publication; the orders hold none"
     );
     db.drop().await;
 }
