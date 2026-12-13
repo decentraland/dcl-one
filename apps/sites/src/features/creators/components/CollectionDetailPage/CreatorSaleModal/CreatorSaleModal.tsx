@@ -731,7 +731,7 @@ export function CreatorSaleModal({
     return (
       <ConfirmModal
         title={t('creator_sale.blocked_title')}
-        icon={<CurrencyIcon size={48} />}
+        icon={<CurrencyIcon size={48} tip={false} />}
         description={tNode('creator_sale.blocked_body', { c: marked, count: review.classic.length })}
         onClose={onClose}
         confirm={{ label: t('creator_sale.blocked_dismiss'), onClick: onClose, testId: 'creator-sale-blocked-dismiss' }}

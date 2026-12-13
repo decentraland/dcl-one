@@ -292,6 +292,18 @@ export * from './components/ModalCard/ModalCard'
 export { Toast } from './components/Toast/Toast'
 export type { ToastProps, ToastVariant } from './components/Toast/Toast'
 export { Tooltip } from './components/Tooltip/Tooltip'
+export {
+  CurrencyTip,
+  CurrencyTips,
+  currencyTipLabel,
+  useCurrencyTip,
+  useCurrencyTipsOn
+} from './components/CurrencyTip/CurrencyTip'
+export type {
+  CurrencyTipChains,
+  CurrencyTipRef,
+  TipCurrency
+} from './components/CurrencyTip/CurrencyTip'
 export type { TooltipAlign, TooltipProps, TooltipSide } from './components/Tooltip/Tooltip'
 export { VoiceBars } from './components/VoiceBars/VoiceBars'
 export type { VoiceBarsProps } from './components/VoiceBars/VoiceBars'

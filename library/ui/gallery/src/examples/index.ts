@@ -35,6 +35,16 @@ export const exclusions: readonly Exclusion[] = [
       'Paints listings over the live map service atlas or tiles. The gallery loads bundled assets only; the Shop LAND map and the Creator Hub tile editor render it with live data.'
   },
   {
+    name: 'CurrencyTip',
+    reason:
+      "A currency mark's name on hover, drawn only under a host's CurrencyTips (the web Sites turn it on). The marks' own pages show them as the gallery and the Explorer HUD draw them, without it."
+  },
+  {
+    name: 'CurrencyTips',
+    reason:
+      "Turns the currency marks' hover names on or off for what it wraps; it draws nothing of its own."
+  },
+  {
     name: 'ChromeBody',
     reason: 'App chrome frame for a host page; it draws nothing of its own without the host layout.'
   },

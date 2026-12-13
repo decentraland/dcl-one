@@ -31,7 +31,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { CurrencyTip, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
@@ -214,7 +214,9 @@ export function DialogHead(props: { title: string; balance: DialogBalance; busy:
         ) : balance.credits === null ? (
           // A balance that can't be read: the coin and a dash, and no amount for a screen reader to announce.
           <>
-            <img src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={styles.balanceIco} />
+            <CurrencyTip currency="credits">
+              {(ref) => <img ref={ref} src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={styles.balanceIco} />}
+            </CurrencyTip>
             <span className={styles.balanceValue}>—</span>
           </>
         ) : (

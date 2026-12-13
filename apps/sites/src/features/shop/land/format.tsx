@@ -2,7 +2,7 @@
 // (SHOP.md: a displayed conversion never changes a charge); these screens never print a credit price
 // for LAND, an estate, a rental or a resale.
 
-import { ShopManaMark as ManaMark } from "@dcl/one-ui";
+import { ShopManaMark as ManaMark, useCurrencyTipsOn } from "@dcl/one-ui";
 import { formatMana, manaWei, type ManaWei } from "@shop/model/money";
 import "./land.css";
 
@@ -16,10 +16,15 @@ export function manaText(wei: bigint | string): string {
  */
 export function Mana({ wei, text, network = "ethereum", suffix }: { wei?: bigint | string; text?: string; network?: "ethereum" | "polygon"; suffix?: string }) {
   const value = wei !== undefined ? manaText(wei) : (text ?? "");
+  const title = `${value} MANA${network === "polygon" ? " on Polygon" : " on Ethereum"}`;
+  // While the mark names the currency on hover, the exact amount's title moves to the figure: one tip each.
+  const tips = useCurrencyTipsOn();
   return (
-    <span className="shop-land-mana" title={`${value} MANA${network === "polygon" ? " on Polygon" : " on Ethereum"}`}>
+    <span className="shop-land-mana" title={tips ? undefined : title}>
       <ManaMark size={14} network={network} />
-      <span className="shop-land-mana__value">{value}</span>
+      <span className="shop-land-mana__value" title={tips ? title : undefined}>
+        {value}
+      </span>
       {suffix ? <span className="shop-land-mana__suffix">{suffix}</span> : null}
     </span>
   );
