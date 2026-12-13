@@ -151,7 +151,7 @@ async fn committee_replay(ix: CommitteeIndex, other: i64) {
     assert!(replay.run().await.unwrap().published);
     assert_eq!(members(&db.pool, id).await.unwrap(), Some(vec![]));
 
-    // A committed grant ahead of the publication stays invisible during a restart.
+    // A committed grant ahead of the publication stays invisible during an interrupted catch-up.
     *replay.chain.head.lock() += 6;
     let partial = replay.run().await.unwrap();
     assert!(partial.paused && !partial.published);
@@ -226,7 +226,8 @@ async fn amoy_committee_replay_matches_a_single_window() {
 }
 
 /// The counters are scoped to this scratch database. Both samples omit the
-/// counters query itself. No statistics are reset on the host cluster.
+/// counters query itself. Use a quiet cluster. Other databases share
+/// the pg_stat_statements entry limit and eviction can lower either sum.
 async fn sql_cost(pool: &PgPool) -> (i64, i64) {
     sqlx::query_as(
         "SELECT coalesce(sum(calls), 0)::bigint, coalesce(sum(wal_bytes), 0)::bigint
@@ -280,7 +281,7 @@ impl Replay<'_> {
 /// reuse the owner, connection pool and HTTP client. Every pass runs against
 /// a loopback server holding only the current range.
 #[tokio::test]
-#[ignore = "requires a PostgreSQL scratch cluster with pg_stat_statements preloaded"]
+#[ignore = "requires a quiet PostgreSQL scratch cluster with pg_stat_statements preloaded and a superuser to install it"]
 async fn benchmark_committee_replay() {
     for workload in [History::Dense, History::Empty] {
         measure_committee(workload).await;
