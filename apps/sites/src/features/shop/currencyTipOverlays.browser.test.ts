@@ -30,7 +30,7 @@ async function visit(overlay: Overlay, extra = "") {
   await page.load();
   await page.until(`document.documentElement.dataset.fixture === ${JSON.stringify(state)}`);
   await page.evaluate("document.fonts.ready.then(() => true)");
-  if (overlay === "sale") {
+  if (overlay === "sale" && !extra.includes("step=form")) {
     // The sale dialog's amounts are on its review: a discount picked, then Continue.
     await page.press(await page.center("[data-testid=creator-sale-pct-30]"));
     await page.press(await page.center("[data-testid=creator-sale-continue]"));
@@ -183,6 +183,54 @@ describe("a cart drawer whose focused line is removed", () => {
     await page.evaluate(`(document.querySelector(${JSON.stringify(remove("Shoe"))}).click(), true)`);
     await gone("Shoe");
     expect(await focused()).toBe("button Remove Rainbow Hat");
+  }, 30_000);
+});
+
+describe("the sale form's tips with its calendar open", () => {
+  const range = "[data-testid=creator-sale-range-picker]";
+  const form = "[data-testid=creator-sale-modal]";
+  const mark = "[data-testid=creator-sale-preview-now] [data-sale-icon]";
+  const has = (selector: string) => page.evaluate<boolean>(`document.querySelector(${JSON.stringify(selector)}) !== null`);
+
+  const settled = () =>
+    page.evaluate("new Promise((r) => setTimeout(r, 300)).then(() => Promise.all(document.getAnimations().map((a) => a.finished))).then(() => true)");
+
+  async function openCalendar() {
+    await visit("sale", "step=form");
+    await page.press(await page.center("[data-testid=creator-sale-pct-30]"));
+    await page.press(await page.center("[data-testid=creator-sale-when]"));
+    await page.until(`document.querySelector(${JSON.stringify(range)}) !== null`);
+    await page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished)).then(() => true)");
+  }
+
+  it("closes an open tip on the first Escape, the calendar on the next, and keeps the form", async () => {
+    await openCalendar();
+    const inCalendar = await focused();
+    const { hit, tips } = await hoverMark(page, mark);
+    expect(hit, "the mark is the element under its own centre").toBe(true);
+    expect(tips).toEqual(["Credits"]);
+    await pressEscape(page);
+    expect(await visibleTips(page)).toEqual([]);
+    // A closing calendar folds away before it leaves: only once nothing is moving does "still there" mean open.
+    await settled();
+    expect(await has(range)).toBe(true);
+    expect(await page.evaluate<string | null>("document.querySelector('[data-testid=creator-sale-when]').getAttribute('aria-expanded')")).toBe("true");
+    expect(await focused()).toBe(inCalendar);
+    await pressEscape(page);
+    await page.until(`document.querySelector(${JSON.stringify(range)}) === null`);
+    expect(await has(form)).toBe(true);
+    expect(await closes()).toBe(null);
+    // The calendar hands focus back to its trigger, as it does with no tip.
+    await page.until("document.activeElement?.dataset.testid === 'creator-sale-when'");
+  }, 30_000);
+
+  it("still closes the calendar on the first Escape with no tip open, and keeps the form", async () => {
+    await openCalendar();
+    await pressEscape(page);
+    await page.until(`document.querySelector(${JSON.stringify(range)}) === null`);
+    expect(await has(form)).toBe(true);
+    expect(await closes()).toBe(null);
+    await page.until("document.activeElement?.dataset.testid === 'creator-sale-when'");
   }, 30_000);
 });
 

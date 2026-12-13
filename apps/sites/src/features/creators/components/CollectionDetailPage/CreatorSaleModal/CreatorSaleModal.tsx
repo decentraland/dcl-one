@@ -314,6 +314,16 @@ export function CreatorSaleModal({
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   })
+  useEffect(() => {
+    // With the calendar open, an open tip still takes the first Escape: caught on the way down, before the calendar's
+    // own listener, which leaves a press taken here alone. The next one closes the calendar, and the form stays.
+    if (!whenOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && dismissTop()) event.preventDefault()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [whenOpen, dismissTop])
 
   /** Every way out goes through here: leaving without a discount is the funnel's drop-off, and from which step. */
   function onClose() {
