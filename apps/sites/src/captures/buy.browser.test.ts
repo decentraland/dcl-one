@@ -33,7 +33,9 @@ const FLOWS = [
   "shop/buy/ethereum-web2",
 ];
 
-const RUN_TIMEOUT = 600_000;
+// Each test builds the page and walks its flows. Its limit stays well under the 10 minutes of CI's "Run Sites browser
+// tests" step, so a run that hangs fails here, naming the test, with time left for the job to report it.
+const RUN_TIMEOUT = 240_000;
 
 let scratch: string;
 beforeAll(async () => {

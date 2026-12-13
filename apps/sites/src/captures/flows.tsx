@@ -151,7 +151,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       OPEN,
       { id: "dialog", title: "Buy opens the dialog", act: BUY_NOW, shows: ["Buy Item"], within: DIALOG },
-      { id: "processing", title: "Buy sends it", act: { click: { role: "button", name: "BUY", within: DIALOG } }, shows: ["Completing your purchase…"], within: DIALOG, release: "relay" },
+      { id: "processing", title: "Buy sends it", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Completing your purchase…"], within: DIALOG, release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
     ],
   },
@@ -351,8 +351,10 @@ export const FLOWS: BuyFlow[] = [
       { id: "item", title: "The item page", shows: ["Genesis Boots"] },
       { id: "cart", title: "Buy puts it in the cart", act: BUY_NOW, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
       { id: "priced", title: "Checkout prices the cart for MANA on Ethereum", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Your cart is now priced for this payment. Check the total, then pay."] },
-      // The line settles at a store on Ethereum, and the Shop has none there: the checkout sends nothing, and the cart
-      // gives no reason. The effects say the press got there: it clears the notice step 3 showed.
+      // A known gap, kept as the Shop behaves today: on an Ethereum mint, this second Checkout sends nothing and the cart
+      // gives no reason. The effects prove the press landed (it clears the repricing notice step 3 showed) and that
+      // nothing was sent. When the cart gives a reason or completes the purchase, revisit this flow's expected effects
+      // and the shop/control/dead-checkout control (CONTROLS) together: both are built on this silence.
       { id: "refused", title: "Checkout again: the cart stays open and nothing is sent", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
     ],
   },
