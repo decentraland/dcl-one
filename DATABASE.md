@@ -8648,6 +8648,18 @@ generic plan. That plan cannot see the bound, so it scans every
 0.1 ms planned for its values. See the
 [NFT fold measurement](METRICS.md#nft-fold-custom-plans-2026-12-03).
 
+The NFT fold's upserts of `shop.nft`, `shop.nft_order` and `shop.land_data`
+update a stored row only when one of the columns they set differs from the
+fold's result (`IS DISTINCT FROM` over every column of the SET list, as the
+legacy order fold does). A rebuild (`since = -1`, after a rewind
+cleared `fold_through`) still reads every key of the network and locks each
+conflicting row, but rewrites only the rows whose result changed, and
+repairs a row edited by hand. An unchanged row fires no row trigger and is
+in no transition table, so it marks no projection pending, captures no
+account listing key and journals no trade or LAND listing entry. The fold's
+counts (`FoldCounts`, logged with each fold) are the rows inserted or
+changed.
+
 **Binding.** `chain_id` is the chain the history was read from, as the
 source proved it at the claim. The walk checks the source's chain every
 pass; a source of another chain fails that projection's pass alone, which
@@ -8703,7 +8715,11 @@ lanes read below the cursor, each read bracketed by the cursor block's
 header, which must stay its stored hash; each lane window's closing read
 opens the next. A window that extends a hashed checkpoint costs one header
 read more for its predecessor, and N lane windows in a pass cost N + 1
-header reads besides the pass's own check of the cursor block.
+header reads besides the pass's own check of the cursor block. On Polygon,
+both solo and grouped walks use the finalized header as the opening witness
+for the first window ending at its height. A narrowed window can leave the
+same `to` for the next window, which reads a fresh opening header. Each
+window reads the closing header at `to` after the logs.
 
 Each advance records the block it reached, with its hash and time, in
 `shop.chain_checkpoint`, keeping the newest 64 per projection: per
@@ -10789,8 +10805,9 @@ network: an ownership change files it anew.
   of thousands of `shop.nft` rows), not every NFT a creator holds.
 - **The index build.** The index is listed in
   `schema_migrate::CONCURRENT_INDEXES`. Its write cost is one entry per NAME
-  row. `minted_block` is indexed through `INCLUDE`, but the nft fold's upsert
-  writes the value a row already holds, so its updates stay HOT.
+  row. The NFT fold skips unchanged rows. When another column changes
+  and `minted_block` retains its value, including it in this index does
+  not prevent a HOT update.
 
 No feed starts a directory read. The grouped unified feeds and the trending
 rail name their rows' creators the way the top-creators rail names its page
@@ -13850,13 +13867,23 @@ A cursor move or the passage of time writes no row. An update of
 `land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and
 `updated_block` as they were captures nothing, since the rows read no other
 column of it, so a backfill of another column never overflows. Its trigger
-still fires on each row.
+still fires on each row. An update of `land_authz.authz_event` that leaves
+`token_address`, `token_id`, `kind`, `block_number`, `log_index` and
+`block_time` as they were captures nothing either, since the rows read no
+other column of it: the land-authz transfer-parties repair, which sets only
+`from_address` and `tx_hash`, never overflows, while a block-time repair
+still captures the transfer's token.
+
+A full NFT fold rewrites only the
+`shop.nft` and `shop.nft_order` rows whose values change, so it captures
+only those and overflows only when they pass the bound; a rebuild over rows
+that already hold its result captures nothing.
 
 **Bounds of a commit phase.** A source transaction that touches a whole
-network (a trade verdict rewind and its refold, a full NFT fold) would
-otherwise take one collection lock per collection and one fence per token
-inside its COMMIT, and recompute every row there. Two bounds are checked
-before any lock:
+network (a trade verdict rewind and its refold, a full NFT fold that
+changes many rows) would otherwise take one collection lock per collection
+and one fence per token inside its COMMIT, and recompute every row there.
+Two bounds are checked before any lock:
 - more than 4,096 capture rows (`shop.account_listing_max_captures()`): the triggers count them per transaction in a transaction-local setting, and past the bound one `overflow` row replaces the rest;
 - more than 256 collection identities in the closure (`shop.account_listing_max_collections()`).
 
@@ -13869,7 +13896,9 @@ with its capture rows. Build and recompute pages, prune batches and
 missing-set batches set `shop.account_listing_bounded` and never overflow:
 each is bounded by construction. The land-authz rights' time fill changes
 no column the listing reads, and its batches of 1,000 rights would stay
-under the bound even if each captured.
+under the bound even if each captured. The land-authz transfer-parties
+repair changes no column of `land_authz.authz_event` the listing reads
+either, so a window of it captures nothing at any size.
 
 While any network has `dirty > clean`, every default Account page, and the
 page of every seller, reads the exact page (reason `network_recompute`). The
@@ -14919,8 +14948,11 @@ The NFT fold commits before the head RPCs and a separate publication
 transaction. A read that sees one of its required projections pending
 returns `503 nft-index` until the publication acknowledges those rows. A
 failed head RPC can extend this gap to the next successful publication.
-In a local PostgreSQL test with two simulated Polygon RPCs at 25, 100 or
-250 ms each, the p95 gap was 57, 207 or 508 ms. With a row-changing fold
+On Polygon the two head RPCs (latest and finalized) run together.
+A local PostgreSQL test serializes two simulated Polygon RPCs to estimate
+an upper bound for the latency contribution at fixed delays. With 25, 100
+or 250 ms per RPC, the serial p95 gap is 57, 207 or 508 ms.
+With a row-changing fold
 every five seconds and uniform arrivals, those windows cover about
 1.1%, 4.1% or 10.2% of single-network checks. The `nfts` counters above
 measure the rate by network. See the [NFT listing measurements](METRICS.md#nft-listing-publication-and-page-reads).
