@@ -1854,9 +1854,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     op.unwatchWallet = undefined
     // Its end names the operation that carries it on, so whoever follows the purchase (the passport's BUY) keeps following it.
     // The id is reserved here, before the claim (which runs on its own), so the ending event can name it. If the claim
-    // rejects (the browser's locks refused it), no operation takes that id: a follower waiting on it ends with its surface,
-    // or gives way to the next purchase the surface follows. The dialog says so, with nothing to press again: its TRY AGAIN
-    // belonged to the attempt that ended, and a BUY starts anew.
+    // rejects (the browser's locks refused it), or the dialog was closed meanwhile, no operation takes that id: a follower
+    // waiting on it ends with its surface, or gives way to the next purchase the surface follows. A refusal is said in the
+    // dialog, with nothing to press again: its TRY AGAIN belonged to the attempt that ended, and a BUY starts anew.
     const id = svc.newId()
     op.restartedAs = id
     move(op, ended)
@@ -1864,6 +1864,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     void claimOperation(req, signedIn()?.buyer ?? null, req.items, id)
       .then(
         (fresh) => {
+          // Closed while its lock was asked for (CANCEL won): the purchase was let go, and nothing carries it on.
+          if (!slot.holds(op)) {
+            fresh.release?.()
+            return
+          }
           fresh.input = op.input
           registerOperation(fresh, req, op)
           slot.hand(fresh)

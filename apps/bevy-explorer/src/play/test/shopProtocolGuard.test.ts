@@ -175,6 +175,7 @@ describe('the operations the HUD reads', () => {
     ['parts named twice', { ...lastPart, parts: [PARTS[1], PARTS[1]] }],
     ['a part that isn’t an operation', { ...lastPart, parts: ['not an id', PARTS[1]] }],
     ['parts that aren’t a list', { ...lastPart, parts: PARTS[1] }],
+    ['parts with a hole', { ...lastPart, parts: Object.assign(new Array(2), { 1: PARTS[1] }) }],
     ['a NAME with parts', { ...name, parts: PARTS }]
   ])('refuses %s', (_, message) => {
     expect(parseOperationEvent(message as Record<string, unknown>)).toBeNull()

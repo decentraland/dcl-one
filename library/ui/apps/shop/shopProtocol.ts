@@ -405,7 +405,9 @@ export function parseOperationRef(params: unknown): string {
 /** A checkout's operations beside its Go to backpack: two or more distinct operation ids, `operation` (its last part) last. */
 function checkoutParts(parts: unknown, operation: string, next: unknown): parts is string[] {
   if (next !== 'backpack' || !Array.isArray(parts) || parts.length < 2 || parts[parts.length - 1] !== operation) return false
-  return parts.every((part) => typeof part === 'string' && OPERATION_ID.test(part)) && new Set(parts).size === parts.length
+  // Every slot, a hole too (which every() would skip), is an operation's id.
+  for (const part of parts) if (typeof part !== 'string' || !OPERATION_ID.test(part)) return false
+  return new Set(parts).size === parts.length
 }
 
 /**

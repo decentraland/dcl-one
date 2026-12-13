@@ -876,6 +876,47 @@ describe('the shell purchase', () => {
     warn.mockRestore()
   })
 
+  it('lets go of the fresh operation when the dialog was closed before TRY AGAIN took its lock', async () => {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let refuse = true
+    storage.setItem = (key, value) => {
+      if (refuse && key.includes(':record:') && value.includes('"processing"')) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    let grant: ((release: () => void) => void) | undefined
+    let held = false
+    const t = setup({
+      storage,
+      claim: () => (held ? new Promise((resolve) => void (grant = resolve)) : Promise.resolve(() => {}))
+    })
+    const first = await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const failed = await t.until('failed')
+    refuse = false
+    held = true
+    failed.handlers.onRetry?.()
+    // CANCEL while the fresh operation's lock is still asked for, then the browser grants it
+    failed.handlers.onClose()
+    const shownBefore = t.shown.length
+    const eventsBefore = t.events.length
+    const release = vi.fn()
+    grant?.(release)
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+    const ended = t.events.find((e) => e.operation === first.operation && e.state === 'cancelled')
+    const reserved = ended && 'restartedAs' in ended ? ended.restartedAs : undefined
+    // nothing opened again, and no operation took the reserved id
+    expect(t.shown).toHaveLength(shownBefore)
+    expect(t.events).toHaveLength(eventsBefore)
+    expect(t.events.some((e) => e.operation === reserved)).toBe(false)
+    // and the next BUY opens and buys
+    held = false
+    const next = await t.buy()
+    expect([first.operation, reserved]).not.toContain(next.operation)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+  })
+
   it('shows the result in the pending dialog when it is still up: a late success', async () => {
     let settledNow = false
     const t = setup({
