@@ -193,6 +193,20 @@ describe("buying with Credits and MANA", () => {
     expect(screen.queryByTestId("combined-success")).toBeNull();
   });
 
+  it("the approval's own Cancel: nothing is signed, authorized or relayed, it says so, and Pay opens the approval again", async () => {
+    const { demo } = setup();
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await screen.findByTestId("authorize-step-action");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    expect(screen.getByTestId("combined-buy")).toHaveAttribute("data-phase", "error");
+    expect(screen.getByRole("alert")).toHaveTextContent("MANA spending was not approved, so nothing was bought.");
+    expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toBe(false);
+    expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
+    expect(demo.relay.posts).toHaveLength(0);
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    expect(await screen.findByTestId("authorize-step-action")).toBeTruthy();
+  });
+
   it("the page moves to another listing while the approval step is open: its approval, pressed then, signs and sends nothing", async () => {
     const { demo, setChanged } = setup();
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
