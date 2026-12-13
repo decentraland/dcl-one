@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { reportIntentMismatch } from "@shop/market/lib/intentReports";
 
+import generatedContract from "@/core/lib/telemetry/telemetry-contract.json";
 import { track } from "@/core/lib/telemetry/track";
+import { validateEventAgainst, type TelemetryContract } from "@/core/lib/telemetry/validate";
 
 import { installSigningIntentReporter, reportSigningIntentMismatch } from "./signing-intent-report";
 
@@ -34,6 +36,24 @@ describe("when a browser wallet is asked for something other than what the accou
     });
     await flush();
     expect(track).not.toHaveBeenCalled();
+  });
+
+  it("should count a purchase's and a NAME's mismatch with values the telemetry contract accepts", async () => {
+    const uninstall = installSigningIntentReporter();
+    reportIntentMismatch({ intent: "purchase", kind: "purchase", reason: "units" });
+    reportIntentMismatch({ intent: "purchase", kind: "purchase", reason: "credits" });
+    reportIntentMismatch({ intent: "purchase", kind: "purchase", reason: "intent" });
+    reportIntentMismatch({ intent: "name", kind: "purchase", reason: "credits" });
+    await flush();
+    uninstall();
+    const sent = vi.mocked(track).mock.calls.map(([, props]) => props);
+    expect(sent).toEqual([
+      { intent_kind: "purchase", typed_kind: "purchase", reason: "units" },
+      { intent_kind: "purchase", typed_kind: "purchase", reason: "credits" },
+      { intent_kind: "purchase", typed_kind: "purchase", reason: "intent" },
+      { intent_kind: "name", typed_kind: "purchase", reason: "credits" },
+    ]);
+    for (const props of sent) expect(validateEventAgainst(generatedContract as TelemetryContract, "signing_intent_mismatch", props)).toEqual([]);
   });
 
   it("should count what the library reports once installed, and stop once uninstalled", async () => {
