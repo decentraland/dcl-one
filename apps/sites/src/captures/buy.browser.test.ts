@@ -2,7 +2,7 @@
 // Every buy flow (flows.tsx) walked by library/ui's capture runner over the Sites target, at both viewports and scale 1:
 // each step shows its texts and each flow does what it says it does, or the run fails naming the flow and step. One
 // Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order. A flow that
-// sends one thing elsewhere (flows.tsx's controls) fails on its effects.
+// sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -81,6 +81,7 @@ describe("the Shop's buy flows", () => {
     ["the Ethereum order sent to another contract", "shop/control/destination", "step 5 (complete)", '"to":"0x8e5600000000000000000000000000000000d539"'],
     ["a purchase signed for another chain", "shop/control/relay-chain", "step 4 (complete)", '"chain":1,'],
     ["a purchase of another collection with the same first and last digits", "shop/control/collection", "step 4 (complete)", '"collection":"0x0000ffffffffffffffffffffffffffffffffc011"'],
+    ["a Checkout press that never reaches the cart", "shop/control/dead-checkout", "step 4 (refused)", '"repriced":true'],
   ])(
     "should refuse %s, on its effects",
     async (_, flow, step, sent) => {

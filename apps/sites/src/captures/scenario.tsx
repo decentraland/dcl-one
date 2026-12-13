@@ -67,7 +67,44 @@ export type BuyScenario = {
    * for, `relayed` an address inside the call the relay is given.
    */
   tamper?: { to?: readonly [string, string]; chain?: number; relayed?: readonly [string, string] };
+  /**
+   * The flow ends on the cart with nothing on screen to say what its last press did (a checkout that sends nothing): its
+   * effects also read the cart off the page, the lines it still lists and whether it still shows the repricing notice
+   * that a Checkout press clears.
+   */
+  endsOnCart?: boolean;
+  /** The effects' negative controls only: the `press`th press of the button named `button` never reaches the page. */
+  swallow?: { button: RegExp; press: number };
 };
+
+/** What the page shows of the cart: the lines it lists, and whether its repricing notice is up. */
+function cartShown() {
+  return {
+    lines: [...document.querySelectorAll(".shop-cartline")].map((line) => line.getAttribute("aria-label")),
+    repriced: document.querySelector('[data-testid="cart-repriced"]') !== null,
+  };
+}
+
+// The listener the last mounted scenario's `swallow` added, removed when the next one mounts.
+let swallowing: AbortController | null = null;
+
+/** Stops the `press`th press of the button named `button` before React's root sees it, as a button that does nothing. */
+function swallowPress({ button, press }: NonNullable<BuyScenario["swallow"]>) {
+  swallowing = new AbortController();
+  let presses = 0;
+  window.addEventListener(
+    "click",
+    (event) => {
+      const pressed = event.target instanceof Element ? event.target.closest("button") : null;
+      if (!pressed || !button.test((pressed.getAttribute("aria-label") ?? pressed.textContent ?? "").trim())) return;
+      presses += 1;
+      if (presses !== press) return;
+      event.stopPropagation();
+      event.preventDefault();
+    },
+    { capture: true, signal: swallowing.signal },
+  );
+}
 
 /**
  * A fake's transport that says so when it has no answer: the capture runner fails the step on a console error, so a read
@@ -189,6 +226,9 @@ function Elsewhere() {
 
 /** Sets up `scenario` and gives the tree to mount, the gates, the host callbacks it called and what it did. */
 export function buyWorld(scenario: BuyScenario) {
+  swallowing?.abort();
+  swallowing = null;
+  if (scenario.swallow) swallowPress(scenario.swallow);
   resetShopQueries();
   primeRemoteFlags(Object.fromEntries((scenario.flags ?? []).map((flag) => [flag, true])));
   window.__SHOP_FLAGS__ = scenario.declared;
@@ -346,6 +386,7 @@ export function buyWorld(scenario: BuyScenario) {
       }),
       receipts: [...demo.chain.receipts.values()],
       node: demo.shop.log.filter((request) => request.req.method !== "GET").map((request) => request.name),
+      ...(scenario.endsOnCart ? { cart: cartShown() } : {}),
     }),
   };
 }

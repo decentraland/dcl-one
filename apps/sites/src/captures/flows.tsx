@@ -344,14 +344,16 @@ export const FLOWS: BuyFlow[] = [
     id: "shop/buy/ethereum-item",
     title: "A wallet on Ethereum buys an item minted on Ethereum: the cart takes it and its checkout sends nothing",
     answers: READS,
-    effects: NOTHING,
-    scenario: () => ({ session: "web3", entry: L1_ITEM_PAGE, offers: offering(ethereumMint), catalog: ETHEREUM_ITEM, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM } }),
+    // The press reached the cart (its repricing notice is gone), and the cart stays open with its line.
+    effects: { ...NOTHING, cart: { lines: ["Genesis Boots"], repriced: false } },
+    scenario: () => ({ session: "web3", entry: L1_ITEM_PAGE, offers: offering(ethereumMint), catalog: ETHEREUM_ITEM, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, endsOnCart: true }),
     steps: [
       { id: "item", title: "The item page", shows: ["Genesis Boots"] },
       { id: "cart", title: "Buy puts it in the cart", act: BUY_NOW, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
       { id: "priced", title: "Checkout prices the cart for MANA on Ethereum", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Your cart is now priced for this payment. Check the total, then pay."] },
-      // The line settles at a store on Ethereum, and the Shop has none there: the checkout refuses it before anything is signed.
-      { id: "refused", title: "Checkout again: nothing is sent", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
+      // The line settles at a store on Ethereum, and the Shop has none there: the checkout sends nothing, and the cart
+      // gives no reason. The effects say the press got there: it clears the notice step 3 showed.
+      { id: "refused", title: "Checkout again: the cart stays open and nothing is sent", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
     ],
   },
   {
@@ -367,11 +369,14 @@ export const FLOWS: BuyFlow[] = [
   },
 ];
 
-/** `of`, with one thing the app sends changed on its way out (scenario.tsx's `tamper`): its effects differ only there. */
-function control(id: string, title: string, of: string, tamper: NonNullable<BuyScenario["tamper"]>): BuyFlow {
+/**
+ * `of`, with one thing changed (scenario.tsx's `tamper`, something the app sends changed on its way out, or `swallow`, a
+ * press that never reaches the page): its effects differ only there.
+ */
+function control(id: string, title: string, of: string, change: Pick<BuyScenario, "tamper" | "swallow">): BuyFlow {
   const flow = FLOWS.find((candidate) => candidate.id === of);
   if (!flow) throw new Error(`No buy flow ${of}`);
-  return { ...flow, id, title, scenario: () => ({ ...flow.scenario(), tamper }) };
+  return { ...flow, id, title, scenario: () => ({ ...flow.scenario(), ...change }) };
 }
 
 /**
@@ -381,10 +386,13 @@ function control(id: string, title: string, of: string, tamper: NonNullable<BuyS
  */
 export const CONTROLS: BuyFlow[] = [
   control("shop/control/destination", "The Ethereum order sent to another contract", "shop/buy/ethereum-web3", {
-    to: [ETHEREUM_MARKETPLACE, "0x8e5600000000000000000000000000000000d539"],
+    tamper: { to: [ETHEREUM_MARKETPLACE, "0x8e5600000000000000000000000000000000d539"] },
   }),
-  control("shop/control/relay-chain", "The Credits purchase signed for Ethereum", "shop/buy/polygon-web2-credits", { chain: 1 }),
+  control("shop/control/relay-chain", "The Credits purchase signed for Ethereum", "shop/buy/polygon-web2-credits", { tamper: { chain: 1 } }),
   control("shop/control/collection", "The Credits purchase of another collection", "shop/buy/polygon-web2-credits", {
-    relayed: [NACHO, "0x0000ffffffffffffffffffffffffffffffffc011"],
+    tamper: { relayed: [NACHO, "0x0000ffffffffffffffffffffffffffffffffc011"] },
+  }),
+  control("shop/control/dead-checkout", "The cart's second Checkout press never reaching the cart", "shop/buy/ethereum-item", {
+    swallow: { button: /^checkout$/i, press: 2 },
   }),
 ];
