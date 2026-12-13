@@ -1,7 +1,7 @@
 // The vertical model (src/vertical.ts) driven tick by tick as the scene drives it: frames of 1/60 s, the default
 // locomotion settings, a jump key press due on the step after it, and the ground found or not as the test says.
 import { Vector3 } from '@dcl/sdk/math'
-import { ModelState } from '../src/animation-parameters'
+import { heldFall, ModelState } from '../src/animation-parameters'
 import { beginTick } from '../src/clock'
 import { initParameters } from '../src/parameters'
 import { nextSlope, noSlope, Slope } from '../src/slope'
@@ -89,20 +89,21 @@ export class Player {
   }
 
   // The model's state after the last tick as the scene hands it to the animation parameters (src/index.ts), standing
-  // still unless `o` says otherwise. While a landing's stun waits a tick, the fall holds.
+  // still unless `o` says otherwise. While a landing's stun waits a tick, the fall holds (heldFall).
   model(onGround: boolean, o: Partial<ModelState> = {}): ModelState {
-    const holdFall = this.s.stunLandT !== NEVER
-    if (!holdFall) this.animatedVerticalSpeed = this.s.vy + this.s.ve
+    const held = heldFall(this.s.stunLandT !== NEVER, this.animatedVerticalSpeed, this.s.vy + this.s.ve, onGround,
+      this.s.t0 < this.s.stunEndT - 1e-6)
+    this.animatedVerticalSpeed = held.verticalSpeed
     return {
       gait: 'idle',
       horizontalSpeed: 0,
-      verticalSpeed: this.animatedVerticalSpeed,
-      grounded: onGround && !holdFall,
+      verticalSpeed: held.verticalSpeed,
+      grounded: held.grounded,
       jumpCount: this.s.jumpCount,
       isDoubleJump: this.s.airLaunchT !== NEVER && this.s.glideOpenT < this.s.airPressT,
       jumpStartHeight: this.jumpStartHeight,
       glideProp: this.s.prop,
-      stunned: this.s.t0 < this.s.stunEndT - 1e-6 || holdFall,
+      stunned: held.stunned,
       slope: noSlope(),
       ...o,
     }

@@ -4,8 +4,12 @@ import { AnimationParameters } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { LANDING_STUN_TIME } from '../src/constants'
+import { initParameters } from '../src/parameters'
 import { noSlope } from '../src/slope'
+import { initialVState } from '../src/vertical'
 import { DT, near, Player } from './player'
+
+const NEVER = initialVState().stunLandT
 
 // A fall of more than 8 m onto the ground, standing first.
 function fell(): Player {
@@ -23,6 +27,22 @@ test('a landing that stuns stuns from its step on the next tick, for the stun ti
   p.tick(true)
   assert.ok(p.s.t0 < p.s.stunEndT, 'stunned on the next')
   assert.ok(near(p.s.stunEndT, landed + LANDING_STUN_TIME), `${p.s.stunEndT - landed}`)
+})
+
+test('with the stun off, a landing from more than 8 m neither stuns nor waits a tick to', () => {
+  const p = new Player()
+  initParameters({ hardLandingCooldown: 0 }, undefined)
+  try {
+    p.ticks(30, true)
+    p.ticks(120, false)
+    p.tick(true)
+    assert.equal(p.s.stunLandT, NEVER, 'no stun waits')
+    assert.equal(p.model(true).grounded, true, 'the animation lands at once')
+    p.tick(true)
+    assert.ok(!(p.s.t0 < p.s.stunEndT), 'no stun')
+  } finally {
+    initParameters(undefined, undefined)
+  }
 })
 
 test('a push that launches the avatar on the tick after a landing that stuns, as a bounce pad does, stuns nothing', () => {

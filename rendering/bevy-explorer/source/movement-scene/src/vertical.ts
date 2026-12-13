@@ -1,6 +1,6 @@
 import { ColliderLayer, engine, Entity, InputAction, inputSystem, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math';
-import { capsuleHitThisTick, castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, setPrevGrounded, steepAngle } from './ground';
+import { capsuleHitThisTick, castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, GroundHit, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, setPrevGrounded, steepAngle } from './ground';
 import {
   AIR_JUMP_COOLDOWN, AIR_JUMP_HOVER_SPEED, AIR_JUMP_HOVER_TIME,
   GLIDE_CLOSE_TIME, GLIDE_COOLDOWN, GLIDE_MIN_GROUND_DISTANCE, GLIDE_OPEN_TIME,
@@ -22,9 +22,12 @@ const G = -GRAVITY.y;
 
 // What the landing cut (landingReply) took off this tick's vertical reply: the animation reads the fall as it goes on.
 export var landingCut = 0;
+// This tick's reply is the air's (updateVerticalVelocity), which the landing cut caps once the pushes are in (cutLanding).
+var airReply = false;
 
 export function updateVerticalVelocity() {
   landingCut = 0;
+  airReply = false;
   leftEdge = false;
   followsGround = false;
   snapSpeed = 0;
@@ -57,11 +60,7 @@ export function updateVerticalVelocity() {
   if (pushLaunched) setGrounded(false);
   if (!grounded || jumpStartHeight !== undefined) {
     stepping = false;
-    const hit = capsuleHitThisTick();
-    const cut = landingReply(velocity.y, hit !== undefined ? hit.length - PLAYER_COLLIDER_RADIUS : Infinity,
-      hit?.normal.y ?? 0, slope.angle, oneStep());
-    landingCut = velocity.y - cut;
-    velocity.y = cut;
+    airReply = true;
     return;
   }
   if (stepping) {
@@ -77,17 +76,24 @@ export function updateVerticalVelocity() {
 // The engine's last move left the avatar held on the ground where the casts find none (updateVerticalVelocity).
 var heldOffGround = false;
 
-// The vertical reply `vy` of a fall, cut so that it reaches the walkable ground the capsule cast finds `distance` below
-// and goes no further: asked to move into the face, collide-and-slide turns the rest of the step into a slide along it,
-// which on a slope moves the avatar sideways at each landing. The engine applies the reply for a step (`step`) from
-// where the cast was made. A frame the scene misses applies the reply again and still slides. The model keeps its own
-// speed for the landing. `normalY` is the cast's face normal's y; on a steep face (`slopeAngle` over 0, or a face the
-// cast finds too steep to stand on) the fall goes out whole, since the slide down the face is the engine's.
-export function landingReply(
-  vy: number, distance: number, normalY: number, slopeAngle: number, step: number,
-): number {
-  if (!(vy < 0) || slopeAngle > 0 || !(normalY >= GROUNDED_ANGLE_Y_LEN) || !(distance < Infinity) || !(step > 0)) return vy;
-  return Math.max(vy, -Math.max(0, distance) / step);
+// The vertical reply `vy` of a fall, cut so that it reaches the walkable ground the capsule cast hit (`hit`) and goes no
+// further: asked to move into the face, collide-and-slide turns the rest of the step into a slide along it, which on a
+// slope moves the avatar sideways at each landing. The engine applies the reply for a step (`step`) from where the cast
+// was made. A frame the scene misses applies the reply again, and a next frame longer than `step` carries it past the
+// ground too, so both still slide. The model keeps its own speed for the landing. On a steep face (`slopeAngle` over 0,
+// or a face the cast finds too steep to stand on) the fall goes out whole, since the slide down the face is the engine's.
+export function landingReply(vy: number, hit: GroundHit | undefined, slopeAngle: number, step: number): number {
+  if (!(vy < 0) || hit === undefined || slopeAngle > 0 || !(hit.normal.y >= GROUNDED_ANGLE_Y_LEN) || !(step > 0)) return vy;
+  return Math.max(vy, -Math.max(0, hit.length - PLAYER_COLLIDER_RADIUS) / step);
+}
+
+// The whole vertical reply `vy` of a tick in the air, the pushes' part included, cut by landingReply: a part added after
+// the cut would carry the avatar short of the ground, or past it.
+export function cutLanding(vy: number): number {
+  if (!airReply) return vy;
+  const cut = landingReply(vy, capsuleHitThisTick(), slope.angle, oneStep());
+  landingCut = vy - cut;
+  return cut;
 }
 
 // On an edge only the capsule's rim rests on the corner, with the centre at most EDGE_REACH past it. A move that carries
@@ -229,7 +235,7 @@ function vstep(
   // a steep face the avatar slides down: reaching it stuns as a landing would, and the slide down it is no drop
   const sliding = !onGround && slope.angle > 0 && s.vy <= 0;
   if (onGround || sliding) {
-    if (!s.groundedLast && s.topY - s.y > LANDING_STUN_DROP) {
+    if (!s.groundedLast && s.topY - s.y > LANDING_STUN_DROP && landingStunTime > 0) {
       s.stunLandT = t0;
     }
     s.topY = s.y;

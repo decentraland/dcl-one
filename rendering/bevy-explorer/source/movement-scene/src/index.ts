@@ -2,7 +2,7 @@ import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMov
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity } from './horizontal';
-import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingCut, landingStuns, recordSlideReply, stunned, stunPending, updateVerticalVelocity } from './vertical';
+import { animationVerticalSpeed, cutLanding, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingCut, landingStuns, recordSlideReply, stunned, stunPending, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { slope } from './slope';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
@@ -13,7 +13,7 @@ import { endEmoteOnInput } from './emote';
 import { StartBlend } from './start-blend';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
-import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
+import { AnimationParameters, emoteWaits, heldFall, LocomotionClip } from './animation-parameters';
 import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 import { arriveLegacy, resetLegacy, stepLegacy } from './legacy-push';
@@ -180,18 +180,17 @@ function glidePoseAnimation(horizontalSpeed: number, entered: boolean): Movement
 var animatedVerticalSpeed = 0;
 
 function selectAnimation(): MovementAnimation {
-  // A landing that stuns waits a tick for a push that launches the avatar first (vadvance): the animation holds the fall
-  // over that tick, so the hard landing starts a tick late and a bounce off the landing never plays it.
-  const holdFall = stunPending();
-  if (!holdFall) animatedVerticalSpeed = animationVerticalSpeed(velocity.y + landingCut);
+  // the model may count the touchdown a frame after this one: landingStuns() tells it before
+  const held = heldFall(stunPending(), animatedVerticalSpeed, animationVerticalSpeed(velocity.y + landingCut), grounded,
+    stunned() || landingStuns());
+  animatedVerticalSpeed = held.verticalSpeed;
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
   const engineMoveSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
   const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationParameters.update({
     gait, horizontalSpeed: moveSpeed, engineMoveSpeed,
-    verticalSpeed: animatedVerticalSpeed, grounded: grounded && !holdFall, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
+    verticalSpeed: held.verticalSpeed, grounded: held.grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
-    // the model may count the touchdown a frame after this one: landingStuns() tells it before
-    stunned: stunned() || landingStuns() || holdFall,
+    stunned: held.stunned,
     slope,
   }, tickTime, activeAnimationState, stepTime);
 
@@ -306,6 +305,7 @@ function applyMovement() {
   velocity.y += legacy.y;
   const ground = groundSpeed(velocity.x, velocity.z);
   velocity.y += ground.follow;
+  velocity.y = cutLanding(velocity.y);
 
   // Track smoothed turn rate (deg/s) from the change in facing, for glide lean.
   const turnDelta = relativeDegrees(0, orientation - glidePrevOrientation);

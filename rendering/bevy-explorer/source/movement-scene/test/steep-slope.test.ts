@@ -797,6 +797,7 @@ test('a slide that reaches the ground lands there with no stun, however far it s
   assert.equal(p.s.vy, 0)
   assert.equal(p.s.jumpCount, 0)
   assert.equal(p.s.stunEndT < p.s.t0, true, 'no stun')
+  assert.equal(p.s.stunLandT, initialVState().stunLandT, 'no stun waits')
 
   // a fall of more than 8 m that reaches a steep face stuns there
   const q = new Player()

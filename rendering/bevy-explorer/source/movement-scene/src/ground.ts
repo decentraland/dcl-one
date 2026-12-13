@@ -109,7 +109,7 @@ function recordGroundState() {
     prevGrounded = grounded;
     grounded = ((groundHitTick == tick) || (groundRayHitTick == tick) || (playerPosition.y < 0.01));
     castGrounded = grounded;
-    steepAngle = nextSteepContact(grounded, capsuleHitTick == tick ? capsuleHit : undefined,
+    steepAngle = nextSteepContact(grounded, capsuleHitThisTick(),
         rayHitTick == tick ? rayHit : undefined, steepNormal);
     if (playerPosition.y < 0.01) {
         Vector3.copyFrom(VEC3_UP, groundNormal);
