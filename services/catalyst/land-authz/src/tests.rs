@@ -6980,6 +6980,65 @@ async fn parties(pool: &PgPool, block: u64) -> (Option<String>, Option<String>) 
     .unwrap()
 }
 
+#[tokio::test]
+async fn transfer_repair_retries_the_same_missing_row_with_a_smaller_window() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let logs = || {
+        vec![transfer(
+            START,
+            0,
+            LAND,
+            ZERO_ADDR,
+            ALICE,
+            &land_token(1, 1),
+        )]
+    };
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(FakeChain::new(START + 300, logs(), 1000, u64::MAX)).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    sqlx::query("UPDATE land_authz.authz_event SET from_address = NULL, tx_hash = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // One log request between the two checkpoint reads per pass.
+    let limited = FakeChain::new(START + 300, logs(), 1000, 32);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(limited.clone()).await);
+    settings.requests_per_pass = 3;
+    let repair = state_over(db.pool.clone(), settings);
+    let mut previous = u64::MAX;
+    for _ in 0..5 {
+        let pass = indexer::run_pass(&repair, &ctx).await.unwrap();
+        assert!(pass.published);
+        assert!(pass.requests <= 3);
+        assert_eq!(repair.retry_upper.load(Ordering::SeqCst), u64::MAX);
+        if parties(&db.pool, START).await.0.is_some() {
+            break;
+        }
+        let (from, upper) = repair.transfer_retry.lock().expect("retry bound");
+        assert_eq!(from, START);
+        assert!(
+            upper < previous,
+            "retry {upper} did not narrow from {previous}"
+        );
+        previous = upper;
+    }
+    assert_eq!(
+        parties(&db.pool, START).await,
+        (Some(ZERO_ADDR.to_string()), Some(tx_hash(START, 0)))
+    );
+    assert!(repair.transfer_retry.lock().is_none());
+    let answered = limited.answered_logs();
+    assert_eq!(answered, [(START, previous)]);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
 /// The walk keeps each transfer's sender and transaction. Transfers indexed
 /// before it did are repaired from the chain's logs, oldest first, at or
 /// below the verified checkpoint; one window commits whole or not at all:

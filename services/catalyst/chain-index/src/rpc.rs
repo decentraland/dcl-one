@@ -564,6 +564,8 @@ impl<'a> Rpc<'a> {
             .await
     }
 
+    /// A finite budget returns the narrowed retry range on a deadline.
+    /// Pass `usize::MAX` only for callers that do not retain retry hints.
     pub async fn get_logs_bounded(
         &self,
         from: u64,
@@ -609,7 +611,7 @@ impl<'a> Rpc<'a> {
             {
                 let logs: Vec<RpcLog> = serde_json::from_value(result)
                     .map_err(|e| RpcError::Rpc(format!("cannot read logs: {e}")))?;
-                if let Some(next) = resume.take() {
+                if let Some(next) = resume.take().filter(|_| requests < budget) {
                     // The endpoint serves one block. Resume narrowing so an
                     // opaque size limit does not turn a backfill into one
                     // successful block per window.
@@ -674,9 +676,9 @@ impl<'a> Rpc<'a> {
                 }
                 upper = if requests >= 64 { from } else { next };
             } else if opaque >= 3 && single.is_none() {
-                if requests + 1 < budget {
-                    resume = Some(next);
-                }
+                // Keep the halved bound even when the probe is our last send.
+                // A successful last probe still returns its complete block.
+                resume = Some(next);
                 upper = from;
             } else {
                 upper = next;
@@ -688,7 +690,11 @@ impl<'a> Rpc<'a> {
             // A bounded pass can retain the narrower window across attempts.
             // Without that hint, slow refusals can consume every pass
             // rediscovering the same limit.
-            None if upper < to && budget != usize::MAX => Err(RpcError::Budget { upper, requests }),
+            None if upper < to && budget != usize::MAX => Err(RpcError::Budget {
+                // An interrupted probe says nothing about the size limit.
+                upper: resume.unwrap_or(upper),
+                requests,
+            }),
             None => Err(RpcError::Transport(
                 "eth_getLogs read deadline exceeded".into(),
             )),

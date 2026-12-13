@@ -1746,6 +1746,44 @@ async fn a_stalled_log_read_narrows_after_the_client_deadline() {
 }
 
 #[tokio::test]
+async fn an_interrupted_probe_keeps_the_halved_range_for_the_next_pass() {
+    let http = crate::http::Outbound::for_tests();
+    for budget in [4, 8] {
+        let mut script = vec![json!({"advance":30, "error":{"message":"query timeout"}}); 3];
+        script.push(json!({"hold":true}));
+        let (url, seen) = scripted_rpc(script).await;
+        let rpc = crate::rpc::Rpc::at(&http, &url);
+        let address = json!([A]);
+        let topics = json!([T0]);
+        tokio::time::pause();
+        let read = rpc.get_logs_bounded(100, 10_099, &address, &topics, budget);
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => panic!("read ended before the probe: {result:?}"),
+            () = async {
+                while seen.load(Ordering::SeqCst) < 4 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        tokio::time::advance(Duration::from_secs(31)).await;
+        let error = read.await.unwrap_err();
+        tokio::time::resume();
+        assert!(
+            matches!(
+                error,
+                RpcError::Budget {
+                    upper: 1349,
+                    requests: 4
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(seen.load(Ordering::SeqCst), 4);
+    }
+}
+
+#[tokio::test]
 async fn an_opaque_range_can_still_make_progress_and_respects_a_smaller_budget() {
     let http = crate::http::Outbound::for_tests();
     let mut script = vec![json!({"error":{"message":"unrecognized"}}); 3];
