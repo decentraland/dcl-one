@@ -688,6 +688,10 @@ async fn repair_transfer_parties(
                 "checkpoint block {ceiling} changed; the transfer repair waits for the cursor check"
             )));
         }
+        // The outer repair timer can drop this future before the RPC reader
+        // returns its budget hint. Keep a smaller retry ready for that case.
+        // Only a committed repair clears the hint and advances durable work.
+        *state.transfer_retry.lock() = Some((first, first + (upper - first) / 2));
         let (logs, reached, used) = match rpc
             .get_logs_bounded(
                 first,

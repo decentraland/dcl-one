@@ -2085,6 +2085,9 @@ struct FakeChain {
     batch_reverse: AtomicBool,
     batch_omit: AtomicU64,
     logs_reverse: AtomicBool,
+    hold_next_logs: AtomicBool,
+    logs_held: tokio::sync::Notify,
+    release_logs: tokio::sync::Notify,
     /// Header requests for blocks in `header_block_from..header_block_until`
     /// wait for `header_release`.
     header_block_from: AtomicU64,
@@ -2124,6 +2127,9 @@ impl FakeChain {
             batch_reverse: AtomicBool::new(false),
             batch_omit: AtomicU64::new(u64::MAX),
             logs_reverse: AtomicBool::new(false),
+            hold_next_logs: AtomicBool::new(false),
+            logs_held: Default::default(),
+            release_logs: Default::default(),
             header_block_from: AtomicU64::new(u64::MAX),
             header_block_until: AtomicU64::new(u64::MAX),
             fork_from: AtomicU64::new(u64::MAX),
@@ -2264,6 +2270,10 @@ async fn rpc(
             reply(json!(format!("0x{head:x}"))).into_response()
         }
         Some("eth_getLogs") => {
+            if chain.hold_next_logs.swap(false, Ordering::SeqCst) {
+                chain.logs_held.notify_one();
+                chain.release_logs.notified().await;
+            }
             let filter = &body["params"][0];
             let from = u64::from_str_radix(
                 filter["fromBlock"]
@@ -7011,8 +7021,21 @@ async fn transfer_repair_retries_the_same_missing_row_with_a_smaller_window() {
     settings.rpc_url = Some(serve(limited.clone()).await);
     settings.requests_per_pass = 3;
     let repair = state_over(db.pool.clone(), settings);
-    let mut previous = u64::MAX;
-    for _ in 0..5 {
+    // A hint for another first block must not shrink this request. Drop
+    // the pass while the log call is outstanding, as the repair timer does.
+    *repair.transfer_retry.lock() = Some((START + 1, START + 1));
+    limited.hold_next_logs.store(true, Ordering::SeqCst);
+    tokio::select! {
+        result = indexer::run_pass(&repair, &ctx) => panic!("pass ended before cancellation: {result:?}"),
+        _ = limited.logs_held.notified() => {}
+        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("no transfer request"),
+    }
+    limited.release_logs.notify_one();
+    assert!(parties(&db.pool, START).await.0.is_none());
+    let (from, mut previous) = repair.transfer_retry.lock().expect("cancelled retry");
+    assert_eq!(from, START);
+    assert!(previous > START + 1 && previous < START + 300);
+    for _ in 0..8 {
         let pass = indexer::run_pass(&repair, &ctx).await.unwrap();
         assert!(pass.published);
         assert!(pass.requests <= 3);
