@@ -729,6 +729,12 @@ impl<'a> Backfill<'a> {
         if self.spent.charge >= self.budget || self.cancel.is_some_and(|c| c.is_cancelled()) {
             return Ok(None);
         }
+        anyhow::ensure!(from <= to, "inverted backfill range");
+        // The witness at the cursor cannot verify any later block.
+        anyhow::ensure!(
+            self.cursor.is_none_or(|(height, _)| to <= height),
+            "backfill extends beyond the cursor"
+        );
         // A closing header is also the next opening, even across contracts.
         let bracket = if let Some(cursor) = self.cursor {
             let before = if let Some(header) = self.opening.take() {

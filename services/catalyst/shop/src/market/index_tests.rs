@@ -8900,6 +8900,10 @@ async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
     let mut chunk = 100;
     let token = tokio_util::sync::CancellationToken::new();
     let mut reader = Backfill::new(&source, 100, &mut chunk, cursor, Some(&token));
+    // Validate the entire request before narrowing or spending any budget.
+    assert!(reader.read(8, 7, &groups).await.is_err());
+    assert!(reader.read(5, 11, &groups).await.is_err());
+    assert!(chain.calls.lock().is_empty());
     let (window, _) = reader.read(5, 8, &groups).await.unwrap().unwrap();
     assert_eq!(window.reached, 6);
     token.cancel();
@@ -8918,6 +8922,10 @@ async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
         chain.calls.lock()[4..],
         ["header 10", "logs 7..8 x1", "header 10"]
     );
+
+    let mut edge = Backfill::new(&source, 3, &mut chunk, cursor, None);
+    let (window, _) = edge.read(9, 10, &groups).await.unwrap().unwrap();
+    assert_eq!(window.reached, 10);
 }
 
 /// A source recording every window the walk accepts.
