@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -28,12 +29,19 @@ const ROOT = path.resolve(import.meta.dirname, '..')
 const ENTRY = 'captures/entry.tsx'
 /** The pictures views show, served at /assets/<name>: the gallery's, whose NOTICE gives their sources. */
 const ASSETS = path.join(ROOT, 'gallery', 'src', 'examples', 'assets')
-/** Marks a folder this tool writes, from the moment it empties it: a run that stops halfway leaves it, and no manifest. */
-const MARKER = '.captures'
-/** Held by the one run writing a folder, from before it empties it until its manifest is published: `<pid> <token>`. */
-const LOCK = '.captures.lock'
-/** The folders this process is writing, so a second run in the same process is refused as one in another would be. */
-const writing = new Set<string>()
+/**
+ * The tool's own folder inside each output folder: it marks the output folder as the tool's, and holds the lock. It is
+ * the first thing a run creates there and is never emptied, so however a run stops, a folder the tool wrote in has it.
+ */
+const OWN = '.captures'
+/**
+ * The lock: an SQLite file whose exclusive transaction is a run's hold on the folder, from before it empties it until
+ * its manifest is published. The kernel holds it, for paths that name the same file in any way, and drops it when the
+ * process ends however it ends, so a run that stopped needs no recovering. Nothing else may open this file: closing
+ * any descriptor of a file drops the process's locks on it.
+ */
+const LOCK = path.join(OWN, 'lock')
+const SQLITE_BUSY = 5
 /** How long one view may take to draw and settle. */
 const VIEW_TIMEOUT = 30_000
 /** How long a drawn view may take to show its texts (a state some views reach after their first render). */
@@ -116,84 +124,43 @@ function stamp(): { commit: string; dirty: boolean } {
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    // EPERM: it runs, as another user.
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-const code = (error: unknown) => (error as NodeJS.ErrnoException).code
-
 /**
- * Takes `out` for this run: one writer at a time, from before it empties the folder until it releases it after
- * publishing its manifest. A second run is refused while the first runs; the lock of a run that stopped without
- * releasing it (its process is gone) is taken over. Then empties the folder and marks it as this tool's: a new or empty
- * folder, or one this tool wrote before. Any other folder is refused untouched, so a mistyped --out never deletes
- * someone's files. Resolves to the release.
+ * Takes `out` for this run, then empties it: a new or empty folder, or one the tool wrote in before. Any other folder
+ * is refused untouched, so a mistyped --out never deletes someone's files; so is one another run is writing. Returns
+ * the release.
  */
-export async function prepareOut(out: string): Promise<() => Promise<void>> {
-  const entries = await readdir(out).catch((error: unknown): string[] => {
-    if (code(error) === 'ENOENT') return []
+export async function prepareOut(out: string): Promise<() => void> {
+  const entries = await readdir(out).catch((error: NodeJS.ErrnoException): string[] => {
+    if (error.code === 'ENOENT') return []
     throw error
   })
-  if (entries.length && !entries.includes(MARKER))
+  if (entries.length && !entries.includes(OWN))
     throw new Error(
       `${out} is not empty and the capture tool did not write it; give --out a new folder`
     )
-  await mkdir(out, { recursive: true })
-  const key = path.resolve(out)
-  const lock = path.join(out, LOCK)
-  const busy = (holder: string) =>
-    new Error(
-      `Another capture run (process ${holder.split(' ')[0] || '?'}) is writing ${out}; wait for it, or remove ${lock} if none is`
-    )
-  if (writing.has(key)) throw busy(String(process.pid))
-  const mine = `${process.pid} ${randomUUID()}`
-  const take = async () => {
-    try {
-      await writeFile(lock, mine, { flag: 'wx' })
-      return true
-    } catch (error) {
-      if (code(error) === 'EEXIST') return false
-      throw error
-    }
+  await mkdir(path.join(out, OWN), { recursive: true })
+  const lock = new DatabaseSync(path.join(out, LOCK), { timeout: 0 })
+  try {
+    lock.exec('BEGIN EXCLUSIVE')
+  } catch (error) {
+    lock.close()
+    if ((error as { errcode?: number }).errcode === SQLITE_BUSY)
+      throw new Error(
+        `Another capture run is writing ${out}; wait for it to finish, or give --out another folder`,
+        {
+          cause: error
+        }
+      )
+    throw error
   }
-  if (!(await take())) {
-    const held = await readFile(lock, 'utf8').catch(() => '')
-    const pid = Number(held.split(' ')[0])
-    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid)) throw busy(held)
-    // A run that stopped without releasing it. Move its lock aside atomically: of two runs taking it over, one moves
-    // it, and the other finds it gone and races for a fresh one.
-    const aside = `${lock}.${randomUUID()}`
-    try {
-      await rename(lock, aside)
-      const moved = await readFile(aside, 'utf8')
-      if (moved !== held) {
-        // Not the stale lock: a run took it over between the read and the move. Give it back.
-        await rename(aside, lock)
-        throw busy(moved)
-      }
-      await rm(aside, { force: true })
-    } catch (error) {
-      if (code(error) !== 'ENOENT') throw error
-    }
-    if (!(await take())) throw busy(await readFile(lock, 'utf8').catch(() => ''))
-  }
-  writing.add(key)
-  const release = async () => {
-    writing.delete(key)
-    await rm(lock, { force: true })
+  const release = () => {
+    if (lock.isOpen) lock.close()
   }
   try {
     for (const entry of await readdir(out))
-      if (entry !== LOCK) await rm(path.join(out, entry), { recursive: true, force: true })
-    await writeFile(path.join(out, MARKER), '')
+      if (entry !== OWN) await rm(path.join(out, entry), { recursive: true, force: true })
   } catch (error) {
-    await release()
+    release()
     throw error
   }
   return release
@@ -284,7 +251,7 @@ export async function capture(
   const missing: string[] = []
   let server: Server | undefined
   let session: Session | undefined
-  let release: (() => Promise<void>) | undefined
+  let release: (() => void) | undefined
   try {
     await buildFixture(entry, scratch)
     server = await serve(scratch, backdrop, missing)
@@ -392,11 +359,8 @@ export async function capture(
     await rename(pending, path.join(options.out, 'manifest.json'))
     return manifest
   } finally {
-    try {
-      await release?.()
-    } finally {
-      await releaseHarness({ session, server, scratch })
-    }
+    release?.()
+    await releaseHarness({ session, server, scratch })
   }
 }
 

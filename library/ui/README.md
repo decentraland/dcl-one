@@ -81,7 +81,7 @@ pnpm exec tsx captures/capture.ts --format webp --quality 80  # smaller files
 pnpm exec tsx captures/capture.ts --backdrop page.png --out shots  # an image behind every dialog, as the page it opens over
 ```
 
-Each run empties its `--out` folder first, and refuses a non-empty folder it did not write.
+Each run empties its `--out` folder first, and refuses a non-empty folder it did not write. One run writes a folder at a time: a second one into the same folder fails until the first ends.
 
 ## The capture lives in figma-design-system
 

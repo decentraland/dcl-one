@@ -1,10 +1,10 @@
 // @vitest-environment node
 // captures/capture.ts end to end: the production build of captures/entry.tsx, every view at both viewports, in Chrome.
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { capture, prepareOut } from '../captures/capture'
 import {
@@ -27,6 +27,31 @@ beforeAll(async () => {
 afterAll(() => rm(scratch, { recursive: true, force: true }))
 
 const quiet = () => undefined
+const BUSY = 'Another capture run is writing'
+
+/** captures/capture.ts's prepareOut in another process: `held` once it holds `out`, `exited` with its code. */
+function otherProcess(out: string) {
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', 'test/consumer/captures-holder.ts', out],
+    {
+      cwd: path.resolve(import.meta.dirname, '..')
+    }
+  )
+  let stderr = ''
+  child.stderr.on('data', (chunk) => (stderr += String(chunk)))
+  const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)))
+  const held = new Promise<boolean>((resolve) => {
+    child.stdout.on('data', (chunk) => String(chunk).includes('held') && resolve(true))
+    void exited.then(() => resolve(false))
+  })
+  return { held, exited, stderr: () => stderr, kill: () => child.kill('SIGKILL') }
+}
+
+const sha = async (file: string) =>
+  createHash('sha256')
+    .update(await readFile(file))
+    .digest('hex')
 
 describe('when every view is captured', () => {
   let out: string
@@ -95,31 +120,29 @@ describe('when the same views are captured again', () => {
 })
 
 describe('when the output folder is prepared', () => {
-  it('should create a missing one', async () => {
+  it('should create a missing one, holding only its own folder', async () => {
     const out = path.join(scratch, 'new', 'nested')
     const release = await prepareOut(out)
-    expect((await stat(out)).isDirectory()).toBe(true)
-    await release()
+    expect(await readdir(out)).toEqual(['.captures'])
+    release()
   })
 
   it.each([
-    ['finished', true],
-    ['failed halfway, without its manifest', false]
-  ])('should empty one a run wrote and %s, leaving none of its images', async (name, finished) => {
-    const out = path.join(scratch, `previous-${finished}`)
-    const first = await prepareOut(out)
-    await mkdir(path.join(out, 'desktop'), { recursive: true })
-    await writeFile(path.join(out, 'desktop', 'old.png'), 'x')
-    if (finished)
-      await writeFile(
-        path.join(out, 'manifest.json'),
-        JSON.stringify({ commit: 'abc', captures: [] })
-      )
-    await first()
+    ['created the folder', []],
+    ['created its own folder', ['.captures/']],
+    ['took the lock', ['.captures/lock', '.captures/lock-journal']],
+    ['wrote some images', ['.captures/lock', 'desktop/shop/old.png', '.manifest.0.json']],
+    ['published its manifest', ['.captures/lock', 'desktop/old.png', 'manifest.json']]
+  ])('should take and empty one a run stopped in after it %s', async (state, files: string[]) => {
+    const out = path.join(scratch, `left-${state.replaceAll(' ', '-')}`)
+    await mkdir(out, { recursive: true })
+    for (const file of files) {
+      await mkdir(path.dirname(path.join(out, file)), { recursive: true })
+      if (!file.endsWith('/')) await writeFile(path.join(out, file), '')
+    }
     const release = await prepareOut(out)
-    await expect(stat(path.join(out, 'desktop'))).rejects.toThrow()
-    await expect(stat(path.join(out, 'manifest.json'))).rejects.toThrow()
-    await release()
+    expect(await readdir(out)).toEqual(['.captures'])
+    release()
   })
 
   it('should leave a folder it did not write untouched and refuse it, even with a manifest.json', async () => {
@@ -243,86 +266,104 @@ describe('when each view is drawn', () => {
 
 describe('when two runs write the same folder', () => {
   it(
-    'should let one write it, refuse the other, and leave a manifest that matches the files on disk',
+    'should keep it for the first until it publishes, refusing the others by any path, and leave a manifest that matches the files on disk',
     async () => {
       const out = path.join(scratch, 'shared')
-      let first!: () => void
-      const held = new Promise<void>((resolve) => (first = resolve))
+      const link = path.join(scratch, 'shared-link')
+      let first!: (entry: CaptureManifest['captures'][number]) => void
+      const held = new Promise<CaptureManifest['captures'][number]>((resolve) => (first = resolve))
       let go!: () => void
       const resume = new Promise<void>((resolve) => (go = resolve))
+      let holds = true
       const writer = capture(parseCaptureArgs(['--scale', '1'], out), {
         log: quiet,
-        onCapture: async () => {
-          first()
+        onCapture: async (entry) => {
+          if (!holds) return
+          holds = false
+          first(entry)
           await resume
         }
       })
-      // Until its first image; a writer that fails before it ends the wait too.
-      await Promise.race([held, writer])
-      let second: unknown
+      let firstImage: CaptureManifest['captures'][number]
+      const refused: string[] = []
       try {
-        second = await capture(
-          parseCaptureArgs(
-            ['--scale', '1', '--viewports', 'mobile', '--views', 'shop/ethereum/complete'],
-            out
-          ),
-          { log: quiet }
-        ).then(
-          () => 'captured',
-          (error: unknown) => error
-        )
+        // Until its first image; a writer that fails before it ends the wait too.
+        firstImage = await Promise.race([held, writer.then(() => held)])
+        await symlink(out, link)
+        for (const target of [out, link])
+          refused.push(
+            await prepareOut(target).then(
+              (release) => (release(), 'taken'),
+              (error: Error) => error.message
+            )
+          )
+        const other = otherProcess(out)
+        expect(await other.held).toBe(false)
+        refused.push(`${await other.exited} ${other.stderr()}`)
+        // The first run's image is still there.
+        expect(await sha(path.join(out, firstImage.file))).toBe(firstImage.sha256)
       } finally {
         // Always let the first finish, so a failed expectation leaves no run (and no browser) behind.
         go()
       }
       const manifest = await writer
-      expect(second).toBeInstanceOf(Error)
-      expect((second as Error).message).toContain(
-        `Another capture run (process ${process.pid}) is writing ${out}`
-      )
+      expect(refused).toEqual([
+        expect.stringContaining(`${BUSY} ${out}`),
+        expect.stringContaining(`${BUSY} ${link}`),
+        expect.stringMatching(new RegExp(`^1 ${BUSY} `))
+      ])
       const written = JSON.parse(
         await readFile(path.join(out, 'manifest.json'), 'utf8')
       ) as CaptureManifest
       expect(written).toEqual(manifest)
       expect(manifest.captures).toHaveLength(CAPTURE_VIEWS.length * VIEWPORTS.length)
+      expect(manifest.captures[0]).toEqual(firstImage!)
       for (const entry of manifest.captures)
-        expect(
-          createHash('sha256')
-            .update(await readFile(path.join(out, entry.file)))
-            .digest('hex')
-        ).toBe(entry.sha256)
-      await expect(stat(path.join(out, '.captures.lock'))).rejects.toThrow()
+        expect(await sha(path.join(out, entry.file))).toBe(entry.sha256)
+      // Released once published.
+      ;(await prepareOut(out))()
     },
     HARNESS_START_TIMEOUT * 4
   )
 
-  it('should refuse a folder another live process is writing, naming it', async () => {
-    const out = path.join(scratch, 'held-elsewhere')
-    await mkdir(out, { recursive: true })
-    await writeFile(path.join(out, '.captures'), '')
-    // This test's parent process: alive for as long as the test runs.
-    await writeFile(path.join(out, '.captures.lock'), `${process.ppid} token`)
-    await expect(prepareOut(out)).rejects.toThrow(
-      `Another capture run (process ${process.ppid}) is writing ${out}`
-    )
-    expect(await readFile(path.join(out, '.captures.lock'), 'utf8')).toBe(`${process.ppid} token`)
+  it('should admit one of several runs that start at once, by any path to the folder', async () => {
+    const out = path.join(scratch, 'at-once')
+    const link = path.join(scratch, 'at-once-link')
+    await mkdir(out)
+    await symlink(out, link)
+    const results = await Promise.allSettled([
+      prepareOut(out),
+      prepareOut(out),
+      prepareOut(link),
+      prepareOut(link)
+    ])
+    const taken = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+    expect(taken).toHaveLength(1)
+    for (const result of results)
+      if (result.status === 'rejected') expect(String(result.reason)).toContain(BUSY)
+    taken[0]!()
+    ;(await prepareOut(link))()
   })
 
-  it('should take over the lock of a run that stopped without releasing it', async () => {
-    const out = path.join(scratch, 'stale')
-    await mkdir(path.join(out, 'desktop'), { recursive: true })
-    await writeFile(path.join(out, '.captures'), '')
-    await writeFile(path.join(out, 'desktop', 'old.png'), 'x')
-    // A process that has ended.
-    const gone = spawnSync(process.execPath, ['-e', '']).pid!
-    await writeFile(path.join(out, '.captures.lock'), `${gone} token`)
-    const release = await prepareOut(out)
-    await expect(stat(path.join(out, 'desktop'))).rejects.toThrow()
-    expect(await readFile(path.join(out, '.captures.lock'), 'utf8')).toMatch(
-      new RegExp(`^${process.pid} `)
-    )
-    await release()
-    await expect(stat(path.join(out, '.captures.lock'))).rejects.toThrow()
-    expect((await stat(path.join(out, '.captures'))).isFile()).toBe(true)
-  })
+  it(
+    'should refuse a folder another process holds, and take it once that process ends however it ends',
+    async () => {
+      const out = path.join(scratch, 'elsewhere')
+      const other = otherProcess(out)
+      try {
+        expect(await other.held).toBe(true)
+        await mkdir(path.join(out, 'desktop'))
+        await writeFile(path.join(out, 'desktop', 'theirs.png'), 'x')
+        await expect(prepareOut(out)).rejects.toThrow(`${BUSY} ${out}`)
+        expect(await readFile(path.join(out, 'desktop', 'theirs.png'), 'utf8')).toBe('x')
+      } finally {
+        other.kill()
+      }
+      expect(await other.exited).toBe(null)
+      const release = await prepareOut(out)
+      expect(await readdir(out)).toEqual(['.captures'])
+      release()
+    },
+    HARNESS_START_TIMEOUT
+  )
 })
