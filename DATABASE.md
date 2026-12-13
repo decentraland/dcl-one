@@ -8715,7 +8715,11 @@ lanes read below the cursor, each read bracketed by the cursor block's
 header, which must stay its stored hash; each lane window's closing read
 opens the next. A window that extends a hashed checkpoint costs one header
 read more for its predecessor, and N lane windows in a pass cost N + 1
-header reads besides the pass's own check of the cursor block.
+header reads besides the pass's own check of the cursor block. On Polygon,
+both solo and grouped walks use the finalized header as the opening witness
+for the first window ending at its height. A narrowed window can leave the
+same `to` for the next window, which reads a fresh opening header. Each
+window reads the closing header at `to` after the logs.
 
 Each advance records the block it reached, with its hash and time, in
 `shop.chain_checkpoint`, keeping the newest 64 per projection: per

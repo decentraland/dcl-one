@@ -5731,9 +5731,9 @@ fn from_start(tag: &str, s: u64) -> String {
 const PINNED_OUTCOMES: &[&str] = &[
     "requests 9 logs 2 rows 2 to +9999 paused true published false rewound None",
     "requests 9 logs 0 rows 0 to +19999 paused true published false rewound None",
-    "requests 12 logs 1 rows 1 to +29936 paused false published true rewound None",
+    "requests 11 logs 1 rows 1 to +29936 paused false published true rewound None",
     "requests 5 logs 0 rows 0 to +29936 paused false published true rewound None",
-    "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
+    "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published true rewound None",
@@ -5741,7 +5741,7 @@ const PINNED_OUTCOMES: &[&str] = &[
     "requests 10 logs 1 rows 1 to +29999 paused true published false rewound None",
     "requests 7 logs 0 rows 0 to +29999 paused true published false rewound None",
     "requests 6 logs 0 rows 0 to +29999 paused true published false rewound None",
-    "requests 11 logs 0 rows 0 to +30036 paused false published true rewound None",
+    "requests 10 logs 0 rows 0 to +30036 paused false published true rewound None",
 ];
 
 const PINNED_CALLS: &[&str] = &[
@@ -5766,7 +5766,6 @@ const PINNED_CALLS: &[&str] = &[
     "header s+19999",
     "head",
     "finalized",
-    "header s+29936",
     "logs s+20000..s+29936 x3",
     "logs s+20000..s+29936 x2",
     "logs s+20000..s+29936 x1",
@@ -5783,7 +5782,6 @@ const PINNED_CALLS: &[&str] = &[
     "header s+29936",
     "head",
     "finalized",
-    "header s+30036",
     "logs s+29937..s+30036 x4",
     "logs s+29937..s+30036 x2",
     "logs s+29937..s+30036 x2",
@@ -5844,7 +5842,6 @@ const PINNED_CALLS: &[&str] = &[
     "header s+29999",
     "head",
     "finalized",
-    "header s+30036",
     "logs s+30000..s+30036 x4",
     "logs s+30000..s+30036 x2",
     "logs s+30000..s+30036 x2",
@@ -12260,7 +12257,37 @@ mod supervisor {
             "{together_calls:#?}"
         );
         assert_eq!(sent, 10, "the shared walk's own requests");
-        assert_eq!(alone_calls.len(), 20, "{alone_calls:#?}");
+        let checkpoint = format!("header {}", s + 498);
+        let closing = format!("header {}", s + 1_498);
+        let one = format!("logs {}..{} x1", s + 499, s + 1_498);
+        let two = format!("logs {}..{} x2", s + 499, s + 1_498);
+        let fees = format!("logs {}..{} x7", s + 499, s + 1_498);
+        assert_eq!(
+            alone_calls,
+            [
+                // NFT reads the venue and collection in one filter.
+                checkpoint.as_str(),
+                "head",
+                "finalized",
+                &two,
+                &checkpoint,
+                &closing,
+                "head",
+                "finalized",
+                // Sales reads the collection, store and historical fees.
+                checkpoint.as_str(),
+                "head",
+                "finalized",
+                &one,
+                &one,
+                &fees,
+                &checkpoint,
+                &closing,
+                "head",
+                "finalized",
+            ],
+            "{alone_calls:#?}"
+        );
         for table in PROJECTION_TABLES {
             assert_eq!(
                 table_rows(&together.pool, table).await,
@@ -15275,6 +15302,71 @@ mod recovery {
         }
     }
 
+    #[tokio::test]
+    async fn ethereum_brackets_the_window_and_counts_only_committed_work() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let recorder = dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let ix = ManaTransfersIndex {
+            net: ChainNet::Ethereum,
+        };
+        let event = RpcLog {
+            address: mana_transfers::contract(ix.net),
+            ..mana_log(50, ALICE, BOB, 1)
+        };
+        let bad = RpcLog {
+            data: "0x00".into(),
+            ..event.clone()
+        };
+        let chain = FakeChain::new(100, vec![bad], 1_000, 100);
+        chain.chain_id.store(1, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000), false);
+        let err = try_pass(&st, &url, &ix).await.unwrap_err();
+        assert!(format!("{err:#}").contains("invalid MANA amount width"));
+        assert!(!handle.render().contains("catalyst_index_committed_"));
+
+        *chain.logs.lock() = vec![log_json(&event)];
+        chain.calls.lock().clear();
+        assert!(pass(&st, &url, &ix).await.published);
+        assert_eq!(
+            *chain.calls.lock(),
+            [
+                "head",
+                "header 0",
+                "header 88",
+                "logs 0..88 x1",
+                "header 88",
+                "head"
+            ]
+        );
+        let scrape = handle.render();
+        for (name, expected) in [
+            ("committed_blocks_total", 89),
+            ("committed_logs_total", 1),
+            ("committed_rows_total", 1),
+            ("fold_seconds_count", 1),
+            ("publication_lag_blocks_count", 1),
+            ("publication_lag_blocks_sum", 12),
+        ] {
+            let key =
+                format!(r#"catalyst_index_{name}{{indexer="mana_transfers",network="ethereum"}} "#);
+            let value = scrape
+                .lines()
+                .find_map(|line| line.strip_prefix(&key))
+                .and_then(|n| n.parse::<u64>().ok());
+            assert_eq!(value, Some(expected), "{key} in {scrape}");
+        }
+        db.drop().await;
+    }
+
     async fn rows(pool: &PgPool, table: &str) -> Vec<String> {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT (to_jsonb(t) - 'updated_at' - 'created_at' - 'id' - 'indexed_at' - 'mirrored_at' - 'added_at')::text \
@@ -15606,11 +15698,11 @@ mod recovery {
         let st = state_over(db.pool.clone(), &url, index_settings(1, 100), false);
         assert!(publish(&st, &url, &MANA).await.published);
         // The next window is [999, 1098], narrowed to [999, 1058]; the fork
-        // comes once its second read at 1098 (the bracket's close) answered.
+        // comes after the closing numbered read. The finalized tag opens it.
         *chain.head.lock() = 1_100;
         *chain.fork_after.lock() = Some(ForkAfter {
             header: 1_098,
-            reads: 2,
+            reads: 1,
             from: 1_020,
             salt: 0xee,
             logs: new.iter().map(log_json).collect(),
@@ -15643,7 +15735,7 @@ mod recovery {
         *chain.head.lock() = 1_100;
         *chain.fork_after.lock() = Some(ForkAfter {
             header: 1_098,
-            reads: 2,
+            reads: 1,
             from: 1_020,
             salt: 0xee,
             logs: new.iter().map(log_json).collect(),
