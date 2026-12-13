@@ -18,6 +18,7 @@ import { GeneralCheck, GeneralClose } from '../../foundations/icons/general'
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
+import { t } from '../../../shop/discovery/intl'
 import { rarityCardPalette } from '../../../shop/discovery/lib/rarity'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
 import type { MixedPayment } from '../../../shop/payment/presentation'
@@ -210,13 +211,15 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
             </p>
             {props.creator ? <div className={styles.creator}>{props.creator}</div> : null}
           </div>
-          <div className={styles.assetPrice}>
+          <div className={styles.assetPrice} data-testid="asset-price">
             <CurrencyTip currency="credits">
               {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.assetPriceIco} />}
             </CurrencyTip>
-            <span title={formatCreditsFull(props.priceCredits)}>
+            <span title={formatCreditsFull(props.priceCredits)} aria-hidden="true">
               {formatCredits(props.priceCredits)}
             </span>
+            {/* The exact price with its unit, for assistive technology: the coin beside it is decorative. */}
+            <span className={styles.srOnly}>{t('assetCard.credits', { count: props.priceCredits })}</span>
           </div>
         </div>
       </div>

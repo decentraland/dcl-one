@@ -19710,7 +19710,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "0e9ff1283d78404b628b6a0525de40825fa9674b6dd1b40f7c00baf77011adfd"
+      "sha256": "eb2c17c38c4baf918176acc5e48ee100082edf2373f2193270a7f210c62df3d4"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -21950,7 +21950,7 @@
     },
     {
       "path": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
-      "sha256": "acb0dc0ab764584d8624147ad298ea4c2047adc6cf21d10e2a0a2fa7a249d156"
+      "sha256": "a5a29a7a1a80ea9d971911133224d17c847196eb2aac2bdc88330e4daa05c455"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
@@ -22818,7 +22818,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "9b66a1d3980feee95401446bfa7093c658e8969a3368084a91be0a155acc568a"
+      "sha256": "9f8e73b4a0daa3648102e28f17a86bd3a41a122f54eecee3528a0fb00bff3d35"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -69735,6 +69735,21 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/shop/checkout/lib/currency.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/discovery/intl.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/discovery/intl.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/discovery/intl.ts",
       "kind": "test:runtime"
     },
     {

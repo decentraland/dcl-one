@@ -296,6 +296,7 @@ export {
   CurrencyTip,
   CurrencyTips,
   currencyTipLabel,
+  useCurrencyName,
   useCurrencyTip,
   useCurrencyTipsOn
 } from './components/CurrencyTip/CurrencyTip'

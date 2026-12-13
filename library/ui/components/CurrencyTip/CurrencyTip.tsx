@@ -28,6 +28,14 @@ export function useCurrencyTipsOn(): boolean {
   return useContext(TipsContext).on
 }
 
+/**
+ * The name a mark's tip gives its currency, on this host's chains, with or without the tips: for an amount's own text
+ * and title, so they name the same MANA as its mark ("MANA on Sepolia" on a test build, "MANA on Ethereum" with no host).
+ */
+export function useCurrencyName(currency: TipCurrency): string {
+  return currencyTipLabel(currency, useContext(TipsContext).chains)
+}
+
 /** The currency a mark draws: Credits, or MANA on a network (its chain, when the mark knows it). */
 export type TipCurrency = 'credits' | { network: 'ethereum' | 'polygon' | 'matic' | undefined; chainId?: number | null }
 
