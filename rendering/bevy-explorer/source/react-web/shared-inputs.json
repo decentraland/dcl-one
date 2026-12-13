@@ -20765,11 +20765,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "5cfe287860df343f3c47704c2d24c17dc49e0a0525840bcd312c6cc7a3692fcd"
+      "sha256": "87cc339f225e4ba11c3cb1f5e5dcbd3116c7b5a05a35585ce24ab639b327ef14"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "7c4c6af8318e198a7a963a909b58c13886cb5518e2d37bf0f6e01535f06b72e4"
+      "sha256": "a3a2cd693080291b73e009cc65837d6509a47ef4ad4dfc11e74aa5875309f994"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -73089,6 +73089,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/components/SearchBar/useSearchOptions.ts",
       "kind": "native:runtime"
     },
@@ -73115,6 +73130,21 @@
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
     {

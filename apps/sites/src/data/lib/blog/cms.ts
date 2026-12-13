@@ -67,7 +67,7 @@ function withoutReserved(categories: BlogCmsCategory[]): BlogCmsCategory[] {
 }
 
 /** The search memo's key: the query as the CMS matches it (case and spacing do not change results). */
-export const normalizeSearchQuery = (q: string): string => q.trim().replace(/\s+/g, " ").toLowerCase();
+export const normalizeSearchQuery = (q: string): string => q.replace(/[\\\s]+/g, " ").trim().toLowerCase();
 
 type Params = Record<string, string | number | undefined>;
 
@@ -266,7 +266,10 @@ export function createBlogCms(base: string) {
      * 100-item limit, SEARCH_MAX_PAGES), kept briefly in a bounded memo keyed by the normalized query.
      */
     search(q: string, pages: number): Promise<BlogPage> {
-      return searchMemo(normalizeSearchQuery(q), Math.min(Math.max(pages, 1), SEARCH_MAX_PAGES));
+      const normalized = normalizeSearchQuery(q);
+      // The CMS returns its unfiltered listing when there are no searchable tokens.
+      if (!/[\p{L}\p{N}]/u.test(normalized)) return Promise.resolve({ posts: [], total: 0 });
+      return searchMemo(normalized, Math.min(Math.max(pages, 1), SEARCH_MAX_PAGES));
     },
 
     /**
