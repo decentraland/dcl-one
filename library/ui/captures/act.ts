@@ -2,7 +2,7 @@
 // the one match in every shown region of its scope, scrolled into view, checked to be the one thing there that takes
 // the input, then pressed, tapped or typed into through the browser's input pipeline, so hover, press, focus and pointer
 // handlers behave as for a person.
-import type { CaptureAction, CaptureName } from './flow'
+import type { CaptureAction, CaptureName, CaptureStep } from './flow'
 import { describeTarget, nameMatches, scopeOn } from './flow'
 
 type Session = { send: (method: string, params?: Record<string, unknown>) => Promise<unknown> }
@@ -34,12 +34,13 @@ function replacedNode(error: unknown): boolean {
 /** Why the target is not ready for input yet, or where to give it. */
 type Found = { point: Point; objectId: string } | { not: string }
 
-async function find(
+/** The one node of `role` named `name` in every shown region of `within`, or why there is not one. */
+async function match(
   session: Session,
   role: string,
   name: CaptureName,
   within: string | undefined
-): Promise<Found> {
+): Promise<{ node: AXNode } | { not: string }> {
   const { root } = (await session.send('DOM.getDocument', { depth: 0 })) as {
     root: { nodeId: number }
   }
@@ -76,7 +77,19 @@ async function find(
   }
   if (!matches.size) return { not: 'is missing' }
   if (matches.size > 1) return { not: `matches ${matches.size} elements` }
-  const [node] = [...matches.values()] as [AXNode]
+  return { node: [...matches.values()][0]! }
+}
+
+/** Where the one node of `role` named `name` in `within` takes input, or why it does not yet. */
+async function find(
+  session: Session,
+  role: string,
+  name: CaptureName,
+  within: string | undefined
+): Promise<Found> {
+  const matched = await match(session, role, name, within)
+  if ('not' in matched) return matched
+  const { node } = matched
   if (
     node.properties?.some(
       (property) => property.name === 'disabled' && property.value.value === true
@@ -133,10 +146,95 @@ async function target(
   }
 }
 
-async function press(session: Session, point: Point, touch: boolean) {
+type CheckedControl = NonNullable<CaptureStep['checked']>
+
+/** Why the one node `control` names in `within` is not checked now, or null when it is (as aria-checked or a checkbox's own). */
+async function uncheckedNow(
+  session: Session,
+  control: CheckedControl,
+  within: string | undefined
+): Promise<string | null> {
+  const matched = await match(session, control.role, control.name, within).catch(
+    (error: unknown): { not: string } => {
+      if (replacedNode(error)) return { not: 'was replaced while it was looked up' }
+      throw error
+    }
+  )
+  if ('not' in matched) return matched.not
+  const state = matched.node.properties?.find((property) => property.name === 'checked')?.value
+    .value
+  if (String(state) === 'true') return null
+  return state === 'mixed' ? 'is partly checked' : 'is not checked'
+}
+
+const describeControl = (control: CheckedControl, within: string | undefined) =>
+  `${describeTarget(control.role, control.name)}${within ? ` in ${within}` : ''}`
+
+/**
+ * Waits, while the page settles, until the one node of `control`'s role and name in its scope is checked; then, once
+ * `timeout` ms pass, names what is wrong with it.
+ */
+export async function whenChecked(
+  session: Session,
+  control: CheckedControl,
+  { timeout, viewport }: { timeout: number; viewport: string }
+): Promise<void> {
+  const within = scopeOn(control.within, viewport)
+  const end = Date.now() + timeout
+  for (;;) {
+    const unchecked = await uncheckedNow(session, control, within)
+    if (unchecked === null) return
+    if (Date.now() >= end) throw new Error(`${describeControl(control, within)} ${unchecked}`)
+    await new Promise((resolve) => setTimeout(resolve, POLL))
+  }
+}
+
+/**
+ * Reads `control` once more, as the settled frame is about to be taken: settling (a late picture, an animation's end) may
+ * have unchecked it since `whenChecked` saw it checked. Null when it still is, or what is wrong with it, named.
+ */
+export async function stillChecked(
+  session: Session,
+  control: CheckedControl,
+  { viewport }: { viewport: string }
+): Promise<string | null> {
+  const within = scopeOn(control.within, viewport)
+  const unchecked = await uncheckedNow(session, control, within)
+  return unchecked === null
+    ? null
+    : `${describeControl(control, within)} ${unchecked} once the page settled`
+}
+
+/** How long a tapped control may stay drawn pressed after the touch ends, and how often that is looked at. */
+const RELEASE_TIMEOUT = 2_000
+const RELEASE_POLL = 20
+
+/**
+ * Waits until nothing is drawn pressed (`:active`). After a tap the browser keeps the tapped control pressed for a moment
+ * (its minimum active interval), so an image taken in it draws the control pressed and one taken after it does not. It
+ * is waited out, with no other input: no move, no second touch, nothing that could press or hover another control.
+ */
+async function released(session: Session, tapped: string): Promise<void> {
+  const end = Date.now() + RELEASE_TIMEOUT
+  for (;;) {
+    const { result } = (await session.send('Runtime.evaluate', {
+      expression: `document.querySelector(':active') === null`,
+      returnByValue: true
+    })) as { result?: { value?: unknown } }
+    if (result?.value === true) return
+    if (Date.now() >= end)
+      throw new Error(
+        `${tapped} stayed drawn pressed (:active) ${RELEASE_TIMEOUT} ms after the tap`
+      )
+    await new Promise((resolve) => setTimeout(resolve, RELEASE_POLL))
+  }
+}
+
+async function press(session: Session, point: Point, touch: boolean, tapped: string) {
   if (touch) {
     await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
     await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await released(session, tapped)
     return
   }
   await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
@@ -174,12 +272,12 @@ export async function act(
   if ('click' in action) {
     const { role, name, within } = action.click
     const { point } = await target(session, role, name, scopeOn(within, viewport), timeout)
-    await press(session, point, touch)
+    await press(session, point, touch, describeTarget(role, name))
     return
   }
   const { role, name, within, text } = action.type
   const { point, objectId } = await target(session, role, name, scopeOn(within, viewport), timeout)
-  await press(session, point, touch)
+  await press(session, point, touch, describeTarget(role, name))
   const { result } = (await session.send('Runtime.callFunctionOn', {
     objectId,
     functionDeclaration:

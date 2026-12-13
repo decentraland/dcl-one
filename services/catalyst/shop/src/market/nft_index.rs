@@ -667,19 +667,15 @@ pub async fn fold(
     since: Option<i64>,
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<FoldCounts> {
-    let since = since.unwrap_or(-1);
     let mut tx = pool.begin().await?;
     fold_settings(&mut tx).await?;
-    // The statistics the bulk insert of a catch-up has not produced yet
-    // decide the rebuild's plan; a steady-state fold keeps the ones
-    // autovacuum maintains.
-    super::chain_walk::analyze_if_stale(&mut tx, "shop", "nft_event", since < 0).await?;
+    let range = chain_walk::EventLog::Nfts.prepare(&mut tx, since).await?;
     owner.check(&mut tx).await?;
     let contracts: Vec<String> = sqlx::query_scalar("SELECT contract_address FROM shop.nft_contract WHERE network = $1 AND refold_owed FOR UPDATE")
         .bind(net.db_name())
         .fetch_all(&mut *tx)
         .await?;
-    let plan = if since >= 0 {
+    let plan = range.plan(async |since| {
         let (touched, events): (i64, bool) = sqlx::query_as(COUNT_TOUCHED_SQL)
             .bind(net.db_name())
             .bind(since)
@@ -691,10 +687,9 @@ pub async fn fold(
                 .execute(&mut *tx)
                 .await?;
         }
-        chain_walk::FoldPlan::classify(since, events || !contracts.is_empty())
-    } else {
-        chain_walk::FoldPlan::Rebuild
-    };
+        Ok(events || !contracts.is_empty())
+    }).await?;
+    let since = range.since();
     let (nfts, orders) = if plan == chain_walk::FoldPlan::Idle {
         (0, 0)
     } else {
@@ -1394,7 +1389,6 @@ impl ChainIndex for NftIndex {
         owner: &chain_walk::Owner,
         cursor: Option<(u64, &str)>,
     ) -> anyhow::Result<chain_walk::Spent> {
-        self.reset();
         // The private legacy order build spends a bounded share of this
         // pass. A restart resumes at the last committed step.
         let deadline = std::time::Instant::now() + LEGACY_BOOK_REBUILD_PER_PASS;

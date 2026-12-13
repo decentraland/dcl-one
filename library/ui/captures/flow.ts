@@ -26,6 +26,11 @@ export type CaptureStep = {
   shows: readonly string[]
   /** The region `shows` is read in (a CSS selector; its last visible match), so text behind a dialog proves nothing. */
   within?: string
+  /**
+   * A control the step leaves checked, found as an action's target is (the one match in every shown region of its scope):
+   * a change only a control's state shows, as a picked payment row, which the texts of `shows` cannot prove.
+   */
+  checked?: { role: string; name: CaptureName; within?: CaptureScope }
   /** A gate the page holds a response at (a wallet's prompt, a relay's answer): opened once this step is captured. */
   release?: string
   /**
@@ -99,7 +104,7 @@ export function scopeOn(scope: CaptureScope | undefined, viewport: string): stri
   return selector
 }
 
-/** Throws when an action of `flow` names its scope by viewport and leaves out one of `viewports`. */
+/** Throws when an action or checked control of `flow` names its scope by viewport and leaves out one of `viewports`. */
 export function checkScopes(flow: CaptureFlowInfo, viewports: readonly string[]): void {
   for (const step of flow.steps) {
     const target =
@@ -108,6 +113,7 @@ export function checkScopes(flow: CaptureFlowInfo, viewports: readonly string[])
     for (const viewport of viewports)
       try {
         scopeOn(target?.within, viewport)
+        scopeOn(step.checked?.within, viewport)
       } catch (error) {
         throw new Error(
           `Capture flow ${flow.id}: step ${step.id} ${error instanceof Error ? error.message : String(error)}`,

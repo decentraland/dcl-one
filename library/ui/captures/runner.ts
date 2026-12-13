@@ -11,12 +11,13 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
-import { act } from './act'
+import { act, stillChecked, whenChecked } from './act'
 import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from './flow'
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
 import {
   checkOutputFiles,
+  manifestId,
   checkViewIds,
   imageSize,
   outputFile,
@@ -128,6 +129,37 @@ const SHOWN = (shows: readonly string[], within?: string) => `(async (shows) => 
     await new Promise((resolve) => requestAnimationFrame(resolve))
   } while (Date.now() < end)
 })(${JSON.stringify(shows)})`
+
+/**
+ * `run`, named for its failure: `<where>: <operation>: <what failed>`, the error it threw kept as the cause. For the steps
+ * around a flow that are not its own (listing the flows, sizing a viewport, emptying storage, loading a page), whose own
+ * errors name neither the viewport nor the flow.
+ */
+export async function failingAs<T>(
+  where: string,
+  operation: string,
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    throw new Error(
+      `${where}: ${operation}: ${error instanceof Error ? error.message : String(error)}`,
+      {
+        cause: error
+      }
+    )
+  }
+}
+
+/**
+ * Loads `url` in the page. A load the browser could not complete (its error text: a refused connection, an answer it
+ * downloads) fails here, where it happened, not later as a page with nothing of the app on it.
+ */
+async function load(session: Session, url: string): Promise<void> {
+  const result = (await session.navigate(url)) as { errorText?: string } | undefined
+  if (result?.errorText) throw new Error(`the browser could not load ${url}: ${result.errorText}`)
+}
 
 async function evaluate<T>(session: Session, expression: string): Promise<T> {
   const result = (await session.send('Runtime.evaluate', {
@@ -452,8 +484,11 @@ export async function capture(
 
     // The page the flows are listed on is a page like a flow's: what it does is checked, and it is closed the same way.
     const listing = marks()
-    await opened.navigate(address)
-    const flows = await evaluate<CaptureFlowInfo[]>(opened, 'window.captureFlows()')
+    const LIST = "the flows' list"
+    await failingAs(LIST, 'loading the page that lists them', () => load(opened, address))
+    const flows = await failingAs(LIST, 'reading them (captureFlows)', () =>
+      evaluate<CaptureFlowInfo[]>(opened, 'window.captureFlows()')
+    )
     checkViewIds(flows.map((flow) => flow.id))
     for (const flow of flows) checkFlow(flow)
     const selected = selectViews(
@@ -510,44 +545,60 @@ export async function capture(
     release = await prepareOut(options.out)
 
     const captures: ManifestEntry[] = []
+    // Whether touch input is on: the browser's, so it outlives a viewport, and a desktop after a phone turns it off
+    // (left on, the desktop's pages would match hover: none and pointer: coarse, and draw as a phone's).
+    let touch = false
     for (const viewport of options.viewports) {
-      await opened.send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: options.scale,
-        mobile: viewport.mobile
-      })
+      await failingAs(viewport.name, 'sizing the window', () =>
+        opened.send('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width,
+          height: viewport.height,
+          deviceScaleFactor: options.scale,
+          mobile: viewport.mobile
+        })
+      )
       // Scrollbars take no room and draw nothing, on every platform: Linux's take 15px of a page taller than the window
       // and macOS's take none, so the same tree lays out alike wherever it runs.
-      await opened.send('Emulation.setScrollbarsHidden', { hidden: true })
-      let touch = false
+      await failingAs(viewport.name, 'hiding the scrollbars', () =>
+        opened.send('Emulation.setScrollbarsHidden', { hidden: true })
+      )
       for (const id of selected) {
         const flow = flows.find((candidate) => candidate.id === id)!
         // A phone's flow is tapped; a view takes no input, and draws as C1 did.
         const tapped = viewport.mobile && !flow.view
+        const setUp = `${viewport.name} ${id}`
         if (tapped !== touch) {
-          await opened.send('Emulation.setTouchEmulationEnabled', {
-            enabled: tapped,
-            maxTouchPoints: 5
-          })
+          await failingAs(
+            setUp,
+            tapped ? 'turning touch input on' : 'turning touch input off',
+            () =>
+              opened.send('Emulation.setTouchEmulationEnabled', {
+                enabled: tapped,
+                maxTouchPoints: 5
+              })
+          )
           touch = tapped
         }
         // A fresh page per flow: nothing one flow leaves behind (focus, a portal, a timer) reaches the next. Storage
         // outlives a navigation on the same origin, so it is emptied first, once the last page is closed and can write
         // no more: a purchase one flow left pending is not the next one's.
-        await opened.send('Storage.clearDataForOrigin', {
-          origin: new URL(address).origin,
-          storageTypes: 'all'
-        })
+        await failingAs(setUp, "emptying the origin's storage before its page loads", () =>
+          opened.send('Storage.clearDataForOrigin', {
+            origin: new URL(address).origin,
+            storageTypes: 'all'
+          })
+        )
         held.answer(flow.answers ?? [])
         // What goes wrong as the page loads is its first step's: `since` is carried from the last page's closing.
-        await opened.navigate(address)
+        await failingAs(setUp, 'loading its page', () => load(opened, address))
         // A tap leaves the browser's highlight over what was tapped for a moment after it: the browser's, not the app's,
         // and caught or missed by the timing of the capture. It is inherited, so the page's root turns it off.
         if (touch)
-          await evaluate(
-            opened,
-            `document.documentElement.style.webkitTapHighlightColor = 'transparent'`
+          await failingAs(setUp, 'turning off the tap highlight', () =>
+            evaluate(
+              opened,
+              `document.documentElement.style.webkitTapHighlightColor = 'transparent'`
+            )
           )
         // A handoff as the page loads is kept: its first step's.
         let calledBack = 0
@@ -590,6 +641,12 @@ export async function capture(
                 }
                 doing = 'waiting for its texts'
                 await evaluate(opened, SHOWN(step.shows, step.within))
+                doing = 'waiting for its checked control'
+                if (step.checked)
+                  await whenChecked(opened, step.checked, {
+                    timeout: SHOWS_TIMEOUT,
+                    viewport: viewport.name
+                  })
                 doing = 'settling'
                 await evaluate(opened, SETTLE)
               })(),
@@ -616,6 +673,16 @@ export async function capture(
             found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
           for (const text of missingTexts(page.text, step.shows))
             found.push(`does not show ${JSON.stringify(text)}`)
+          // Read again just before the frame: the settled page is the one captured.
+          if (step.checked) {
+            const control = step.checked
+            const unchecked = await within(
+              stillChecked(opened, control, { viewport: viewport.name }),
+              VIEW_TIMEOUT,
+              'reading its checked control again'
+            )
+            if (unchecked) found.push(unchecked)
+          }
           if (found.length) throw new Error(`${where}:\n${found.join('\n')}`)
 
           const shot = (await opened.send('Page.captureScreenshot', {
@@ -648,7 +715,7 @@ export async function capture(
           await writeFile(destination, Buffer.from(shot.data, 'base64'))
           const written = await readFile(destination)
           const entry: ManifestEntry = {
-            id: flow.view ? id : `${id}/${step.id}`,
+            id: manifestId(flow, index),
             title: flow.view ? flow.title : `${flow.title}: ${step.title}`,
             viewport: viewport.name,
             file,

@@ -135,6 +135,9 @@ const CREDITS_SALE = {
 };
 const OPEN = { id: "item", title: "The item page", shows: ["Nacho Hat"] };
 const TOKEN_OPEN = { id: "token", title: "The token page", shows: ["Nacho Hat #42"] };
+// The dialog's Polygon MANA row. Picking it adds no text (the row's name is on the dialog either way), so the step that
+// picks it requires the row checked: a press that never picks it fails there, not at the Buy after it.
+const MANA_ROW = { pattern: "^polygon mana", flags: "i" };
 /**
  * The page's Buy, where the buyer sees it: the payment panel's on a desktop, and on a phone the bar pinned to the bottom
  * while the panel's buttons are below the fold. Both are drawn on a phone, so the flow names which by viewport.
@@ -185,7 +188,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       OPEN,
       { id: "method", title: "Buy asks how to pay", act: BUY_NOW, shows: ["Choose your payment method"], within: DIALOG },
-      { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: { pattern: "^polygon mana", flags: "i" }, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG },
+      { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: MANA_ROW, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG, checked: { role: "checkbox", name: MANA_ROW, within: DIALOG } },
       { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "CollectionStore"], within: DIALOG },
       { id: "approving", title: "Approve sends the approval", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "relay" },
       { id: "processing", title: "The sale is sent", shows: ["Completing your purchase…"], within: DIALOG, release: "relay" },
@@ -214,7 +217,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       OPEN,
       { id: "method", title: "Buy asks how to pay", act: BUY_NOW, shows: ["Choose your payment method"], within: DIALOG },
-      { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: { pattern: "^polygon mana", flags: "i" }, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG },
+      { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: MANA_ROW, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG, checked: { role: "checkbox", name: MANA_ROW, within: DIALOG } },
       { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "CollectionStore"], within: DIALOG },
       { id: "approving", title: "Approve asks the wallet", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "wallet" },
       { id: "signing", title: "The wallet signs the sale", shows: ["Completing your purchase…"], within: DIALOG, release: "wallet" },
@@ -382,9 +385,10 @@ function control(id: string, title: string, of: string, change: Pick<BuyScenario
 }
 
 /**
- * The effects' negative controls (buy.browser.test.ts, with `?controls`): each one of the flows above, sending one thing
- * elsewhere, so its run must fail on the flow's own effects. The addresses keep the first and last digits of the ones
- * they stand in for.
+ * The negative controls (buy.browser.test.ts, with `?controls`): each one of the flows above with one thing changed, so
+ * its run must fail. Sending one thing elsewhere, or losing a press the effects tell, fails on the flow's own effects (the
+ * addresses keep the first and last digits of the ones they stand in for); losing the press that picks the Polygon MANA
+ * row fails at the step that picks it.
  */
 export const CONTROLS: BuyFlow[] = [
   control("shop/control/destination", "The Ethereum order sent to another contract", "shop/buy/ethereum-web3", {
@@ -396,5 +400,11 @@ export const CONTROLS: BuyFlow[] = [
   }),
   control("shop/control/dead-checkout", "The cart's second Checkout press never reaching the cart", "shop/buy/ethereum-item", {
     swallow: { button: /^checkout$/i, press: 2 },
+  }),
+  control("shop/control/unpicked-mana-web2", "The email account's MANA row never picked", "shop/buy/polygon-web2-mana", {
+    swallow: { button: /^polygon mana/i, press: 1 },
+  }),
+  control("shop/control/unpicked-mana-web3", "The wallet's MANA row never picked", "shop/buy/polygon-web3-mana", {
+    swallow: { button: /^polygon mana/i, press: 1 },
   }),
 ];

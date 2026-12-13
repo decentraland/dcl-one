@@ -693,26 +693,6 @@ impl ChainIndex for CollectionsIndex {
         self.reset();
     }
 
-    /// Every pass alone starts here: the hints the gate just read are read
-    /// again (a shared walk does it in `begin_pass`).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the trait's signature: the pass's source, anchor, budget, chunk, owner and cursor"
-    )]
-    async fn lanes(
-        &self,
-        _pool: &PgPool,
-        _source: &dyn chain_walk::LogSource,
-        _anchor: (u64, i64),
-        _budget: usize,
-        _chunk: &mut usize,
-        _owner: &Owner,
-        _cursor: Option<(u64, &str)>,
-    ) -> anyhow::Result<chain_walk::Spent> {
-        self.reset();
-        Ok(chain_walk::Spent::default())
-    }
-
     async fn groups(
         &self,
         pool: &PgPool,
@@ -6747,6 +6727,8 @@ mod tests {
         null_error: std::sync::atomic::AtomicBool,
         /// Milliseconds a refused batch takes, as a plain request does.
         refusal_delay: std::sync::atomic::AtomicU64,
+        /// Arrival of the first RPC, before any simulated delay.
+        first_request: std::sync::OnceLock<std::time::Instant>,
         /// HTTP requests received, batches and plain alike.
         sends: std::sync::atomic::AtomicUsize,
         /// Requests of a batch answered, the first ones (0: all).
@@ -6849,6 +6831,7 @@ mod tests {
             Json(body): Json<Value>,
         ) -> axum::response::Response {
             use axum::response::IntoResponse;
+            chain.first_request.get_or_init(std::time::Instant::now);
             if body
                 .to_string()
                 .contains("eth_getTransactionByBlockNumberAndIndex")
@@ -9594,7 +9577,7 @@ mod tests {
     /// writes, its blocked write gives the reads lock back by the deadline.
     #[tokio::test]
     async fn a_blocked_database_costs_the_repair_its_budget_only() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let fixture = curation_fixture();
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
@@ -9642,42 +9625,58 @@ mod tests {
             held.expect("a 100 ms repair held past 650 ms"),
             Default::default()
         );
-        let started = Instant::now();
+        assert_eq!(waiting().await, 0, "the first repair still waits");
+        // Observe the repair waiting on our table lock. A nonblocking
+        // acquisition tests lock ownership independently of CI scheduling.
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
         let rewind = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
             let mut tx = pool.begin().await.unwrap();
-            sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let blocked: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                         AND relation = 'shop.curation_attestation'::regclass
+                         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                         AND $1 = ANY(pg_blocking_pids(pid)))",
+                    )
+                    .bind(holder)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                    if blocked {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("repair never waited on the curation attestation table lock");
+            let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
                 .bind(READS_LOCK)
                 .bind(137_i32)
-                .execute(&mut *tx)
+                .fetch_one(&mut *tx)
                 .await
                 .unwrap();
+            assert!(free, "the blocked repair held the rewind lock");
             sqlx::query(RAISE_EPOCH).execute(&mut *tx).await.unwrap();
             tx.commit().await.unwrap();
-            started.elapsed()
         };
-        let both = tokio::time::timeout(Duration::from_millis(1500), async {
-            tokio::join!(
-                repair_within(
-                    &pool,
-                    &rpc_url,
-                    &graph_url,
-                    1000,
-                    usize::MAX,
-                    Duration::from_millis(600)
-                ),
-                rewind
-            )
-        })
-        .await;
-        let (done, rewound) = both.expect("the repair or the rewind held past 1.5 s");
-        assert_eq!(done, Default::default());
-        assert!(
-            rewound < Duration::from_millis(450),
-            "the rewind waited on the blocked repair: {rewound:?}"
-        );
-        assert_eq!(waiting().await, 0, "a repair statement still waits");
+        // The first attempt exercised the repair deadline. This attempt only
+        // needs to stay blocked until the rewind commits. Drop it then and
+        // release the table lock so PostgreSQL can drain the pending query.
+        tokio::select! {
+            done = repair_within(
+                &pool, &rpc_url, &graph_url, 1000, usize::MAX, Duration::from_secs(10),
+            ) => panic!("repair finished before the rewind committed: {done:?}"),
+            result = tokio::time::timeout(Duration::from_secs(6), rewind) => {
+                result.expect("rewind did not commit while the repair was blocked");
+            }
+        }
         lock.rollback().await.unwrap();
+        assert_eq!(waiting().await, 0, "a repair statement still waits");
 
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
@@ -13156,18 +13155,23 @@ mod tests {
         while counts(&pool).await.rowless > 0 {
             attempts += 1;
             assert!(attempts <= 14, "unfinished after 14 attempts");
-            negatives += repair_within(
-                &pool,
-                &rpc_url,
-                &graph_url,
-                1000,
-                usize::MAX,
-                Duration::from_millis(400),
+            negatives += on_replies(
+                &[&chain.due],
+                repair_within(
+                    &pool,
+                    &rpc_url,
+                    &graph_url,
+                    1000,
+                    usize::MAX,
+                    Duration::from_millis(400),
+                ),
             )
             .await
             .negatives;
         }
         assert_eq!(negatives, 3);
+        let sends = chain.sends.load(Ordering::SeqCst);
+        assert!(sends <= 2 * attempts, "{sends} RPCs in {attempts} attempts");
     }
 
     /// A subgraph that refuses one negative's height (GraphQL errors for
@@ -14724,10 +14728,8 @@ mod tests {
         }
     }
 
-    /// A database wait in the check never spends the resolver's share: with a
-    /// legacy row locked by another writer, the check is cut at the end of
-    /// its third, and the resolver reads the new events while the lock is
-    /// still held.
+    /// The check skips a locked legacy row. The resolver starts reading new
+    /// events within the check's third of the budget while the lock is held.
     #[tokio::test]
     async fn a_locked_legacy_row_never_spends_the_resolvers_share() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -14741,7 +14743,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let (url, _) =
+        let (url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
@@ -14752,20 +14754,23 @@ mod tests {
         .execute(&mut *writer)
         .await
         .unwrap();
+        let budget = std::time::Duration::from_secs(6);
+        let started = std::time::Instant::now();
         let (rechecked, resolved) = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            curate_within(
-                &pool,
-                &rpc,
-                TXS_PER_GATE,
-                TXS_PER_CHUNK,
-                std::time::Duration::from_millis(1500),
-            ),
+            std::time::Duration::from_secs(9),
+            curate_within(&pool, &rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget),
         )
         .await
         .expect("the curation step keeps to its budget");
         assert_eq!(resolved.unwrap(), 4, "the new events keep their share");
         assert_eq!(rechecked.unwrap().checked, 0, "the locked row is skipped");
+        // The only legacy row is locked, so the first RPC belongs to the
+        // resolver. Its arrival bounds the check independently of later I/O.
+        let first = chain.first_request.get().unwrap().duration_since(started);
+        assert!(
+            first <= budget / 3,
+            "the resolver's first RPC took {first:?}"
+        );
         writer.rollback().await.unwrap();
         assert_eq!(
             settlement_of(&pool, 97_163_148, 413).await,

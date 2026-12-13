@@ -275,8 +275,6 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.payWith": "Pay with",
   "itemDetail.creditsOption": "Credits",
   "itemDetail.manaOption": "MANA",
-  "itemDetail.mixedOption": "Use {credits} from your balance first and pay the other {mana} MANA from your wallet.",
-  "itemDetail.buyWithMixed": "Buy with Credits and MANA",
   "itemDetail.topUp": "Top up Credits",
   "itemDetail.topUpShort": "You need {credits} more to buy this with Credits.",
   "itemDetail.connectWallet": "Connect a wallet",

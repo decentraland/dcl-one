@@ -364,8 +364,11 @@ the extract's output columns with the manifest, and with `TARGET_DATABASE_URL`
 set it runs each load against an empty `stage` and rolls back.
 `tooling/tests/test_migration.py` does the latter against a fresh rendering of
 `schemas/`, so a schema change that breaks a mapping fails the tooling tests.
-Its database tests start a throwaway cluster with `initdb`, or use the server
-at `MIGRATION_TEST_SERVER_URL`. They create and drop databases there, under
+The content cases run separately in `tooling/tests/test_migration_content.py`.
+Run both suites from the repository root with
+`python3 tooling/run-unittest-parallel.py -s tooling/tests -p test_migration.py -p test_migration_content.py`.
+Each suite starts a throwaway cluster with `initdb` or uses the server at
+`MIGRATION_TEST_SERVER_URL`. The suites create and drop databases there, under
 per-run names they drop again afterwards; a server that is not local also
 needs `MIGRATION_TEST_SERVER_DISPOSABLE=1`. Under `CI` a missing `psql` or a
 `schemas/` that does not apply fails these tests instead of skipping them.

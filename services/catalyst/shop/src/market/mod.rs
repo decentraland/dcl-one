@@ -91,6 +91,7 @@ pub mod definitions;
 pub mod ethereum_bid_history;
 mod ethereum_bid_refold;
 pub mod ethereum_sales;
+mod event_index;
 pub mod features;
 pub mod federation;
 mod historical;

@@ -13,7 +13,11 @@ const protocolError = (message: string) =>
  * A page with one button "Buy", whose lookup answers as `fail` says on each call of a method (its nth call failing
  * with the error given), and records every call.
  */
-function page(fail: Record<string, (call: number) => Error | null> = {}) {
+function page(
+  fail: Record<string, (call: number) => Error | null> = {},
+  /** Whether nothing is drawn pressed, on the nth look after a tap. */
+  releasedOn: (call: number) => boolean = () => true
+) {
   const calls: string[] = []
   const counts = new Map<string, number>()
   const session = {
@@ -43,13 +47,16 @@ function page(fail: Record<string, (call: number) => Error | null> = {}) {
           return { object: { objectId: 'buy' } }
         case 'Runtime.callFunctionOn':
           return { result: { value: null } }
+        case 'Runtime.evaluate':
+          return { result: { value: releasedOn(call) } }
         default:
           return {}
       }
     }
   }
   const presses = () => calls.filter((method) => method === 'Input.dispatchMouseEvent').length
-  return { session, calls, presses }
+  const touches = () => calls.filter((method) => method === 'Input.dispatchTouchEvent').length
+  return { session, calls, presses, touches }
 }
 
 const BUY = { click: { role: 'button', name: 'Buy' } }
@@ -100,5 +107,33 @@ describe('when the lookup or the input fails otherwise', () => {
     await expect(act(session, BUY, at)).rejects.toThrow('No node with given id found')
     // The move, then the press that failed: nothing after it, and no second click.
     expect(presses()).toBe(2)
+  })
+})
+
+describe('when a tap leaves its target drawn pressed for a moment', () => {
+  const tap = { ...at, touch: true, viewport: 'mobile' }
+
+  it('should wait until nothing is drawn pressed, touching and moving nothing else', async () => {
+    const { session, calls, touches, presses } = page({}, (call) => call >= 3)
+    await act(session, BUY, tap)
+    expect(calls.filter((called) => called === 'Runtime.evaluate')).toHaveLength(3)
+    // One touch start and one touch end: no second touch, and no mouse.
+    expect(touches()).toBe(2)
+    expect(presses()).toBe(0)
+    expect(calls.at(-1)).toBe('Runtime.evaluate')
+  })
+
+  it('should name the target once it stays drawn pressed past the wait', async () => {
+    const { session, touches } = page({}, () => false)
+    await expect(act(session, BUY, tap)).rejects.toThrow(
+      'button "Buy" stayed drawn pressed (:active) 2000 ms after the tap'
+    )
+    expect(touches()).toBe(2)
+  })
+
+  it('should not wait after a click: the mouse is released at once', async () => {
+    const { session, calls } = page({}, () => false)
+    await act(session, BUY, at)
+    expect(calls).not.toContain('Runtime.evaluate')
   })
 })
