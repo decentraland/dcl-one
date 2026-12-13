@@ -76,7 +76,6 @@ const creditPart: NonNullable<FakeHandlers["authorizeCredit"]> = ({ body }) => {
   const one = batchAuthorization([{ usdPriceCents: cents }]);
   return { ...one, credit: { ...one.credit, amount: MANA.toString(), availableAmount: MANA.toString() }, maxCreditedValue: MANA.toString(), usdCents: cents };
 };
-/** A Credits purchase of the store item: authorized by the node, signed on Polygon, relayed as the Credits paying the store. */
 /** A MANA purchase of the store item: the store approved to take the MANA, then the store's sale, both relayed on Polygon. */
 const MANA_SALE = {
   node: [],
@@ -84,6 +83,7 @@ const MANA_SALE = {
   relayed: ["approve 0x214f…75ae", "buy 0x0000…c011 #7"],
   wallet: ["sign on 137", "sign on 137"],
 };
+/** A Credits purchase of the store item: authorized by the node, signed on Polygon, relayed as the Credits paying the store. */
 const CREDITS_SALE = {
   node: ["authorizeCreditBatch", "reportCreditSubmission"],
   receipts: ["success"],
