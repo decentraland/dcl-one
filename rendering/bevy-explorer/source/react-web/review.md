@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
+storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
+`mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
+tier-1, in `library/ui/apps/hud/test`: `hosted/gallery.page.test.tsx`, `reelGrid.test.tsx`.
+
 **Updating baselines** (only when the change is intentional):
 ```bash
 pnpm run test:visual:update      # regenerates the PNGs
@@ -859,6 +864,13 @@ Expectations:
   mock bridge's reels.
 - **Failures**: a failed first page shows an error with RETRY, never the empty reel; a failed later
   page ends the grid with a RETRY row, and paging waits for it instead of asking on every scroll.
+- **The header** is a 68px band of 50% black, darker than the other menu pages' band. The storage
+  meter is there from the first frame: `Storage -/- photos taken` over an empty bar until the reel
+  answers with a limit, then the counts over the shared `ProgressBar` (240x10, named `Storage`, with
+  `N of M photos` as its value text). At the limit a warning mark shows right of the bar; the
+  pointer on it shows why (the shared HUD `Tooltip`), and the mark is an image named by the same
+  sentence. The first read shows the 60px `chase` `Spinner`. An empty reel shows the shared
+  `EmptyState` with the picture on the page's centre and the title and the line under it.
 - **The grid** (`ReelGrid`) mounts only the rows near the viewport; it reports what is on screen only
   once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:201,
   no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
