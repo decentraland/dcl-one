@@ -2,7 +2,7 @@ use anyhow::anyhow;
 use bevy::{
     asset::RenderAssetTransferPriority,
     ecs::system::SystemParam,
-    gltf::{Gltf, GltfLoaderSettings, GltfMesh},
+    gltf::{Gltf, GltfLoaderSettings, GltfMesh, GltfNode},
     platform::collections::HashMap,
     prelude::*,
 };
@@ -66,6 +66,7 @@ impl GltfResolver<'_, '_> {
 pub struct GltfMeshResolver<'w, 's> {
     gltf_resolver: GltfResolver<'w, 's>,
     gltf_meshes: Res<'w, Assets<GltfMesh>>,
+    gltf_nodes: Res<'w, Assets<GltfNode>>,
 }
 
 impl GltfMeshResolver<'_, '_> {
@@ -79,6 +80,18 @@ impl GltfMeshResolver<'_, '_> {
         scene_hash: &str,
         name: &str,
     ) -> Result<Option<Handle<Mesh>>, anyhow::Error> {
+        Ok(self
+            .resolve_mesh_with_skin(gltf_src, scene_hash, name)?
+            .map(|(mesh, _)| mesh))
+    }
+
+    /// The mesh, and whether a node of the glTF skins it.
+    pub fn resolve_mesh_with_skin(
+        &mut self,
+        gltf_src: &str,
+        scene_hash: &str,
+        name: &str,
+    ) -> Result<Option<(Handle<Mesh>, bool)>, anyhow::Error> {
         let Some(gltf) = self
             .gltf_resolver
             .resolve_gltf(gltf_src, scene_hash)?
@@ -116,8 +129,18 @@ impl GltfMeshResolver<'_, '_> {
             ));
         };
 
-        Ok(Some(primitive.mesh.clone()))
+        let skinned = skinned_by_node(gltf, &self.gltf_nodes, h_gltf_mesh);
+        Ok(Some((primitive.mesh.clone(), skinned)))
     }
+}
+
+/// Whether a node of `gltf` skins `mesh`.
+fn skinned_by_node(gltf: &Gltf, nodes: &Assets<GltfNode>, mesh: &Handle<GltfMesh>) -> bool {
+    gltf.nodes.iter().any(|h_node| {
+        nodes
+            .get(h_node)
+            .is_some_and(|node| node.skin.is_some() && node.mesh.as_ref() == Some(mesh))
+    })
 }
 
 #[derive(SystemParam)]
@@ -160,5 +183,73 @@ impl GltfMaterialResolver<'_, '_> {
             }
         };
         Ok(self.std_materials.get(h_gltf_material))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::gltf::GltfSkin;
+
+    use super::*;
+
+    fn node(mesh: &Handle<GltfMesh>, skin: Option<Handle<GltfSkin>>) -> GltfNode {
+        GltfNode {
+            index: 0,
+            name: String::new(),
+            children: Vec::new(),
+            mesh: Some(mesh.clone()),
+            skin,
+            transform: Transform::default(),
+            is_animation_root: false,
+            extras: None,
+        }
+    }
+
+    fn gltf(nodes: Vec<Handle<GltfNode>>) -> Gltf {
+        Gltf {
+            scenes: Vec::new(),
+            named_scenes: HashMap::default(),
+            meshes: Vec::new(),
+            named_meshes: HashMap::default(),
+            materials: Vec::new(),
+            named_materials: HashMap::default(),
+            nodes,
+            named_nodes: HashMap::default(),
+            skins: Vec::new(),
+            named_skins: HashMap::default(),
+            default_scene: None,
+            animations: Vec::new(),
+            named_animations: HashMap::default(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn a_mesh_is_skinned_only_when_a_node_with_a_skin_draws_it() {
+        let mut meshes = Assets::<GltfMesh>::default();
+        let mut skins = Assets::<GltfSkin>::default();
+        let mut nodes = Assets::<GltfNode>::default();
+        let empty_mesh = || GltfMesh {
+            index: 0,
+            name: String::new(),
+            primitives: Vec::new(),
+            extras: None,
+        };
+        let skinned = meshes.add(empty_mesh());
+        let unskinned = meshes.add(empty_mesh());
+        let skin = skins.add(GltfSkin {
+            index: 0,
+            name: String::new(),
+            joints: Vec::new(),
+            inverse_bind_matrices: Handle::default(),
+            extras: None,
+        });
+        let gltf = gltf(vec![
+            nodes.add(node(&skinned, Some(skin))),
+            nodes.add(node(&unskinned, None)),
+        ]);
+
+        assert!(skinned_by_node(&gltf, &nodes, &skinned));
+        assert!(!skinned_by_node(&gltf, &nodes, &unskinned));
     }
 }

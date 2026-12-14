@@ -27,9 +27,9 @@
 //!   made through the worlds routes (an allow-list removal, an access
 //!   setting or secret change, an operator block) reaches the running
 //!   sockets at once: the host is a [`RevocationSink`] of the worlds core
-//!   ([`SceneHostState::revoke`]); the `scene-host-sweep` job re-runs the
-//!   decision for every connected client as the safety net for changes made
-//!   elsewhere ([`SceneHostState::spawn_jobs`]). Presence is not proof of
+//!   ([`SceneHostState::revoke`]); mandatory `scene-host-authority` recovery
+//!   rechecks local connections even when optional scene maintenance is disabled
+//!   ([`SceneHostState::spawn_jobs`]). Presence is not proof of
 //!   permission.
 //! - **Redeploy**: the sweep also re-resolves each hosted scene and reloads
 //!   it when the active deployment moved (the old host needed the debugging
@@ -98,7 +98,7 @@ use crate::comms::world_identity::{Parcel, SceneId, WorldName, is_world_realm_na
 use crate::core::{Revocation, RevocationSink};
 use crate::http::{HttpClientCfg, Outbound};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::policy::{AccessGrant, Policy};
+use crate::policy::Policy;
 use crate::shared::cors;
 use crate::shared::nul_guard;
 use catalyst_storage::Storage;
@@ -550,6 +550,12 @@ impl Settings {
     }
 }
 
+#[derive(Default)]
+struct AuthorityHints {
+    worlds: std::collections::BTreeMap<String, Option<(String, u64)>>,
+    after: Option<String>,
+}
+
 pub struct SceneHostState {
     pub(crate) secret_max_attempts: u32,
     pub pool: PgPool,
@@ -570,6 +576,9 @@ pub struct SceneHostState {
     /// The jobs' root token once `spawn_jobs` ran: every per-scene delegation
     /// renewal loop stops with it, not only when its scene is dropped.
     shutdown: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
+    authority_wake: tokio::sync::Notify,
+    authority_cursor: parking_lot::Mutex<Option<(String, u64)>>,
+    authority_hints: parking_lot::Mutex<AuthorityHints>,
     /// What a V8 OOM parked since start: refused until restart.
     parked: parking_lot::Mutex<ParkedScenes>,
     /// When a join last reloaded each room key whose runtime had stopped
@@ -651,6 +660,9 @@ impl SceneHostState {
             eip1654,
             loads: SceneLocks::default(),
             shutdown: std::sync::OnceLock::new(),
+            authority_wake: tokio::sync::Notify::new(),
+            authority_cursor: parking_lot::Mutex::new(None),
+            authority_hints: parking_lot::Mutex::new(AuthorityHints::default()),
             parked: parking_lot::Mutex::new(ParkedScenes::default()),
             stopped_reloads: parking_lot::Mutex::new(std::collections::HashMap::new()),
         })
@@ -928,12 +940,80 @@ impl SceneHostState {
             .sum()
     }
 
-    /// Decides every connected client of `world`'s scene again, now, and
-    /// kicks the refused. With `void_secrets` a client admitted by the
-    /// shared secret is not carried by that prior grant: the secret changed,
-    /// it must present the new one.
-    pub async fn readmit_world(&self, world: &WorldName, void_secrets: bool) -> usize {
-        let now = chrono::Utc::now().naive_utc();
+    /// Coalesces PostgreSQL hints into a wake of the fair local authority pass.
+    /// Only currently hosted worlds enter the pending set; repeated hints keep
+    /// their cursor so neither other worlds nor a world's tail can starve.
+    pub fn authority_changed(&self, payload: &str) {
+        if let Some(name) = payload.strip_prefix("world:")
+            && let Ok(world) = WorldName::parse(name)
+        {
+            let hosted: std::collections::BTreeSet<String> = self
+                .scenes
+                .all()
+                .iter()
+                .filter_map(|scene| {
+                    scene
+                        .identity
+                        .key
+                        .world()
+                        .map(|world| world.key().to_owned())
+                })
+                .collect();
+            let mut hints = self.authority_hints.lock();
+            hints.worlds.retain(|world, _| hosted.contains(world));
+            if hosted.contains(world.key()) {
+                hints.worlds.entry(world.key().to_owned()).or_default();
+            }
+        }
+        self.authority_wake.notify_one();
+    }
+
+    async fn recheck_client(
+        &self,
+        scene: &Arc<scene::Scene>,
+        client: scene::ClientInfo,
+    ) -> SweepSummary {
+        let mut summary = SweepSummary::default();
+        let Ok(address) = crate::shared::identity::Address::parse(&client.address) else {
+            return summary;
+        };
+        let prior = ws::Admission {
+            grant: client.grant,
+            revision: client.access_revision,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            ws::admit_current(
+                self,
+                &scene.identity,
+                &address,
+                None,
+                Some(prior),
+                chrono::Utc::now().naive_utc(),
+            ),
+        )
+        .await;
+        match result {
+            Ok(Ok(_)) => {}
+            Ok(Err(ws::AdmissionRefused::Undetermined(why))) => {
+                tracing::warn!(scene = %scene.identity.key, %address, %why, "admission undetermined; client kept");
+                summary.errors = 1;
+            }
+            Err(_) => {
+                tracing::warn!(scene = %scene.identity.key, %address, "admission recheck timed out; client kept");
+                summary.errors = 1;
+            }
+            Ok(Err(reason)) => {
+                tracing::info!(scene = %scene.identity.key, %address, %reason, "admission revoked; closing the socket");
+                summary.kicked = usize::from(scene.remove_connection(client.index, client.id));
+            }
+        }
+        summary
+    }
+
+    /// Re-evaluate current policy. A delayed local wake cannot void a connection
+    /// admitted under the replacement secret: the captured access revision decides.
+    pub async fn readmit_world(&self, world: &WorldName) -> usize {
         let mut kicked = 0;
         for scene in self
             .scenes
@@ -942,32 +1022,106 @@ impl SceneHostState {
             .filter(|s| s.identity.key.world() == Some(world))
         {
             for client in scene.clients() {
-                let Ok(address) = crate::shared::identity::Address::parse(&client.address) else {
-                    continue;
-                };
-                let prior = client
-                    .grant
-                    .filter(|g| !void_secrets || *g != AccessGrant::SharedSecret);
-                if let Err(reason) =
-                    ws::admit(self, &scene.identity, &address, None, prior, now).await
-                {
-                    if let ws::AdmissionRefused::Undetermined(why) = &reason {
-                        tracing::warn!(scene = %scene.identity.key, %address, %why, "admission undetermined; client kept");
-                        continue;
-                    }
-                    tracing::info!(scene = %scene.identity.key, %address, %reason, "admission revoked; closing the socket");
-                    if scene.remove_connection(client.index, client.id) {
-                        kicked += 1;
-                    }
-                }
+                kicked += self.recheck_client(&scene, client).await.kicked;
             }
         }
         kicked
     }
 
-    /// One sweep: reload every hosted scene whose active deployment moved
-    /// (or unload one that lost it), then re-run admission for every
-    /// connected client and kick the refused.
+    /// Snapshot and sort local connections, then perform at most 64 client
+    /// decisions with eight in flight. The cursor advances on failures too.
+    /// Snapshot work is O(clients) memory and O(clients log clients) CPU.
+    pub async fn recheck_authority(&self) -> SweepSummary {
+        use futures::StreamExt;
+        let mut clients = self
+            .scenes
+            .all()
+            .into_iter()
+            .flat_map(|scene| {
+                scene
+                    .clients()
+                    .into_iter()
+                    .map(move |client| ((scene.name.clone(), client.id), scene.clone(), client))
+            })
+            .collect::<Vec<_>>();
+        clients.sort_by(|a, b| a.0.cmp(&b.0));
+        let after = self.authority_cursor.lock().clone();
+        let first = after
+            .as_ref()
+            .map_or(0, |key| clients.partition_point(|item| item.0 <= *key));
+        if clients.is_empty() {
+            *self.authority_cursor.lock() = None;
+            self.authority_hints.lock().worlds.clear();
+            return SweepSummary::default();
+        }
+        let mut by_world: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+        for (index, (_, scene, _)) in clients.iter().enumerate() {
+            if let Some(world) = scene.identity.key.world() {
+                by_world.entry(world.key()).or_default().push(index);
+            }
+        }
+        let mut selected = Vec::with_capacity(64);
+        {
+            let mut hints = self.authority_hints.lock();
+            hints
+                .worlds
+                .retain(|world, _| by_world.contains_key(world.as_str()));
+            // One connection per pending world per turn, at most half the pass.
+            for _ in 0..32 {
+                let world = hints
+                    .worlds
+                    .keys()
+                    .find(|world| hints.after.as_ref().is_none_or(|after| *world > after))
+                    .or_else(|| hints.worlds.keys().next())
+                    .cloned();
+                let Some(world) = world else {
+                    break;
+                };
+                let cursor = hints.worlds.get(&world).cloned().flatten();
+                let indices = &by_world[world.as_str()];
+                let next_index = cursor.as_ref().map_or(0, |after| {
+                    indices.partition_point(|index| clients[*index].0 <= *after)
+                });
+                let next = indices.get(next_index).map(|index| &clients[*index]);
+                if let Some(item) = next {
+                    hints.worlds.insert(world.clone(), Some(item.0.clone()));
+                    selected.push(item.clone());
+                } else {
+                    hints.worlds.remove(&world);
+                }
+                hints.after = Some(world);
+            }
+        }
+        // Fill the remaining capacity from the rotating global population.
+        // At most 64 positions suffice: every duplicate is already selected.
+        for offset in 0..clients.len().min(64) {
+            let index = (first + offset) % clients.len();
+            let item = &clients[index];
+            if !selected.iter().any(|chosen| chosen.0 == item.0) {
+                selected.push(item.clone());
+            }
+            *self.authority_cursor.lock() = Some(item.0.clone());
+            if selected.len() == 64 {
+                break;
+            }
+        }
+        let results =
+            futures::stream::iter(selected.into_iter().map(|(_, scene, client)| async move {
+                self.recheck_client(&scene, client).await
+            }))
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let mut summary = SweepSummary::default();
+        for result in results {
+            summary.kicked += result.kicked;
+            summary.errors += result.errors;
+        }
+        summary
+    }
+
+    /// Optional scene maintenance: reload moved deployments and unload scenes
+    /// that lost their source or became idle. Admission has its own mandatory job.
     pub async fn sweep(&self) -> SweepSummary {
         let mut summary = SweepSummary {
             unloaded: self.retire_parked() + self.unload_idle().await,
@@ -1002,26 +1156,6 @@ impl SceneHostState {
                     continue;
                 }
             }
-            let now = chrono::Utc::now().naive_utc();
-            for client in scene.clients() {
-                let Ok(address) = crate::shared::identity::Address::parse(&client.address) else {
-                    continue;
-                };
-                match ws::admit(self, &scene.identity, &address, None, client.grant, now).await {
-                    Ok(_) => {}
-                    // An authority or store fault keeps the client, as the comms re-admit does.
-                    Err(ws::AdmissionRefused::Undetermined(why)) => {
-                        tracing::warn!(scene = %key, %address, %why, "admission undetermined; client kept");
-                        summary.errors += 1;
-                    }
-                    Err(reason) => {
-                        tracing::info!(scene = %key, %address, %reason, "admission revoked; closing the socket");
-                        if scene.remove_connection(client.index, client.id) {
-                            summary.kicked += 1;
-                        }
-                    }
-                }
-            }
         }
         summary
     }
@@ -1039,9 +1173,33 @@ impl SceneHostState {
                 Ok(())
             });
         }
+        let state = self.clone();
+        jobs.spawn("scene-host-authority", move |ctx| async move {
+            let run = async {
+                let mut interval = tokio::time::interval(Duration::from_secs(1));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut next = tokio::time::Instant::now();
+                loop {
+                    tokio::select! {
+                        _ = interval.tick() => {},
+                        _ = state.authority_wake.notified() => {},
+                    }
+                    tokio::time::sleep_until(next).await;
+                    let began = std::time::Instant::now();
+                    let summary = state.recheck_authority().await;
+                    ctx.progress(format!(
+                        "{summary:?}; pass {} ms",
+                        began.elapsed().as_millis()
+                    ));
+                    next = tokio::time::Instant::now() + Duration::from_millis(250);
+                }
+            };
+            tokio::select! { _ = ctx.cancel.cancelled() => {}, _ = run => {} }
+            Ok(())
+        });
         let Some(interval) = self.settings.sweep_interval else {
             tracing::info!(
-                "SCENE_HOST_SWEEP_INTERVAL_SECS=0: no re-admission sweep; revocation reaches running rooms only through kick_address"
+                "SCENE_HOST_SWEEP_INTERVAL_SECS=0: scene maintenance disabled; admission recovery remains active"
             );
             return;
         };
@@ -1065,8 +1223,8 @@ impl RevocationSink for SceneHostState {
     async fn revoke(&self, revocation: &Revocation) {
         let kicked = match revocation {
             Revocation::Address { world, address } => self.kick_from_world(world, address),
-            Revocation::AccessSetting { world } => self.readmit_world(world, true).await,
-            Revocation::AccessRecheck { world } => self.readmit_world(world, false).await,
+            Revocation::AccessSetting { world } => self.readmit_world(world).await,
+            Revocation::AccessRecheck { world } => self.readmit_world(world).await,
             Revocation::Platform { address } => self.kick_address(address),
         };
         tracing::info!(?revocation, kicked, "scene host applied the revocation");

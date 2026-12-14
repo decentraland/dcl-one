@@ -7,8 +7,15 @@ import { isInputLocked } from '@explorer-core/lib/inputLock'
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
 
+/** The controls Tab stops at, in order: focusable, not taken out of the sequence (`tabIndex=-1`, a roving
+ *  tab list's unselected tabs) and not inside an inert subtree. */
+function tabbable(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.closest('[inert]') == null)
+}
+
 /** While `active`, trap focus inside `ref`: focus it on activate, cycle Tab/Shift+Tab within it, and
- *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted. */
+ *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted.
+ *  Only focus on the element or inside it is cycled: an upper dialog (a popup over it) keeps its own. */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean): void {
   useEffect(() => {
     const root = ref.current
@@ -17,7 +24,9 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
     root.focus()
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab') return
-      const f = root.querySelectorAll<HTMLElement>(FOCUSABLE)
+      const at = document.activeElement
+      if (at !== root && !(at instanceof Node && root.contains(at))) return
+      const f = tabbable(root)
       if (!f.length) {
         e.preventDefault()
         root.focus()
@@ -25,10 +34,11 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
       }
       const first = f[0]
       const last = f[f.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
+      // From the element itself (where it starts) Shift+Tab goes to the last control, Tab to the first.
+      if (e.shiftKey && (at === first || at === root)) {
         e.preventDefault()
         last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
+      } else if (!e.shiftKey && (at === last || at === root)) {
         e.preventDefault()
         first.focus()
       }

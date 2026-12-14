@@ -14,7 +14,7 @@ import { Button, MaskIcon } from '@dcl/one-ui'
 
 export function StartupFooter({ music }: { music: LoginMusic }): React.JSX.Element {
   const session = useSession()
-  const openHelp = (): void => openBugReport(session.nav)
+  const openHelp = (): void => openBugReport(session.nav, session.login.authenticated ? undefined : { preAuth: true })
   return (
     <footer className={styles.footer}>
       <div className={styles.buttons}>

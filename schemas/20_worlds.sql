@@ -32,7 +32,7 @@
 -- write path inserted lower($1) and the catalogue lists lowercase names) and
 -- read with name = $key, the lowercase key every reader binds
 -- (src/worlds/identity.rs::WorldName; a raw input is bound as lower($1)), so
--- the PKs serve every lookup and no lower() expression index exists; wallet
+-- the PK serves those lookups. Realm overrides have their own lookup index. Wallet
 -- addresses are lowercase 0x + 40
 -- hex (social::Address); parcels are canonical "x,y"; every timestamp column
 -- is `timestamp without time zone` holding UTC (the pool pins TimeZone=UTC);
@@ -128,6 +128,11 @@ CREATE TABLE worlds.worlds (
         CHECK (preview_wearable_urns IS NULL OR cardinality(preview_wearable_urns) <= 8),
     CONSTRAINT worlds_settings_version_nonneg CHECK (settings_version >= 0)
 );
+
+-- Settings and /about look up only explicit overrides for one label at a time.
+CREATE INDEX worlds_realm_name_override_idx
+    ON worlds.worlds (lower(btrim(realm_name_override) COLLATE "C"))
+    WHERE realm_name_override IS NOT NULL;
 
 -- /world/{name}/about, /world/{name}/scenes, the mirror, the permission core
 -- and the room resolver look worlds up by the lowercase key and read one
@@ -272,6 +277,34 @@ CREATE TRIGGER world_permissions_authority_notify
 CREATE TRIGGER world_permission_parcels_authority_notify
     AFTER INSERT ON worlds.world_permission_parcels
     FOR EACH ROW EXECUTE FUNCTION worlds.notify_world_authority();
+
+-- Scene-host admission reads the retained revision without claiming Comms work.
+CREATE FUNCTION worlds.scene_host_access_revision(world_key text) RETURNS uuid
+LANGUAGE plpgsql SET lock_timeout = '500ms' AS $$
+DECLARE current_revision uuid;
+BEGIN
+    SELECT revision INTO current_revision FROM social.world_access_rechecks WHERE world_name = world_key;
+    RETURN current_revision;
+END;
+$$;
+
+-- Direct SQL and mirror changes invalidate secret admissions in the same commit.
+CREATE FUNCTION worlds.queue_host_access_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO social.world_access_rechecks(world_name, changed_at)
+        VALUES (NEW.name, timezone('UTC', clock_timestamp()))
+        ON CONFLICT(world_name) DO UPDATE SET revision = gen_random_uuid(),
+            changed_at = timezone('UTC', clock_timestamp()), next_attempt_at = timezone('UTC', now());
+    PERFORM pg_notify('world_authority', 'world:' || left(NEW.name, 1000));
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER worlds_host_access_change
+    AFTER UPDATE OF access_type, access_secret_hash, access_nft ON worlds.worlds
+    FOR EACH ROW WHEN (OLD.access_type IS DISTINCT FROM NEW.access_type
+        OR OLD.access_secret_hash IS DISTINCT FROM NEW.access_secret_hash
+        OR OLD.access_nft IS DISTINCT FROM NEW.access_nft)
+    EXECUTE FUNCTION worlds.queue_host_access_change();
 
 -- The communities an allow-list world admits (the old access.communities).
 -- No FK to social.communities (different lifecycle); reconciled on read.
@@ -629,6 +662,8 @@ CREATE TABLE worlds.forward_outbox (
 -- The worker's claim, as content.forward_outbox_due_idx.
 CREATE INDEX forward_outbox_due_idx ON worlds.forward_outbox USING btree (target, next_attempt_at, id)
     WHERE status IN ('queued', 'sending');
+CREATE INDEX forward_outbox_retention_idx ON worlds.forward_outbox (updated_at, id)
+    WHERE status NOT IN ('queued', 'sending');
 -- ==== end section: forwarding ====
 
 -- ==== section: world-limits ====
