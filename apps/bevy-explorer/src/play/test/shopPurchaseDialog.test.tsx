@@ -2,7 +2,7 @@
 // (shell/shop/overlay): what each step says and offers, and where the keyboard goes.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { ShopConfirm, ShopPurchaseDialog, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
+import { ShopConfirm, ShopPurchaseDialog, shopStepLeave, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { createTopUpOverlay } from '../shell/credits/overlay'
@@ -739,6 +739,20 @@ describe('the purchase dialog', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(h.onAuthorize).toHaveBeenCalledTimes(1)
     })
+
+    it('with nothing it could send again (the relay off), says why and offers CLOSE alone', () => {
+      const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+      const h = show({ ...view, state: 'failed', retry: false, message })
+      expect(screen.getByRole('alert').textContent).toBe(message)
+      const buttons = within(screen.getByRole('dialog', { name: 'Authorize MANA' })).getAllByRole('button')
+      expect(buttons.map((b) => b.textContent)).toEqual(['Close'])
+      fireEvent.click(buttons[0]!)
+      expect(h.onClose).toHaveBeenCalledTimes(1)
+      expect(h.onAuthorize).not.toHaveBeenCalled()
+      // The step's way out is named the same where it is read for the wallet's prompt over it.
+      expect(shopStepLeave({ step: 'authorize', retry: false })).toBe('Close')
+      expect(shopStepLeave({ step: 'authorize' })).toBe('Cancel')
+    })
   })
 
   describe('a purchase still being confirmed', () => {
@@ -959,6 +973,23 @@ describe('the purchase dialog over the app', () => {
     expect(document.activeElement?.textContent).toBe('Cancel')
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes Authorize MANA to CLOSE alone when nothing could go again, the focus on CLOSE, and Escape there closes it', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    const onAuthorize = vi.fn()
+    const step = { step: 'authorize' as const, venue: 'the Marketplace', network: 'Polygon', required: 10n ** 18n }
+    await act(async () => ui.show({ ...step, state: 'waiting' }, { onClose, onAuthorize }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+    await act(async () => ui.show({ ...step, state: 'failed', retry: false, message }, { onClose, onAuthorize }))
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(within(screen.getByRole('dialog')).getAllByRole('button')).toEqual([close])
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onAuthorize).not.toHaveBeenCalled()
   })
 
   it('keeps Tab within the dialog', async () => {
