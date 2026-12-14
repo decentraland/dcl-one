@@ -20,6 +20,7 @@ STATUS_CONTEXT = "Bevy Rust team review"
 TEAM_REVIEW_OR_LATER = {"Ready for Team Review", "Ready for Final Signoff", "Ready to Merge"}
 ASSIGNMENT = re.compile(r"<!-- bevy-team-review: ([a-z0-9-]+) ([a-f0-9]{64}) -->")
 APPROVAL_STATES = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+SUBMITTED_STATES = APPROVAL_STATES | {"COMMENTED"}
 PROJECT_QUERY = """
 query($endCursor: String) {
   organization(login: "decentraland") {
@@ -120,8 +121,11 @@ def open_pulls():
 def rust_paths():
     root = Path(__file__).resolve().parents[1]
     data = json.loads((root / "ownership.json").read_text(encoding="utf-8"))
-    return [path.removeprefix("/") for area in data["areas"] if area["id"] == "explorer-rust"
-            for path in area["paths"]]
+    paths = [path.removeprefix("/") for area in data["areas"] if area["id"] == "explorer-rust"
+             for path in area["paths"]]
+    if any(any(char in path for char in "*?[") for path in paths):
+        raise ValueError("The explorer-rust area must use exact paths or directory prefixes.")
+    return paths
 
 
 def touches_rust(files, paths):
@@ -162,7 +166,9 @@ def assignment_signature(pr_id, login, key):
 def assigned_reviewer(comments, app_slug, pr_id, key):
     reviewers = set()
     for comment in comments:
-        if (comment.get("performed_via_github_app") or {}).get("slug") != app_slug:
+        user = comment.get("user") or {}
+        if (user.get("type") != "Bot" or user.get("login") != f"{app_slug}[bot]"
+                or (comment.get("performed_via_github_app") or {}).get("slug") != app_slug):
             continue
         body = comment["body"]
         if "<!-- bevy-team-review:" not in body:
@@ -174,15 +180,6 @@ def assigned_reviewer(comments, app_slug, pr_id, key):
     if len(reviewers) > 1:
         raise ValueError("The App recorded conflicting reviewer selections.")
     return next(iter(reviewers), None)
-
-
-def latest_decision(reviews, reviewer):
-    return next(
-        (review for review in reversed(reviews)
-         if (review.get("user") or {}).get("login", "").lower() == reviewer.lower()
-         and review["state"] in APPROVAL_STATES),
-        {},
-    )
 
 
 @dataclass(frozen=True)
@@ -229,11 +226,17 @@ def evaluate(pr, project, paths, app_slug, key, dry_run):
                     f"The Bevy Rust team review for this pull request is assigned to `{reviewer}`.")
             post(f"issues/{number}/comments", "-f", f"body={body}")
 
-    decision = latest_decision(list(pages(f"pulls/{number}/reviews")), reviewer)
-    reviewed_head = decision.get("commit_id") == pr["headRefOid"]
-    if reviewed_head and decision["state"] == "APPROVED":
+    reviews = [
+        review for review in pages(f"pulls/{number}/reviews")
+        if (review.get("user") or {}).get("login", "").lower() == reviewer
+        and review["state"] in SUBMITTED_STATES
+    ]
+    decision = next((review for review in reversed(reviews) if review["state"] in APPROVAL_STATES), {})
+    head = pr["headRefOid"]
+    if decision.get("commit_id") == head and decision["state"] == "APPROVED":
         return Status("success", f"Approved by {reviewer}")
-    if not dry_run and not pr["isDraft"] and (not reviewed_head or decision["state"] == "DISMISSED"):
+    response = next((review for review in reversed(reviews) if review.get("commit_id") == head), {})
+    if not dry_run and not pr["isDraft"] and response.get("state") in (None, "DISMISSED"):
         requested = api(f"repos/{REPOSITORY}/pulls/{number}/requested_reviewers")
         if all(user["login"].lower() != reviewer.lower() for user in requested["users"]):
             post(f"pulls/{number}/requested_reviewers", "-f", f"reviewers[]={reviewer}")

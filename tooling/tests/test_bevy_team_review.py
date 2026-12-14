@@ -41,6 +41,7 @@ class TeamReviewTests(unittest.TestCase):
         self.comments.append({
             "body": f"<!-- bevy-team-review: {login} {signature} -->",
             "performed_via_github_app": {"slug": app or self.app},
+            "user": {"type": "Bot", "login": f"{app or self.app}[bot]"},
         })
 
     def decision(self, login, state="APPROVED", sha="current"):
@@ -83,6 +84,13 @@ class TeamReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid signature"):
             self.evaluate()
 
+    def test_user_comment_posted_through_app_cannot_block_assignment(self):
+        self.record("alejandro-jimenez-dcl", signed_for="PR_other_review")
+        self.comments[0]["user"] = {"type": "User", "login": "someone"}
+        self.record("dalkia")
+        self.decision("dalkia")
+        self.assertEqual(self.evaluate(), (review.Status("success", "Approved by dalkia"), []))
+
     def test_existing_assignment_survives_roster_changes_and_cosmetic_comment_edits(self):
         self.record("dalkia")
         self.comments[0]["body"] += "\nCorrected the visible text."
@@ -119,6 +127,13 @@ class TeamReviewTests(unittest.TestCase):
         self.decision("dalkia")
         self.assertEqual(self.evaluate()[0].state, "success")
 
+    def test_comment_only_review_stays_pending_without_another_review_request(self):
+        self.record("dalkia")
+        self.decision("dalkia", state="COMMENTED")
+        status, writes = self.evaluate()
+        self.assertEqual(status.state, "pending")
+        self.assertEqual(writes, [])
+
     def test_rust_pull_request_requires_project_membership(self):
         self.project.clear()
         self.assertEqual(self.evaluate(), (review.Status("pending", "Add or restore this pull request in Project 133"), []))
@@ -132,6 +147,8 @@ class TeamReviewTests(unittest.TestCase):
             "pageInfo": {"hasNextPage": False},
             "nodes": [{"path": self.files[0]["filename"], "changeType": "RENAMED"}],
         }
+        self.files[0]["previous_filename"] = "rendering/bevy-explorer/README.md"
+        self.assertEqual(self.evaluate(), (review.OUTSIDE, []))
         self.files[0]["previous_filename"] = "rendering/bevy-explorer/source/Cargo.toml"
         self.assertEqual(self.evaluate(dry_run=True)[0].state, "pending")
 
@@ -169,6 +186,12 @@ class TeamReviewTests(unittest.TestCase):
         self.pr["changedFiles"] = 3001
         self.files[:] = [{"filename": "outside-the-rust-area"}]
         self.assertEqual(self.evaluate()[0].state, "error")
+
+    def test_rejects_unsupported_codeowner_path_glob(self):
+        data = {"areas": [{"id": "explorer-rust", "paths": ["/rendering/bevy-explorer/*.rs"]}]}
+        with patch.object(review.json, "loads", return_value=data):
+            with self.assertRaisesRegex(ValueError, "exact paths or directory prefixes"):
+                review.rust_paths()
 
     def test_project_outage_blocks_rust_prs_and_reports_failed_run(self):
         with (

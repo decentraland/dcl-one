@@ -1,3 +1,4 @@
+# Signal review changes without secrets or checking out the pull request.
 name: Bevy Explorer / Review changed
 'on':
   pull_request_review:

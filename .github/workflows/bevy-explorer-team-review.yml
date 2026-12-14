@@ -5,6 +5,7 @@ name: Bevy Explorer / Team review
   workflow_dispatch:
   repository_dispatch:
     types: [bevy-team-review]
+  # The review event has an untrusted PR merge ref. Reconcile from the default branch.
   workflow_run:
     workflows: [Bevy Explorer / Review changed]
     types: [completed]
@@ -25,7 +26,9 @@ jobs:
     if: >-
       github.repository == 'decentraland/dcl-one' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review') &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request_review' &&
+        github.event.workflow_run.head_repository.full_name == github.repository)) &&
       vars.BEVY_REVIEW_APP_CLIENT_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 12
