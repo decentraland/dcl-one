@@ -11,3 +11,7 @@ export const PLACE_CATEGORIES: readonly { id: string; name: string }[] = [
   { id: 'business', name: 'Business' },
   { id: 'shop', name: 'Shop' }
 ]
+
+// The chip after All. It is no category of the places API: it selects the curated set (the destinations
+// feed's `only_highlighted`), which comes in the feed's own order, so no category and no sort apply to it.
+export const FEATURED_CATEGORY = 'featured'

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopNamesHero } from './ShopNamesHero'
@@ -13,6 +14,23 @@ describe('ShopNamesHero', () => {
     unmount()
     const fallback = hero()
     expect(fallback.container.querySelector('img[src*="default-avatar-body"]')).not.toBeNull()
+  })
+
+  it("hands the picture to the live avatar, in a decorative box that takes no focus or pointer", () => {
+    const live = vi.fn((snapshot: ReactNode) => <div data-testid="live">{snapshot}</div>)
+    hero({ avatar: 'https://example.com/body.png', live })
+    const stage = screen.getByTestId('names-hero-stage')
+    expect(stage).toHaveAttribute('inert')
+    expect(stage).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('live').parentElement).toBe(stage)
+    expect(screen.getByTestId('live').querySelector('img[src="https://example.com/body.png"]')).not.toBeNull()
+  })
+
+  it('draws the picture alone in the box without a live avatar, as the in-world Shop does', () => {
+    const { container } = hero({ avatar: 'https://example.com/body.png' })
+    const stage = screen.getByTestId('names-hero-stage')
+    expect(stage.children).toHaveLength(1)
+    expect(stage.firstElementChild).toBe(container.querySelector('img[src="https://example.com/body.png"]'))
   })
 
   it('falls back to the default avatar when the body render fails', () => {

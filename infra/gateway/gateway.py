@@ -170,6 +170,9 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     storage = env.get("GATEWAY_STORAGE_ROOT", "")
     if storage and not re.fullmatch(r"/[a-zA-Z0-9_./-]+", storage):
         raise ValueError("GATEWAY_STORAGE_ROOT must be an absolute path without whitespace")
+    content_dir = env.get("GATEWAY_CONTENT_DIR", "")
+    if content_dir and not re.fullmatch(r"/[a-zA-Z0-9_./-]+", content_dir):
+        raise ValueError("GATEWAY_CONTENT_DIR must be an absolute path without whitespace")
     trusted = networks(env.get("GATEWAY_TRUSTED_PROXY_CIDRS", ""))
     storage_trusted = networks(env.get("GATEWAY_STORAGE_TRUSTED_CIDRS", ""))
     if any(ipaddress.ip_network(proxy).overlaps(ipaddress.ip_network(caller))
@@ -204,6 +207,7 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
         "storage_trusted": storage_trusted,
         "sync_peers": networks(env.get("GATEWAY_TRUSTED_SYNC_PEER_IPS", "")),
         "storage": storage.rstrip("/"),
+        "content_dir": content_dir.rstrip("/") if content_dir else (storage.rstrip("/") + "/contents" if storage else ""),
     }
 
 
@@ -250,10 +254,26 @@ APEX_API_ROOTS = """
     livekit-webhook market media metrics mirrors notifications onboarding opensea outfits parcels
     peers ping places pointer-changes pois poster poster-vertical presence price profile-images
     profiles queries realm-provider-ea realms rental-listings rentals-index rentals-listings
-    report-user rpc satellite scene-admin scene-bans scene-participants scene-state scenes set-email
+    report-user rpc satellite satellite-maps scene-admin scene-bans scene-participants scene-state scenes set-email
     snapshot snapshots social-rpc stats status subscription translate twirp unsubscribe usage-index
     voice-calls wallet wallets world world-storage worlds writes ws
 """.split()
+
+
+# nginx's `combined` format plus how long the request took and how long the upstream took to answer
+# (`-` when none was asked, a comma-separated list after a retry). `combined` has no timing, so a
+# slow path could only be found by timing requests by hand. The scene storage server keeps the
+# same columns without the request headers and with the connection's own address, the only client
+# variables its configuration may name.
+def access_log(client, referer, agent):
+    return f"""    log_format timed '{client} - $remote_user [$time_local] "$request" $status $body_bytes_sent '
+                     '"{referer}" "{agent}" $request_time $upstream_response_time';
+    access_log /dev/stdout timed;
+"""
+
+
+ACCESS_LOG = access_log("$remote_addr", "$http_referer", "$http_user_agent")
+STORAGE_ACCESS_LOG = access_log("$realip_remote_addr", "-", "-")
 
 
 def render(table, cfg, mime):
@@ -527,7 +547,7 @@ def render(table, cfg, mime):
                           "internal;\n" + proxy("apis$storage_raw_uri", storage_limits))
     locations += location("@storage_too_large", json_error + f"return 413 '{json.dumps(STORAGE_TOO_LARGE, separators=(',', ':'))}';")
     storage = 'return 404;'
-    if cfg["storage"]:
+    if cfg["content_dir"]:
         # A host rewrite also marks a request internal in nginx. Require an
         # upstream response header as well; client headers cannot supply it.
         # nginx keeps the app's Content-Type, Accept-Ranges and Cache-Control on
@@ -535,7 +555,7 @@ def render(table, cfg, mime):
         # the Content-Security-Policy are copied back. The app answers every
         # Range it supports itself; one it does not (multi-range, `bytes=-`)
         # gets the whole file, as upstream.
-        storage = (f'internal; alias {cfg["storage"]}/contents/; sendfile on; etag off;\n'
+        storage = (f'internal; alias {cfg["content_dir"]}/; sendfile on; etag off;\n'
                    'max_ranges 0;\n'
                    'if ($upstream_http_x_accel_redirect = "") { return 404; }\n'
                    'add_header ETag $upstream_http_etag always;\n'
@@ -565,8 +585,7 @@ events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-    access_log /dev/stdout;
-    client_body_temp_path /tmp/gateway/client;
+{ACCESS_LOG}    client_body_temp_path /tmp/gateway/client;
     proxy_temp_path /tmp/gateway/proxy;
     fastcgi_temp_path /tmp/gateway/fastcgi;
     uwsgi_temp_path /tmp/gateway/uwsgi;
@@ -783,8 +802,7 @@ events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-    access_log /dev/stdout;
-    client_body_temp_path /tmp/gateway/client;
+{STORAGE_ACCESS_LOG}    client_body_temp_path /tmp/gateway/client;
     proxy_temp_path /tmp/gateway/proxy;
     fastcgi_temp_path /tmp/gateway/fastcgi;
     uwsgi_temp_path /tmp/gateway/uwsgi;

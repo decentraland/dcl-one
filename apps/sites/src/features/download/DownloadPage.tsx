@@ -2,10 +2,10 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import {
   dclLogoUrl as logo,
-  googlePlayCtaUrl as googlePlayBadge,
   VerifiedIcon,
   useChromeAuth,
   Button,
+  ButtonDownload,
 } from "@dcl/one-ui";
 import SitesLayout from "../components/chrome/SitesLayout";
 
@@ -18,8 +18,6 @@ import { useLegacyTrackScope } from "@/core/lib/telemetry/legacy-click";
 import { googlePlayHref } from "./google-play";
 
 import appleLogo from "./assets/apple-logo.svg?url";
-import appStoreBadge from "./assets/download-on-the-app-store.svg?url";
-import epicIcon from "./assets/epic_icon.svg?url";
 import googlePlayIcon from "./assets/google_play_icon.svg?url";
 import iosLogo from "./assets/ios-logo.svg?url";
 import microsoftLogo from "./assets/microsoft-logo.svg?url";
@@ -76,28 +74,22 @@ function DownloadOptions({ primary, secondary, downloads, sid, userId, googlePla
   return (
     <div className={styles.actions}>
       <div className={styles.buttons}>
-        <Button
+        <ButtonDownload
           className={styles.download}
           // The link is /download_success, the page that starts this installer: a plain link, so a new tab works too.
           href={withReferrer(successHref(primary), referrer)}
           onClick={send(CLICKS.primary)}
-          aria-label={`Download for ${OS_LABEL[primary.os]}`}
-          trailingIcon={<img src={OS_IMAGE[primary.os]} alt={OS_LABEL[primary.os]} width={32} height={32} />}
-        >
-          DOWNLOAD FOR
-        </Button>
-        <Button
+          platform={primary.os === "macos" ? "apple" : "windows"}
+          platformLabel={OS_LABEL[primary.os]}
+        />
+        <ButtonDownload
           variant="secondary"
-          className={styles.epic}
+          className={styles.download}
           href={EPIC_URL}
           target="_blank"
           rel="noopener noreferrer"
           onClick={send(CLICKS.epic)}
-          aria-label="Download on Epic Games"
-          trailingIcon={<img src={epicIcon} alt="Epic Games" width={32} height={32} />}
-        >
-          DOWNLOAD ON
-        </Button>
+        />
       </div>
       <div className={styles.alternatives}>
         {downloads && (
@@ -206,15 +198,16 @@ export default function DownloadPage({
         {signedIn && <AvatarPreview account={auth.account} />}
       </div>
       <div className={styles.share}>
-        <a
+        <ButtonDownload
           className={styles.storeButton}
           href={android ? googlePlay : APP_STORE_URL}
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => trackDownloadClick(android ? CLICKS.googlePlay : CLICKS.appStore, { sid, userId, scope })}
-        >
-          <img className={styles.storeBadge} src={android ? googlePlayBadge : appStoreBadge} alt={android ? "Get it on Google Play" : "Download on the App Store"} />
-        </a>
+          platform={android ? "google-play" : "apple"}
+          label="Download on"
+          platformLabel={android ? "Google Play" : "App Store"}
+        />
       </div>
     </main>
   );
