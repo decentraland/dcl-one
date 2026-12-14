@@ -391,8 +391,6 @@ pub struct Assembler {
     last_valid: Option<std::time::Instant>,
     pending: [Option<Transfer>; 2],
     last_drop_warning: Option<std::time::Instant>,
-    /// A complete change arrived from a producer that is not the active one.
-    foreign_change: bool,
 }
 impl Assembler {
     pub fn expire(&mut self, now: std::time::Instant) {
@@ -411,11 +409,6 @@ impl Assembler {
             Update::Snapshot { state, .. } => Some(state),
             _ => None,
         }
-    }
-    /// Whether a complete change from a producer other than the active one was refused since the
-    /// last call: that producer has taken over but has not sent its first snapshot yet.
-    pub fn take_foreign_change(&mut self) -> bool {
-        std::mem::take(&mut self.foreign_change)
     }
     pub fn receive_update(
         &mut self,
@@ -497,11 +490,7 @@ impl Assembler {
         let completed = slot.take()?;
         let mut update: Update = serde_json::from_slice(&completed.bytes).ok()?;
         let dropped = update.sanitize();
-        if !update.valid() {
-            return None;
-        }
-        if !active && !matches!(update, Update::Snapshot { .. }) {
-            self.foreign_change |= self.producer.is_some();
+        if !update.valid() || (!active && !matches!(update, Update::Snapshot { .. })) {
             return None;
         }
         if dropped > 0 {

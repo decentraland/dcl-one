@@ -430,9 +430,9 @@ indistinguishable from Genesis on the wire, so its members count as Genesis, whi
 "other". The view says how current it is: `Fresh` when an update was applied in the last 10 s
 (`FRESH_WITHIN`, two checkpoint intervals) and no gap is open, `Stale` while a gap is open or
 the last update is at most 30 s old (`STALE_WITHIN`), `Unavailable` when it is older or nothing
-arrived yet. A gap that outlives the 30 s window is `Unavailable`. After a Pulse failover the new producer's changes are refused until its first checkpoint; the reader opens a gap once for them, so the view reads `Stale` until that checkpoint. Only `View::read()` gives one consistent state; the per-field getters each read on their own. Age is the local receipt
+arrived yet. A gap that outlives the 30 s window is `Unavailable`. Only `View::read()` gives one consistent state; the per-field getters each read on their own. Age is the local receipt
 time, so clock skew cannot matter; `as_of()` reports Pulse's own `taken_at_ms`. A members
-change copies the indexes (O(members), at most once per Pulse pass); islands and discovery
+change copies the indexes (O(members), about once a second: Pulse's member pass interval, under the reader's `transfer` lock but not the `visible` lock); islands and discovery
 changes copy nothing, and neither do peer changes (they only refresh the receipt time). A
 checkpoint where no member changed realm or parcel reuses the realm and parcel indexes and
 rebuilds only the wallet table. Series on the serve process: `comms_population_state{state}` (1 for the

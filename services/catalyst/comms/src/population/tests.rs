@@ -303,34 +303,6 @@ fn a_new_producer_replaces_the_members_and_the_old_one_is_ignored() {
     assert_eq!(view.parcel_counts(&Realm::Genesis), vec![((5, 5), 1)]);
 }
 
-#[test]
-fn a_failed_over_producers_changes_make_the_view_stale_until_its_snapshot() {
-    let clock = ManualClock::new();
-    let reader = reader_with_clock(clock);
-    let view = reader.population();
-    let mut old = Feed::new(&reader);
-    old.snapshot(7, vec![member(1, Some("main"), Some((0, 0)))], 10);
-    assert_eq!(view.state(), State::Fresh);
-
-    // The new Pulse speaks changes before its first checkpoint: the old members are still held,
-    // so the view says so, once.
-    let mut new = Feed::new(&reader);
-    new.skew = crate::protocol::bus::statistics::PRODUCER_QUIET;
-    new.members(1, 20, vec![member(2, Some("main"), Some((5, 5)))], &[]);
-    new.members(2, 21, vec![member(3, Some("main"), Some((5, 5)))], &[]);
-    assert_eq!(view.state(), State::Stale);
-    assert!(view.read().gap());
-    assert_eq!(view.total(), 1, "the old members are still served");
-    assert!(view.member(&wallet(2)).is_none());
-
-    // Its first checkpoint repairs the view.
-    new.snapshot(2, vec![member(2, Some("main"), Some((5, 5)))], 22);
-    assert_eq!(view.state(), State::Fresh);
-    assert!(!view.read().gap());
-    assert!(view.member(&wallet(1)).is_none());
-    assert_eq!(view.as_of(), 22);
-}
-
 fn hand_built() -> View {
     let view = View::new("main");
     view.replace(

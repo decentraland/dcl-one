@@ -118,13 +118,6 @@ impl Reader {
         let reader = self;
         let mut replica = reader.transfer.lock();
         let Some((producer, update)) = replica.assembler.receive_update(bytes, now) else {
-            // A failed-over Pulse speaks changes before its first checkpoint, which the
-            // assembler refuses: the view still holds the old producer's members, so it is
-            // stale until that checkpoint, as after a missed revision.
-            if replica.assembler.take_foreign_change() && !replica.gap {
-                reader.population.open_gap();
-                replica.gap = true;
-            }
             return;
         };
         let revision = update.revision();
@@ -153,7 +146,7 @@ impl Reader {
                     return;
                 }
                 // The view is updated before taking the lock that `snapshot()` callers wait
-                // on, so its index copy and swap never run under it.
+                // on, so its index copy and swap never run under it (they do run under `transfer`, about once a second).
                 match &change {
                     Change::Members {
                         taken_at_ms,
