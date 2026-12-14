@@ -171,7 +171,8 @@ export function ShopSavedItems({
   )
 }
 
-export type ShopFavoriteCardAction = { label: string; icon?: ReactNode; onClick: () => void }
+/** A card's own action. `busy` while its write runs: the button shows its spinner and ignores presses. */
+export type ShopFavoriteCardAction = { label: string; icon?: ReactNode; busy?: boolean; onClick: () => void }
 
 /** Add to cart on a card: `full` once the cart holds all there is of it, which reads In cart and does nothing. */
 export type ShopFavoriteCardCart = { label: string; fullLabel: string; full: boolean; itemName: string; onClick: () => void }
@@ -192,7 +193,14 @@ export function ShopFavoriteCardActions({ action, cart }: { action?: ShopFavorit
   if (action && cart)
     return (
       <span className={styles.cardActions}>
-        <Button variant="secondary" size="md" contentLayout="center" startIcon={action.icon} onClick={own(action.onClick)}>
+        <Button
+          variant="secondary"
+          size="md"
+          contentLayout="center"
+          startIcon={action.icon}
+          loading={action.busy}
+          onClick={own(action.onClick)}
+        >
           {action.label}
         </Button>
         <Button
@@ -224,7 +232,14 @@ export function ShopFavoriteCardActions({ action, cart }: { action?: ShopFavorit
     )
   if (action)
     return (
-      <Button variant="secondary" size="md" contentLayout="center" startIcon={action.icon} onClick={own(action.onClick)}>
+      <Button
+        variant="secondary"
+        size="md"
+        contentLayout="center"
+        startIcon={action.icon}
+        loading={action.busy}
+        onClick={own(action.onClick)}
+      >
         {action.label}
       </Button>
     )

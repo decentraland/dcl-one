@@ -7161,6 +7161,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopFavorites.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopFavorites.tsx",
           "kind": "regular"
         },
@@ -19744,7 +19748,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.tsx",
-      "sha256": "d25fcda74baef9c6d57fb8cc5e441690be875536a57a419ba01095daef8ab57b"
+      "sha256": "ab7e54fa90e37e87d1ecd8bfb4ffe486fafe48875047104adea399534bca988d"
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.module.css",

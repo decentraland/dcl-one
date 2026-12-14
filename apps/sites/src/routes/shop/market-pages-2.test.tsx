@@ -7,7 +7,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { LISTS, list, MANA } from "@/features/shop/market/fixtures";
 import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
-import { fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
+import { fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 
 const catalogRow = (itemId: string, over: Record<string, unknown> = {}) => ({
@@ -222,6 +222,88 @@ describe("One list: a private list is never rendered to another account", () => 
     fireEvent.click(screen.getByRole("link", { name: "Back to my lists" }));
     await waitFor(() => expect(screen.getByTestId("shop-list-row")).toHaveTextContent("0 items"));
     expect(screen.getByTestId("shop-list-row").querySelector("img")).toBeNull();
+  });
+
+  /** The owner's list page with one item, whose unpick answers `unpick`; `removed` once an unpick succeeds. */
+  const removable = (unpick: () => FakeReply | Promise<FakeReply>, updatedAt?: (removed: boolean) => number) => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    const state = { removed: false };
+    const own = () => ({ ...privateList, userAddress: wallet.address, ...(updatedAt ? { updatedAt: updatedAt(state.removed) } : {}) });
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: own() } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: state.removed ? [] : [{ itemId: item, createdAt: 1 }], total: state.removed ? 0 : 1 } } }) },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: unpick },
+      ],
+    });
+    // Each write the page sent: only unpicks of this item from this list are expected.
+    const writes = () => m.shop.requests.filter((r) => r.method !== "GET");
+    const unpicks = () => writes().filter((r) => (r.body as { unpickedFrom?: string[] })?.unpickedFrom?.[0] === "list-private");
+    return { m, state, writes, unpicks };
+  };
+
+  it("a removal that fails says why and keeps the item; pressing again retries it", async () => {
+    let attempt = 0;
+    const page = removable(() => {
+      attempt += 1;
+      if (attempt === 1) return { status: 503, body: { ok: false, error: "The service is unavailable." } };
+      page.state.removed = true;
+      return { body: { ok: true, data: { pickedByUser: false } } };
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    const failed = await screen.findByTestId("shop-list-remove-failed");
+    expect(failed).toHaveAttribute("role", "alert");
+    expect(failed).toHaveTextContent("Couldn't remove Item 7 from this list");
+    expect(failed).toHaveTextContent("It's still in the list, so you can try again.");
+    expect(screen.getAllByTestId("shop-item-card")).toHaveLength(1);
+    const again = screen.getByRole("button", { name: "Remove from list" });
+    expect(again).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0));
+    expect(screen.queryByTestId("shop-list-remove-failed")).toBeNull();
+    expect(page.unpicks()).toHaveLength(2);
+    expect(page.writes()).toHaveLength(2);
+  });
+
+  it("a second press while the removal runs sends nothing: one unpick, its button busy until it settles", async () => {
+    let answer!: (reply: FakeReply) => void;
+    const page = removable(() => new Promise<FakeReply>((resolve) => (answer = resolve)));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    await waitFor(() => expect(page.unpicks()).toHaveLength(1));
+    const busy = screen.getByRole("button", { name: "Remove from list" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(busy);
+    fireEvent.click(busy);
+    await act(async () => {});
+    expect(page.writes()).toHaveLength(1);
+    page.state.removed = true;
+    await act(async () => answer({ body: { ok: true, data: { pickedByUser: false } } }));
+    await waitFor(() => expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0));
+    expect(page.writes()).toHaveLength(1);
+  });
+
+  it("a removal refreshes the header's Last updated, staying on the list", async () => {
+    const now = Date.now();
+    const page = removable(
+      () => {
+        page.state.removed = true;
+        return { body: { ok: true, data: { pickedByUser: false } } };
+      },
+      (removed) => (removed ? now : now - 2 * 86_400_000),
+    );
+    // The Shop's own client keeps data fresh for 30 s, so the header reads its cache unless the removal invalidated it.
+    page.m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } });
+    expect(await screen.findByText(/2 days ago/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    expect(await screen.findByText(/less than a minute ago/)).toBeInTheDocument();
+    expect(screen.queryByText(/2 days ago/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "Winter fits" })).toBeInTheDocument();
   });
 
   it("a shared list is readable by any web3 visitor, without edit controls", async () => {

@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useParams } from "react-router";
 
 import {
+  Alert,
   Button,
   GeneralDelete,
   GeneralEdit,
@@ -29,7 +30,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { bulkPick, canEditList, fetchListPicks, getList, ListNotAvailableError, listPath, type FavoriteList as List } from "@shop/market/lib/favorites";
 import ItemCard from "../components/ItemCard";
 import { DeleteList, ListEditor } from "../components/ListEditor";
-import { EnsureQueryClient, shortAddr } from "../components/kit";
+import { EnsureQueryClient, shortAddr, useWrite, writeFailureText } from "../components/kit";
 import couldNotLoad from "./could-not-load-list.svg?url";
 import emptyList from "./empty-list.svg?url";
 import notFound from "./list-not-found.svg?url";
@@ -57,6 +58,10 @@ export function timeAgo(ms: number, now = Date.now()): string {
 
 function ListItems({ list, viewer, editable, owner }: { list: List; viewer: string | null; editable: boolean; owner: boolean }) {
   const qc = useQueryClient();
+  const removal = useWrite();
+  // The items whose removal is in flight: their Remove from list shows its spinner and ignores presses until it settles.
+  const [busyKeys, setBusyKeys] = useState<readonly string[]>([]);
+  const [removedName, setRemovedName] = useState("");
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
@@ -98,28 +103,50 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
     ) : (
       <ShopFavoriteListState icon={emptyList} title="The list is empty" subtitle="Try with another list." testId="shop-empty" />
     );
+  const remove = (item: { key: string; name: string }) => {
+    setBusyKeys((keys) => [...keys, item.key]);
+    setRemovedName(item.name);
+    void removal
+      .run("Removing…", "Removed.", async () => {
+        await bulkPick(shopClient(), item.key, [], [list.id]);
+        // The list's items and header ("Last updated"), and every lists read: My lists' counts and previews, and each
+        // item's list memberships.
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }),
+          qc.invalidateQueries({ queryKey: ["favorite-list", list.id] }),
+          qc.invalidateQueries({ queryKey: ["favorite-lists"] }),
+        ]);
+      })
+      .finally(() => {
+        setBusyKeys((keys) => keys.filter((key) => key !== item.key));
+      });
+  };
   return (
-    <ShopFavoritesGrid>
-      {items.data.map((item) => (
-        <ItemCard
-          key={item.key}
-          item={item}
-          action={
-            editable
-              ? {
-                  label: "Remove from list",
-                  icon: <GeneralDelete size={20} />,
-                  // The list's items, and every lists read: My lists' counts and previews, and each item's list memberships.
-                  onClick: () =>
-                    void bulkPick(shopClient(), item.key, [], [list.id]).then(() =>
-                      Promise.all([qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }), qc.invalidateQueries({ queryKey: ["favorite-lists"] })]),
-                    ),
-                }
-              : undefined
-          }
-        />
-      ))}
-    </ShopFavoritesGrid>
+    <>
+      {removal.state.kind === "failed" ? (
+        <Alert tone="error" title={`Couldn't remove ${removedName} from this list`} data-testid="shop-list-remove-failed">
+          {writeFailureText(removal.state.error)} It's still in the list, so you can try again.
+        </Alert>
+      ) : null}
+      <ShopFavoritesGrid>
+        {items.data.map((item) => (
+          <ItemCard
+            key={item.key}
+            item={item}
+            action={
+              editable
+                ? {
+                    label: "Remove from list",
+                    icon: <GeneralDelete size={20} />,
+                    busy: busyKeys.includes(item.key),
+                    onClick: () => remove(item),
+                  }
+                : undefined
+            }
+          />
+        ))}
+      </ShopFavoritesGrid>
+    </>
   );
 }
 
