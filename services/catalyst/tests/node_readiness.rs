@@ -228,13 +228,9 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
             .env("LIVEKIT_LIVE_PARTICIPANTS_API_URL", "http://127.0.0.1:1")
             .env("LIVEKIT_API_KEY", "cleanup-fixture")
             .env("LIVEKIT_API_SECRET", "cleanup-test-secret");
-        crate::serve::start(
-            cmd,
-            role,
-            &path.join("serve.log"),
-            crate::serve::free_port(),
-        )
-        .await
+        let log = path.join("serve.log");
+        let (child, url) = crate::serve::start(cmd, role, &log, crate::serve::free_port()).await;
+        (child, url, log)
     };
     let jobs = [
         "comms-place-removal",
@@ -251,8 +247,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
              GROUP BY pid HAVING count(*)=cardinality($2::text[])",
         ).bind(db.name()).bind(&jobs[..]).fetch_optional(&db.pool).await.unwrap()
     };
-    let (mut primary, primary_url) = start("primary").await;
-    let primary_log = root.join("primary").join("serve.log");
+    let (mut primary, primary_url, primary_log) = start("primary").await;
     let original = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(pid) = holder().await {
@@ -282,7 +277,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         available,
         "the bundled primary can still run its room sweep"
     );
-    let (mut standby, standby_url) = start("standby").await;
+    let (mut standby, standby_url, standby_log) = start("standby").await;
     let ws = |base: &str| client.get(format!("{base}/ws")).send();
     assert_ne!(
         ws(&primary_url).await.unwrap().status(),
@@ -312,7 +307,6 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     guard.commit().await.unwrap();
     let mut acquired_after = None;
     let mut completed_after = None;
-    let standby_log = root.join("standby").join("serve.log");
     let successor = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             assert!(
@@ -368,8 +362,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     );
     bundled.rollback().await.unwrap();
     standby.kill().await.unwrap();
-    let (mut api, _) = start("api").await;
-    let api_log = root.join("api").join("serve.log");
+    let (mut api, _, api_log) = start("api").await;
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let locks: Vec<bool> = sqlx::query_scalar("SELECT objid=hashtext('comms-webhook-compaction')::oid FROM pg_locks WHERE locktype='advisory' AND granted AND classid=hashtext($1)::oid AND objsubid=2 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
@@ -435,13 +428,9 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .env("JOB_LEASE_NAMESPACE", db.name())
             .env("JOB_LEASE_KEEPALIVE_MS", "3000")
             .env("JOB_LEASE_POLL_MS", "3000");
-        crate::serve::start(
-            cmd,
-            role,
-            &path.join("serve.log"),
-            crate::serve::free_port(),
-        )
-        .await
+        let log = path.join("serve.log");
+        let (child, url) = crate::serve::start(cmd, role, &log, crate::serve::free_port()).await;
+        (child, url, log)
     };
     // SQL-only jobs that no cleanup standby list names and whose pass cannot
     // fail in this fixture, so their lease stays where it was first taken.
@@ -477,8 +466,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .unwrap()
         }
     };
-    let (mut primary, primary_url) = start("primary").await;
-    let primary_log = root.join("primary").join("serve.log");
+    let (mut primary, primary_url, primary_log) = start("primary").await;
     let (original, generations) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(held) = holder().await {
@@ -494,8 +482,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             crate::serve::tail(&primary_log)
         )
     });
-    let (mut standby, standby_url) = start("standby").await;
-    let standby_log = root.join("standby").join("serve.log");
+    let (mut standby, standby_url, standby_log) = start("standby").await;
     let ws = |base: &str| client.get(format!("{base}/ws")).send();
     let cast = |base: &str| {
         client
