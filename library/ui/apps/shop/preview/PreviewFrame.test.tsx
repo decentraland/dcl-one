@@ -639,7 +639,7 @@ describe("the Bevy avatar preview", () => {
       expect(onError.mock.calls).toEqual([["could not load body"]]);
     });
 
-    test("is ignored after a load, twice over, or from another window or origin", () => {
+    test("changes nothing after a load or when repeated, and is ignored from another window or origin", () => {
       const late = mount({ urns: [HOODIE], bevy: true });
       fromBevy({ type: "ready" });
       fromBevy({ type: "load", payload: { renderer: "bevy" } });
