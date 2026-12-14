@@ -413,6 +413,7 @@ fn main() -> AppExit {
         media::plugin::MediaPlugin,
     ));
     app.add_plugins((
+        image_processing::ImageCleanupPlugin,
         collectibles::CollectiblesPlugin,
         av::plugin::AVPlayerPlugin,
         avatar::AvatarPlugin,

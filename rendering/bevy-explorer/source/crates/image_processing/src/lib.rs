@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod cleanup;
 pub mod engine;
+pub use cleanup::ImageCleanupPlugin;
 pub use engine::ImageProcessingPlugin;
 mod ktx2;
 #[cfg(target_arch = "wasm32")]
