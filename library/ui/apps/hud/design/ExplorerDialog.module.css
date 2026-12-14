@@ -1,7 +1,7 @@
 /* The cards drawn as the design system's Explorer modal (ModalCard look="explorer"): the shell dialogs (Send a Tip,
    Send Gift) and the HUD's error popup (Connection Lost, Connection Error, Session Ended). The title, the content and
-   the buttons 32px apart (layout/section-gap), the two buttons equal and 24px apart; at least 346px tall (the Explorer
-   modal's min height), a shorter content centred in it. */
+   the buttons 32px apart (layout/section-gap), the two buttons equal and 24px apart; with buttons, at least 346px tall
+   (the Explorer modal's min height), a shorter content centred in it. */
 .card {
   display: flex;
   flex-direction: column;
@@ -13,11 +13,13 @@
   width: 600px;
   padding: var(--dcl-space-48) var(--dcl-space-64);
 }
-/* A card without buttons (loading, preparing): its content 32px from the top and the bottom edge, not 48. */
+/* A card without buttons (loading, preparing): its content 32px from the top and the bottom edge, not 48, and no
+   minimum height, which would put more than that around it. */
 .noActions {
+  min-height: 0;
   padding-block: var(--dcl-space-32);
 }
-/* The buttons' row sits 10px lower than the gap (its space/10 top padding in the design). */
+/* The buttons' row sits 10px lower than the gap (its space/10 top padding in the design; no token). */
 .actions {
   gap: var(--dcl-space-24);
   padding-top: 10px;
