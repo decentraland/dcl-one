@@ -815,6 +815,10 @@
     width: 100%;
     gap: var(--dcl-space-8);
   }
+  /* The info mark follows the title, 8px after it, as the field's Title row draws it. */
+  .root[data-variant='white'] .header {
+    justify-content: flex-start;
+  }
   .root[data-variant='white'] .label {
     line-height: 1.5;
     color: var(--dcl-text-primary);

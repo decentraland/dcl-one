@@ -164,10 +164,12 @@ type Network = (typeof networks)[number]['value']
 
 function SingleDropdownDemo({
   initial,
-  variant
+  variant,
+  description
 }: {
   initial: Network | null
   variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
+  description?: string
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -180,6 +182,7 @@ function SingleDropdownDemo({
         value={value}
         onChange={setValue}
         help="Where the purchase is paid."
+        description={description}
       />
     </div>
   )
@@ -1265,8 +1268,14 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'white',
         title: 'White (the Explorer dropdown-field)',
-        note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
-        render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
+        note: "Figma's dropdown-field (title, description and info) over a White dropdown-trigger, and the White dropdown-panel.",
+        render: () => (
+          <SingleDropdownDemo
+            initial="ethereum"
+            variant="white"
+            description="The network the purchase settles on."
+          />
+        )
       },
       {
         id: 'semi-transparent',
