@@ -179,8 +179,9 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - `rendering/bevy-explorer/source` is its own workspace; integration lives in `apps/bevy-explorer`, including the Sites `/play` web host (`src/play`), which Sites compiles.
 - `rendering/avatar-preview` is its own workspace that links named Explorer crates by path and repeats the Explorer's patch table; it builds single-threaded wasm and never copies Explorer code ([ADR](docs/adr/2026-11-05-avatar-preview-renderer.md)).
 - Keep component licenses and pins (`upstream.lock.json`, `abgen-release.lock`, `livekit-release.lock`, `tooling/uuav/ffmpeg-windows.json`).
-- Regenerate `.github/CODEOWNERS` from `ownership.json` with `tooling/owners.py`.
+- Do not edit `.github/CODEOWNERS` (generated from `ownership.json` by `tooling/owners.py`). If new code seems to need an owner, say so in the pull request description and leave the file unchanged.
 - No machine names, private addresses, home paths, personal emails or the operator's domain; deployments supply them via gitignored config.
+- Never set an upstream service URL in an image's environment: a set variable overrides every `NODE_POSTURE` default, so island and journey nodes would call it. When the user asks for a service address to be configurable or settings-only (such as `TRANSLATE_BACKEND_URL`), give it no default in the image, the posture table (`services/catalyst/config/src/posture.rs`, `mirror` included) or the code; leave it empty and document that the operator sets it in the deployment's environment (dcl-one-infra).
 - Never delete the gitignored `credentials` and `data` directories.
 - `/docs` data is `apps/sites/content/docs` (`pnpm gen:docs-content`); media is Git LFS.
 
