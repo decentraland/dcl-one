@@ -12,8 +12,8 @@ use bevy::{
             binding_types::{storage_buffer_sized, uniform_buffer},
             BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutEntries, BufferId,
             CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor,
-            DynamicUniformBuffer, PipelineCache, ShaderStages, SpecializedComputePipeline,
-            SpecializedComputePipelines,
+            DynamicUniformBuffer, PipelineCache, ShaderStages, ShaderType,
+            SpecializedComputePipeline, SpecializedComputePipelines,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue},
         storage::{GpuShaderStorageBuffer, ShaderStorageBuffer},
@@ -136,8 +136,33 @@ struct ParticleSimBatches {
     batches: Vec<SimBatch>,
 }
 
+// Prewarming many emitters can leave several MiB of CPU scratch and a large
+// GPU buffer behind. Keep short pauses and ordinary frame variation cheap.
+#[derive(Default)]
+struct UniformUsage {
+    peak_bytes: u64,
+    quiet_frames: u32,
+}
+
+impl UniformUsage {
+    fn should_reset(&mut self, bytes: u64) -> bool {
+        self.peak_bytes = self.peak_bytes.max(bytes);
+        if self.peak_bytes < 1024 * 1024 || bytes > self.peak_bytes / 4 {
+            self.quiet_frames = 0;
+            return false;
+        }
+        self.quiet_frames += 1;
+        if self.quiet_frames < 120 {
+            return false;
+        }
+        *self = Self::default();
+        true
+    }
+}
+
 fn prepare_particle_sims(
     mut batches: ResMut<ParticleSimBatches>,
+    mut usage: Local<UniformUsage>,
     emitters: Query<&ExtractedEmitter>,
     gpu_buffers: Res<RenderAssets<GpuShaderStorageBuffer>>,
     pipeline: Res<ParticleSimPipeline>,
@@ -151,8 +176,20 @@ fn prepare_particle_sims(
         bind_groups,
         batches,
     } = &mut *batches;
+    // Batches preserve push order. The final offset includes alignment padding.
+    let previous_bytes = batches
+        .last()
+        .and_then(|batch| batch.steps.last())
+        .map_or(0, |(offset, _)| {
+            u64::from(*offset) + SimParams::min_size().get()
+        });
     batches.clear();
-    uniforms.clear();
+    if usage.should_reset(previous_bytes) {
+        bind_groups.clear();
+        *uniforms = DynamicUniformBuffer::default();
+    } else {
+        uniforms.clear();
+    }
 
     let mut pending = Vec::new();
     for emitter in &emitters {
@@ -247,5 +284,112 @@ impl render_graph::Node for ParticleSimNode {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn active_emitter_rebinds_after_a_burst_and_can_grow_again() {
+        let mut app = pipeline_test::web_limited_app();
+        crate::embed_shaders(&mut app);
+        app.add_plugins(ParticleSimulatePlugin);
+        app.finish();
+        app.cleanup();
+        let errors = pipeline_test::gpu_errors(&app);
+        let buffer = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderStorageBuffer>>()
+            .add(super::super::particle_buffer(1));
+        app.update();
+
+        let world = app.sub_app_mut(RenderApp).world_mut();
+        let step = SimParams {
+            slot_count: 1,
+            ..default()
+        };
+        let emitter = world
+            .spawn(ExtractedEmitter {
+                buffer,
+                features: 0,
+                capacity: 1,
+                steps: vec![step; 4096],
+            })
+            .id();
+        let prepare = world.register_system(prepare_particle_sims);
+        let binding = |world: &World| {
+            let sim = world.resource::<ParticleSimBatches>();
+            let buffer = sim.uniforms.buffer().unwrap();
+            assert_eq!(sim.batches.len(), 1);
+            assert_eq!(sim.bind_groups.len(), 1);
+            assert_eq!(sim.bind_groups.keys().next().unwrap().0, buffer.id());
+            (buffer.id(), buffer.size())
+        };
+        world.run_system(prepare).unwrap();
+        let peak = binding(world);
+        assert!(peak.1 >= 1024 * 1024);
+        world
+            .get_mut::<ExtractedEmitter>(emitter)
+            .unwrap()
+            .steps
+            .truncate(1);
+        for _ in 0..120 {
+            world.run_system(prepare).unwrap();
+            assert_eq!(binding(world), peak);
+        }
+        world.run_system(prepare).unwrap();
+        let small = binding(world);
+        assert_ne!(small.0, peak.0);
+        assert!(small.1 < peak.1 / 4);
+
+        world
+            .get_mut::<ExtractedEmitter>(emitter)
+            .unwrap()
+            .steps
+            .resize(4096, step);
+        world.run_system(prepare).unwrap();
+        let next = binding(world);
+        assert_ne!(next.0, small.0);
+        assert_eq!(next.1, peak.1);
+        assert!(errors.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_oversized_buffer_can_shrink_while_emitters_are_active() {
+        let mut usage = UniformUsage::default();
+        assert!(!usage.should_reset(1024 * 1024));
+        for _ in 0..119 {
+            assert!(!usage.should_reset(256 * 1024));
+        }
+        assert!(usage.should_reset(256 * 1024));
+        for _ in 0..240 {
+            assert!(!usage.should_reset(0));
+        }
+    }
+
+    #[test]
+    fn renewed_demand_restarts_the_quiet_period() {
+        let mut usage = UniformUsage::default();
+        assert!(!usage.should_reset(4 * 1024 * 1024));
+        for _ in 0..119 {
+            assert!(!usage.should_reset(0));
+        }
+        assert!(!usage.should_reset(1024 * 1024 + 1));
+        for _ in 0..119 {
+            assert!(!usage.should_reset(0));
+        }
+        assert!(usage.should_reset(0));
+    }
+
+    #[test]
+    fn a_small_peak_never_triggers_a_reset() {
+        let mut usage = UniformUsage::default();
+        assert!(!usage.should_reset(1024 * 1024 - 1));
+        for _ in 0..240 {
+            assert!(!usage.should_reset(0));
+        }
     }
 }
