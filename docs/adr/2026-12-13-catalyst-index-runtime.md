@@ -253,6 +253,12 @@ whose eligibility the reader must check in the same snapshot as its data.
 The lease controls who runs. The cursor's `owner_generation` fences writes
 that outlive that lease.
 
+Cursor-only writers can reuse an eligible publication at the same height
+for up to one minute. They still check ownership and the safe head on each
+pass and run post-publication work. Pending projection writes and missing
+NFT order proof force a new publication so database triggers can record
+the repair. Catalogue hooks always run in their publication transaction.
+
 A pass can yield before reaching its target. The next range starts after
 the last durable block. A failed head read after the fold ends the pass
 without a new publication decision. A fold that writes unsafe intermediate
@@ -383,7 +389,7 @@ Grouping saves repeated header reads and overlapping log queries when
 writers align. Independent polling preserves progress when they diverge.
 A single shared cursor would make a slow writer delay its peers or lose
 its place. Per-writer cursors cost additional database updates. Skipping
-unchanged fold writes and using a single guarded update for cursor-only
+unchanged fold writes and using one guarded statement for cursor-only
 publication limit that cost without relaxing the ownership check.
 
 A central reader with a durable event stream could share work across
