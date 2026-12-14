@@ -1694,6 +1694,7 @@ async fn fresh_admitted_repaired_purchase_dispatches_once() {
         "expired",
         "checkout",
         "checkout_late",
+        "shared_slow_header",
         "replaced",
         "bad_order",
         "bad_bid",
@@ -1723,6 +1724,8 @@ async fn replay_order(case: &'static str) {
     };
     let height = Arc::new(AtomicU64::new(41));
     let choice = height.clone();
+    let header_count = Arc::new(AtomicU64::new(0));
+    let calls = header_count.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let settings = Arc::get_mut(&mut s).unwrap();
@@ -1733,7 +1736,14 @@ async fn replay_order(case: &'static str) {
     let mana = crate::market::listings::mana_token(net.chain_id()).unwrap();
     let txhash = h.clone();
     let app=axum::Router::new().route("/", axum::routing::post(move |axum::Json(q):axum::Json<Value>| {
-        let n=choice.load(Ordering::SeqCst); let hash=txhash.clone(); async move {
+        let n=choice.load(Ordering::SeqCst); let hash=txhash.clone(); let calls=calls.clone(); async move {
+            if case=="shared_slow_header" && q["method"]=="eth_getBlockByNumber" && q["params"][0]=="0x29" {
+                calls.fetch_add(1,Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(2300)).await;
+            }
+            if case=="shared_slow_header" && q["method"]=="eth_getBlockByNumber" && q["params"][0]=="0x2a" {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+            }
             let id=if wrong || (replaced && n==42) {10_u8} else {9_u8};
             let b=format!("0x{n:x}"); let bh=format!("0x{n:064x}"); let block_time=format!("0x{at:x}");
             let result=match q["method"].as_str().unwrap() {
@@ -1813,6 +1823,38 @@ async fn replay_order(case: &'static str) {
                     .unwrap();
             }
             test_support::publish(pool, net, 45).await;
+        }
+        if case == "shared_slow_header" {
+            sqlx::query("INSERT INTO credits.shop_activity (epoch,live,identity,kind,state,occurred,observed,due,data,canonical,canonical_time)
+              SELECT $1,false,'held-expired','sale','expired',$2,$2,0,jsonb_build_object('network','matic','block',41),
+              jsonb_build_object('block',41,'blockTime',$2::bigint,'blockHash',$3::text,'sourceKind','sale','generation',generation,'pendingHeader',true),$2
+              FROM shop.sale_publication WHERE network='matic'").bind(s.activation).bind(at).bind(format!("0x{:064x}",41)).execute(pool).await.unwrap();
+            // A second slow height blocks the remaining ordinary backlog.
+            // Shorten the caller deadline to exercise cancellation.
+            for block in 42..=45 {
+                put_order(pool, &format!("0x{block:064x}"), block, 5, at, 100).await;
+            }
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    chain::scan(pool, &s, net, &rpc, at - 20)
+                )
+                .await
+                .is_err()
+            );
+            let counts:(i64,i64,i64)=sqlx::query_as("SELECT
+               count(*) FILTER(WHERE identity='held-expired' AND state='expired' AND batch IS NULL AND NOT canonical?'pendingHeader'),
+               count(*) FILTER(WHERE identity<>'held-expired' AND state='pending'),
+               (SELECT count(*) FROM credits.shop_activity_proof) FROM credits.shop_activity")
+               .fetch_one(pool).await.unwrap();
+            assert_eq!(counts, (1, 1, 4));
+            assert_eq!(header_count.load(Ordering::SeqCst), 1);
+            let due = delivery::reserve(pool, &s, at + 301, None).await.unwrap();
+            assert_eq!(due.len(), 1);
+            assert_ne!(due[0].identity, "held-expired");
+            server.abort();
+            db.drop().await;
+            return;
         }
         chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
         if wrong {

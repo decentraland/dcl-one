@@ -6432,8 +6432,10 @@ the next publication, an unreserved purchase waits for a new check under
 its original age limit. The recap omits it and flags coverage as incomplete
 while its header check is pending. A repaired proof wakes the pending row.
 A partial index limits rechecks to expired sales still waiting on a
-header. Each network scan rechecks at most two of these in the current
-and previous UTC days, independently of delivery eligibility. A matching
+header. Each network scan seeks the current and previous UTC days
+separately by day, due time and identity, then rechecks at most two in
+total. Recovery runs after the first ordinary attempt, or on its own if
+none is due. Both paths allow four seconds and share one header per height. A matching
 header restores recap coverage only. Receipt verification uses the
 original venue beneficiary. The final recipient after checkout forwarding
 is kept separately from that beneficiary and the payer.

@@ -460,6 +460,16 @@ async fn enrich(
     reads: &mut ProofReads,
 ) -> Result<String> {
     let number = u64::try_from(f.block_number)?;
+    // Give the shared header its full deadline before collection-only work.
+    let header = reads
+        .header(rpc, number)
+        .await
+        .cloned()
+        .context("missing activity header")?;
+    ensure!(
+        header.timestamp == f.block_time,
+        "activity timestamp changed"
+    );
     if f.kind == "collection" {
         let (logs, _, _) = rpc
             .get_logs_matching(
@@ -475,15 +485,6 @@ async fn enrich(
             .and_then(|l| l.transaction_hash)
             .context("missing completion hash")?;
     }
-    let header = reads
-        .header(rpc, number)
-        .await
-        .cloned()
-        .context("missing activity header")?;
-    ensure!(
-        header.timestamp == f.block_time,
-        "activity timestamp changed"
-    );
     if let std::collections::btree_map::Entry::Vacant(slot) =
         reads.receipts.entry(f.tx_hash.clone())
     {
@@ -1030,16 +1031,23 @@ async fn recover_headers(
     reads: &mut ProofReads,
 ) -> Result<()> {
     let pending = sqlx::query_as::<_, (String, Value)>(
-        "SELECT identity,canonical FROM credits.shop_activity
-        WHERE live=$1 AND epoch=$2 AND data->>'network'=$3 AND due<=$4 AND canonical_time>=$5
-          AND kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader'
-        ORDER BY due,identity LIMIT 2",
+        "SELECT identity,canonical FROM (
+           (SELECT identity,canonical,due FROM credits.shop_activity
+            WHERE live=$1 AND epoch=$2 AND data->>'network'=$3 AND due<=$4 AND canonical_time/86400=$5::bigint
+              AND kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader'
+            ORDER BY due,identity LIMIT 2)
+           UNION ALL
+           (SELECT identity,canonical,due FROM credits.shop_activity
+            WHERE live=$1 AND epoch=$2 AND data->>'network'=$3 AND due<=$4 AND canonical_time/86400=$5::bigint-1
+              AND kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader'
+            ORDER BY due,identity LIMIT 2)
+        ) eligible ORDER BY due,identity LIMIT 2",
     )
     .bind(s.live)
     .bind(s.activation)
     .bind(net.db_name())
     .bind(now)
-    .bind(now.div_euclid(86400) * 86400 - 86400)
+    .bind(now.div_euclid(86400))
     .fetch_all(pool)
     .await?;
     if pending.is_empty() {
@@ -1062,7 +1070,7 @@ async fn recover_headers(
             && (!proof["generation"].is_string() || proof["generation"] == json!(generation));
         let valid = published
             && matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2),reads.header(rpc,u64::try_from(block)?)).await,
+            tokio::time::timeout(std::time::Duration::from_secs(4),reads.header(rpc,u64::try_from(block)?)).await,
             Ok(Some(h)) if proof["blockTime"]==h.timestamp && proof["blockHash"].as_str().is_some_and(|v|h.hash.eq_ignore_ascii_case(v)));
         sqlx::query("UPDATE credits.shop_activity SET canonical=CASE WHEN $5 THEN canonical-'pendingHeader' ELSE canonical END,
                 due=$6 WHERE live=$1 AND epoch=$2 AND identity=$3 AND canonical=$4 AND state='expired' AND batch IS NULL AND due<=$7")
@@ -1084,8 +1092,14 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
     .fetch_all(pool)
     .await?;
     let mut reads = ProofReads::default();
-    recover_headers(pool, s, net, rpc, now, &mut reads).await?;
-    for value in pending {
+    // Reserve recovery time between ordinary attempts. Even a full
+    // backlog cannot starve this pass, and each height has one result.
+    let mut recovery_due = true;
+    for (i, value) in pending.into_iter().enumerate() {
+        if i == 1 {
+            recover_headers(pool, s, net, rpc, now, &mut reads).await?;
+            recovery_due = false;
+        }
         let mut f: Fact = serde_json::from_value(value.clone())?;
         let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6 AND epoch=$7 AND fact=$8")
             .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(now).bind(s.activation).bind(&value).execute(pool).await?;
@@ -1146,6 +1160,9 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
             }
         }
         consume(pool, s, net, &value, now + 60, None).await?;
+    }
+    if recovery_due {
+        recover_headers(pool, s, net, rpc, now, &mut reads).await?;
     }
     Ok(())
 }

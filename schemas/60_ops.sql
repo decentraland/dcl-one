@@ -1592,7 +1592,7 @@ CREATE TABLE credits.shop_activity (
     PRIMARY KEY (live,identity)
 );
 CREATE INDEX shop_activity_pending ON credits.shop_activity (live,due,identity) WHERE state='pending';
-CREATE INDEX shop_activity_expired_headers ON credits.shop_activity (live,epoch,(data->>'network'),due,identity)
+CREATE INDEX shop_activity_expired_headers ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
     WHERE kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader';
 CREATE INDEX shop_activity_day ON credits.shop_activity (live,coalesce(canonical_time,occurred));
 CREATE INDEX shop_activity_receipt ON credits.shop_activity
