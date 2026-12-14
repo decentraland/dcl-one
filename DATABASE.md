@@ -8342,7 +8342,11 @@ the table (`catalyst schema migrate`), and no step is needed.
 `shop.chain_cursor` holds one row per projection: an index (`nft`,
 `trade_events`, `rentals`, `rentals_sepolia`, `mana_transfers`, `sales`, `committee`,
 `third_party_registry`, `collections`) on one network (`ethereum`, `matic`). A window commit,
-publication and rewind each write the cursor once. A fold writes its
+publication and rewind each write the cursor at most once. A cursor-only
+pass can reuse a matching publication less than one minute old on the
+database clock (the reader window is 30 minutes). The statement checks
+ownership and eligibility on every pass. Pending projection writes or a
+missing NFT order marker force renewal so the triggers still run. A fold writes its
 progress only when the covered height changes. At the same height the
 worker checks ownership without a row lock. This check does not wait
 for an uncommitted takeover and can still see the previous owner.

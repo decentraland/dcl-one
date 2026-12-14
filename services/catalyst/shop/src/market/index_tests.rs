@@ -12032,7 +12032,13 @@ mod supervisor {
                 assert_eq!(c.fold_through, Some(c.last_block));
                 assert_eq!(c.folded_block, Some(c.last_block));
                 assert!(
-                    c.full_history && c.folded_at > publication,
+                    c.full_history
+                        && c.folded_at.is_some()
+                        && (if advancing {
+                            c.folded_at > publication
+                        } else {
+                            c.folded_at >= publication
+                        }),
                     "{workload} did not republish"
                 );
                 publication = c.folded_at;
@@ -14772,15 +14778,15 @@ mod supervisor {
             published(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
         })
         .await;
-        let folded_at = || async {
-            cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
-                .await
-                .and_then(|c| c.folded_at)
-        };
-        let first = folded_at().await;
-        eventually("a second mana pass", || async { folded_at().await > first }).await;
-        let second = folded_at().await;
-        eventually("a third mana pass", || async { folded_at().await > second }).await;
+        for head in [101, 102] {
+            *mana_chain.head.lock() = head;
+            eventually("mana published the new head", || async {
+                cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+                    .await
+                    .is_some_and(|c| c.folded_block == Some(head as i64 - 2))
+            })
+            .await;
+        }
         assert_eq!(
             trades_chain.requests.load(Ordering::SeqCst),
             0,
