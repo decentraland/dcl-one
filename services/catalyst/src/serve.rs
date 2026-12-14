@@ -469,7 +469,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         tracing::warn!(
             own_url = %config.node.own_url(),
-            "PUBLIC_URL is unset. Place report uploads and default asset links, including notification icons and Credits email images, use the bind address"
+            "PUBLIC_URL is unset. Place report uploads and default links for profiles, maps, LAND, notification icons and Credits email images use the bind address, which remote clients may not reach"
         );
     }
     // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
