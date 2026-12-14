@@ -46,6 +46,6 @@ For each operation and profile, report **safe to remove**, **still required** or
 
 For removal, supply a PR-ready summary with before and after results, links pinned to the tested revision, reproducible checks, gaps and relevant tracker references. Identify any tracker items that must remain open. Follow the [reporting rules](../../AGENTS.md#rules).
 
-In both modes, keep task reports and sanitized evidence in the ignored `.agent-work/` directory. Store raw captures privately outside the repository.
+In both modes, keep task reports and sanitized evidence in the ignored `.agent-work/` directory at the repository root. Store raw captures privately outside the repository.
 
 For review, lead with blocking regressions, affected callers, file and line, reproduction and expected behavior. Report checks run and coverage gaps even when there are no findings. Recheck fixes and CI at the new head, flagging expected checks that did not run. Follow [PR merge verification](../../../../docs/pr-merge-verification.md) before any authorized merge. The role grants no permission to merge, deploy or disable a live origin.
