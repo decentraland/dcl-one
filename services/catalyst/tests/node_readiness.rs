@@ -252,6 +252,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         ).bind(db.name()).bind(&jobs[..]).fetch_optional(&db.pool).await.unwrap()
     };
     let (mut primary, primary_url) = start("primary").await;
+    let primary_log = root.join("primary").join("serve.log");
     let original = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(pid) = holder().await {
@@ -261,7 +262,12 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         }
     })
     .await
-    .expect("primary holds all cleanup leases");
+    .unwrap_or_else(|_| {
+        panic!(
+            "primary holds all cleanup leases: {}",
+            crate::serve::tail(&primary_log)
+        )
+    });
     // A primary running bundled maintenance needs this lock even when a
     // newer worker owns the place-removal lease.
     let mut bundled = db.pool.begin().await.unwrap();
@@ -363,6 +369,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     bundled.rollback().await.unwrap();
     standby.kill().await.unwrap();
     let (mut api, _) = start("api").await;
+    let api_log = root.join("api").join("serve.log");
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let locks: Vec<bool> = sqlx::query_scalar("SELECT objid=hashtext('comms-webhook-compaction')::oid FROM pg_locks WHERE locktype='advisory' AND granted AND classid=hashtext($1)::oid AND objsubid=2 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
@@ -373,7 +380,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.expect("plain API replica acquires webhook compaction");
+    }).await.unwrap_or_else(|_| panic!("plain API replica acquires webhook compaction: {}", crate::serve::tail(&api_log)));
     api.kill().await.unwrap();
     db.drop().await;
     std::fs::remove_dir_all(root).unwrap();
@@ -471,6 +478,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         }
     };
     let (mut primary, primary_url) = start("primary").await;
+    let primary_log = root.join("primary").join("serve.log");
     let (original, generations) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(held) = holder().await {
@@ -480,7 +488,12 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         }
     })
     .await
-    .expect("the primary holds the general leases");
+    .unwrap_or_else(|_| {
+        panic!(
+            "the primary holds the general leases: {}",
+            crate::serve::tail(&primary_log)
+        )
+    });
     let (mut standby, standby_url) = start("standby").await;
     let standby_log = root.join("standby").join("serve.log");
     let ws = |base: &str| client.get(format!("{base}/ws")).send();
@@ -703,7 +716,12 @@ async fn a_leased_connector_role_closes_its_sockets_when_the_lease_is_lost() {
         }
     })
     .await
-    .expect("the socket is closed when the lease is lost");
+    .unwrap_or_else(|_| {
+        panic!(
+            "the socket is closed when the lease is lost: {}",
+            crate::serve::tail(&log)
+        )
+    });
     assert_eq!(
         close.map(|frame| frame.code),
         Some(CloseCode::Restart),
@@ -721,7 +739,12 @@ async fn a_leased_connector_role_closes_its_sockets_when_the_lease_is_lost() {
     );
 
     let _socket = admitted().await;
-    let (next_pid, next_generation) = holder().await.expect("the primary holds the lease again");
+    let (next_pid, next_generation) = holder().await.unwrap_or_else(|| {
+        panic!(
+            "the primary holds the lease again: {}",
+            crate::serve::tail(&log)
+        )
+    });
     assert_ne!(next_pid, pid);
     assert!(next_generation > generation);
     assert!(
