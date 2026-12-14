@@ -343,8 +343,8 @@
     text-align: start;
   }
 
-  /* The Modal Glow surface, shared by the titled and the purchase layouts. */
-  .root:is([data-layout='titled'], [data-layout='purchase']) {
+  /* The Modal Glow surface, shared by the titled and the purchase layouts and the web and Explorer variants. */
+  .root:is([data-layout='titled'], [data-layout='purchase'], [data-variant]) {
     background:
       radial-gradient(
         62% 45% at 92% -12%,
@@ -607,6 +607,82 @@
 
     .divider {
       background: CanvasText;
+    }
+  }
+
+  /* Figma `web-modal/no-title-bar/image/one-button/desktop` (18047:653; image=false 17059:90130, image=true 18047:643):
+   * a 600px card, radius 16px, a 1px line of White 10 along its top edge on the Modal Glow, 48px of padding on top and
+   * 32px at the sides and the bottom, 48px between the image, the text and the action. The caller's image is the 60px
+   * `modal-illustration` or the 262 by 156px `modal-image`. The single action spans the 536px content. */
+  .root[data-variant='web'] {
+    width: min(600px, calc(100vw - var(--dcl-space-32)));
+    padding: var(--dcl-space-48) var(--dcl-space-32) var(--dcl-space-32);
+    border-top: 1px solid var(--dcl-transparencies-white-10);
+  }
+
+  /* Without a close button the title spans the content, as both designs draw it. */
+  .root[data-variant]:not(:has(> .close)) .title:not([data-hidden]) {
+    padding: 0;
+  }
+
+  .root[data-variant] .buttons > :only-child {
+    justify-self: stretch;
+    min-width: 0;
+  }
+
+  /* Figma `explorer-modal/no-title-bar/image/two-buttons/desktop` (17027:82341): a 600px card, radius 24px, on the
+   * Modal Glow, 48px above and below and 64px at the sides. The image sits 16px over the heading/3 title, the body/md
+   * description 32px under it, and the actions 32px plus the row's own 10px under that, 24px apart. */
+  .root[data-variant='explorer'] {
+    width: min(600px, calc(100vw - var(--dcl-space-32)));
+    padding: var(--dcl-space-48) var(--dcl-space-64);
+    border-radius: var(--dcl-radius-xl);
+  }
+
+  .root[data-variant='explorer'][open] {
+    gap: 0;
+  }
+
+  .root[data-variant='explorer'] > .image {
+    margin-bottom: var(--dcl-space-16);
+  }
+
+  .root[data-variant='explorer'] .text {
+    gap: var(--dcl-space-32);
+  }
+
+  .root[data-variant='explorer'] .title {
+    font-size: var(--dcl-font-size-heading-3);
+  }
+
+  .root[data-variant='explorer'] .description {
+    font-size: var(--dcl-font-size-body-md);
+  }
+
+  .root[data-variant='explorer'] > .actions {
+    margin-top: calc(var(--dcl-space-32) + 10px);
+  }
+
+  .root[data-variant='explorer'] .buttons {
+    gap: var(--dcl-space-24);
+  }
+
+  /* A phone keeps the message card's 24px sides; the web card keeps 48px on top. */
+  @media (max-width: 767px) {
+    .root[data-variant='web'] {
+      padding: var(--dcl-space-48) var(--dcl-space-24) var(--dcl-space-24);
+    }
+
+    .root[data-variant='explorer'] {
+      padding: var(--dcl-space-48) var(--dcl-space-24);
+    }
+  }
+
+  /* Two Explorer actions no longer fit side by side under 480px: they stack, the main one last, still full width. */
+  @media (max-width: 479.95px) {
+    .root[data-variant='explorer'] .buttons {
+      grid-auto-flow: row;
+      gap: var(--dcl-space-12);
     }
   }
 }
