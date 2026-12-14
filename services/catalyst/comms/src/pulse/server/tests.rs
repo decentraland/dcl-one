@@ -6,6 +6,7 @@
 )]
 use super::*;
 use crate::pulse::hardening::WriterStep;
+use alloy::signers::local::PrivateKeySigner;
 
 #[test]
 fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
@@ -533,8 +534,6 @@ async fn signed_handshake_request() -> (Vec<u8>, String, i64) {
 }
 
 async fn signed_handshake_request_with_expiration(expiration: &str) -> (Vec<u8>, String, i64) {
-    use alloy::signers::local::PrivateKeySigner;
-
     let root: PrivateKeySigner = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
         .parse()
         .unwrap();
@@ -542,14 +541,14 @@ async fn signed_handshake_request_with_expiration(expiration: &str) -> (Vec<u8>,
         "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
             .parse()
             .unwrap();
-    signed_handshake_with_keys(expiration, "1700000000000", &root, &ephemeral).await
+    signed_handshake_with_keys(expiration, 1_700_000_000_000, &root, &ephemeral).await
 }
 
 async fn signed_handshake_with_keys(
     expiration: &str,
-    ts: &str,
-    root: &alloy::signers::local::PrivateKeySigner,
-    ephemeral: &alloy::signers::local::PrivateKeySigner,
+    now_ms: i64,
+    root: &PrivateKeySigner,
+    ephemeral: &PrivateKeySigner,
 ) -> (Vec<u8>, String, i64) {
     use crate::auth::{AuthLink, AuthLinkType};
     use crate::pulse::handshake::build_signed_fetch_payload;
@@ -558,9 +557,9 @@ async fn signed_handshake_with_keys(
     let root_addr = format!("{:#x}", root.address());
     let eph_addr = format!("{:#x}", ephemeral.address());
 
-    let now_ms: i64 = ts.parse().unwrap();
+    let ts = now_ms.to_string();
     let metadata = "{\"signer\":\"dcl:explorer\"}";
-    let connect_payload = build_signed_fetch_payload("connect", "/", ts, metadata);
+    let connect_payload = build_signed_fetch_payload("connect", "/", &ts, metadata);
 
     let eph_payload =
         format!("Decentraland Login\nEphemeral address: {eph_addr}\nExpiration: {expiration}");
@@ -600,10 +599,7 @@ async fn signed_handshake_with_keys(
             serde_json::Value::String(serde_json::to_string(link).unwrap()),
         );
     }
-    map.insert(
-        "x-identity-timestamp".into(),
-        serde_json::Value::String(ts.into()),
-    );
+    map.insert("x-identity-timestamp".into(), serde_json::Value::String(ts));
     map.insert(
         "x-identity-metadata".into(),
         serde_json::Value::String(metadata.into()),

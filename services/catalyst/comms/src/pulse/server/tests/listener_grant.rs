@@ -80,11 +80,15 @@ impl Fixture {
         }
     }
 
-    fn server(&self) -> PulseServer {
-        let mut srv = PulseServer::new();
+    fn configure_authority(&self, srv: &mut PulseServer) {
         srv.scene_listener_wallets = Some(HashSet::new());
         srv.scene_listener_grant_signers =
             HashSet::from([format!("{:#x}", self.authority.address())]);
+    }
+
+    fn server(&self) -> PulseServer {
+        let mut srv = PulseServer::new();
+        self.configure_authority(&mut srv);
         srv.peers
             .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
         srv
@@ -810,97 +814,172 @@ async fn a_wallet_with_neither_grant_nor_listing_is_refused_as_auth_failed() {
     assert!(is_auth_failure(&action), "{action:?}");
 }
 
+// Prefixing the key by its role keeps wallets, sessions and the grant signer distinct.
+fn listener_key(role: u8, id: u32) -> PrivateKeySigner {
+    let mut key = [0; 32];
+    key[0] = role;
+    key[28..].copy_from_slice(&id.to_be_bytes());
+    PrivateKeySigner::from_slice(&key).unwrap()
+}
+
+async fn signed_listener(peer: u32, wallet: u32) -> Fixture {
+    const WALLET: u8 = 1;
+    const SESSION: u8 = 2;
+    const AUTHORITY: u8 = 3;
+    let handshake = signed_handshake_with_keys(
+        "2099-01-01T00:00:00.000Z",
+        1_700_000_000_000 + i64::from(peer),
+        &listener_key(WALLET, wallet),
+        &listener_key(SESSION, peer),
+    )
+    .await;
+    Fixture::from_handshake(handshake, listener_key(AUTHORITY, 0))
+}
+
+async fn dispatch_listener(srv: &mut PulseServer, peer: u32, f: &Fixture) -> Action {
+    let bytes = f.handshake(
+        aoi(REALM, vec![rect(0, 0, 1, 1)]),
+        Some(f.valid_grant().await),
+    );
+    srv.dispatch(peer, channel::RELIABLE, &bytes, f.now_ms, 0)
+}
+
+async fn promote_listener(
+    srv: &mut PulseServer,
+    transports: &mut Transports,
+    peer: u32,
+    f: &Fixture,
+    expected_duplicate: Option<u32>,
+) {
+    let action = dispatch_listener(srv, peer, f).await;
+    let Action::AuthenticatedListener {
+        duplicate_of,
+        scope: Some(_),
+        ..
+    } = &action
+    else {
+        panic!("peer {peer} expected a granted listener, got {action:?}");
+    };
+    assert_eq!(*duplicate_of, expected_duplicate);
+    srv.apply(transports, peer, action, 0).await.unwrap();
+    assert_eq!(srv.identity.peer_by_wallet(&f.wallet), Some(peer));
+    assert_eq!(srv.identity.session_by_peer(peer), Some(f.session.as_str()));
+}
+
+/// Listeners share a source IP. A wallet can replace its own session only if a
+/// listener slot is available before takeover, even when its old peer is still live.
 #[tokio::test]
 async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_peer() {
     const IP: &str = "192.0.2.1";
-    let signer = |seed: u8| PrivateKeySigner::from_slice(&[seed; 32]).unwrap();
-    let authority = signer(200);
+    const PLAYER_CAP: u32 = 10;
+    const LISTENER_CAP: u32 = 64;
+    const INCUMBENT: u32 = 1;
+    const NEW_AT_CAP: u32 = LISTENER_CAP + 1;
+    const RECONNECT_AT_CAP: u32 = NEW_AT_CAP + 1;
+    const RECONNECT: u32 = RECONNECT_AT_CAP + 1;
+    const LAST_PEER: u32 = RECONNECT + 1;
+    const HOST_CAPACITY: u32 = LAST_PEER + 1;
+
+    let incumbent = signed_listener(INCUMBENT, INCUMBENT).await;
     let mut srv = PulseServer::new();
-    srv.scene_listener_grant_signers
-        .insert(format!("{:#x}", authority.address()));
-    srv.scene_listener_wallets = Some(HashSet::new());
+    incumbent.configure_authority(&mut srv);
     srv.ip_limiter_options.enabled = true;
-    srv.ip_limiter_options.max_concurrency = 10;
-    srv.ip_limiter_options.scene_listener_max_concurrency = 64;
+    srv.ip_limiter_options.max_concurrency = PLAYER_CAP as usize;
+    srv.ip_limiter_options.scene_listener_max_concurrency = LISTENER_CAP as usize;
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
-        max_peers: 80,
+        max_peers: HOST_CAPACITY as usize,
         channel_limit: 8,
     })
     .await
     .unwrap();
-    let mut transports = Transports::enet_only(host, 80);
+    let mut transports = Transports::enet_only(host, HOST_CAPACITY);
 
     // Pending connections still compete with players. Promotion frees these slots.
-    for peer in 1..=10 {
+    for peer in 1..=PLAYER_CAP {
         srv.connect_pending(peer, IP.into(), 0).unwrap();
     }
     assert_eq!(
-        srv.connect_pending(11, IP.into(), 0),
+        srv.connect_pending(PLAYER_CAP + 1, IP.into(), 0),
         Err(DisconnectReason::IpConnectionLimitExceeded)
     );
-
-    for id in 1..=67_u8 {
-        let peer = u32::from(id);
-        if peer > 10 {
+    for peer in 1..=LISTENER_CAP {
+        if peer > PLAYER_CAP {
             srv.connect_pending(peer, IP.into(), 0).unwrap();
         }
-        // Peer 66 reconnects wallet 1 with a fresh session and signed grant.
-        let wallet = if id == 66 { 1 } else { id };
-        let handshake = signed_handshake_with_keys(
-            "2099-01-01T00:00:00.000Z",
-            &(1_700_000_000_000_i64 + i64::from(id)).to_string(),
-            &signer(wallet),
-            &signer(100 + id),
-        )
-        .await;
-        let f = Fixture::from_handshake(handshake, authority.clone());
-        let bytes = f.handshake(
-            aoi(REALM, vec![rect(0, 0, 1, 1)]),
-            Some(f.valid_grant().await),
-        );
-        let action = srv.dispatch(peer, channel::RELIABLE, &bytes, f.now_ms, 0);
-        if peer == 65 {
-            assert!(matches!(
+        let f = signed_listener(peer, peer).await;
+        promote_listener(&mut srv, &mut transports, peer, &f, None).await;
+    }
+
+    for (peer, wallet) in [(NEW_AT_CAP, NEW_AT_CAP), (RECONNECT_AT_CAP, INCUMBENT)] {
+        srv.connect_pending(peer, IP.into(), 0).unwrap();
+        let f = signed_listener(peer, wallet).await;
+        let action = dispatch_listener(&mut srv, peer, &f).await;
+        assert!(
+            matches!(
                 action,
                 Action::Reject {
                     reason: DisconnectReason::SceneListenerIpLimitExceeded,
                     ..
                 }
-            ));
-            srv.on_disconnect(&mut transports, peer).await.unwrap();
-            // Free a slot for the reconnect. The old wallet still owns peer 1.
-            srv.on_disconnect(&mut transports, 64).await.unwrap();
-            continue;
-        }
-        let Action::AuthenticatedListener {
-            duplicate_of,
-            scope: Some(_),
-            ..
-        } = &action
-        else {
-            panic!("peer {peer} expected a granted listener, got {action:?}");
-        };
-        assert_eq!(*duplicate_of, (peer == 66).then_some(1));
+            ),
+            "peer {peer}: {action:?}"
+        );
         srv.apply(&mut transports, peer, action, 0).await.unwrap();
-        if peer == 66 {
-            // Only the transport disconnect releases the incumbent's IP reservation.
-            srv.on_disconnect(&mut transports, 1).await.unwrap();
-        }
-        assert_eq!(srv.identity.peer_by_wallet(&f.wallet), Some(peer));
-        assert_eq!(srv.identity.session_by_peer(peer), Some(f.session.as_str()));
+        srv.on_disconnect(&mut transports, peer).await.unwrap();
+        assert!(srv.peers[&INCUMBENT].is_listener());
+        assert_eq!(
+            srv.identity.peer_by_wallet(&incumbent.wallet),
+            Some(INCUMBENT)
+        );
+        assert_eq!(
+            srv.identity.session_by_peer(INCUMBENT),
+            Some(incumbent.session.as_str())
+        );
     }
+
+    srv.on_disconnect(&mut transports, LISTENER_CAP)
+        .await
+        .unwrap();
+    srv.connect_pending(RECONNECT, IP.into(), 0).unwrap();
+    let replacement = signed_listener(RECONNECT, INCUMBENT).await;
+    promote_listener(
+        &mut srv,
+        &mut transports,
+        RECONNECT,
+        &replacement,
+        Some(INCUMBENT),
+    )
+    .await;
+    assert!(!srv.peers.contains_key(&INCUMBENT));
+    assert!(srv.ip_limiter.contains_peer(INCUMBENT));
+    srv.on_disconnect(&mut transports, INCUMBENT).await.unwrap();
+    assert!(!srv.ip_limiter.contains_peer(INCUMBENT));
+    assert_eq!(
+        srv.identity.peer_by_wallet(&incumbent.wallet),
+        Some(RECONNECT)
+    );
+    assert_eq!(
+        srv.identity.session_by_peer(RECONNECT),
+        Some(replacement.session.as_str())
+    );
+
+    // A new wallet can use the slot released by the old transport.
+    srv.connect_pending(LAST_PEER, IP.into(), 0).unwrap();
+    let f = signed_listener(LAST_PEER, LAST_PEER).await;
+    promote_listener(&mut srv, &mut transports, LAST_PEER, &f, None).await;
     assert_eq!(
         srv.peers
             .values()
             .filter(|state| state.is_listener())
             .count(),
-        64
+        LISTENER_CAP as usize
     );
     for peer in srv.peers.keys().copied().collect::<Vec<_>>() {
         srv.on_disconnect(&mut transports, peer).await.unwrap();
     }
     assert!(srv.admitted_connections.is_empty());
+    assert!((1..=LAST_PEER).all(|peer| !srv.ip_limiter.contains_peer(peer)));
 }
 
 /// A second granted connection of the same session takes the first over, like any listener.
@@ -1338,8 +1417,7 @@ async fn a_held_granted_handshake_keeps_its_scope() {
     let f = Fixture::new().await;
     let path = JournalPath::new("held-grant");
     let (mut srv, gate) = journaled_server(&path.0, f.now_ms);
-    srv.scene_listener_wallets = Some(HashSet::new());
-    srv.scene_listener_grant_signers = HashSet::from([format!("{:#x}", f.authority.address())]);
+    f.configure_authority(&mut srv);
     let handshake = f.handshake(
         aoi(REALM, vec![rect(0, 0, 1, 1)]),
         Some(f.valid_grant().await),
@@ -1358,11 +1436,28 @@ async fn a_held_granted_handshake_keeps_its_scope() {
     let ready = journal_settled(&mut srv).await;
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].packets.len(), 1);
-    let action = srv.recheck_held(1, ready[0].action.clone());
+    // A different session for this wallet took ownership while the handshake was held.
     assert!(matches!(
-        action,
-        Action::AuthenticatedListener { scope: Some(_), .. }
+        ready[0].action,
+        Action::AuthenticatedListener {
+            duplicate_of: None,
+            ..
+        }
     ));
+    srv.identity
+        .set_with_session(2, f.wallet.clone(), "interim-session".into());
+    let action = srv.recheck_held(1, ready[0].action.clone());
+    assert!(
+        matches!(
+            action,
+            Action::AuthenticatedListener {
+                duplicate_of: Some(2),
+                scope: Some(_),
+                ..
+            }
+        ),
+        "{action:?}"
+    );
     Fixture::admit(&mut srv, 1, action);
     let held = &ready[0].packets[0];
     assert_eq!(
