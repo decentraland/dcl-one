@@ -942,3 +942,89 @@ fn keys_named_again_past_the_latest_told_stay_within_the_registration_budget() {
         "{keys} keys sent, {budget} in budget, {named} named"
     );
 }
+
+/// A key past the observer's budget for a subject goes out on a later sweep, though the subject
+/// changes nothing more: the change that names it waits for it on the observer.
+#[test]
+fn a_key_past_the_budget_goes_out_on_a_later_sweep() {
+    use crate::pulse::hardening::SCENE_CONTENT_BURST;
+
+    let mut srv = observed_pair();
+    let first = CLIPS.len() as u32 + 1;
+    let inputs = 8;
+    let files = inputs * 9;
+    let mut now = 1100;
+    for index in first..first + files {
+        assert_eq!(
+            srv.dispatch(1, 0, &registration(index, &format!("file-{index}")), 0, now),
+            Action::Applied
+        );
+        now += 50;
+    }
+    now += 300;
+    // each input names a new clip and 8 new sounds
+    for k in 0..inputs {
+        let at = first + 9 * k;
+        let animation = SceneAnimation {
+            sounds: (at + 1..at + 9).collect(),
+            ..clip(at)
+        };
+        srv.dispatch(1, 0, &input(Some(animation)), 0, now + k);
+    }
+    now += 50;
+    let mut sent = sent_keys(&srv.simulate(now));
+    assert_eq!(sent.len(), SCENE_CONTENT_BURST as usize);
+
+    // the subject stands still: no delta names the files again
+    for _ in 0..20 {
+        now += 50;
+        sent.extend(sent_keys(&srv.simulate(now)));
+    }
+    let newest = first + 9 * (inputs - 1);
+    for index in newest..newest + 9 {
+        let id = id(&srv, index);
+        assert!(
+            sent.iter().any(|(sent, _)| *sent == id),
+            "the key of index {index} went out"
+        );
+    }
+    assert_eq!(sent.len(), files as usize, "each key once");
+}
+
+/// Past the most one delta lists, the first change listed states what differs from the state
+/// sent before. A seek made in a change left out is late by then: its count goes, its time does
+/// not, as in a full state.
+#[test]
+fn a_seek_in_a_change_left_out_goes_as_its_count_alone() {
+    use crate::pulse::simulation::MAX_SCENE_ANIMATION_CHANGES;
+
+    let mut srv = observed_pair();
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    srv.simulate(1250);
+
+    let seek = SceneAnimation {
+        playback_time: Some(5.0),
+        ..clip(WALK)
+    };
+    srv.dispatch(1, 0, &input(Some(seek)), 0, 1300);
+    let mut speed = 1.0;
+    for k in 1..=MAX_SCENE_ANIMATION_CHANGES as u32 + 1 {
+        speed += 0.25;
+        let faster = SceneAnimation {
+            speed: Some(spec::SCENE_ANIMATION_SPEED.encode(speed)),
+            ..clip(WALK)
+        };
+        srv.dispatch(1, 0, &input(Some(faster)), 0, 1300 + 2 * k);
+    }
+
+    let changes = sent_changes(&srv.simulate(1350)).expect("a delta");
+    assert_eq!(changes.len(), MAX_SCENE_ANIMATION_CHANGES);
+    let first = changes[0].animation.as_ref().unwrap();
+    assert_eq!(first.seek_count, Some(1));
+    assert_eq!(first.playback_time, None, "the seek is late");
+    assert!(
+        changes[1..]
+            .iter()
+            .all(|change| change.animation.as_ref().unwrap().seek_count.is_none())
+    );
+}

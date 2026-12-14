@@ -509,11 +509,14 @@ impl RemoteTimeline {
     }
 
     /// Whether `sample` is on another clock than the states kept: of another clock epoch, or more
-    /// than [`CLOCK_ROLLBACK_SECS`] behind the newest.
+    /// than [`CLOCK_ROLLBACK_SECS`] behind the newest. A clip change's state is never that far
+    /// behind by a restarted clock: it is late because the key of its clip was, and keeps its
+    /// time however long that took.
     fn starts_new_clock(&self, sample: &Sample) -> bool {
         self.newest.is_some_and(|newest| {
             newest.sample.clock_epoch != sample.clock_epoch
-                || sample.server_secs < newest.sample.server_secs - CLOCK_ROLLBACK_SECS
+                || (sample.kind != SampleKind::Change
+                    && sample.server_secs < newest.sample.server_secs - CLOCK_ROLLBACK_SECS)
         })
     }
 
@@ -2258,6 +2261,33 @@ mod tests {
         assert_eq!(plain, with_changes);
         assert_ne!(plain.0, RemoteTimeline::new().target_delay());
         assert_eq!(points, 2 * plain_points);
+    }
+
+    /// A clip change whose key came long after it keeps its time, however far behind the newest
+    /// state that is, and starts no new clock: the states kept stay, and so does the newest. A
+    /// delta that far behind does start one.
+    #[test]
+    fn a_clip_change_released_late_starts_no_new_clock() {
+        let mut timeline = RemoteTimeline::new();
+        let mut clock = PulseClock::default();
+        let frame = FRAME.as_secs_f64();
+        for k in 0..15 {
+            timeline.ingest(received(100.0 + 0.1 * k as f64, Vec3::X), frame, &mut clock);
+        }
+        let points = timeline.buffer.points().len();
+        let newest = timeline.newest.map(|newest| newest.sample.server_secs);
+
+        let behind = 100.0 - CLOCK_ROLLBACK_SECS - 5.0;
+        assert!(timeline.starts_new_clock(&received(behind, Vec3::X).sample));
+        let mut late = received(behind, Vec3::X);
+        late.sample.kind = SampleKind::Change;
+        assert!(!timeline.starts_new_clock(&late.sample));
+        timeline.ingest(late, frame, &mut clock);
+        assert_eq!(
+            timeline.newest.map(|newest| newest.sample.server_secs),
+            newest
+        );
+        assert!(timeline.buffer.points().len() >= points);
     }
 
     fn cadence_of(times: impl IntoIterator<Item = f64>) -> Cadence {

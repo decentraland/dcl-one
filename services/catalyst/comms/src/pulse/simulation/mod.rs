@@ -117,10 +117,18 @@ pub struct PeerToPeerView {
     pub last_sent_seq: u32,
     pub last_sent_wallet_id: Option<String>,
     pub last_sent_tier: PeerViewSimulationTier,
-    /// The keys of the subject's scene files the observer may still be sent: no faster than the
-    /// subject may register files, however many it names again once the observer has forgotten
-    /// them.
-    pub content_keys: TokenBucket,
+    pub content_keys: ContentKeys,
+}
+
+/// The keys of a subject's scene files one observer is sent: no faster than the subject may
+/// register files, however many it names again once the observer has forgotten them.
+#[derive(Debug, Clone, Default)]
+pub struct ContentKeys {
+    budget: TokenBucket,
+    /// A key past the budget was not sent. Until the observer holds the keys of the state last
+    /// sent to it, each sweep of the subject sends them as the budget allows: a change that names
+    /// one waits for it, and the subject may change nothing more to bring it.
+    owed: bool,
 }
 
 pub fn create_delta_message(
@@ -307,15 +315,14 @@ pub fn scene_animation_changes(
 
     let mut kept = moments.len().min(MAX_SCENE_ANIMATION_CHANGES);
     loop {
-        let listed = &moments[moments.len() - kept..];
-        let changes = chain_animation_changes(from, listed, to);
+        let cut = moments.len() - kept;
+        let listed = &moments[cut..];
+        let left_out = cut
+            .checked_sub(1)
+            .map(|last| &*moments[last].scene_animation);
+        let (changes, content) = chain_animation_changes(from, left_out, listed, to);
         let bytes: usize = changes.iter().map(|change| change.encoded_len()).sum();
         if kept <= 1 || bytes <= MAX_SCENE_ANIMATION_CHANGE_BYTES {
-            let content = listed
-                .iter()
-                .flat_map(|moment| animation_content(&moment.scene_animation))
-                .cloned()
-                .collect();
             return (changes, content);
         }
         kept -= 1;
@@ -332,21 +339,46 @@ fn animation_content(state: &SceneAnimationState) -> impl Iterator<Item = &Arc<S
 }
 
 /// `moments` as changes, each stating what differs from the one before it (from `from`, for the
-/// first). A moment that is `to` itself carries no pose: the delta states it. A change that waited
-/// for a registration carries the time and pose its input asked for it at.
+/// first), with the scene files they name: each one's clip, and the sounds it lists. A moment that
+/// is `to` itself carries no pose: the delta states it. A change that waited for a registration
+/// carries the time and pose its input asked for it at.
+///
+/// `left_out` is the animation of the last change left out ahead of `moments`, if one was. A seek
+/// or sounds it brought would be late at the first listed change's time, so that change states
+/// their counts without them, as a full state does.
 fn chain_animation_changes(
     from: &PeerSnapshot,
+    left_out: Option<&SceneAnimationState>,
     moments: &[&PeerSnapshot],
     to: &PeerSnapshot,
-) -> Vec<SceneAnimationChange> {
+) -> (Vec<SceneAnimationChange>, Vec<Arc<SceneContent>>) {
     let mut held = &from.scene_animation;
     let mut changes = Vec::with_capacity(moments.len());
-    for moment in moments {
+    let mut content = Vec::new();
+    for (at, moment) in moments.iter().enumerate() {
         let animation = scene_animation_delta(held, &moment.scene_animation);
         held = &moment.scene_animation;
-        let Some(animation) = animation else {
+        let Some(mut animation) = animation else {
             continue;
         };
+        if let Some(left_out) = left_out.filter(|_| at == 0) {
+            if left_out.seek_count == moment.scene_animation.seek_count {
+                animation.playback_time = None;
+            }
+            if left_out.sound_count == moment.scene_animation.sound_count {
+                animation.sounds.clear();
+            }
+        }
+        content.extend(
+            moment
+                .scene_animation
+                .clip
+                .iter()
+                .map(|clip| clip.content.clone()),
+        );
+        if !animation.sounds.is_empty() {
+            content.extend(moment.scene_animation.sounds.iter().cloned());
+        }
         let made = moment
             .animation_moment
             .or_else(|| (moment.seq != to.seq).then(|| ChangeMoment::of_snapshot(moment)));
@@ -369,7 +401,7 @@ fn chain_animation_changes(
         }
         changes.push(change);
     }
-    changes
+    (changes, content)
 }
 
 /// A subject's animation as a full state carries it: absent while no clip plays. The counts of
@@ -826,6 +858,7 @@ impl PeerSimulation {
                 resync.as_deref_mut(),
             );
             view.last_sent_snapshot = last_sent_state;
+            self.tell_owed_keys(observer_id, &mut view);
             view.last_seen_tick = tick_counter;
             self.observer_views
                 .entry(observer_id)
@@ -902,7 +935,7 @@ impl PeerSimulation {
                 .to_string()
         };
 
-        let mut content_keys = TokenBucket::default();
+        let mut content_keys = ContentKeys::default();
         self.tell_clip(observer_id, &mut content_keys, latest);
         self.send(
             observer_id,
@@ -1166,20 +1199,26 @@ impl PeerSimulation {
 
     /// Send the observer the key of a scene file, unless it has been sent it or does not read
     /// the animation. A key past the subject's budget (`keys`) is not sent, nor counted as told:
-    /// the observer holds the change that names it until a later state names it again.
+    /// the observer holds the change that names it until the key goes out on a later sweep
+    /// ([`Self::tell_owed_keys`]).
     fn tell_scene_content(
         &mut self,
         observer_id: u32,
-        keys: &mut TokenBucket,
+        keys: &mut ContentKeys,
         content: &Arc<SceneContent>,
     ) {
         if !self.sends_scene_animation() {
             return;
         }
         let told = self.scene_content_told.entry(observer_id).or_default();
-        if told.holds(content)
-            || !keys.try_take(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST, self.now_ms)
+        if told.holds(content) {
+            return;
+        }
+        if !keys
+            .budget
+            .try_take(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST, self.now_ms)
         {
+            keys.owed = true;
             return;
         }
         told.tell(content);
@@ -1197,9 +1236,21 @@ impl PeerSimulation {
     }
 
     /// Send the observer the key of the clip a full state of `snapshot` names.
-    fn tell_clip(&mut self, observer_id: u32, keys: &mut TokenBucket, snapshot: &PeerSnapshot) {
+    fn tell_clip(&mut self, observer_id: u32, keys: &mut ContentKeys, snapshot: &PeerSnapshot) {
         if let Some(clip) = &snapshot.scene_animation.clip {
             self.tell_scene_content(observer_id, keys, &clip.content);
+        }
+    }
+
+    /// Send the observer the keys a budget held back: those of the files the state last sent to
+    /// it names, its clip and its latest sounds. The newest change it was sent names no other, and
+    /// once it can play it supersedes the changes before it that still wait.
+    fn tell_owed_keys(&mut self, observer_id: u32, view: &mut PeerToPeerView) {
+        if !std::mem::take(&mut view.content_keys.owed) {
+            return;
+        }
+        for content in animation_content(&view.last_sent_snapshot.scene_animation) {
+            self.tell_scene_content(observer_id, &mut view.content_keys, content);
         }
     }
 
