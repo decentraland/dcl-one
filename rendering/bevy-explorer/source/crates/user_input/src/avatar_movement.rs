@@ -944,6 +944,7 @@ fn apply_ground_collider_movement(
     // sent from the new place.
     if teleported {
         *carry = GroundCarry::default();
+        return;
     }
 
     if movement_control.avatar_physics_suppressed() {
@@ -1580,6 +1581,48 @@ mod tests {
     /// clears it.
     #[test]
     fn a_teleport_clears_what_the_ground_carried_the_player_at() {
+        let (mut app, player) = player_on_ground(Vec3::ZERO, u32::MAX);
+        let carry = |app: &App| app.world().get::<GroundCarry>(player).unwrap().velocity;
+
+        app.update();
+        assert_eq!(carry(&app), Vec3::X);
+
+        app.world_mut().send_event(PlayerTeleported {
+            position: Vec3::ZERO,
+        });
+        app.update();
+        assert_eq!(carry(&app), Vec3::ZERO);
+    }
+
+    /// The ground a teleport takes the player off does not move it in the teleport's frame, nor
+    /// count towards what the ground carries it at.
+    #[test]
+    fn the_ground_a_teleport_leaves_does_not_move_the_player() {
+        let step = Vec3::new(0.25, 0.0, 0.0);
+        let (mut app, player) = player_on_ground(step, 0);
+        let state = |app: &App| {
+            (
+                app.world().get::<Transform>(player).unwrap().translation,
+                app.world()
+                    .get::<GroundCarry>(player)
+                    .unwrap()
+                    .moved_since_tick,
+            )
+        };
+
+        app.update();
+        assert_eq!(state(&app), (step, step));
+
+        app.world_mut().send_event(PlayerTeleported {
+            position: Vec3::ZERO,
+        });
+        app.update();
+        assert_eq!(state(&app), (step, Vec3::ZERO));
+    }
+
+    /// An app that runs `apply_ground_collider_movement` alone, and its player: it stands on a
+    /// ground that moved by `moved` in the frame `updated`, and is carried at 1 m/s along X.
+    fn player_on_ground(moved: Vec3, updated: u32) -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<FrameCount>()
             .init_resource::<EngineMovementControl>()
@@ -1589,10 +1632,10 @@ mod tests {
         let ground = app
             .world_mut()
             .spawn((
-                GlobalTransform::IDENTITY,
+                GlobalTransform::from_translation(moved),
                 PreviousColliderTransform {
                     prev_transform: GlobalTransform::IDENTITY,
-                    updated: u32::MAX,
+                    updated,
                 },
                 ContainerEntity {
                     container: root,
@@ -1614,16 +1657,7 @@ mod tests {
                 },
             ))
             .id();
-        let carry = |app: &App| app.world().get::<GroundCarry>(player).unwrap().velocity;
-
-        app.update();
-        assert_eq!(carry(&app), Vec3::X);
-
-        app.world_mut().send_event(PlayerTeleported {
-            position: Vec3::ZERO,
-        });
-        app.update();
-        assert_eq!(carry(&app), Vec3::ZERO);
+        (app, player)
     }
 
     #[test]

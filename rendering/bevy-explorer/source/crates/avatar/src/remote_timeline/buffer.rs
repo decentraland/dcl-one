@@ -434,7 +434,7 @@ pub(super) mod tests {
 
     #[test]
     fn keeps_server_time_order_and_replaces_duplicates() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         assert_eq!(buffer.insert(at(0.1)), Inserted::Newest);
         assert_eq!(buffer.insert(at(0.3)), Inserted::Newest);
         assert_eq!(buffer.insert(at(0.2)), Inserted::Reordered);
@@ -451,7 +451,7 @@ pub(super) mod tests {
     /// The later state of one tick replaces the earlier, a full state or a delta alike.
     #[test]
     fn a_state_of_the_same_tick_replaces_the_one_kept() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let first = Vec3::new(1.234, 0.0, 5.678);
         buffer.insert(sample(0.2, SampleKind::Full, moving(first, Vec3::X, true)));
         let second = first + 0.5 * Vec3::X;
@@ -471,7 +471,7 @@ pub(super) mod tests {
     /// it, however short the distance.
     #[test]
     fn a_teleport_keeps_its_flag_under_a_later_state_of_its_tick() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         buffer.insert(at(0.1));
         let landed = moving(Vec3::new(3.0, 0.0, 0.0), Vec3::X, true);
         buffer.insert(sample(0.2, SampleKind::Teleport, landed));
@@ -485,7 +485,7 @@ pub(super) mod tests {
 
     #[test]
     fn drops_the_oldest_past_capacity_and_refuses_what_it_dropped() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for k in 0..CAPACITY + 3 {
             buffer.insert(at(0.1 * k as f64));
         }
@@ -499,7 +499,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_new_clock_epoch_starts_over() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for k in 0..5 {
             buffer.insert(at(10.0 + 0.1 * k as f64));
         }
@@ -512,7 +512,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_reset_empties_the_buffer_and_moves_the_revision_forward() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         buffer.insert(at(10.0));
         buffer.prune(10.5);
         let revision = buffer.revision();
@@ -529,7 +529,7 @@ pub(super) mod tests {
 
     #[test]
     fn pruning_keeps_the_played_segment_and_its_neighbours() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for k in 0..10 {
             buffer.insert(at(0.1 * k as f64));
         }
@@ -559,7 +559,7 @@ pub(super) mod tests {
         // of the box, which holds it within a step of the truth on each axis.
         let within_step = 2.0 * HALF_STEP + 1e-4;
         for (sent, tolerance) in [(velocity, Vec3::splat(1e-4)), (sent, within_step)] {
-            let mut boxed = SampleBuffer::new(Tier::Near);
+            let mut boxed = SampleBuffer::new(Tier::Mid);
             let mut worst_boxed = Vec3::ZERO;
             let mut worst_grid = 0.0f32;
             for k in 0..30 {
@@ -587,7 +587,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_box_holds_a_standing_avatar_still_and_takes_an_exact_position_as_sent() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let standing = |position: Vec3| Pose {
             half_step: HALF_STEP,
             ..moving(position, Vec3::ZERO, true)
@@ -624,7 +624,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_start_after_rest_gets_a_rest_point_just_before_it() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let origin = Vec3::ZERO;
         buffer.insert(sample(
             0.0,
@@ -667,7 +667,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_tier_sets_what_is_the_regular_stream() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         buffer.insert(at(0.0));
         buffer.insert(at(0.3));
         assert!(!buffer.points()[1].continuous);
@@ -687,7 +687,7 @@ pub(super) mod tests {
         // drawn, 11.4 m is 11 m off and cut.
         let walk = Vec3::X * 4.0;
         for (off, cut) in [(9.0, false), (11.0, true)] {
-            let mut buffer = SampleBuffer::new(Tier::Near);
+            let mut buffer = SampleBuffer::new(Tier::Mid);
             buffer.insert(sample(
                 0.0,
                 SampleKind::Delta,
@@ -699,7 +699,7 @@ pub(super) mod tests {
         }
 
         // A teleport is cut at any distance, 11 m or 1 m.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let at_x = |x: f32| moving(Vec3::new(x, 0.0, 0.0), walk, true);
         buffer.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
         buffer.insert(sample(0.1, SampleKind::Teleport, at_x(11.0)));
@@ -721,7 +721,7 @@ pub(super) mod tests {
     #[test]
     fn fast_motion_its_velocities_explain_does_not_snap() {
         // 80 m/s along x, sent as the wire's 50 m/s: 8 m a pair, and the length decides.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for k in 0..10 {
             let s = 0.1 * k as f64;
             let pose = moving(Vec3::X * 80.0 * s as f32, Vec3::X * 50.0, true);
@@ -731,7 +731,7 @@ pub(super) mod tests {
 
         // 80 m/s within the wire's bound on each axis, a delta lost in between: 16 m pairs.
         let velocity = Vec3::new(46.0, -46.0, 46.0);
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for k in 0..5 {
             let s = 0.2 * k as f64;
             let pose = moving(velocity * s as f32, velocity, false);
@@ -741,7 +741,7 @@ pub(super) mod tests {
 
         // A velocity the wire may have cut explains nothing on its axis: 14 m in 100 ms at a sent
         // 50 m/s is cut, although 5 m of it would be explained.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let run = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X * 50.0, true);
         buffer.insert(sample(0.0, SampleKind::Delta, run(0.0)));
         buffer.insert(sample(0.1, SampleKind::Delta, run(14.0)));
@@ -749,7 +749,7 @@ pub(super) mod tests {
 
         // A start after twenty seconds at rest: the velocities would carry the start 40 m, and
         // the metre walked is drawn.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         buffer.insert(sample(
             0.0,
             SampleKind::Delta,
@@ -765,7 +765,7 @@ pub(super) mod tests {
 
     #[test]
     fn yaw_is_unwrapped_along_the_buffer() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for (k, degrees) in [170.0f32, -170.0, -150.0, 170.0].into_iter().enumerate() {
             let pose = Pose {
                 yaw: degrees.to_radians(),

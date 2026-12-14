@@ -1465,21 +1465,10 @@ mod tests {
     /// A reconnect whose first state is a plain delta, not a teleport, on a server whose clock
     /// runs where the old one did: the avatar eases from where the old connection left it to the
     /// new state instead of jumping there, even when the new path's buffer has seen as few
-    /// changes as the old one. With a set delay the playhead does not jump either; an avatar
-    /// without a measured delay yet is drawn at the new state, and eased there all the same.
+    /// changes as the old one. The playhead does not jump either.
     #[test]
     fn a_new_clock_epoch_without_a_teleport_eases_the_avatar_over() {
-        for measured in [true, false] {
-            a_new_clock_epoch_eases_the_avatar_over(measured);
-        }
-    }
-
-    fn a_new_clock_epoch_eases_the_avatar_over(measured: bool) {
         let (mut app, avatar) = app_with_avatar(FRAME);
-        app.world_mut()
-            .resource_mut::<RemotePlayback>()
-            .delay
-            .measured = measured;
         let standing = event(avatar, SERVER_AHEAD + 0.5, 0.0, 0.0);
         let mut first = feed(vec![pulse(&app, standing, PulseSampleKind::Delta, 0, 0.52)]);
         while real_now(&app) < 1.5 {
@@ -1495,7 +1484,7 @@ mod tests {
         while real_now(&app) < 3.0 {
             frame(&mut app, &mut second);
             let timeline = timeline(&app, avatar);
-            assert!(measured || !timeline.step.unwrap().hard_reset);
+            assert!(!timeline.step.unwrap().hard_reset);
             assert!(timeline.buffer.revision() > revision);
             let x = rendered_x(&app, avatar);
             assert!(
@@ -1518,11 +1507,6 @@ mod tests {
     #[test]
     fn an_avatar_first_heard_in_a_settled_session_starts_on_its_offset() {
         let (mut app, walker) = app_with_avatar(FRAME);
-        // A set delay: a measured one draws an avatar at its first state, whatever the offset.
-        app.world_mut()
-            .resource_mut::<RemotePlayback>()
-            .delay
-            .measured = false;
         let newcomer = app
             .world_mut()
             .spawn((ForeignAvatar, Transform::default()))

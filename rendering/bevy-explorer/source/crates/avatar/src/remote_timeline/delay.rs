@@ -184,10 +184,8 @@ const HARD_RESET_SECS: f64 = 0.250;
 /// avatar's deltas every 100, 100 or 200 ms, on a 50, 100 or 200 ms tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tier {
-    /// Playback tells the tiers apart by their cadence, which the near and middle tiers share, and
-    /// plays both as the middle tier; only the tests drive the near tier.
-    #[cfg(test)]
-    Near,
+    /// The near tier too: playback tells the tiers apart by their cadence, which the near and
+    /// middle tiers share.
     Mid,
     Far,
 }
@@ -197,8 +195,6 @@ impl Tier {
     /// pair is a pause or a loss, not a measure of the network.
     pub(crate) fn interval_cap(self) -> f64 {
         match self {
-            #[cfg(test)]
-            Tier::Near => 0.25,
             Tier::Mid => 0.25,
             Tier::Far => 0.45,
         }
