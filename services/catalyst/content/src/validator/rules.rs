@@ -128,6 +128,7 @@ pub struct ContentValidator<'a, E: ExternalCalls, B: BlockchainChecker> {
     /// the reference's number; a synced entity keeps the numeric reading.
     /// A new wearable's `data.useVertexColor` is a boolean; the reference
     /// takes any value, and so does a synced entity.
+    /// Peers may still accept short third-party URNs in profiles and outfits.
     pub synced: bool,
     /// The access step already passed for this entity and chain (the
     /// read-through's check before its content was in): not asked again.
@@ -696,7 +697,8 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
 
         if entity.timestamp >= adr_timestamps::ADR_75
             && let Some(metadata) = &entity.metadata
-            && let Err(msg) = validate_profile_wearable_urns(metadata, entity.timestamp)
+            && let Err(msg) =
+                validate_profile_wearable_urns(metadata, entity.timestamp, self.synced)
         {
             return ValidationResponse::fail(msg);
         }
@@ -704,7 +706,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         if entity.timestamp >= adr_timestamps::ADR_74
             && let Some(metadata) = &entity.metadata
         {
-            if let Err(msg) = validate_profile_emote_urns(metadata, entity.timestamp) {
+            if let Err(msg) = validate_profile_emote_urns(metadata, entity.timestamp, self.synced) {
                 return ValidationResponse::fail(msg);
             }
 
@@ -1004,7 +1006,8 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
                     None => invalid_urns.push(urn),
                     Some(parsed) if parsed.is_collection_asset() => non_item_urns.push(urn),
                     Some(parsed)
-                        if entity.timestamp >= adr_timestamps::THIRD_PARTY_ITEM_URN
+                        if !self.synced
+                            && entity.timestamp >= adr_timestamps::THIRD_PARTY_ITEM_URN
                             && parsed.is_third_party_without_nft() =>
                     {
                         unlinked_third_party_urns.push(urn)
@@ -2270,14 +2273,14 @@ mod tests {
         fn outfit_third_party_wearables_must_name_their_nft_from_the_cutoff() {
             let calls = Calls::new(Duration::ZERO);
             let checker = SlowChecker(Duration::ZERO, false);
-            let validator = ContentValidator {
-                external_calls: &calls,
-                blockchain_checker: &checker,
-                ignore_blockchain_access: false,
-                synced: false,
-                access_passed: false,
-            };
-            let errors = |urn: &str, timestamp: Timestamp| {
+            let errors = |urn: &str, timestamp: Timestamp, synced: bool| {
+                let validator = ContentValidator {
+                    external_calls: &calls,
+                    blockchain_checker: &checker,
+                    ignore_blockchain_access: false,
+                    synced,
+                    access_passed: false,
+                };
                 let mut d = profile();
                 d.entity.entity_type = EntityType::Outfits;
                 d.entity.pointers = vec![format!("{OWNER}:outfits")];
@@ -2294,17 +2297,18 @@ mod tests {
             };
             let from = adr_timestamps::THIRD_PARTY_ITEM_URN;
             let unlinked = "urn:decentraland:matic:collections-thirdparty:tp:col:hat";
+            assert!(errors(unlinked, from, true).is_empty());
             assert_eq!(
-                errors(unlinked, from),
+                errors(unlinked, from, false),
                 [format!(
                     "Wearable pointers {unlinked} should be third-party items linked to an NFT. \
                      The URNs must include the NFT network, contract and tokenId."
                 )]
             );
-            assert!(errors(unlinked, from - 1).is_empty());
+            assert!(errors(unlinked, from - 1, false).is_empty());
             let linked = "urn:decentraland:matic:collections-thirdparty:tp:col:hat:matic:\
                           0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:5";
-            assert!(errors(linked, from).is_empty());
+            assert!(errors(linked, from, false).is_empty());
         }
 
         #[tokio::test]

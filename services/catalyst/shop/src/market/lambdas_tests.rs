@@ -445,6 +445,7 @@ async fn seed(pool: &PgPool) {
             outfit(2, vec![format!("{hat_urn}:99")]),
             outfit(3, vec![linked(2), format!("urn:decentraland:matic:collections-v2:{COFFEE}:7")]),
             outfit(4, vec![linked(3)]),
+            outfit(5, vec![TP_URN.into()]),
             outfit(6, vec![]),
         ] }),
         &[],
@@ -848,7 +849,7 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
             // upstream quirk: the walk stops at the item not owned and the
             // owned third-party item decides. Slot 4's NFT is not held.
             { "slot": 3, "outfit": { "wearables": [format!("{TP_URN}:matic:{TP_CONTRACT}:2")] } },
-            // A name owner keeps the extra slots.
+            // Slot 5 has no linked NFT. The owner's NAME unlocks slot 6.
             { "slot": 6, "outfit": { "wearables": [] } },
         ]),
         "{body}"
