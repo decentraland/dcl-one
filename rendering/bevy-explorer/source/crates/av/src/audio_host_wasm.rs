@@ -27,7 +27,6 @@ pub enum AudioCommand {
         id: AssetId<bevy_kira_audio::AudioSource>,
         sample_rate: f32,
         frames: Vec<f32>,
-        uploaded: futures_channel::oneshot::Sender<()>,
     },
     DropBuffer {
         id: AssetId<bevy_kira_audio::AudioSource>,
@@ -89,8 +88,9 @@ pub fn audio_host_main() {
                     id,
                     sample_rate,
                     frames,
-                    uploaded,
                 } => {
+                    // A rejected replacement must not replay the previous clip.
+                    buffers.remove(&id);
                     let Ok(buffer) = context.create_buffer(1, frames.len() as u32, sample_rate)
                     else {
                         warn!("audio {id:?}: failed to create buffer");
@@ -103,7 +103,6 @@ pub fn audio_host_main() {
                         continue;
                     }
                     buffers.insert(id, buffer);
-                    let _ = uploaded.send(());
                 }
                 AudioCommand::DropBuffer { id } => {
                     buffers.remove(&id);
