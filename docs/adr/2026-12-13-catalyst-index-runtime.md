@@ -147,7 +147,8 @@ process runs all its configured projections and still checks cursor ownership.
 
 - A projection has at most one attempt in flight. Different projections
   can run concurrently. By default the next regular attempt starts five
-  seconds after completion. A failed attempt increases that projection's
+  seconds after completion (`MARKETPLACE_INDEX_INTERVAL_SECS`, set to 30
+  seconds by the mirror posture). A failed attempt increases that projection's
   retry delay. An endpoint cooldown can defer several users of that endpoint.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. Only independent Committee passes can slow their polling when
@@ -433,7 +434,7 @@ starting another pass. Test lease loss during a write and a restart after
 a committed prefix before handing over a live writer.
 
 Shop shares the window reader between solo and grouped passes. Before a
-second domain adopts it, replay its history through both readers and compare
-checkpoints, persisted rows and consumer answers. LAND keeps
+second domain adopts it, replay its history through its current reader and
+the shared reader. Compare checkpoints, persisted rows and consumer answers. LAND keeps
 its periodic job and authorization evidence. It uses `Budget` and
 `ScanRange` independently of the network supervisor.

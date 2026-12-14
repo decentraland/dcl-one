@@ -11,7 +11,8 @@ use crate::logs::{LogGroup, LogSource, Read, Window};
 use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 
 /// The end hash is accepted only after the closing witness. A stable window
-/// on a different predecessor requires withdrawal by each affected owner.
+/// with a changed predecessor sets `diverged`. The caller must recover
+/// before committing any returned logs.
 pub struct VerifiedWindow {
     pub window: Window,
     pub times: HashMap<i64, i64>,
@@ -99,7 +100,7 @@ pub async fn read_window(
             .header(u64::try_from(number).context("negative checkpoint height")?)
             .await?;
         requests += read.requests;
-        read.value.hash != hash
+        !read.value.hash.eq_ignore_ascii_case(hash)
     } else {
         false
     };
@@ -203,6 +204,26 @@ mod tests {
         assert!(finalized.is_none());
         assert_eq!(read.requests, 4);
         assert_eq!(read.header, header(9, "tip"));
+        assert!(!read.diverged);
+    }
+
+    #[tokio::test]
+    async fn checkpoint_hash_casing_does_not_require_recovery() {
+        let source = Source {
+            reached: 9,
+            headers: Mutex::new([header(1, "0xAb"), header(9, "tip")].into()),
+        };
+        let read = read_window(
+            &source,
+            2,
+            9,
+            &[],
+            &mut 1,
+            &mut Some(header(9, "tip")),
+            Some((1, "0xaB")),
+        )
+        .await
+        .unwrap();
         assert!(!read.diverged);
     }
 
