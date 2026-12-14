@@ -52,7 +52,14 @@ def harness(ref):
 
     return {
         "loopback RPC": section(index, "struct ScratchDb", "fn state_over("),
-        "supervisor": section(index, "mod supervisor {", "async fn measure_committee_supervisor(", "    "),
+        # Shop renamed its configuration type during supervisor extraction.
+        "supervisor": (
+            section(index, "mod supervisor {", "async fn published(pool:", "    ")
+            .replace("NetworkConfig, Projection}", "Projection, Supervisor}")
+            .replace("NetworkConfig", "Supervisor"),
+            section(index, "async fn benchmark_shared_idle_heads(", "async fn benchmark_shared_idle_heads(", "    "),
+            section(index, "async fn run_idle_heads(", "async fn measure_committee_supervisor(", "    "),
+        ),
         # Conformance tests widened visibility without changing behavior.
         "replay setup": section(replay, "struct Replay", "async fn events(").replace("pub(super) ", ""),
         "SQL and replay": section(replay, "async fn sql_cost(", "async fn measure_committee("),
@@ -199,18 +206,21 @@ def main():
                       help="check benchmark compatibility with HEAD and exit before building")
     mode.add_argument("--baseline", type=Path)
     parser.add_argument("--candidate", type=Path)
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--rounds", type=int)
     parser.add_argument("--limit", action="append", default=[], metavar="METRIC=PERCENT",
                         help="maximum regression, metric from " + ", ".join(sorted(METRICS)))
     args = parser.parse_args()
     if args.check_baseline_ref is not None:
-        if args.candidate or not re.fullmatch("[0-9a-f]{40}", args.check_baseline_ref):
+        if (args.candidate or args.rounds is not None or args.limit
+                or not re.fullmatch("[0-9a-f]{40}", args.check_baseline_ref)):
             parser.error("provide only a full baseline commit SHA for the harness check")
         try:
             check_harness(args.check_baseline_ref)
         except (OSError, subprocess.CalledProcessError, ValueError) as error:
             parser.error(str(error))
         return 0
+    if args.rounds is None:
+        args.rounds = 3
     if not args.candidate:
         parser.error("--candidate is required with --baseline")
     if not os.getenv("CATALYST_TEST_DATABASE_URL", "").strip():
@@ -250,4 +260,10 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        # Preserve the traceback while reserving exit 1 for a complete report.
+        import traceback
+        traceback.print_exc()
+        sys.exit(2)

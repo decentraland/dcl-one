@@ -44,7 +44,14 @@ fn state_over() {
     count_requests();
 }
 mod supervisor {
-    async fn benchmark_shared_idle_heads() {}
+    async fn published(pool: &Pool) {
+    }
+    async fn benchmark_shared_idle_heads() {
+    }
+    async fn unrelated() {
+    }
+    async fn run_idle_heads() {
+    }
     async fn benchmark_committee_supervisor() {}
     async fn measure_committee_supervisor() {
         start_timer();
@@ -70,8 +77,31 @@ async fn measure_committee() {
                   patch("subprocess.check_output", side_effect=[old_index, old_replay, index, replay]),
                   self.assertRaisesRegex(ValueError, problem)):
                 MODULE["check_harness"]("baseline")
-        with patch("subprocess.check_output", side_effect=[index, replay] * 2):
+        with patch("subprocess.check_output", side_effect=[
+                index.replace("unrelated", "renamed"), replay, index, replay]):
             MODULE["check_harness"]("baseline")
+
+        with patch("subprocess.check_output", side_effect=[index.split("start_timer")[0], replay]):
+            with self.assertRaisesRegex(ValueError, "expected harness"):
+                MODULE["harness"]("baseline")
+
+    def test_child_failures(self):
+        from types import SimpleNamespace
+        for pid, status, message in [(0, 0, "timeout"), (42, 256, "exited 1"), (42, 0, "peak RSS")]:
+            with (self.subTest(message=message), patch("subprocess.Popen") as popen,
+                  patch("os.wait4", return_value=(pid, status, SimpleNamespace(ru_maxrss=0))),
+                  patch("time.monotonic", side_effect=[0, 301]),
+                  patch.dict(MODULE["run"].__globals__, parse=lambda *_: {}),
+                  self.assertRaisesRegex(ValueError, message)):
+                MODULE["run"]("candidate", "heads")
+            self.assertEqual(popen.return_value.__enter__.return_value.kill.call_count, int(not pid))
+
+    def test_preflight_rejects_comparison_flags(self):
+        for extra in (["--rounds", "3"], ["--limit", "sql_calls=1"]):
+            with (patch("sys.argv", ["perf", "--check-baseline-ref", "a" * 40, *extra]),
+                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+                MODULE["main"]()
+            self.assertEqual(error.exception.code, 2)
 
     def test_zero_requests_and_wal_have_finite_json_and_directional_limits(self):
         rows = fixture("replay")
