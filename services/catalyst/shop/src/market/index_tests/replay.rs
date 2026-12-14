@@ -346,7 +346,19 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     let successor = chain_walk::test_owner(&db.pool, &POLYGON, &replay.settings).await;
     assert_ne!(successor.generation, fresh.owner_generation);
     let before = replay.cursor().await;
+    replay.chain.calls.lock().clear();
     assert!(fenced(&replay.run().await.unwrap_err()));
+    // The opening read runs, but fencing must precede the post-fold read.
+    assert_eq!(
+        replay
+            .chain
+            .calls
+            .lock()
+            .iter()
+            .filter(|c| *c == "head")
+            .count(),
+        1
+    );
     assert_eq!(replay.cursor().await, before);
     db.drop().await;
 }
@@ -456,7 +468,11 @@ async fn recording_new_fold_progress_requires_the_current_owner_and_chain() {
         .await
         .unwrap();
     assert_eq!(cursor().await.unwrap().unwrap().fold_through, None);
-    sqlx::query("UPDATE shop.chain_cursor SET quarantine_reason = 'test', quarantined_at = now() WHERE indexer = 'committee'")
+    chain_walk::record_fold(&db.pool, &current, block)
+        .await
+        .unwrap();
+    assert_eq!(cursor().await.unwrap().unwrap().fold_through, Some(block));
+    sqlx::query("UPDATE shop.chain_cursor SET fold_through = NULL, quarantine_reason = 'test', quarantined_at = now() WHERE indexer = 'committee'")
         .execute(&db.pool).await.unwrap();
     assert!(fenced(
         &chain_walk::record_fold(&db.pool, &current, block)

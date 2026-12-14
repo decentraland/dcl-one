@@ -143,7 +143,8 @@ process runs all its configured projections and still checks cursor ownership.
 
 - A projection has at most one attempt in flight. Different projections
   can run concurrently. By default the next regular attempt starts five
-  seconds after completion. A failed attempt increases that projection's
+  seconds after completion (`MARKETPLACE_INDEX_INTERVAL_SECS`, set to 30
+  seconds by the mirror posture). A failed attempt increases that projection's
   retry delay. An endpoint cooldown can defer several users of that endpoint.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. Only independent Committee passes can slow their polling when

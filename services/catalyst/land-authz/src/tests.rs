@@ -5805,6 +5805,10 @@ async fn a_replay_whose_write_waits_past_the_lock_timeout_defers() {
 #[tokio::test]
 async fn an_empty_walk_preserves_each_readers_own_publication_window() {
     let Some(db) = ScratchDb::create().await else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI requires CATALYST_TEST_DATABASE_URL"
+        );
         return;
     };
     let pool = &db.pool;
