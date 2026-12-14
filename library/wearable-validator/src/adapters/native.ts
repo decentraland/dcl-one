@@ -6,7 +6,8 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, chown, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, chown, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -48,6 +49,8 @@ export const DEFAULT_JOBS_PER_PROCESS = 40;
 // item_render answers its own deadline as a retryable failure; the kill is for a process that stopped answering
 const KILL_GRACE_MS = 15_000;
 const graceFor = (deadlineMs: number): number => Math.min(KILL_GRACE_MS, Math.ceil(deadlineMs / 10));
+// a picture is 1 MiB of raw RGBA at most; the rest is room for a PNG that does not compress
+export const MAX_PICTURE_BYTES = 4 * 1024 * 1024;
 
 // what the renderer inherits: never the host's tokens
 const RENDERER_ENV = [
@@ -108,7 +111,7 @@ export async function createNativeRenderer(options: NativeRendererOptions): Prom
               if (!file) throw new RenderError(`The renderer returned no picture for ${request.id}.`, true);
               const picture = resolve(server.out, file.path);
               if (!picture.startsWith(jobFolder + "/")) throw new Error(`The renderer answered with a picture outside its job folder for ${request.id}.`);
-              const bytes = new Uint8Array(await readFile(picture));
+              const bytes = await readPicture(picture, request.id);
               const png = decodePngSafe(bytes);
               if (!png || png.width !== size || png.height !== size) throw new Error(`The renderer's picture for ${request.id} is not a ${size} px PNG.`);
               const record: CaptureRecord = { request, bytes, sha256: await digest(bytes), width: png.width, height: png.height };
@@ -131,6 +134,29 @@ export async function createNativeRenderer(options: NativeRendererOptions): Prom
   }
 
   return { buildId, capture, stop };
+}
+
+// the renderer's account writes this folder: a link, a FIFO or an endless file must not reach the job
+async function readPicture(path: string, id: string): Promise<Uint8Array> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ELOOP") throw new Error(`The renderer's picture for ${id} is a link, not a file.`);
+    throw error;
+  });
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) throw new Error(`The renderer's picture for ${id} is not a regular file.`);
+    if (stats.size > MAX_PICTURE_BYTES) throw new Error(`The renderer's picture for ${id} is larger than ${MAX_PICTURE_BYTES} bytes.`);
+    const bytes = new Uint8Array(stats.size);
+    let filled = 0;
+    while (filled < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    return bytes.subarray(0, filled);
+  } finally {
+    await handle.close();
+  }
 }
 
 export interface RendererProbe {

@@ -8,7 +8,7 @@ import { pngBytes } from "#test/helpers/synthetic.js";
 import { RenderError } from "../logic/captures.js";
 import { manifest } from "../manifest/index.js";
 import type { CaptureRequest, RenderInput } from "../types.js";
-import { createNativeRenderer, probeRenderer } from "./native.js";
+import { createNativeRenderer, MAX_PICTURE_BYTES, probeRenderer } from "./native.js";
 
 const SIZE = manifest.rendering.imageSizePx;
 const [MALE, FEMALE] = manifest.rendering.bodyShapes;
@@ -16,9 +16,9 @@ const OPTIONS = { build: "test", realm: "https://node.example" };
 
 // A stand-in for item_render --serve: the same stdin/stdout protocol, a PNG per picture, a log line that is not a result.
 // The item's category picks a failure: "broken" (the item's fault), "flaky" (worth another run), "silent" (no answer),
-// "crash" (the process exits).
+// "crash" (the process exits), "link" (each picture a symlink), "huge" (each picture past the size cap).
 const FAKE_RENDERER = `#!/usr/bin/env node
-const { mkdirSync, writeFileSync, readFileSync, appendFileSync } = require("node:fs");
+const { mkdirSync, writeFileSync, readFileSync, appendFileSync, symlinkSync } = require("node:fs");
 const { join } = require("node:path");
 const out = process.argv[process.argv.indexOf("--out") + 1];
 const png = readFileSync(join(__dirname, "picture.png"));
@@ -50,7 +50,9 @@ process.stdin.on("data", (chunk) => {
     const files = [];
     for (const shape of job.bodyShapes) for (const time of job.times ?? [undefined]) for (const yaw of job.yaws) {
       const path = join(out, job.id, shape + "_" + (time ?? "x") + "_" + yaw + ".png");
-      writeFileSync(path, png);
+      if (data.category === "link") symlinkSync(join(__dirname, "picture.png"), path);
+      else if (data.category === "huge") writeFileSync(path, Buffer.alloc(${MAX_PICTURE_BYTES + 1}));
+      else writeFileSync(path, png);
       files.push({ path, bodyShape: shape, yaw, ...(time === undefined ? {} : { time }), opaquePixels: 9 });
     }
     console.log(JSON.stringify({ id: job.id, ok: true, files, ms: 1, frames: 3 }));
@@ -164,6 +166,18 @@ describe("createNativeRenderer", () => {
         const error = await renderer.capture(withCategory(category), [request(renderer.buildId, { view: "avatar" })]).then(() => undefined, (e: unknown) => e);
         assert.ok(error instanceof RenderError, category);
         assert.equal(error.retryable, retryable, category);
+      }
+      await renderer.stop();
+    });
+  });
+
+  it("reads a picture only from a regular file no larger than any picture", async () => {
+    await withFakeRenderer(async (command, _log, directory) => {
+      const renderer = await createNativeRenderer({ command, ...OPTIONS });
+      const [record] = await renderer.capture(input, [request(renderer.buildId, { view: "avatar" })]);
+      assert.deepEqual(record.bytes, new Uint8Array(await readFile(join(directory, "picture.png"))));
+      for (const [category, refusal] of [["link", /is a link/], ["huge", /larger than/]] as const) {
+        await assert.rejects(renderer.capture(withCategory(category), [request(renderer.buildId, { view: "avatar" })]), refusal, category);
       }
       await renderer.stop();
     });
