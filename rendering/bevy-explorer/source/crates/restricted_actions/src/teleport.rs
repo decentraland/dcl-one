@@ -524,7 +524,9 @@ pub(crate) fn handle_out_of_world(
             );
 
             let (position, found) = match &out_of_world.landing {
-                Landing::Stay(position) => (*position, false),
+                // the held spot as restored above, moved onto the bounds when a bounded run's hold
+                // lay off them (a body may rest a little past the walls, as the backstop allows)
+                Landing::Stay(_) => (t.translation, false),
                 Landing::SpawnPoint(name) => spawn_position(
                     context,
                     maybe_collider_data,
@@ -1067,6 +1069,66 @@ mod tests {
         );
         assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
         assert_eq!(last_named(&world, player), Some(("roof", true)));
+    }
+
+    /// A bounded run (parcel 0,0 only) in a scene over 0,0 and 1,0, the player held by a reload at
+    /// `stood`; the scene waits, then is ready. Returns where they waited and where they landed.
+    fn bounded_reload(stood: Vec3) -> (World, Entity, Vec3, Vec3) {
+        let (mut world, player) = landing_on(
+            IVec2::ZERO,
+            &[IVec2::ZERO, IVec2::X],
+            None,
+            Some((None, vec![])),
+        );
+        world.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        world.entity_mut(player).insert((
+            OutOfWorld {
+                landing: Landing::Stay(stood),
+            },
+            Transform::from_translation(stood),
+        ));
+        let scene = world.resource::<LiveScenes>().scenes["scene"];
+        world
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .tick_number = 0;
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert!(world.entity(player).contains::<OutOfWorld>());
+        let waited = world.entity(player).get::<Transform>().unwrap().translation;
+        world
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .tick_number = 6;
+        world.run_system_once(handle_out_of_world).unwrap();
+        let landed = world.entity(player).get::<Transform>().unwrap().translation;
+        (world, player, waited, landed)
+    }
+
+    #[test]
+    fn a_bounded_reload_held_at_the_edge_lands_on_the_bounds_once_its_scene_is_ready() {
+        // x = 16 is already parcel 1,0: a body resting at the wall, as the backstop allows
+        let stood = Vec3::new(16.0, 3.0, -8.0);
+        let (world, player, waited, landed) = bounded_reload(stood);
+        let bounds = world.resource::<PlayerBounds>();
+        assert!(!bounds.holds_point(stood));
+        // it waits on the bounds, at the height it was held at
+        assert!(bounds.holds_point(waited), "{waited}");
+        assert_eq!(waited.y, stood.y);
+        // and lands where it waited, not back at the held spot
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(landed, waited);
+        assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
+    }
+
+    #[test]
+    fn a_bounded_reload_held_inside_the_bounds_lands_where_the_player_stood() {
+        // inside 0,0, away from its middle, where the bounded landing would put a player it moves
+        let stood = Vec3::new(3.0, 5.0, -12.0);
+        let (world, player, waited, landed) = bounded_reload(stood);
+        assert_eq!(waited, stood);
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(landed, stood);
+        assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
     }
 
     #[test]
