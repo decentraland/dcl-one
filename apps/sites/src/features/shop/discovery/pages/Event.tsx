@@ -6,11 +6,10 @@ import { useEffect, useMemo } from "react";
 import { Navigate } from "react-router";
 
 import { Button, Spinner } from "@dcl/one-ui";
-import { campaignContracts } from "@shop/model/campaign";
+import { campaignContracts, campaignItemIds } from "@shop/model/campaign";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { t } from "@shop/discovery/intl";
-import Rail from "../components/Rail";
-import { CampaignHero, campaignLabel, useActiveCampaign, useCampaignItems, useCampaignLocale } from "../campaign";
+import { CampaignHero, campaignLabel, useActiveCampaign, useCampaignLocale } from "../campaign";
 import Items from "./Items";
 import styles from "../campaign.module.css";
 
@@ -28,18 +27,20 @@ function useNoindex(): void {
 }
 
 /**
- * The campaign's page: its banner (whose call to action leads here, so it shows none), its single items, then its
- * collections' items. Gone when shop-api answers that no campaign runs; a failed read offers to try again instead.
+ * The campaign's page: its banner (whose call to action leads here, so it shows none), then one grid of its collections'
+ * items and its single items. Gone when shop-api answers that no campaign runs; a failed read offers to try again.
  */
 export default function Event() {
   useNoindex();
-  const { data: campaign, error, refetch } = useActiveCampaign();
+  const { data: campaign, error, isFetching, refetch } = useActiveCampaign();
   const locale = useCampaignLocale();
-  const single = useCampaignItems(campaign);
   const contracts = useMemo(() => campaignContracts(campaign), [campaign]);
+  const itemIds = useMemo(() => campaignItemIds(campaign), [campaign]);
 
-  if (campaign === null) return <Navigate to={`${SHOP_BASE}/items`} replace />;
-  if (campaign === undefined && error) {
+  // Only a "none" read now sends the visitor away: a stale one (what a server that could not read the campaign leaves
+  // the other pages, or an earlier visit) is read again first.
+  if (campaign === null && !isFetching && !error) return <Navigate to={`${SHOP_BASE}/items`} replace />;
+  if (campaign == null && error) {
     return (
       <div className="shop-page__error" role="alert" data-testid="event-error">
         <p>{t("event.loadError")}</p>
@@ -49,7 +50,7 @@ export default function Event() {
       </div>
     );
   }
-  if (campaign === undefined) {
+  if (campaign == null) {
     return (
       <div className="page-loading" aria-busy="true" data-testid="event-loading" style={{ display: "grid", placeItems: "center", minHeight: "60vh" }}>
         <span style={{ marginTop: 14, display: "inline-flex" }}>
@@ -59,19 +60,15 @@ export default function Event() {
     );
   }
   const name = campaignLabel(campaign, locale) ?? campaign.name;
-  const singleItems = single.data ?? [];
   return (
     <>
       {/* `shop-campaign` stays as the hook items.css spaces the grid under. */}
       <div className={`${styles.campaign} shop-campaign`}>
         <CampaignHero campaign={campaign} locale={locale} withAction={false} />
       </div>
-      {single.isLoading || singleItems.length > 0 ? (
-        <div className={styles.single}>
-          <Rail title={name} items={singleItems} loading={single.isLoading} source="campaign" testId="campaign-items-rail" />
-        </div>
+      {contracts.length > 0 || itemIds.length > 0 ? (
+        <Items paginated={false} contracts={contracts} itemIds={itemIds} hideNames lockStatus="on_sale" seo={{ title: name || SEO_FALLBACK_TITLE }} />
       ) : null}
-      {contracts.length > 0 ? <Items paginated={false} contracts={contracts} hideNames lockStatus="on_sale" seo={{ title: name || SEO_FALLBACK_TITLE }} /> : null}
     </>
   );
 }

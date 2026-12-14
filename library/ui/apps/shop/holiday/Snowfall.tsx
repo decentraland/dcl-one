@@ -1,5 +1,6 @@
 // from: shop@a5f959d:app/src/components/Snowfall/Snowfall.tsx
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import styles from './Snowfall.module.css'
 
 /**
@@ -7,6 +8,12 @@ import styles from './Snowfall.module.css'
  * its gaps; `front` is a handful of large, soft flakes over it, as if close to the lens. Together they give depth.
  */
 export type SnowDepth = 'back' | 'front'
+
+/**
+ * What the snow covers. `window` is the whole viewport, the sheet fixed to it. `parent` is the box the canvas is placed
+ * in, sized from its layout, so the snow keeps to a page drawn on a scaled canvas (the Explorer's HUD) and stacks with it.
+ */
+export type SnowArea = 'window' | 'parent'
 
 type Layer = {
   /** Flakes per million square pixels of viewport, so a phone is not buried and a wide monitor not bare. */
@@ -37,6 +44,11 @@ const SPRITE_PX = 64
 const MAX_STEP_S = 0.05
 /** A gentle steady breeze, so the whole fall leans the same way. */
 const WIND_PX_S = 8
+/**
+ * More than a phone's toolbars take when they show. A viewport that loses no more height than this, at the same width,
+ * keeps its sheet (taller than the page then shows), its pixels and its flakes, instead of reallocating on every scroll.
+ */
+const TOOLBAR_SLACK_PX = 160
 
 type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase: number; freq: number; alpha: number }
 
@@ -74,27 +86,18 @@ function makeFlake(layer: Layer, width: number, height: number, anywhere: boolea
 }
 
 /**
- * Snow across the whole viewport, one layer of it. A canvas, not DOM flakes: one composited layer stamped from a
- * pre-drawn sprite, so a frame is only `drawImage` calls. Stops while the tab is hidden; nothing at all for a reader
- * who asked for less motion.
+ * Snow across the whole viewport or its parent's box, one layer of it. A canvas, not DOM flakes: one composited layer
+ * stamped from a pre-drawn sprite, so a frame is only `drawImage` calls. Stops while the tab is hidden; nothing at all
+ * for a reader who asked for less motion.
  */
-export function Snowfall({ depth }: { depth: SnowDepth }) {
+export function Snowfall({ depth, area = 'window' }: { depth: SnowDepth; area?: SnowArea }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  // Unknown until mounted, on the server and the client's first render alike, so both draw nothing and hydration
-  // agrees whatever the reader's motion preference: the snow only exists on the client anyway.
-  const [still, setStill] = useState<boolean | null>(null)
+  // Still on the server and through hydration, so both draw nothing whatever the reader's motion preference: the snow
+  // only exists on the client anyway.
+  const still = useMediaQuery('(prefers-reduced-motion: reduce)', true)
 
   useEffect(() => {
-    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-    setStill(query?.matches ?? false)
-    if (!query) return
-    const onChange = () => setStill(query.matches)
-    query.addEventListener?.('change', onChange)
-    return () => query.removeEventListener?.('change', onChange)
-  }, [])
-
-  useEffect(() => {
-    if (still !== false) return
+    if (still) return
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
@@ -107,13 +110,19 @@ export function Snowfall({ depth }: { depth: SnowDepth }) {
     let last = 0
     let elapsed = 0
 
+    const box = area === 'parent' ? canvas.parentElement : null
     const resize = () => {
+      const next = box ? { width: box.clientWidth, height: box.clientHeight } : { width: window.innerWidth, height: window.innerHeight }
+      // A box drawn scaled (the HUD's `transform`) shows each of its layout pixels on `scale` of the screen's.
+      const shown = box?.getBoundingClientRect().width ?? 0
+      const scale = box && next.width > 0 && shown > 0 ? shown / next.width : 1
       // Capped: past it the extra pixels cost fill rate on exactly the screens that have the least to spare.
-      const dpr = Math.min(window.devicePixelRatio || 1, layer.maxDpr)
-      // Mobile browsers fire resize for every twitch of the URL bar; a no-op resize keeps the canvas it has.
-      if (window.innerWidth === width && window.innerHeight === height && canvas.width === Math.round(width * dpr)) return
-      width = window.innerWidth
-      height = window.innerHeight
+      const dpr = Math.min((window.devicePixelRatio || 1) * scale, layer.maxDpr)
+      const shorter = height - next.height
+      const slack = box ? 0 : TOOLBAR_SLACK_PX
+      if (next.width === width && shorter >= 0 && shorter <= slack && canvas.width === Math.round(width * dpr)) return
+      width = next.width
+      height = next.height
       canvas.width = Math.round(width * dpr)
       canvas.height = Math.round(height * dpr)
       // The sheet is shown at the size its pixels were made for. CSS's `100vh` is a phone's viewport with its toolbars
@@ -136,10 +145,14 @@ export function Snowfall({ depth }: { depth: SnowDepth }) {
         const f = flakes[i]!
         f.y += f.vy * dt
         f.x += (WIND_PX_S + Math.sin(f.phase + elapsed * f.freq) * f.sway) * dt
-        if (f.y - f.r > height || f.x - f.r > width || f.x + f.r < 0) {
+        if (f.y - f.r > height) {
           flakes[i] = makeFlake(layer, width, height, false)
           continue
         }
+        // Carried round to the other side, not sent back to the top: the wind takes every flake right, and refilling
+        // only from the top would leave the bottom-left bare.
+        if (f.x - f.r > width) f.x -= width + f.r * 2
+        else if (f.x + f.r < 0) f.x += width + f.r * 2
         ctx.globalAlpha = f.alpha
         ctx.drawImage(sprite, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2)
       }
@@ -157,18 +170,35 @@ export function Snowfall({ depth }: { depth: SnowDepth }) {
       frame = 0
     }
     const onVisibility = () => (document.hidden ? stop() : start())
+    // A window dragged to a screen of another density, or a browser zoom, changes devicePixelRatio and fires no resize:
+    // a query for the density in use tells when it stops matching.
+    let density: MediaQueryList | undefined
+    const onDensity = () => {
+      resize()
+      watchDensity()
+    }
+    const watchDensity = () => {
+      density?.removeEventListener?.('change', onDensity)
+      density = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      density?.addEventListener?.('change', onDensity)
+    }
 
     resize()
+    watchDensity()
     if (!document.hidden) start()
     window.addEventListener('resize', resize)
+    const observer = box && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null
+    if (box) observer?.observe(box)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stop()
       window.removeEventListener('resize', resize)
+      observer?.disconnect()
+      density?.removeEventListener?.('change', onDensity)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [depth, still])
+  }, [depth, area, still])
 
-  if (still !== false) return null
-  return <canvas ref={canvasRef} className={styles.canvas} aria-hidden="true" data-depth={depth} data-testid={`snowfall-${depth}`} />
+  if (still) return null
+  return <canvas ref={canvasRef} className={styles.canvas} aria-hidden="true" data-depth={depth} data-area={area} data-testid={`snowfall-${depth}`} />
 }

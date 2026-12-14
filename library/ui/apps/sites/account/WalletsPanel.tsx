@@ -2,23 +2,44 @@ import { useId, type ComponentType, type ReactNode } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import type { IconProps } from '../../../foundations/icons'
+import { GeneralMana, GeneralPolygonMana } from '../../../foundations/icons/general'
+import type { ManaNetwork } from '../../../components/ManaAmount/ManaAmount'
+import { CurrencyTip } from '../../../components/CurrencyTip/CurrencyTip'
 import styles from './WalletsPanel.module.css'
 
 export type WalletNetworkDisplay = {
   label: string
   Icon: ComponentType<IconProps>
-  Mana: ComponentType<IconProps>
+  /** Picks the MANA mark of the balance and of each transfer. */
+  network: ManaNetwork
   tone: 'blue' | 'purple'
   accent: boolean
 }
 
-export function WalletsPanel({ label, children }: { label: string; children: ReactNode }) {
+/**
+ * The wallets' section. With `announcement` (an empty string included), the panel keeps a polite live region, visually
+ * hidden, that says each new text: a change is announced even when what changed (a notice) came and went with it.
+ */
+export function WalletsPanel({
+  label,
+  announcement,
+  children
+}: {
+  label: string
+  announcement?: string
+  children: ReactNode
+}) {
   const titleId = useId()
   return (
     <section className={styles.panel} aria-labelledby={titleId}>
       <h2 id={titleId} className={styles.srOnly}>
         {label}
       </h2>
+      {announcement === undefined ? null : (
+        <p className={styles.srOnly} aria-live="polite">
+          {announcement}
+        </p>
+      )}
       {children}
     </section>
   )
@@ -37,7 +58,7 @@ type WalletBalanceProps = {
 }
 
 export function WalletBalance({
-  display: { label, Icon, Mana, tone, accent },
+  display: { label, Icon, network, tone, accent },
   amount,
   pending,
   unavailable,
@@ -47,6 +68,7 @@ export function WalletBalance({
   children
 }: WalletBalanceProps) {
   const titleId = useId()
+  const Mana = network === 'polygon' ? GeneralPolygonMana : GeneralMana
 
   return (
     <section className={styles.card} aria-labelledby={titleId}>
@@ -62,7 +84,17 @@ export function WalletBalance({
         </div>
         {amount !== undefined ? (
           <p className={styles.amount}>
-            <Mana size={32} className={styles.mana} data-accent={accent} aria-hidden="true" />
+            <CurrencyTip currency={{ network }}>
+              {(ref) => (
+                <Mana
+                  ref={ref}
+                  size={32}
+                  className={styles.mana}
+                  data-accent={accent}
+                  aria-hidden="true"
+                />
+              )}
+            </CurrencyTip>
             <span>{amount}</span>
           </p>
         ) : pending ? (

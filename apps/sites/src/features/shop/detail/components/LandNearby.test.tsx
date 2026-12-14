@@ -66,6 +66,23 @@ async function renderNearby() {
 const pageDots = () => screen.getAllByRole("button", { name: /^Page \d+$/ });
 
 describe("Explore Nearby LAND", () => {
+  it("shows an estate on sale as one card, named by its size", async () => {
+    // estate 7: three parcels east of (0,0), priced on one of them; and a parcel on sale further east
+    const estate = [tile(3, 1, { estateId: "7", price: 500 }), tile(2, 1, { estateId: "7" }), tile(2, 2, { estateId: "7" })];
+    const tiles: Tiles = Object.fromEntries([...estate, tile(6, 0, { price: 100 })].map((t) => [t.id, t]));
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <LandNearby tiles={tiles} parcels={[{ x: 0, y: 0 }]} ownEstateId={null} chainId={1} />
+        </MemoryRouter>,
+      );
+    });
+    const cards = screen.getAllByTestId("land-card");
+    expect(cards).toHaveLength(2);
+    expect(screen.getByRole("link", { name: /3 LAND/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /6,0/ })).toBeInTheDocument();
+  });
+
   it("counts the whole cards that fit, one at least", () => {
     expect(cardsPerView(468, CARD, GAP)).toBe(1);
     expect(cardsPerView(1720, CARD, GAP)).toBe(3);

@@ -91,6 +91,21 @@ pub const HEADER_CLOCK_SKEW_SECONDS: i64 = 60;
 pub const HEADER_BATCH_RETRY_FETCHES: usize = 4;
 /// Repair cannot hold up the next live pass after publishing current rights.
 pub const LEGACY_REPAIR_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Keys one batch of [`fill_token_times`] reads: at most this many rows
+/// written, locked and captured by the account listing in one statement.
+pub const TOKEN_TIME_FILL_BATCH: i64 = 1_000;
+/// How long one pass spends in [`fill_token_times`], after the repairs and
+/// within [`LEGACY_REPAIR_TIME_LIMIT`].
+pub(crate) const TOKEN_TIME_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// No batch of [`fill_token_times`] starts this close to the end of
+/// [`LEGACY_REPAIR_TIME_LIMIT`], so the limit does not cut one short.
+pub(crate) const TOKEN_TIME_FILL_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long one batch of [`fill_token_times`] waits for a lock (its
+/// transaction's `lock_timeout`): on a row another fold holds, or on the
+/// table behind a schema change. Past it the batch commits nothing and the
+/// walk stops for the pass, to resume from the same key.
+pub(crate) const TOKEN_TIME_FILL_LOCK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -467,6 +482,138 @@ async fn repair_timestamps(
     }
 }
 
+/// The progress of [`fill_token_times`] in this process.
+#[derive(Debug, Default)]
+pub struct TokenTimeFill {
+    /// The last key a batch read; `None` before the first batch.
+    pub(crate) after: Option<(String, String)>,
+    /// A walk reached the end of the table: this process fills no more.
+    pub(crate) done: bool,
+}
+
+/// What one pass of [`fill_token_times`] did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TokenTimeFillPass {
+    pub batches: u64,
+    pub filled: u64,
+    /// The walk reached the end of the table in this pass.
+    pub done: bool,
+    /// A batch waited past [`TOKEN_TIME_FILL_LOCK_TIMEOUT`]: it committed
+    /// nothing, and the next pass resumes from the same key.
+    pub deferred: bool,
+}
+
+/// One batch of [`fill_token_times`]: the next `$3` keys past (`$1`, `$2`)
+/// in primary-key order, and of them the rows whose stored time is not
+/// their position's, or is not positive, and whose event has a positive
+/// time, set from the event. Returns the batch's last key, the rows filled and the keys read.
+/// Materialized so the keys are read once, by the primary key, and the
+/// update joins the event by its primary key.
+const FILL_TOKEN_TIMES_SQL: &str = "
+WITH batch AS MATERIALIZED (
+    SELECT token_address, token_id FROM land_authz.token_right
+    WHERE (token_address, token_id) > ($1, $2::numeric)
+    ORDER BY token_address, token_id LIMIT $3
+), filled AS (
+    UPDATE land_authz.token_right p
+    SET updated_time = e.block_time, updated_time_block = p.updated_block
+    FROM batch b, land_authz.authz_event e
+    WHERE p.token_address = b.token_address AND p.token_id = b.token_id
+      AND (p.updated_time_block IS DISTINCT FROM p.updated_block OR p.updated_time <= 0)
+      AND e.block_number = p.updated_block AND e.log_index = p.updated_log AND e.block_time > 0
+    RETURNING 1
+), last AS (
+    SELECT token_address, token_id FROM batch ORDER BY token_address DESC, token_id DESC LIMIT 1
+)
+SELECT (SELECT token_address FROM last), (SELECT token_id::text FROM last),
+       (SELECT count(*) FROM filled), (SELECT count(*) FROM batch)";
+
+/// Fills the stored time of every LAND and estate right that lacks its
+/// position's: a row not filled yet, one an older binary folded during a
+/// rollout, and one the fold stored while its event had no time (`0`). It
+/// walks the table in batches of [`TOKEN_TIME_FILL_BATCH`] keys, from where
+/// this process's last batch stopped, until `deadline` or the end of the
+/// table; after the end this process skips it. A restart walks once more,
+/// and the rows already filled match nothing. Each batch is one statement in
+/// its own transaction, outside the fold's lock, waiting at most
+/// [`TOKEN_TIME_FILL_LOCK_TIMEOUT`] for a lock: ROW EXCLUSIVE on the table
+/// and row locks on the batch's rows, which the readers do not wait for. A
+/// batch that waits longer (a row an overlapping fold holds, a schema change
+/// queued on the table) commits nothing, and the walk stops for the pass
+/// with its key unchanged. A row the fold moves while a batch runs is re-read
+/// and no longer joins the event the batch read, so it keeps its pair and its
+/// readers take the log. A row whose event has no positive time keeps what it
+/// has until a walk reaches it after the block-time repair set the time:
+/// this process's if its walk has not passed the row yet, a new process's if
+/// it has.
+pub async fn fill_token_times(
+    state: &LandAuthzState,
+    deadline: tokio::time::Instant,
+) -> Result<TokenTimeFillPass, sqlx::Error> {
+    fill_token_times_while(state, || tokio::time::Instant::now() < deadline).await
+}
+
+/// [`fill_token_times`], starting each batch only while `more` answers true.
+pub(crate) async fn fill_token_times_while(
+    state: &LandAuthzState,
+    mut more: impl FnMut() -> bool,
+) -> Result<TokenTimeFillPass, sqlx::Error> {
+    let mut pass = TokenTimeFillPass::default();
+    loop {
+        let (after_address, after_id) = {
+            let fill = state.token_time_fill.lock();
+            if fill.done {
+                return Ok(pass);
+            }
+            // The empty address sorts before every registry's.
+            fill.after
+                .clone()
+                .unwrap_or_else(|| (String::new(), "0".to_owned()))
+        };
+        if !more() {
+            return Ok(pass);
+        }
+        let batch = async {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(lock_timeout_setting(TOKEN_TIME_FILL_LOCK_TIMEOUT))
+                .execute(&mut *tx)
+                .await?;
+            let row: (Option<String>, Option<String>, i64, i64) =
+                sqlx::query_as(FILL_TOKEN_TIMES_SQL)
+                    .bind(&after_address)
+                    .bind(&after_id)
+                    .bind(TOKEN_TIME_FILL_BATCH)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(row)
+        };
+        let (last_address, last_id, filled, read) = match batch.await {
+            Ok(row) => row,
+            Err(e) if lock_not_available(&e) => {
+                pass.deferred = true;
+                return Ok(pass);
+            }
+            Err(e) => return Err(e),
+        };
+        pass.batches += 1;
+        pass.filled += u64::try_from(filled).unwrap_or(0);
+        let mut fill = state.token_time_fill.lock();
+        match (last_address, last_id) {
+            (Some(address), Some(id)) if read >= TOKEN_TIME_FILL_BATCH => {
+                fill.after = Some((address, id));
+            }
+            _ => {
+                fill.after = None;
+                fill.done = true;
+                pass.done = true;
+                return Ok(pass);
+            }
+        }
+    }
+}
+
 /// The widest block range one transfer-repair read asks for; the endpoint
 /// may narrow it ([`Rpc::get_logs_bounded`]).
 pub const TRANSFER_REPAIR_WINDOW: u64 = 50_000;
@@ -530,6 +677,10 @@ async fn repair_transfer_parties(
         let upper = first
             .saturating_add(TRANSFER_REPAIR_WINDOW - 1)
             .min(ceiling_block);
+        let upper = match *state.transfer_retry.lock() {
+            Some((from, bound)) if from == first => upper.min(bound),
+            _ => upper,
+        };
         let same = |header: &BlockHeader| header.hash.eq_ignore_ascii_case(&checkpoint);
         *requests += 1;
         if !same(&rpc.block_header(ceiling_block).await?) {
@@ -537,6 +688,10 @@ async fn repair_transfer_parties(
                 "checkpoint block {ceiling} changed; the transfer repair waits for the cursor check"
             )));
         }
+        // The outer repair timer can drop this future before the RPC reader
+        // returns its budget hint. Keep a smaller retry ready for that case.
+        // Only a committed repair clears the hint and advances durable work.
+        *state.transfer_retry.lock() = Some((first, first + (upper - first) / 2));
         let (logs, reached, used) = match rpc
             .get_logs_bounded(
                 first,
@@ -548,7 +703,11 @@ async fn repair_transfer_parties(
             .await
         {
             Ok(read) => read,
-            Err(RpcError::Budget { requests: used, .. }) => {
+            Err(RpcError::Budget {
+                upper,
+                requests: used,
+            }) => {
+                *state.transfer_retry.lock() = Some((first, upper));
                 *requests += used;
                 return Ok(());
             }
@@ -626,6 +785,7 @@ async fn repair_transfer_parties(
             }));
         }
         tx.commit().await?;
+        *state.transfer_retry.lock() = None;
         tracing::info!(network = %settings.network, from = first, to = reached, logs = logs.len(), "land-authz: repaired transfer senders and transactions");
     }
 }
@@ -1265,7 +1425,7 @@ WITH touched AS (
     WHERE token_id IS NOT NULL AND kind IN ('approval', 'transfer', 'update_operator') AND block_number > $2
 ),
 latest_touch AS (
-    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id, e.block_number, e.log_index
+    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id, e.block_number, e.log_index, e.block_time
     FROM land_authz.authz_event e JOIN touched t ON (t.token_address, t.token_id) = (e.token_address, e.token_id)
     WHERE e.token_id IS NOT NULL AND e.kind IN ('approval', 'transfer', 'update_operator')
     ORDER BY e.token_address, e.token_id, e.block_number DESC, e.log_index DESC
@@ -1301,7 +1461,7 @@ merged AS (
     SELECT token_address, token_id,
            NULLIF(w.owner, $3) AS owner,
            o.operator, u.update_operator,
-           lt.block_number AS updated_block, lt.log_index AS updated_log,
+           lt.block_number AS updated_block, lt.log_index AS updated_log, lt.block_time AS updated_time,
            f.minted_block, f.minted_log
     FROM latest_touch lt
     LEFT JOIN latest_operator o USING (token_address, token_id)
@@ -1310,11 +1470,13 @@ merged AS (
     LEFT JOIN first_transfer f USING (token_address, token_id)
 )
 INSERT INTO land_authz.token_right
-    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log)
+    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log,
+     updated_time, updated_time_block)
 SELECT token_address, token_id,
        CASE WHEN token_address = $1 THEN land_authz.token_x(token_id) END,
        CASE WHEN token_address = $1 THEN land_authz.token_y(token_id) END,
-       owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log
+       owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log,
+       updated_time, updated_block
 FROM merged
 ON CONFLICT (token_address, token_id) DO UPDATE SET
     owner           = EXCLUDED.owner,
@@ -1325,7 +1487,9 @@ ON CONFLICT (token_address, token_id) DO UPDATE SET
     updated_block   = EXCLUDED.updated_block,
     updated_log     = EXCLUDED.updated_log,
     minted_block    = EXCLUDED.minted_block,
-    minted_log      = EXCLUDED.minted_log";
+    minted_log      = EXCLUDED.minted_log,
+    updated_time    = EXCLUDED.updated_time,
+    updated_time_block = EXCLUDED.updated_time_block";
 
 const FOLD_ACCOUNT_SQL: &str = "
 WITH touched AS (
@@ -1704,7 +1868,8 @@ pub async fn sync_range(
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
     // Two calls are the smallest useful range: getLogs plus omitted timestamps.
-    let request_budget = request_budget.max(2);
+    // The RPC reader reserves usize::MAX for calls without a retry budget.
+    let request_budget = request_budget.clamp(2, usize::MAX - 1);
     // The hash the block before `from` was committed with: each range
     // checks that it still builds on it.
     let mut committed: Option<String> = sqlx::query_scalar(
@@ -2324,23 +2489,44 @@ pub(crate) async fn run_pass_with_budget(
         .max(2)
         .saturating_sub(outcome.requests);
     let before_repairs = outcome.requests;
+    let repairs_started = tokio::time::Instant::now();
     tokio::select! {
         biased;
         _ = ctx.cancel.cancelled() => { outcome.paused = true; }
         _ = tokio::time::sleep(LEGACY_REPAIR_TIME_LIMIT) => {
-            tracing::warn!("land-authz: historical timestamp repair time budget exhausted");
+            tracing::warn!("land-authz: historical repair time budget exhausted");
         }
         result = async {
-            repair_timestamps(state, &rpc, remaining, &mut outcome.requests)
-                .await
-                .map_err(|error| ("timestamp", error))?;
-            let remaining = remaining.saturating_sub(outcome.requests - before_repairs);
-            repair_transfer_parties(state, &rpc, remaining, &mut outcome.requests)
-                .await
-                .map_err(|error| ("transfer", error))
-        } => {
-            if let Err((repair, error)) = result {
+            let repaired = async {
+                repair_timestamps(state, &rpc, remaining, &mut outcome.requests)
+                    .await
+                    .map_err(|error| ("timestamp", error))?;
+                let remaining = remaining.saturating_sub(outcome.requests - before_repairs);
+                repair_transfer_parties(state, &rpc, remaining, &mut outcome.requests)
+                    .await
+                    .map_err(|error| ("transfer", error))
+            }
+            .await;
+            if let Err((repair, error)) = repaired {
                 tracing::warn!(%error, repair, "land-authz: legacy {repair} repair deferred");
+            }
+            // The fill shares the repairs' limit and starts no batch in its
+            // last `TOKEN_TIME_FILL_MARGIN`, so it never extends a pass past
+            // the limit.
+            let deadline = (tokio::time::Instant::now() + TOKEN_TIME_FILL_BUDGET)
+                .min(repairs_started + LEGACY_REPAIR_TIME_LIMIT - TOKEN_TIME_FILL_MARGIN);
+            fill_token_times(state, deadline).await
+        } => {
+            match result {
+                Ok(fill) if fill.batches > 0 || fill.deferred => tracing::info!(
+                    batches = fill.batches,
+                    filled = fill.filled,
+                    done = fill.done,
+                    deferred = fill.deferred,
+                    "land-authz: token times filled"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "land-authz: token time fill deferred"),
             }
         }
     }

@@ -205,6 +205,12 @@ pub fn cta_target(value: &str) -> Result<String, String> {
                 && u.username().is_empty()
                 && u.password().is_none() =>
         {
+            // The cap holds for what is stored: percent-encoding can lengthen the text that was sent.
+            if u.as_str().chars().count() > MAX_CTA_URL_CHARS {
+                return Err(format!(
+                    "banner.cta.target must be at most {MAX_CTA_URL_CHARS} characters"
+                ));
+            }
             Ok(u.to_string())
         }
         _ => Err(format!(
@@ -408,6 +414,10 @@ mod tests {
             "https://decentraland.org/blog",
             "the stored target is the parsed one"
         );
+        // Sent within the cap, stored past it: every é is six characters once percent-encoded.
+        let encoded = format!("https://decentraland.org/{}", "é".repeat(1000));
+        assert!(encoded.chars().count() <= MAX_CTA_URL_CHARS);
+        assert!(cta_target(&encoded).unwrap_err().contains("at most"));
         assert_eq!(theme(" holidays ").unwrap(), "holidays");
         assert!(theme("christmas").is_err());
         let a = accent(&Accent {

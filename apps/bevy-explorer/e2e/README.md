@@ -67,7 +67,7 @@ second one on its own realm.
 | --- | --- | --- |
 | `DCL_E2E_ACCOUNT_KEYS` | Zone test accounts' private keys, comma-separated, one per worker; never logged | none: the InWorld scenarios need one |
 | `DCL_E2E_WORKER` | Which account this run takes | `0` |
-| `DCL_E2E_BASE_DOMAIN`, `DCL_E2E_REALM`, `DCL_E2E_POSITION` | The backend, the realm (URL or world name) and the spawn parcel | `decentraland.zone`, `https://peer.decentraland.zone`, `100,100` |
+| `DCL_E2E_BASE_DOMAIN`, `DCL_E2E_REALM`, `DCL_E2E_POSITION` | The backend, the realm (URL or world name) and the spawn parcel. A realm the client would ask about before entering (`common::trusted_realm`: not loopback, a world name, Decentraland's or the backend's own) leaves a native client holding the world on its launch gate | `decentraland.zone`, `https://peer.decentraland.zone`, `100,100` |
 | `DCL_E2E_WEB_APP` | The web app folder to serve | `apps/bevy-explorer/dist/web` |
 | `DCL_E2E_WEB_URL` | An already served web app to open instead (zone's `/play` for a smoke); its HUD must carry `/hud_login`, or the boot fails saying so | unset |
 | `DCL_E2E_WEB_PORT`, `DCL_E2E_REALM_PORT` | The loopback ports of the app and of the visual realm | `18743`, `18744` |
@@ -322,7 +322,7 @@ What the driver does for every scenario, so a spec need not:
   change and its restore would otherwise fail silently and leave the shared account changed.
 
 The in-world scenario in `specs/debug-panel.test.ts` checks that the lower-right bug button is hidden by
-default and opens the panel through Sidebar settings → Debug panel. To exercise the launcher, pass
+default and opens the panel through Sidebar settings → Open Debug Panel. To exercise the launcher, pass
 `--debug-panel` in `DCL_E2E_NATIVE_ARGS` when the driver starts desktop Explorer, or add
 `debugPanel=1` to `DCL_E2E_WEB_URL`. When attaching to desktop Explorer, start the client with
 `--debug-panel` before running the scenario. The driver uses whichever control the running HUD shows.
@@ -342,6 +342,7 @@ sets the `Chat Reactions` setting from the bar's switch.
 `specs/ban-block-state.test.ts` reads the engine's ban and block status (`/ban_block_state`), blocks
 and unblocks a second configured account through `/block_user` and `/unblock_user`, and checks the
 "Bans and blocks" debug section is registered. With one account key the blocking scenario is a todo.
+`specs/auto-graphics.test.ts` turns Auto Graphics off on the Settings page's Performance tab (and back on afterwards), waits for no Auto Graphics toast, then raises the sample message (`/auto_graphics_notice`), repeating the command until the toast shows, and presses its `Open graphics settings` button, which opens Settings on the Performance tab.
 `specs/platform-ban.test.ts` reads the platform-ban check against zone, then, on the standalone only,
 boots a second client with `--comms-gatekeeper` pointed at `driver/gatekeeper-stub.ts` (a loopback
 gatekeeper answering as scripted, `DCL_E2E_GATEKEEPER_PORT`, 18745 by default, one shared by
@@ -377,7 +378,7 @@ test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 | Navmap (1) | `navmap` | 1 | | | | `Sports`, not `Sport` |
 | Events (3) | `events` | 2 | 1 | | | The detail opens for the first event the service lists, when there is one |
 | Places (5) | `places` | | 4 | 1 | | Tabs, category chips and Filter & Sort, without counters; a card opens the place's detail, which no scenario opens yet |
-| Communities (4) | `communities` | | 4 | | | No titles or counts; the invites view's titles only with something pending; the detail is a modal |
+| Communities (4) | `communities` | | 4 | | | No titles or counts; the invites view's titles only with something pending; the detail is a modal, opened for a community whose sections the account can read (not a private one it is not in) |
 | Chat (6) | `chat` | 2 | 4 | | | Escape leaves the input but keeps the panel; history checked through `/chat_history` |
 | EmoteWheel (3) | `emote-wheel` | 2 | 1 | | | The emote playing is asserted through `/avatar_state` |
 | Camera (3) | `camera` | 3 | | | | The camera and the capture are the engine's (`/photo_mode`, `/take_photo`); the HUD opens and closes photo mode (the C key, the Take A Shot row of the rail's Camera panel) and shows the overlay's Shoot and Close |
@@ -436,7 +437,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Emotes | Equip, Replace equipped, Pagination | `backpack-emotes` | Partial |
 | Emotes | Animations | `backpack-emotes` (a slot's emote plays on the preview avatar) | Port |
 | Emotes | Wheel | `emote-wheel`, `emote-slots` | Port |
-| Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's numpad key: quick emotes are bound to the numpad, and play only while the wheel is open) | Port |
+| Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's digit, top-row or numpad: quick emotes are bound to both, and play only while the wheel is open) | Port |
 | Profile | Passport, Overview, Edit name, Equipped items | `passport` | Port, Partial |
 | Profile | Edit name color | `passport-links` (a preset is saved and put back; skipped for an unclaimed name, or one that shows no preset colour) | Partial |
 | Profile | Edit about me | `passport` (bio), `passport-links` (links) | Partial |

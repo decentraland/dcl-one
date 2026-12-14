@@ -1718,7 +1718,9 @@ async fn cold_wearables_answer_the_base_leg_on_a_one_connection_pool() {
     for cap in [2, 1] {
         let narrow = PgPoolOptions::new()
             .max_connections(cap)
-            .acquire_timeout(std::time::Duration::from_millis(400))
+            // The pool also applies this limit to its initial connection.
+            // Match the other narrow-pool fixtures while keeping the cap.
+            .acquire_timeout(std::time::Duration::from_secs(2))
             .connect_with((*pool.connect_options()).clone())
             .await
             .unwrap();
@@ -1824,9 +1826,10 @@ async fn catalogue_and_user_pages_fail_when_the_content_read_fails() {
 
 #[tokio::test]
 async fn user_item_entities_and_definitions_look_up_missing_pointers_on_peers() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(db) = ScratchDb::create().await else {
         return;
     };
+    let pool = db.pool.clone();
     let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
     let peer = serve(Router::new().route(
         "/content/entities/active",
@@ -1890,6 +1893,8 @@ async fn user_item_entities_and_definitions_look_up_missing_pointers_on_peers() 
         );
     }
     std::fs::remove_dir_all(root).unwrap();
+    drop(pool);
+    db.drop().await;
 }
 
 /// A configured subgraph that fails: the element routes answer lamb2's 502
