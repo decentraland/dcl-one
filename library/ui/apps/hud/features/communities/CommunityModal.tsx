@@ -24,6 +24,7 @@ import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import invitesRequestImage from '../../assets/communities/invites-request-img.png'
 import bannedImage from '../../assets/communities/banned-img.png'
 import placesEmptyImage from '../../assets/communities/places-empty-img.png'
+import privateImage from '../../assets/communities/private-community-img.png'
 import photosEmptyImage from '../../assets/communities/photos-empty-img.png'
 import addPlaceIcon from '../../assets/events/add-icn-gradient.png'
 import eventsEmptyImage from '../../assets/events/empty-events-img.png'
@@ -428,6 +429,10 @@ const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: stri
   invites: { title: 'No Invites', image: invitesRequestImage }
 }
 export const SECTION_LOAD_ERROR = 'There was an error loading this list. Please try again.'
+// a private community's card, for someone who is not in it
+export const PRIVATE_TITLE = 'This is a Private Community'
+export const PRIVATE_TEXT = 'You must be a member of this Community to see its profile.'
+export const PRIVATE_EVENTS_TEXT = "Only members can see this Community's events."
 
 const ROW_LOOK = { accept: `${styles.rowBtn} ${styles.rowAccept}`, quiet: `${styles.rowBtn} ${styles.rowQuiet}` }
 
@@ -468,6 +473,7 @@ export function confirmRejectInvite(community: Community): Promise<boolean> {
 export function CommunityModal({
   community,
   detail,
+  onReloadDetail,
   members = null,
   onLoadMembers,
   onLoadMoreMembers,
@@ -505,6 +511,7 @@ export function CommunityModal({
   posts = null,
   onLoadMorePosts,
   events = null,
+  onLoadEvents,
   onLoadMoreEvents,
   onCreateEvent,
   onPost,
@@ -514,6 +521,8 @@ export function CommunityModal({
 }: {
   community: Community
   detail: CommunityDetailMessage | null
+  /** Read the detail again, after its places could not be read. */
+  onReloadDetail?: () => void
   /** The Members tab's members, read a page at a time; null until the first read starts. */
   members?: CommunityMembers | null
   /** Read the members again, after a first page that could not be read. */
@@ -582,6 +591,8 @@ export function CommunityModal({
   onLoadMorePosts?: () => void
   /** The community's events, read a page at a time; null until the first page is asked for. */
   events?: CommunityEvents | null
+  /** Read the events again, after a first page that could not be read. */
+  onLoadEvents?: () => void
   onLoadMoreEvents?: () => void
   /** Open the site's form for a new event of this community (owners and moderators). */
   onCreateEvent?: () => void
@@ -872,28 +883,35 @@ export function CommunityModal({
           </div>
         </header>
 
-        <div ref={tabsRow} className={styles.tabsRow}>
-          <Tabs variant="underline" className={styles.tabs} items={tabItems} value={tab} onChange={setTab} aria-label="Community sections" />
-          {showPlacesPlus && (
-            <Button
-              appearance="hud"
-              size="bare"
-              variant="clear"
-              className={styles.placesPlus}
-              data-placed={placesPlusAt != null || undefined}
-              style={placesPlusAt != null ? ({ '--plus-x': `${placesPlusAt.left}px`, '--plus-y': `${placesPlusAt.top}px` } as CSSProperties) : undefined}
-              aria-label="Add place"
-              onClick={onEdit}
-            >
-              <Plus size={14} />
-            </Button>
-          )}
-        </div>
+        {!allowed && <div className={styles.privateDivider} />}
+        {allowed && (
+          <div ref={tabsRow} className={styles.tabsRow}>
+            <Tabs variant="underline" className={styles.tabs} items={tabItems} value={tab} onChange={setTab} aria-label="Community sections" />
+            {showPlacesPlus && (
+              <Button
+                appearance="hud"
+                size="bare"
+                variant="clear"
+                className={styles.placesPlus}
+                data-placed={placesPlusAt != null || undefined}
+                style={placesPlusAt != null ? ({ '--plus-x': `${placesPlusAt.left}px`, '--plus-y': `${placesPlusAt.top}px` } as CSSProperties) : undefined}
+                aria-label="Add place"
+                onClick={onEdit}
+              >
+                <Plus size={14} />
+              </Button>
+            )}
+          </div>
+        )}
 
-        {tab === 'members' && memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
+        {allowed && tab === 'members' && memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
         <div className={styles.tabScroll}>
         <div ref={scroller} className={styles.tabBody}>
-          {tab === 'announcements' ? (
+          {!allowed ? (
+            <div className={styles.sectionEmpty}>
+              <EmptyState icon={<img src={privateImage} alt="" className={styles.sectionEmptyImage} />} title={PRIVATE_TITLE} subtitle={PRIVATE_TEXT} />
+            </div>
+          ) : tab === 'announcements' ? (
             <Announcements
               posts={posts}
               role={community.role}
@@ -981,6 +999,9 @@ export function CommunityModal({
             </>
           ) : loading ? (
             <div className={styles.empty}>Loading…</div>
+          ) : detail.failed === true ? (
+            // the photos are those of the places, so both tabs wait on that read
+            <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onReloadDetail?.() }]} />
           ) : tab === 'places' ? (
             detail.places.length > 0 || (canModify && onEdit != null) ? (
               <div className={styles.placeGrid}>
@@ -1041,8 +1062,12 @@ export function CommunityModal({
         </div>
         <div className={styles.eventsScroll}>
         <div ref={eventsScroller} className={styles.eventsList}>
-          {events == null || events.loading ? (
+          {!allowed ? (
+            <EmptyState className={`${styles.eventsEmpty} ${styles.eventsPrivate}`} icon={<img src={eventsEmptyImage} alt="" className={styles.sectionEmptyImage} />} subtitle={PRIVATE_EVENTS_TEXT} />
+          ) : events == null || events.loading ? (
             <div className={styles.empty}>Loading…</div>
+          ) : events.failed === true ? (
+            <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onLoadEvents?.() }]} />
           ) : events.events.length > 0 ? (
             <>
               {events.events.map((e) => (
@@ -1139,28 +1164,30 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
     cardOpen(communityId)
     return () => cardOpen(null)
   }, [cardOpen, communityId])
+  // a private community's members, places, events and announcements are read only by its members
+  // (the service refuses anyone else): none of them is asked for until the community is known and
+  // the user may see it, and all of them once they are in
+  const { loadMembers, loadPosts, loadEvents } = communities
+  const readable = community != null && (community.privacy !== 'private' || isMemberRole(community.role))
   useEffect(() => {
-    loadDetail(communityId)
-  }, [loadDetail, communityId])
-  const { loadMembers } = communities
+    if (readable) loadDetail(communityId)
+  }, [loadDetail, communityId, readable])
   useEffect(() => {
-    loadMembers(communityId)
-  }, [loadMembers, communityId])
-  // a private community's announcements are read only by its members (the service refuses anyone else)
-  const { loadPosts } = communities
-  const readsPosts = community != null && (community.privacy !== 'private' || isMemberRole(community.role))
+    if (readable) loadMembers(communityId)
+  }, [loadMembers, communityId, readable])
   useEffect(() => {
-    if (readsPosts) loadPosts(communityId)
-  }, [loadPosts, communityId, readsPosts])
-  const { loadEvents } = communities
+    if (readable) loadPosts(communityId)
+  }, [loadPosts, communityId, readable])
   useEffect(() => {
-    loadEvents(communityId)
-  }, [loadEvents, communityId])
+    if (readable) loadEvents(communityId)
+  }, [loadEvents, communityId, readable])
   const eventActions = useEventActions()
 
-  // only a failed read of the community is said on the card; any other failure was toasted
+  // only a failed read of the community is said on the card; any other failure was toasted. A
+  // private community is not read by id by someone outside it either, so its card shows what the
+  // grid gave it and that refusal is not an error
   const failure = communities.error?.id === communityId ? communities.error : null
-  const error = failure?.action === 'fetch' ? failure.message : null
+  const error = failure?.action === 'fetch' && (community == null || readable) ? failure.message : null
   // a member's card reads whether they receive the community's notifications, for the menu's toggle
   const { loadNotifications } = communities
   const isMember = community != null && isMemberRole(community.role)
@@ -1207,6 +1234,7 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       stream={stream}
       community={community}
       detail={detail}
+      onReloadDetail={() => loadDetail(communityId)}
       members={communities.members?.id === communityId ? communities.members : null}
       onLoadMembers={() => communities.loadMembers(communityId)}
       onLoadMoreMembers={communities.loadMoreMembers}
@@ -1263,6 +1291,7 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       posts={communities.posts?.id === communityId ? communities.posts : null}
       onLoadMorePosts={communities.loadMorePosts}
       events={communities.events?.id === communityId ? communities.events : null}
+      onLoadEvents={() => communities.loadEvents(communityId)}
       onLoadMoreEvents={communities.loadMoreEvents}
       onCreateEvent={() => eventActions.createEvent(false, communityId)}
       onPost={(content) => communities.createPost(communityId, content)}

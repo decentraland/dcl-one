@@ -2065,6 +2065,9 @@ export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
   places: CommunityPlace[]
+  /** The places could not be read: `places` is empty, and the card offers to read them again
+   *  instead of saying there are none. */
+  failed?: boolean
 }
 
 /** The failures of the card's Notifications toggle, each with its own text: the read of whether the
