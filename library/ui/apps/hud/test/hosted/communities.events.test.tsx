@@ -89,10 +89,12 @@ describe('community card events', () => {
     expect(screen.getByRole('dialog', { name: 'Trivia Night' })).toBeInTheDocument()
   })
 
-  it('offers the reminder and Share on an event to come, and sets the reminder', async () => {
+  it('offers only the reminder and Share on an event to come, and sets the reminder', async () => {
     const { session } = renderCard({ events: listOf([soon]) })
     const buttons = within(row('Trivia Night'))
     expect(buttons.queryByRole('button', { name: 'JUMP IN' })).toBeNull()
+    expect(buttons.queryByRole('button', { name: 'Add to calendar' })).toBeNull()
+    expect(buttons.getByRole('button', { name: 'Remind me' })).toHaveTextContent('REMIND ME')
     expect(buttons.getByRole('button', { name: 'Share' })).toBeInTheDocument()
     await userEvent.click(buttons.getByRole('button', { name: 'Remind me' }))
     expect(session.events.data.setAttending).toHaveBeenCalledWith(soon, true)
@@ -194,7 +196,6 @@ describe('community events in the session', () => {
     act(() => h.session().communities.loadEvents('c1'))
     expect(h.driver.last('getCommunityEvents')).toEqual({ kind: 'getCommunityEvents', id: 'c1', page: 1 })
     expect(h.session().communities.events).toMatchObject({ id: 'c1', loading: true, events: [] })
-    // nothing more is asked while the first page is on its way
     act(() => h.session().communities.loadMoreEvents())
     expect(h.driver.sentOf('getCommunityEvents')).toHaveLength(1)
     act(() => h.driver.emit({ kind: 'communityEvents', id: 'c1', page: 1, events: page(0, 20), total: 23 }))

@@ -5168,7 +5168,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const loadCommunityEvents = useCallback((id: string) => {
     communityEventsPage.current = 0
     updateCommunityEvents(() => ({ id, total: 0, read: 0, loading: true, loadingMore: false }))
-    // the card before this one's events go
     holdCommunityEvents([], false)
     driverRef.current?.send({ kind: 'getCommunityEvents', id, page: 1 })
   }, [updateCommunityEvents, holdCommunityEvents])

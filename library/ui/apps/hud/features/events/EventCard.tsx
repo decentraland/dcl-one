@@ -65,8 +65,7 @@ export function EventImage({ src, className = '' }: { src: string | null; classN
   )
 }
 
-/** How many are at a live event now; nothing while it is not live or nobody is there. */
-export function OnlineCounter({ event }: { event: EventData }): React.JSX.Element | null {
+function OnlineCounter({ event }: { event: EventData }): React.JSX.Element | null {
   const online = event.connected_addresses.length
   if (!event.live || online === 0) return null
   return (
@@ -74,15 +73,6 @@ export function OnlineCounter({ event }: { event: EventData }): React.JSX.Elemen
       <span className={styles.onlineDot} />
       <MaskIcon src={playersIcon} size={16} />
       {online}
-    </span>
-  )
-}
-
-export function LiveBadge(): React.JSX.Element {
-  return (
-    <span className={styles.liveBadge}>
-      <MaskIcon src={liveIcon} size={18} />
-      LIVE
     </span>
   )
 }
@@ -108,7 +98,12 @@ function FriendsHere({ event, friends }: { event: EventData; friends: Friend[] }
 function SocialInfo({ event, friends }: { event: EventData; friends: Friend[] }): React.JSX.Element {
   return (
     <span className={styles.social}>
-      {event.live && <LiveBadge />}
+      {event.live && (
+        <span className={styles.liveBadge}>
+          <MaskIcon src={liveIcon} size={18} />
+          LIVE
+        </span>
+      )}
       <OnlineCounter event={event} />
       <FriendsHere event={event} friends={friends} />
     </span>
@@ -173,8 +168,9 @@ export function EventActionButtons({
   actions: EventActions
   size: ActionsSize
   remindLabel?: boolean
-  /** `detail` sits over the detail's picture: its own fill, and a reminder of a set width. */
-  variant?: 'card' | 'detail'
+  /** `detail` sits over the detail's picture: its own fill, and a reminder of a set width. `row` has no calendar
+   *  button. */
+  variant?: 'card' | 'detail' | 'row'
   className?: string
 }): React.JSX.Element {
   const radius = size === 'small' ? 'button' : 'md'
@@ -183,7 +179,8 @@ export function EventActionButtons({
   // The event card's design nests a 24px glyph in its 32px small actions too.
   const actionIconSize = 24
   const tone = variant === 'detail' ? 'veil' : 'faint'
-  const remind = variant === 'detail' ? styles.remindDetail : styles.remindWide
+  const remind = variant === 'detail' ? styles.remindDetail : variant === 'row' ? styles.remindRow : styles.remindWide
+  const jumpInClass = variant === 'detail' ? styles.jumpInDetail : variant === 'row' ? styles.jumpInRow : styles.jumpIn
   return (
     <span className={`${styles.actions} ${size === 'small' ? styles.actionsSmall : styles.actionsLarge} ${className}`.trim()}>
       {!event.live && !remindLabel && (
@@ -214,11 +211,11 @@ export function EventActionButtons({
           <span>REMIND ME</span>
         </Button>
       )}
-      {!event.live && (
+      {!event.live && variant !== 'row' && (
         <CardActionButton appearance="toggle" size={actionSize} iconSize={actionIconSize} aria-label="Add to calendar" onClick={() => actions.addToCalendar(event)} icon={<MaskIcon src={calendarAddIcon} size={actionIconSize} />} />
       )}
       {event.live && (
-        <Button appearance="hud" size="bare" radius={radius} variant="primary" className={variant === 'detail' ? styles.jumpInDetail : styles.jumpIn} onClick={() => actions.jumpIn(event)}>
+        <Button appearance="hud" size="bare" radius={radius} variant="primary" className={jumpInClass} onClick={() => actions.jumpIn(event)}>
           <span>JUMP IN</span>
           <MaskIcon src={jumpInIcon} size={24} />
         </Button>

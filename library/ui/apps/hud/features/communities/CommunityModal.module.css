@@ -400,14 +400,30 @@
   color: var(--text);
   margin-bottom: 16px;
 }
+.eventsScroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  /* the scroll thumb sits in the column's right padding, beside the 430px rows */
+  margin-right: -20px;
+}
 .eventsList {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 22px;
-  scrollbar-width: thin;
+  padding: 0 20px 22px 0;
+  scrollbar-width: none;
 }
-/* the title, with the owner's and moderator's Create event button at its end */
+.eventsList::-webkit-scrollbar {
+  display: none;
+}
+.eventsThumb {
+  --scroll-thumb-w: 12px;
+  top: 0;
+  right: 8px;
+  bottom: 10px;
+}
 .eventsTitle {
   display: flex;
   align-items: center;
@@ -418,11 +434,24 @@
 .eventsTitle .eventsHead {
   margin-bottom: 0;
 }
+.eventsEmpty {
+  height: 100%;
+  --es-pad: 0 0 22px;
+}
+.eventsEmptyImage {
+  width: 80px;
+  height: 80px;
+}
+.eventsEmpty p {
+  max-width: 310px;
+  color: var(--text);
+}
 /* the owner's hint is a link-styled button, which keeps to one line, flush left, unless told otherwise */
-.eventsEmpty button[data-variant] {
+.eventsEmpty p button[data-variant] {
+  color: inherit;
   text-align: center;
 }
-.eventsEmpty button[data-variant] [data-button-label] {
+.eventsEmpty p button[data-variant] [data-button-label] {
   white-space: normal;
 }
 .eventsMore {
@@ -440,11 +469,19 @@
 .eventActionable {
   cursor: pointer;
 }
-/* the press that opens the event's detail: the whole row, under its buttons */
 .eventOpen {
   position: absolute;
   inset: 0;
   z-index: 1;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.eventOpen:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
 }
 .eventThumb {
   position: relative;
@@ -457,16 +494,25 @@
 .eventImage {
   inset: 0;
 }
-.eventMarks {
+.eventLive {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: 10px;
+  left: 10px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  background: var(--red);
   color: var(--text);
+  font-size: var(--type-14);
 }
-/* shown while the row is hovered or focused, or its Share menu is open */
+.eventLiveCount {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 .eventActions {
   z-index: 2;
   display: none;
