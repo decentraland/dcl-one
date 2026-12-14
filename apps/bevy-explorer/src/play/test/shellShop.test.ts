@@ -842,6 +842,38 @@ describe('the shell purchase', () => {
     warn.mockRestore()
   })
 
+  it('says the purchase can’t run here when the browser’s locks give TRY AGAIN no lock (the real refusal: a null release), with only CLOSE, and a later BUY still opens', async () => {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let refuse = true
+    storage.setItem = (key, value) => {
+      if (refuse && key.includes(':record:') && value.includes('"processing"')) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    let locks = true
+    // webLock never rejects: a request the browser refuses, or a page without Web Locks, resolves null.
+    const t = setup({ storage, claim: async () => (locks ? () => {} : null) })
+    const first = await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const failed = await t.until('failed')
+    refuse = false
+    locks = false
+    failed.handlers.onRetry?.()
+    await vi.waitFor(() => expect(t.last().view).toMatchObject({ step: 'failed', message: "This browser can't keep the purchase to this tab, so it can't run here. You can still buy it on the website.", retry: false }))
+    expect(t.last().handlers.onRetry).toBeUndefined()
+    // Nothing was bought: neither attempt ran.
+    expect(t.run).not.toHaveBeenCalled()
+    t.last().handlers.onClose()
+    expect(t.deps.ui.hide).toHaveBeenCalled()
+    // Nothing is left holding the dialog: a later BUY opens a purchase of its own, and buys.
+    locks = true
+    const next = await t.buy()
+    expect(next.operation).not.toBe(first.operation)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(t.run).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves the dialog closed when it was closed before a refused TRY AGAIN answers', async () => {
     const storage = memoryStorage()
     const write = storage.setItem.bind(storage)
