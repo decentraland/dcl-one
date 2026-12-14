@@ -522,6 +522,22 @@ impl GrantCreditsAnswer {
     }
 }
 
+/// The camera rotation that looks from `from` to `target`, both in the world. What a
+/// `movePlayerTo` `cameraTarget` and a spawn point's `cameraTarget` turn the camera to.
+pub fn camera_facing(from: Vec3, target: Vec3) -> Quat {
+    Transform::IDENTITY
+        .looking_at(target - from, Vec3::Y)
+        .rotation
+}
+
+/// The avatar rotation that faces `target` from `from`, both in the world, level with the ground.
+/// What a `movePlayerTo` `avatarTarget` and a spawn point's `cameraTarget` turn the avatar to.
+pub fn avatar_facing(from: Vec3, target: Vec3) -> Quat {
+    Transform::IDENTITY
+        .looking_at((target - from) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
+        .rotation
+}
+
 impl RpcCall {
     /// The move `movePlayerTo` asks for, from a scene's op and the console's `/move_player_to`
     /// alike: the player to `position`, turned to face `avatar_target` (`camera_target` when there
@@ -541,11 +557,7 @@ impl RpcCall {
             to,
             looking_at: avatar_target.or(camera_target).map(bevy),
             duration,
-            camera_rotation: camera_target.map(|target| {
-                Transform::IDENTITY
-                    .looking_at(bevy(target) - to, Vec3::Y)
-                    .rotation
-            }),
+            camera_rotation: camera_target.map(|target| camera_facing(to, bevy(target))),
             response,
         }
     }

@@ -337,6 +337,8 @@ State, in every build:
   to start one), and `last`, the `name` the player's last such landing looked for with `found`,
   whether its scene had a spawn point of that name. `/teleport <x> <y> [realm] --spawn <name>`
   asks for such a landing.
+  A landing on a spawn point with a valid `cameraTarget` (scene coordinates) turns the avatar and
+  the camera to face it, as Unity does; one without it, or a reload hold, keeps the facing.
 - `/teleport x y [realm] --wait [--timeout-seconds S]`: teleports, then answers JSON once the
   player has landed (`arrived`) and the parcel's scene is ready and drawn: `sceneReady`,
   `sceneHash`, `title`, `sceneState`, `ticksWaited` (scene ticks during the wait),
