@@ -179,7 +179,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - `rendering/bevy-explorer/source` is its own workspace; integration lives in `apps/bevy-explorer`, including the Sites `/play` web host (`src/play`), which Sites compiles.
 - `rendering/avatar-preview` is its own workspace that links named Explorer crates by path and repeats the Explorer's patch table; it builds single-threaded wasm and never copies Explorer code ([ADR](docs/adr/2026-11-05-avatar-preview-renderer.md)).
 - Keep component licenses and pins (`upstream.lock.json`, `abgen-release.lock`, `livekit-release.lock`, `tooling/uuav/ffmpeg-windows.json`).
-- Regenerate `.github/CODEOWNERS` from `ownership.json` with `tooling/owners.py`.
+- Do not edit `.github/CODEOWNERS` (generated from `ownership.json` by `tooling/owners.py`). If new code seems to need an owner, say so in the pull request description and leave the file unchanged.
 - No machine names, private addresses, home paths, personal emails or the operator's domain; deployments supply them via gitignored config.
 - Never delete the gitignored `credentials` and `data` directories.
 - `/docs` data is `apps/sites/content/docs` (`pnpm gen:docs-content`); media is Git LFS.
