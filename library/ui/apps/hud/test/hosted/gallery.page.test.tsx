@@ -345,6 +345,23 @@ describe('GalleryPage', () => {
     expect(screen.getByRole('button', { name: 'Previous photo' })).toBeInTheDocument()
   })
 
+  it("places the camera reel's notices over the opened photo, and at the top of the screen while a popup is over it", async () => {
+    renderPage(gallery(photos))
+    const [first] = await loadThumbnails()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    await userEvent.click(first)
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    let close = (): void => undefined
+    act(() => {
+      close = openPopup(() => <div />)
+    })
+    expect(reelToastPlace()).toBeUndefined()
+    act(() => close())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    act(() => closeTopPopup())
+    expect(reelToastPlace()).toEqual({ y: 104 })
+  })
+
   it('Jump In travels to where the photo was taken, from its metadata', async () => {
     const onJumpIn = vi.fn(() => 'sent' as const)
     renderPage(gallery(photos, { metas: { 'p-feb': { sceneName: 'Genesis Plaza', x: -9, y: 14, realm: 'main' } } }), { onJumpIn })

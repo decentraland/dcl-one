@@ -10,7 +10,7 @@ vi.mock('../design', async (original) => ({ ...(await original<object>()), showT
 
 const { GALLERY_TOAST_PLACE, REEL_MESSAGES, confirmReelDelete, copyReelLink, downloadReel, placeReelToasts, reelToastPlace, reelZipName, shareReelToX, shareToXUrl, viewerToastPlace, withImageExtension } =
   await import('../features/gallery/reelActions')
-const { PopupHost } = await import('../design')
+const { PopupHost, openPopup, resetPopups, topPopupOrder } = await import('../design')
 const { useOwnReelActions } = await import('../features/gallery/useOwnReelActions')
 
 type Listener = (payload: unknown) => void
@@ -68,6 +68,43 @@ describe("where the camera reel's notices show", () => {
     leaveGallery()
     expect(reelToastPlace()).toEqual({ y: 44, dx: 0 })
     leaveViewer()
+    expect(reelToastPlace()).toBeUndefined()
+  })
+})
+
+describe("where the camera reel's notices show under other popups", () => {
+  afterEach(() => resetPopups())
+
+  it('is the stack at the top while a popup that places none is over the Gallery, and the band again once it closes', () => {
+    const leaveGallery = placeReelToasts(GALLERY_TOAST_PLACE)
+    const closePassport = openPopup(() => null)
+    expect(reelToastPlace()).toBeUndefined()
+    closePassport()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    leaveGallery()
+  })
+
+  it('is the opened photo only while the photo is the popup on top', () => {
+    const leaveGallery = placeReelToasts(GALLERY_TOAST_PLACE)
+    const closeViewer = openPopup(() => null)
+    const leaveViewer = placeReelToasts(viewerToastPlace(true), topPopupOrder())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    // A passport opened from the photo: its Photos tab names no place, and neither surface under it lends its own.
+    const closePassport = openPopup(() => null)
+    expect(reelToastPlace()).toBeUndefined()
+    // An opened photo of that passport is a surface of its own.
+    const closeSecondViewer = openPopup(() => null)
+    const leaveSecondViewer = placeReelToasts(viewerToastPlace(false), topPopupOrder())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: 0 })
+    leaveSecondViewer()
+    closeSecondViewer()
+    expect(reelToastPlace()).toBeUndefined()
+    closePassport()
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    leaveViewer()
+    closeViewer()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    leaveGallery()
     expect(reelToastPlace()).toBeUndefined()
   })
 })

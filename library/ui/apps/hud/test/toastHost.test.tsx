@@ -21,6 +21,7 @@ afterEach(() => {
     vi.runAllTimers()
   })
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('the queue', () => {
@@ -47,7 +48,8 @@ describe('the queue', () => {
     expect(notices()).toEqual(['stacked', 'placed', 'shifted'])
     const host = container.firstElementChild as HTMLElement
     const [stacked, placed, shifted] = [...host.children] as HTMLElement[]
-    expect(stacked).toHaveAttribute('role', 'status')
+    expect(within(stacked).getByRole('status')).toHaveTextContent('stacked')
+    expect(stacked.style.getPropertyValue('--toast-y')).toBe('')
     expect(placed.style.getPropertyValue('--toast-y')).toBe('104px')
     expect(placed.style.getPropertyValue('--toast-dx')).toBe('0px')
     expect(within(placed).getByRole('status')).toHaveTextContent('placed')
@@ -55,14 +57,37 @@ describe('the queue', () => {
     expect(shifted.style.getPropertyValue('--toast-dx')).toBe('-240px')
   })
 
-  it('moves a keyed toast to the place it is shown at next, and back to the stack with none', () => {
+  it('stacks the toasts placed on one row under its first, which is centred on the row', () => {
+    // jsdom lays nothing out: every toast is 40px tall here.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40)
+    const { container } = render(<ToastHost />)
+    const shifts = (): string[] => [...(container.firstElementChild as HTMLElement).children].map((slot) => (slot as HTMLElement).style.getPropertyValue('--toast-shift'))
+    act(() => {
+      showToast('failed', { key: 'progress', duration: null, at: { y: 104 } })
+      showToast('copied', { key: 'other', duration: null, at: { y: 104 } })
+      showToast('elsewhere', { key: 'offer', duration: null, at: { y: 44 } })
+      showToast('same row, moved over', { at: { y: 104, dx: -240 } })
+    })
+    expect(shifts()).toEqual(['-20px', '28px', '-20px', '76px'])
+    // The row closes up when its first toast leaves.
+    act(() => dismissToast('progress'))
+    expect(shifts()).toEqual(['-20px', '-20px', '28px'])
+  })
+
+  it('moves a keyed toast to the place it is shown at next, and back to the stack with none, without drawing it anew', () => {
     const { container } = render(<ToastHost />)
     const host = (): HTMLElement => container.firstElementChild as HTMLElement
     act(() => showToast('1 of 3', { key: 'progress', duration: null, at: { y: 104 } }))
-    expect((host().firstElementChild as HTMLElement).style.getPropertyValue('--toast-y')).toBe('104px')
+    const slot = host().firstElementChild as HTMLElement
+    const toast = screen.getByRole('status')
+    expect(slot.style.getPropertyValue('--toast-y')).toBe('104px')
+    expect(slot.style.getPropertyValue('--toast-shift')).toBe('0px')
     act(() => showToast('2 of 3', { key: 'progress', duration: null }))
     expect(host().children).toHaveLength(1)
-    expect(host().firstElementChild).toHaveAttribute('role', 'status')
+    expect(host().firstElementChild).toBe(slot)
+    expect(screen.getByRole('status')).toBe(toast)
+    expect(slot.style.getPropertyValue('--toast-y')).toBe('')
+    expect(slot.style.getPropertyValue('--toast-shift')).toBe('')
     expect(notices()).toEqual(['2 of 3'])
   })
 

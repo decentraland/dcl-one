@@ -7,7 +7,7 @@ import { PhotoDetail } from '../features/gallery/PhotoDetail'
 import { photoDate, photoDestination, reelToastPlace, travelToPhoto } from '../features/gallery/reelActions'
 import { keepInfoPanelOpen } from '../features/gallery/photoInfoPanel'
 import { receiveProfile, resetProfileStore } from '../features/session/profileStore'
-import { ToastHost, resetPopups } from '../design'
+import { ToastHost, openPopup, resetPopups } from '../design'
 
 const photos: GalleryPhoto[] = [
   { id: 'a', url: 'https://img/a.jpg', dateTime: '1709856000', isPublic: false },
@@ -153,6 +153,18 @@ describe('PhotoDetail', () => {
     expect(reelToastPlace()).toEqual({ y: 44, dx: 0 })
     view.unmount()
     expect(reelToastPlace()).toBeUndefined()
+  })
+
+  it("leaves the camera reel's notices to the stack at the top while another popup is over the photo", () => {
+    render(<PhotoDetail {...viewer()} />)
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    let close = (): void => undefined
+    act(() => {
+      close = openPopup(() => null)
+    })
+    expect(reelToastPlace()).toBeUndefined()
+    act(() => close())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
   })
 
   it('covers the panel with its shimmer until the metadata arrives', () => {
