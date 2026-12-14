@@ -14,8 +14,6 @@ Standard library only.
 """
 import argparse
 import base64
-import concurrent.futures
-import copy
 import hashlib
 import http.client
 import json
@@ -23,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -73,6 +72,20 @@ MEMBERS = [
     (wallet(0xB7), None, (8.0, 1.0, 8.0), (0, 0)),
     (wallet(0xB8), "main", (0.0, 0.0, 0.0), None),
 ]
+# The state the first snapshot holds, which the changes of the first phase bring to the one above: a peer
+# elsewhere, other islands, a smaller population, members in other realms, one that is removed later.
+FIRST_PEER = (PEERS[0][0], 200.0, 1.0, 200.0)
+FIRST_ISLANDS = [
+    ("I-fixture-1", [wallet(0xA1), wallet(0xA2)], 100, (0.0, 0.0, 0.0), 90.0),
+    ("I-fixture-2", [wallet(0xA3), wallet(0xA5)], 50, (168.0, 0.0, 168.0), 75.0),
+]
+FIRST_MEMBERS = ([MEMBERS[0], (MEMBERS[1][0], "world-two", (16.0, 1.0, 16.0), (1, 1))] + MEMBERS[2:6]
+                 + [(wallet(0xB9), "main", (32.0, 1.0, 32.0), (2, 2))])
+# The second phase: a peer that moves back only through a change that follows a gap.
+SECOND_PEER = (PEERS[3][0], -40.0, 1.0, 40.0)
+BOGUS_PEERS = [(PEERS[4][0], 5000.0, 1.0, 5000.0), (PEERS[1][0], -5000.0, 1.0, 5000.0)]
+STAGES = ("during a gap", "after the snapshot that ends it", "after a change that follows")
+STAGE_ROUTES = ("/peers", "/parcels", "/islands", "/core-status")
 SCENES = [  # (entity id, base parcel, parcels, title)
     ("fixture-scene-origin", "0,0", ["0,0"], "Fixture Origin"),
     ("fixture-scene-ten", "10,10", ["10,10"], "Fixture Ten"),
@@ -97,9 +110,9 @@ def field_varint(number, value):
     return varint(number << 3) + varint(value)
 
 
-def island_status():
+def island_status(islands=None):
     data = b""
-    for island_id, peers, max_peers, (x, y, z), radius in ISLANDS:
+    for island_id, peers, max_peers, (x, y, z), radius in islands or ISLANDS:
         body = field_len(1, island_id.encode())
         for peer in peers:
             body += field_len(2, peer.encode())
@@ -125,13 +138,20 @@ def member_json(wallet_, realm, position, parcel, updated_ms):
             "parcel": list(parcel) if parcel else None, "updated_ms": updated_ms}
 
 
-def snapshot_state(now_ms):
+def peer_json(peer, index=0):
+    address, x, y, z = peer
+    return {"address": address, "position": bits((x, y, z)), "time": 1_700_000_000_000 + index}
+
+
+def snapshot_state(now_ms, phase="final"):
+    """`first`: the state the first-phase changes start from; `second`: final, with one peer displaced."""
+    peers = [FIRST_PEER if phase == "first" and i == 0 else SECOND_PEER if phase == "second" and i == 3 else p
+             for i, p in enumerate(PEERS)]
     return {
-        "peers": [{"address": a, "position": bits((x, y, z)), "time": 1_700_000_000_000 + i}
-                  for i, (a, x, y, z) in enumerate(PEERS)],
-        "islands": list(island_status()),
-        "discovery": list(discovery(now_ms, len(PEERS))),
-        "members": [member_json(w, r, p, c, now_ms) for w, r, p, c in MEMBERS],
+        "peers": [peer_json(p, i) for i, p in enumerate(peers)],
+        "islands": list(island_status(FIRST_ISLANDS if phase == "first" else ISLANDS)),
+        "discovery": list(discovery(now_ms, 3 if phase == "first" else len(PEERS))),
+        "members": [member_json(w, r, p, c, now_ms) for w, r, p, c in (FIRST_MEMBERS if phase == "first" else MEMBERS)],
         "taken_at_ms": now_ms,
     }
 
@@ -198,38 +218,68 @@ class Nats:
 
 
 class Feeder(threading.Thread):
-    """Plays the Pulse producer: one snapshot, two changes, then the same snapshot as a keepalive."""
+    """Plays the Pulse producer through the whole update protocol.
+
+    First phase: a snapshot of an earlier state, then the changes that bring it to the final state
+    (peer, members, islands, discovery); only discovery changes follow, as the keepalive, so every
+    surface shows what the changes made. Second phase (`gap_stages`): a change that skips a revision
+    opens a gap, which makes the reader ignore changes until a snapshot arrives; the snapshot ends it
+    and a change after it must apply again."""
 
     def __init__(self, nats):
         super().__init__(daemon=True)
         self.nats, self.stop = nats, threading.Event()
         self.producer = uuid.UUID("00000000-0000-4000-8000-0000000000f1")
         self.revision = 0
+        self.lock = threading.Lock()
+        self.paused = threading.Event()
 
-    def send(self, update):
-        self.revision += 1
-        update = {k: dict(v, revision=self.revision) for k, v in update.items()}
-        for frame in frames(update, self.producer, self.revision):
-            self.nats.publish(SNAPSHOTS_SUBJECT, frame)
+    def send(self, update, skip=False):
+        with self.lock:
+            self.revision += 2 if skip else 1
+            update = {k: dict(v, revision=self.revision) for k, v in update.items()}
+            for frame in frames(update, self.producer, self.revision):
+                self.nats.publish(SNAPSHOTS_SUBJECT, frame)
 
-    def snapshot(self):
-        self.send({"Snapshot": {"state": snapshot_state(int(time.time() * 1000))}})
+    def snapshot(self, phase):
+        self.send({"Snapshot": {"state": snapshot_state(int(time.time() * 1000), phase)}})
+
+    def change(self, change, skip=False):
+        self.send({"Change": {"change": change}}, skip)
+
+    def keepalive(self):
+        self.change({"Discovery": list(discovery(int(time.time() * 1000), len(PEERS)))})
 
     def run(self):
         now_ms = int(time.time() * 1000)
-        self.snapshot()
-        # The same content the keepalive snapshots hold, delivered as changes first.
-        self.send({"Change": {"change": {"Members": {
+        self.snapshot("first")
+        self.change({"Peer": peer_json(PEERS[0])})
+        self.change({"Members": {
             "taken_at_ms": now_ms,
-            "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in MEMBERS[:2]],
-            "removes": []}}}})
-        peer = {"Peer": {"address": PEERS[0][0], "position": bits(PEERS[0][1:]), "time": 1_700_000_000_000}}
-        self.send({"Change": {"change": peer}})
-        # A change whose revision skips one: a reader opens a gap and waits for the next snapshot.
-        self.revision += 1
-        self.send({"Change": {"change": peer}})
+            "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in (MEMBERS[1], MEMBERS[6], MEMBERS[7])],
+            "removes": [FIRST_MEMBERS[-1][0]]}})
+        self.change({"Islands": list(island_status(ISLANDS))})
+        self.keepalive()
         while not self.stop.wait(1.0):
-            self.snapshot()
+            if not self.paused.is_set():
+                self.keepalive()
+
+    def gap_stages(self, capture):
+        """Open a gap, end it with a snapshot, then send one more change; `capture(stage)` after each."""
+        self.paused.set()
+        with self.lock:
+            pass  # a keepalive in flight has been sent
+        self.change({"Peer": peer_json(BOGUS_PEERS[0])}, skip=True)
+        self.change({"Peer": peer_json(BOGUS_PEERS[1])})
+        time.sleep(0.8)
+        capture(STAGES[0])
+        self.snapshot("second")
+        time.sleep(0.8)
+        capture(STAGES[1])
+        self.change({"Peer": peer_json(PEERS[3], 3)})
+        time.sleep(0.8)
+        capture(STAGES[2])
+        self.paused.clear()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -252,6 +302,8 @@ for prefix in ("", "/comms", "/stats", "/archipelago-ea-stats"):
             continue
         add(prefix + suffix)
 add("/stats/health")
+for probe in ("live", "ready", "startup"):
+    add(f"/health/{probe}")
 add("/archipelago-ea-stats/stats/health")
 add("/ws", name="GET /ws (no upgrade)")
 add("/parcels", "HEAD")
@@ -272,7 +324,7 @@ VOLATILE_HEADERS = {"date", "x-request-id", "x-trace-id", "traceparent"}
 VOLATILE_KEYS = {"uptime", "uptimeSecs", "uptime_secs", "uptimeSeconds", "timestamp", "lastUpdated",
                  "takenAt", "taken_at", "currentTime", "current_time", "serverTime", "now", "startedAt",
                  "snapshotId", "snapshot_id", "id_ms"}
-# Surfaces whose body is a stream of clock-derived values only: compared by status and shape.
+# Warnings the run prints about the changed files.
 NOTES = []
 
 
@@ -355,23 +407,23 @@ def metrics_series(text):
 # ---------------------------------------------------------------------------------------------
 # Normalization.
 # ---------------------------------------------------------------------------------------------
-def scrub_json(value, used):
-    if isinstance(value, dict):
-        out = {}
-        for key, item in value.items():
-            if key in VOLATILE_KEYS:
-                used.add(f"body field `{key}`")
-                out[key] = f"<volatile:{type(item).__name__}>"
-            else:
-                out[key] = scrub_json(item, used)
-        return out
-    if isinstance(value, list):
-        return [scrub_json(item, used) for item in value]
-    return value
+def scrub_text(text, used):
+    """Replace the scalar value of each VOLATILE_KEYS key in a JSON body, in place: the rest of the body,
+    its field order, spacing and number spelling, stays exactly as the server wrote it."""
+    pattern = re.compile(r'("(' + "|".join(re.escape(k) for k in VOLATILE_KEYS) + r')"\s*:\s*)'
+                         r'("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)')
+
+    def replace(match):
+        value = match.group(3)
+        kind = ("string" if value.startswith('"') else "bool" if value in ("true", "false") else
+                "null" if value == "null" else "float" if re.search(r"[.eE]", value) else "int")
+        used.add(f"body field `{match.group(2)}`")
+        return f'{match.group(1)}"<volatile:{kind}>"'
+    return pattern.sub(replace, text)
 
 
 def normalize(capture, ports, used):
-    """Returns (headers, body text) with only the listed volatile parts replaced."""
+    """Returns (headers, body text) with only the listed volatile parts replaced; the body is otherwise as served."""
     headers = []
     for key, value in capture["headers"]:
         if key in VOLATILE_HEADERS:
@@ -389,15 +441,9 @@ def normalize(capture, ports, used):
             used.add("listener port")
             text = re.sub(rf":{port}(?!\d)", ":<port>", text)
             resized = True  # the digits of a port change the length of the body
-    try:
-        parsed = json.loads(text)
-        scrubbed = scrub_json(parsed, used)
-        # a replaced value can change the length of the body too
-        resized = resized or json.dumps(parsed, separators=(",", ":")) != json.dumps(scrubbed, separators=(",", ":")) and \
-            len(json.dumps(parsed, separators=(",", ":"))) != len(json.dumps(scrubbed, separators=(",", ":")))
-        text = json.dumps(scrubbed, sort_keys=True, indent=1)
-    except ValueError:
-        pass
+    scrubbed = scrub_text(text, used)
+    resized = resized or len(scrubbed) != len(text)
+    text = scrubbed
     if resized:
         used.add("header `content-length` (when the body was rewritten)")
         headers = [h if not h.startswith("content-length:") else "content-length: <body-length-dependent>" for h in headers]
@@ -441,7 +487,7 @@ def raise_windows_stack(binary, size=256 << 20):
         pe = struct.unpack_from("<I", head, 0x3C)[0]
         optional = pe + 24
         if head[pe:pe + 4] != b"PE\0\0" or struct.unpack_from("<H", head, optional)[0] != 0x20B:
-            sys.exit(f"{binary}: not a PE32+ executable")
+            raise SetupError(f"{binary}: not a PE32+ executable")
         f.seek(optional + 72)
         f.write(struct.pack("<Q", size))
 
@@ -479,7 +525,8 @@ def build_linux(worktree, sha, store, args):
     # Each revision is mounted at a path of its own: cargo judges a path package fresh by file times, so two
     # revisions at one path would let the second reuse the first one's build.
     src = f"/src/{sha[:12]}"
-    run(["docker", "run", "--rm", "-v", f"{worktree}:{src}:ro", "-v", f"{target}:/target", "-v", f"{cargo_home}:/cargo",
+    user = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name != "nt" else []
+    run(["docker", "run", "--rm", *user, "-v", f"{worktree}:{src}:ro", "-v", f"{target}:/target", "-v", f"{cargo_home}:/cargo",
          "-e", "CARGO_HOME=/cargo", "-e", "CARGO_TARGET_DIR=/target", "-e", "CARGO_INCREMENTAL=0",
          "-e", f"DCL_ONE_ROOT={src}", "-w", f"{src}/services/catalyst",
          args.linux_image, "cargo", "build", "-p", "catalyst", "--bin", "catalyst", "-j", str(args.jobs)],
@@ -492,8 +539,7 @@ def ensure_worktree(sha, work):
     path = work / sha[:12]
     if (path / ".git").exists():
         return path
-    run(["git", "-C", str(ROOT), "worktree", "prune"])
-    run(["git", "-C", str(ROOT), "-c", "core.longpaths=true", "worktree", "add", "--quiet", "--detach", str(path), sha],
+    run(["git", "-C", str(ROOT), "-c", "core.longpaths=true", "worktree", "add", "--force", "--quiet", "--detach", str(path), sha],
         stdout=subprocess.DEVNULL)
     return path
 
@@ -509,7 +555,7 @@ class Services:
     def start(self):
         nats_bin = self.args.nats_bin or os.environ.get("ARCHIPELAGO_NATS_SERVER_BIN") or shutil.which("nats-server")
         if not nats_bin and not self.args.linux_container:
-            sys.exit("a NATS server binary is needed: --nats-bin or ARCHIPELAGO_NATS_SERVER_BIN")
+            raise SetupError("a NATS server binary is needed: --nats-bin or ARCHIPELAGO_NATS_SERVER_BIN")
         self.nats_bin = nats_bin
         if self.args.linux_container:  # one PostgreSQL per side, in that side's network namespace
             self.admin_url = "postgres://postgres@127.0.0.1:5432/postgres"
@@ -653,39 +699,46 @@ def capture_side(label, binary, services, args, out):
         publisher = Nats(nats_port)
         feeder = Feeder(publisher)
         feeder.start()
-        # The first snapshot, a changed member and a changed peer have been applied once /peers answers.
-        wait_for(lambda: request(api, "GET", "/peers", {})["body"].count(b"0x") >= len(PEERS), 30, "the fixed stream")
+        # The last change of the first phase is the discovery one: when it shows, the others have been applied.
+        wait_for(lambda: b'"userCount":%d' % len(PEERS) in request(api, "GET", "/core-status", {})["body"].replace(b" ", b""),
+                 60, "the fixed stream (is the head's bus wire the one this script sends?)")
         time.sleep(1.5)
         raw = {}
         for name, method, path, headers in HTTP_SURFACES:
             if not path.startswith("/presence"):  # asked once the first pass has run, below
                 raw[name] = request(api, method, path, headers)
         raw["WebSocket upgrade /ws (first server message)"] = websocket_first_frame(api)
+
+        def capture_stage(stage):
+            for route in STAGE_ROUTES:
+                raw[f"GET {route} ({stage})"] = request(api, "GET", route, {})
+        feeder.gap_stages(capture_stage)
+        marker = services.psql(database, "SELECT (now() at time zone 'utc')::text;").strip()
         # The presence archive: wait for the collector's pass, then read the routes and the tables.
         # Wait in the database, so no request to the presence routes comes before the first pass.
-        wait_for(lambda: services.psql(database, f"SELECT count(*) FROM presence.snapshots WHERE peers_count = {len(PEERS)};").strip() not in ("", "0"),
+        wait_for(lambda: services.psql(database, f"SELECT count(*) FROM presence.snapshots WHERE peers_count = {len(PEERS)} AND taken_at > '{marker}';").strip() not in ("", "0"),
                  90, "a presence snapshot")
         for name, method, path, headers in HTTP_SURFACES:
             if path.startswith("/presence"):
                 raw[name] = request(api, method, path, headers)
-        if linux:  # the metrics listener is loopback only: read it from inside the container
-            def scrape_once():
+        def scrape_once():
+            if linux:  # the metrics listener is loopback only: read it from inside the container
                 got = subprocess.run(["docker", "exec", serve_name, "curl", "-s", "-m", "20", "-w", "\n%{http_code}",
                                       f"http://127.0.0.1:{metrics}/metrics"], capture_output=True)
                 body, _, code = got.stdout.rpartition(b"\n")
                 return {"status": int(code or 0), "headers": [], "body": body}
-            # The connector gauges are refreshed on a tick: scrape once they show the fed stream.
-            end = time.time() + 60
+            return request(metrics, "GET", "/metrics", {}, timeout=8)
+        # The connector gauges are refreshed on a tick: scrape once they show the fed stream.
+        end = time.time() + 60
+        scrape = scrape_once()
+        while scrape["status"] == 200 and f"dcl_connector_peers {len(PEERS)}\n".encode() not in scrape["body"] \
+                and time.time() < end:
+            time.sleep(2)
             scrape = scrape_once()
-            while f"dcl_connector_peers {len(PEERS)}\n".encode() not in scrape["body"] and time.time() < end:
-                time.sleep(2)
-                scrape = scrape_once()
-        else:
-            scrape = request(metrics, "GET", "/metrics", {}, timeout=8)
         raw["GET /metrics (series)"] = {"status": scrape["status"], "headers": [], "body": scrape["body"]}
         tables = services.psql(database, "SELECT table_name FROM information_schema.tables "
                                          "WHERE table_schema='presence' ORDER BY 1;").split()
-        latest = "(SELECT max(id) FROM presence.snapshots WHERE peers_count = %d)" % len(PEERS)
+        latest = f"(SELECT max(id) FROM presence.snapshots WHERE peers_count = {len(PEERS)} AND taken_at > '{marker}')"
         for table in tables:
             # Only the latest complete pass: how many passes ran before it differs between runs.
             where = {"snapshots": f"WHERE t.id = {latest}"}.get(table, "")
@@ -845,7 +898,12 @@ def compare_surfaces(norm, expect_metrics="", require_metrics=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):  # usage errors are not a verdict either
+            self.print_usage(sys.stderr)
+            print(f"error: {message}", file=sys.stderr)
+            sys.exit(3)
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--head", required=True, help="revision to prove (PR head SHA or ref)")
     parser.add_argument("--base", help="revision to compare with; default: merge base of origin/main and head")
     parser.add_argument("--base-ref", default="origin/main", help="the PR's base ref, for the default base")
@@ -888,7 +946,7 @@ def main():
                            ("comms/src/archipelago/ws", "the /ws message protocol beyond its first message"),
                            ("comms/src/gatekeeper/", "gatekeeper routes (not driven here)"),
                            ("social/", "social RPC streams (not driven here)"),
-                           ("protocol/bus/", "bus payload types: the feeder's encoding follows the head's wire")):
+                           ("protocol/bus/", "bus payload types: the feeder sends the wire this script encodes, not the head's; a changed wire stops the run at the fixed-stream wait")):
         hit = [f for f in changed if marker in f]
         if hit:
             NOTES.append(f"changed files touch {reason}: {hit[0]}{' and others' if len(hit) > 1 else ''}; add proof for it")
@@ -971,7 +1029,12 @@ def main():
     return 1 if noisy else (2 if differences else 0)
 
 
+class SetupError(Exception):
+    """The run could not be set up: reported with exit status 3, never as a verdict."""
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))  # run the cleanup in `finally`
     try:
         sys.exit(main())
     except Exception:  # a crash is not "the base differs from itself"

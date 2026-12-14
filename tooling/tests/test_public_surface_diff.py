@@ -1,5 +1,6 @@
 """Offline checks of the pure parts of services/catalyst/scripts/public-surface-diff.py."""
 import importlib.util
+import re
 import json
 import struct
 import unittest
@@ -37,11 +38,17 @@ class Wire(unittest.TestCase):
 
 
 class Normalization(unittest.TestCase):
-    def test_only_listed_fields_are_replaced(self):
+    def test_only_listed_fields_are_replaced_and_the_rest_is_byte_exact(self):
         used = set()
-        value = psd.scrub_json({"uptime": 5, "peers": [{"timestamp": 1, "address": "0xa"}]}, used)
-        self.assertEqual(value, {"uptime": "<volatile:int>", "peers": [{"timestamp": "<volatile:int>", "address": "0xa"}]})
+        text = '{"uptime": 5,"peers":[{"timestamp":1.5e3,"address":"0xa","n":1e+21}],"x":true}'
+        out = psd.scrub_text(text, used)
+        self.assertEqual(out, '{"uptime": "<volatile:int>","peers":[{"timestamp":"<volatile:float>","address":"0xa","n":1e+21}],"x":true}')
         self.assertEqual(used, {"body field `uptime`", "body field `timestamp`"})
+
+    def test_field_order_and_number_spelling_survive_normalization(self):
+        for body in (b'{"b":1,"a":2}', b'{"a":2,"b":1}', b'{"n":1e+21}', b'{"n":1e21}'):
+            _, text = psd.normalize({"status": 200, "headers": [], "body": body}, [], set())
+            self.assertEqual(text, body.decode())
 
     def test_ports_and_headers(self):
         used = set()
@@ -154,6 +161,26 @@ class Comparison(unittest.TestCase):
     def test_declared_families_include_helper_declarations(self):
         text = 'CounterFamily::new(\n "a_total"\n) counter("b_total", "h") histogram(\n"c_seconds"'
         self.assertEqual(set(psd.DECLARATION.findall(text)), {"a_total", "b_total", "c_seconds"})
+
+    def test_every_route_of_the_statistics_router_is_driven(self):
+        source = (Path(__file__).resolve().parents[2] / "services/catalyst/comms/src/stats/http.rs").read_text(encoding="utf-8")
+        driven = {path for _, _, path, _ in psd.HTTP_SURFACES}
+        for literal in re.findall(r'\("(/[a-z/-]+)", Route::\w+\)', source):
+            self.assertTrue(any(d == literal or d.endswith(literal) for d in driven), literal)
+        for suffix in re.findall(r'\("([a-z-]+)", Route::(?:Parcels|Peers|Islands)\)', source):
+            self.assertIn("/" + suffix, driven)
+
+    def test_the_gap_stages_name_routes_that_are_driven(self):
+        driven = {path for _, _, path, _ in psd.HTTP_SURFACES}
+        self.assertTrue(set(psd.STAGE_ROUTES) <= driven)
+
+    def test_the_phases_differ_so_that_changes_are_observable(self):
+        first, final, second = (psd.snapshot_state(1, p) for p in ("first", "final", "second"))
+        self.assertNotEqual(first["peers"], final["peers"])
+        self.assertNotEqual(first["islands"], final["islands"])
+        self.assertNotEqual(first["discovery"], final["discovery"])
+        self.assertNotEqual(first["members"], final["members"])
+        self.assertNotEqual(second["peers"], final["peers"])
 
 
 if __name__ == "__main__":

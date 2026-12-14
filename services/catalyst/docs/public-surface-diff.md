@@ -61,7 +61,7 @@ python services/catalyst/scripts/public-surface-diff.py --head <head SHA> \
   PostgreSQL container (`postgres:18` on a tmpfs), applies the schema, and runs `catalyst serve`
   for the base, the head and the base a second time.
 - `python -I tooling/tests/test_public_surface_diff.py` checks the offline parts (wire encoding,
-  normalization, the comparison verdicts); `tooling/tests` runs it in CI.
+  normalization, the comparison verdicts); the `Repository structure` workflow runs it.
 - It stays on the machine: every listener is published on `127.0.0.1` only (inside the Linux containers the API listens on
   all interfaces of its own namespace), and nothing connects to a deployed
   or shared environment.
@@ -111,18 +111,26 @@ normalized fields updates them. The images are floating tags (`rust:1.99.1`, `na
 
 ## The input
 
-A producer thread plays Pulse on the bus (`archipelago.statistics.snapshots.v1`): one snapshot,
-a members change, a peer change, a change whose revision skips one (a reader opens a gap), then
-the same snapshot every second. It holds five peers in
-two islands, eight Pulse sessions in a Genesis realm (`main`), two World realms (one with the
-`.dcl.eth` suffix, one without), a custom realm, a session with no realm and one that is not
-placed, and two scenes seeded in `content.deployments`. Both builds receive the same bytes. To
-cover another case (a gap, a second producer, a stale stream) add it to the `Feeder` and to the
-fixture lists at the top of the script.
+A producer thread plays Pulse on the bus (`archipelago.statistics.snapshots.v1`) through the whole
+update protocol, so the incremental path shows in the responses and not only the snapshot path:
+
+1. a snapshot of an earlier state, then changes that bring it to the final one (a peer, members, the
+   islands, discovery); only discovery changes follow, as the keepalive;
+2. after the first captures, a change that skips a revision opens a gap, so the reader must ignore
+   the changes sent during it; a snapshot ends it; one more change then applies again. `/peers`,
+   `/parcels`, `/islands` and `/core-status` are captured after each of the three steps.
+
+The final state holds five peers in two islands, eight Pulse sessions in a Genesis realm (`main`),
+two World realms (one with the `.dcl.eth` suffix, one without), a custom realm, a session with no
+realm and one that is not placed, and two scenes seeded in `content.deployments`. Both builds
+receive the same bytes. To cover another case (a second producer, a stale stream) add it to the
+`Feeder` and to the fixture lists at the top of the script. A head that changes the bus wire stops
+the run at the fixed-stream wait (exit 3): the script sends the wire it encodes, not the head's.
 
 ## Normalization
 
-Only volatile fields are replaced, and the run prints every one it used (also
+Only volatile fields are replaced; a body is otherwise compared exactly as served (field order,
+spacing and number spelling included). The run prints every replacement it used (also
 `normalized-fields.txt` in the capture folder): the `date`, `x-request-id`, `x-trace-id` and `traceparent` headers, listener ports in bodies and
 header values (`:<port>` not followed by a digit), the `content-length` of a body that was
 rewritten (a port or a volatile value changed its length), the body fields in `VOLATILE_KEYS` (clock values
@@ -149,7 +157,7 @@ PR) or fix the fixture.
 - A row that differs is a finding. Read `diff.txt`, decide whether the change is intended, and
   either fix it or mark the row intended with the reference that rules it (an ADR, or the PR's
   stated change). Do not widen the normalization to make a row pass.
-- Exit status 1 means the base was not equal to itself, 3 that the script crashed (no result), 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, a scrape that failed on one side only, a request that failed, or in Linux mode a scrape that failed on both), 0 that every difference is an expected addition.
+- Exit status 1 means the base was not equal to itself, 3 that the run did not complete (a crash, a setup failure or a usage error: no verdict), 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, a scrape that failed on one side only, a request that failed, or in Linux mode a scrape that failed on both), 0 that every difference is an expected addition.
 - Check the "Notes" the script prints for files it does not drive.
 
 ## The PR description table
