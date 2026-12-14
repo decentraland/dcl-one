@@ -674,6 +674,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                       found['test_builds_ended'])
         self.assertIn('    needs: [ changes, creator-hub ]\n', found['prune_pre_releases'])
         self.assertIn('creator-hub, asset-packs-pr, inspector-pr, creator-hub-pr, prune_pre_releases ]', found['result'])
+        self.assertIn("if: ${{ (!cancelled() || github.event_name != 'pull_request') }}", found['result'])
         self.assertIn('any(.value.result == "failure" or .value.result == "cancelled")', found['result'])
         # No other job reads the label: the checks every pull request needs stay unconditional.
         conditions = {name: re.findall(r'(?m)^    if: (.*)$', job) for name, job in found.items()}
