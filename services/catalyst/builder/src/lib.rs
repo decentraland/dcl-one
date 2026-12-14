@@ -860,6 +860,16 @@ fn api_routes() -> Router<SharedState> {
             get(handlers::storage::get_granted_content)
                 .head(handlers::storage::get_granted_content),
         )
+        // A malformed granted path would otherwise fall to the content
+        // router's 404, outside this router's private headers.
+        .route(
+            "/v1/storage/preview/{grant}",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
+            "/v1/storage/preview/{grant}/{*rest}",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
         .route(
             "/v1/newsletter",
             post(handlers::newsletter::post_newsletter),

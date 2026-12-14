@@ -72,7 +72,9 @@ spread identity handling across the asset pipeline.
   every grant.
 - A leaked grant URL reads, for at most 10 minutes, the files one collection's
   items name that its signer could read anyway, within the signer's budget. It
-  lists nothing and writes nothing. The node logs failures by route, never the
+  lists nothing and writes nothing. Its reads spend the signer's wallet read
+  budget, so a holder can exhaust it and make the signer's own builder reads
+  answer 429 until the grant expires. The node logs failures by route, never the
   URI, but a reverse proxy's access log holds the token until it expires.
 - Every replica must hold the same secret: with different ones, a grant minted
   on one replica answers 401 on another. Clock skew between replicas lengthens
@@ -80,8 +82,10 @@ spread identity handling across the asset pipeline.
 - The client must keep granted bytes out of any cache shared across accounts:
   the Explorer gives a previewed collection's files no cache key, so draft
   bytes never land in the hash-keyed cache of a browser profile.
-- Against builder-server, which has no grant route and serves these files
-  unsigned, the Explorer reads `/v1/storage/contents/{hash}`.
+- `/create` reads only the node that serves it
+  ([serving node ADR](2026-12-08-web-consumes-its-serving-node.md)), so the
+  Explorer mints and reads grants at that node; no builder-server fallback is
+  involved.
 - Each granted read runs one indexed statement before `read_file`'s
   (`DATABASE.md`, "Builder item files workload"); no table, job or release is
   added.
@@ -90,8 +94,7 @@ spread identity handling across the asset pipeline.
   Outcome: READY. A creator signed in at `/play` loads the files of an
   unpublished collection it owns or manages without the engine signing asset
   requests, and nobody gains a read. Platforms: Explorer web and native
-  against a node with any number of replicas; against builder-server this
-  route is not involved. Evidence: the mint reuses the listing's decision, the
+  against a node with any number of replicas. Evidence: the mint reuses the listing's decision, the
   read reuses `read_file` for the grant's signer plus a collection check, and
   the engine fetches `{base}{hash}`, so a base URL that carries the grant needs
   no URL change in the engine; both routes are reads, so they answer with

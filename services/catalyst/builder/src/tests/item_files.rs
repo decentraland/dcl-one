@@ -2134,6 +2134,28 @@ async fn a_rejected_path_or_a_spent_source_budget_still_answers_privately() {
         assert_eq!(got.status, StatusCode::BAD_REQUEST, "{mount}");
         assert_eq!(granted_headers(&got), GRANTED_HEADERS, "{mount}");
     }
+    let fallback = f
+        .app
+        .clone()
+        .merge(axum::Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT }));
+    for mount in MOUNTS {
+        for path in [
+            "v1.e30.AAAA/contents/abc/",
+            "v1.e30.AAAA",
+            "v1.e30.AAAA/other/abc",
+        ] {
+            let got = send(
+                &fallback,
+                Anonymous,
+                "GET",
+                &format!("{mount}/v1/storage/preview/{path}"),
+                &[],
+            )
+            .await;
+            assert_eq!(got.status, StatusCode::NOT_FOUND, "{mount} {path}");
+            assert_eq!(granted_headers(&got), GRANTED_HEADERS, "{mount} {path}");
+        }
+    }
     let path = granted("", "v1.e30.AAAA", &dcl_auth::hash_bytes_v1(b"nobody"));
     assert_eq!(
         send(&f.app, Anonymous, "GET", &path, &source).await.status,

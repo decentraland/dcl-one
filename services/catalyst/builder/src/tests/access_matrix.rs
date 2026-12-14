@@ -681,6 +681,8 @@ enum Op {
     StorageExists,
     GrantedGet,
     GrantedHead,
+    GrantedStrayGet,
+    GrantedStrayHead,
     Newsletter,
     DraftCollections,
     DraftItems,
@@ -817,6 +819,12 @@ impl Op {
             ("GET", "/v1/storage/contents/{hash}/exists") => Op::StorageExists,
             ("GET", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedGet,
             ("HEAD", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedHead,
+            ("GET", "/v1/storage/preview/{grant}" | "/v1/storage/preview/{grant}/{*rest}") => {
+                Op::GrantedStrayGet
+            }
+            ("HEAD", "/v1/storage/preview/{grant}" | "/v1/storage/preview/{grant}/{*rest}") => {
+                Op::GrantedStrayHead
+            }
             ("POST", "/v1/newsletter") => Op::Newsletter,
             ("GET", "/v1/drafts/collections") => Op::DraftCollections,
             ("GET", "/v1/drafts/items") => Op::DraftItems,
@@ -1219,6 +1227,16 @@ impl Op {
                 format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
                 Payload::None,
             ),
+            Op::GrantedStrayGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
+            Op::GrantedStrayHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
             Op::Newsletter => ("POST", "/v1/newsletter".into(), Payload::Json(json!({}))),
             Op::DraftCollections => ("GET", "/v1/drafts/collections".into(), Payload::None),
             Op::DraftItems => ("GET", "/v1/drafts/items".into(), Payload::None),
@@ -1336,6 +1354,12 @@ impl Op {
         let signed = caller != Anonymous;
         if self == Op::Ping {
             return ok();
+        }
+        if self == Op::GrantedStrayGet {
+            return refused(404, "Not Found");
+        }
+        if self == Op::GrantedStrayHead {
+            return refused(404, "");
         }
         if self.small_read() {
             let minted = matches!(kind, Published | Approved | Transferred);
