@@ -163,8 +163,6 @@ Full project builds with the updated SDK create or migrate the SDK-generated def
 
 ## Inspect Performance Metrics
 
-Hosted scenes with pod monitoring report usage about every 30 seconds. Short runs can end before a sample arrives. A gap means usage is unknown.
-
 First list metrics that have data, then query a series:
 
 ```bash
@@ -180,10 +178,10 @@ npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --j
 | Metric | What it tells you |
 | --- | --- |
 | `cpu.percent` | Execution-thread CPU as a percentage of one core; sustained values near 100% suggest that thread is busy |
-| `pod.cpu_percent` | Average CPU use across the hosted pod over two minutes, including the engine and supervisor. One fully used core is 100%. |
-| `pod.memory_bytes` | Memory working set of the whole hosted pod in bytes, including memory outside the JavaScript heap |
 | `cpu.run_ms` | CPU time spent in `onStart`/`onUpdate`, not wall-clock latency |
 | `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |
+| `pod.cpu_percent` | Rolling two-minute average CPU usage of the whole scene server as a percentage of one core, smoothing out short spikes |
+| `pod.memory_bytes` | Memory working set of the whole scene server in bytes, including memory outside the JavaScript heap |
 | `logs.lines`, `logs.bytes` | Console output before rate limits; useful for spotting excessive logging |
 | `fetch.failed`, `storage.failed` | Request-send errors for outbound HTTP or storage calls; correlate with error logs |
 | `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |
@@ -191,9 +189,9 @@ npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --j
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
 | `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |
 
-CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
+The `cpu.*` and `mem.*` metrics describe scene execution and JavaScript memory. Use `pod.*` for the whole scene server, including the engine and its host process. None of these metrics reports the container memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
-Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.
+Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. The `pod.*` gauges are sampled about every 30 seconds. The first CPU point needs two samples and may take a minute or more to appear. Short executions can end before any server measurements arrive. A `null` point means no sample was stored. Idle scenes, delays, and collection failures can also cause gaps.
 
 ## Retention and Limits
 
