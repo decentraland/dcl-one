@@ -1520,6 +1520,22 @@ describe("a relayed MANA group the relay answers", () => {
     expect(h.wallet.sent).toHaveLength(0);
   });
 
+  it.each([
+    { what: "refuses it, proving nothing went", opts: { relay: "refuse" as const, refuseStatus: 503 } },
+    { what: "never answers", opts: { relay: "down" as const } },
+  ])("a relay-only rail's in-app approval the relay $what is never sent from the wallet instead, and no sale goes", async ({ opts }) => {
+    // No allowance: the in-app wallet signs the approve with no step of ours (a self-custody wallet's goes through its
+    // own step, `requestApproval`), and the relay is all it may go through.
+    const h = await harness({ method: "mana", session: web2(), ...opts });
+    const deps = { ...h.deps, ctx: { ...h.deps.ctx, relayOnly: true, gasless: true } };
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed" });
+    expect(h.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toEqual([]);
+    expect(h.wallet.sent).toHaveLength(0);
+    // What reached the relay was the approval alone, once: no sale.
+    expect(h.relay.posts).toHaveLength(1);
+    expect(relayedApproval(h.relay.posts[0])).not.toBeNull();
+  });
+
   it("control: the same in-app approval with its rail's relay on goes through the relay, then the sale", async () => {
     const h = await harness({ method: "mana", session: web2() });
     const deps = { ...h.deps, ctx: { ...h.deps.ctx, relayOnly: true, gasless: true } };
