@@ -203,18 +203,20 @@ export function CreatorFund({
               </a>
               <p className={styles.awarded}>$349k+ awarded to creators in 2026 so far.</p>
               <ul className={styles.platforms} aria-label="Download Decentraland">
-                {[
-                  ['Android', googlePlayHref],
+                {(
                   [
-                    'iOS',
-                    'https://apps.apple.com/app/apple-store/id6478403840?pt=126284288&ct=Decentraland%20Home%20iOS&mt=8'
-                  ],
-                  ['Windows', 'https://decentraland.org/download'],
-                  ['Mac', 'https://decentraland.org/download']
-                ].map(([name, href]) => (
+                    ['Android', googlePlayHref],
+                    [
+                      'iOS',
+                      'https://apps.apple.com/app/apple-store/id6478403840?pt=126284288&ct=Decentraland%20Home%20iOS&mt=8'
+                    ],
+                    ['Windows', 'https://decentraland.org/download'],
+                    ['Mac', 'https://decentraland.org/download']
+                  ] as const
+                ).map(([name, href]) => (
                   <li key={name}>
                     <Button
-                      href={href!}
+                      href={href}
                       variant="outline"
                       size="sm"
                       target="_blank"
