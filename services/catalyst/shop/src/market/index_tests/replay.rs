@@ -308,6 +308,26 @@ async fn checkpoint_append_failure_rolls_back_pruning_and_cursor_progress() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_mixed_case_durable_hash_keeps_the_solo_publication() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let block = POLYGON.start_block();
+    let replay = Replay::new(&db.pool, &POLYGON, block, vec![], index_settings(100, 100)).await;
+    assert!(replay.run().await.unwrap().published);
+    sqlx::query("UPDATE shop.chain_cursor SET last_block_hash = upper(last_block_hash) WHERE indexer = 'committee'")
+        .execute(&db.pool).await.unwrap();
+    let before = replay.cursor().await;
+    let idle = replay.run().await.unwrap();
+    assert!(idle.published && idle.reorg_rewound_to.is_none());
+    assert_eq!(
+        replay.cursor().await.last_block_hash,
+        before.last_block_hash
+    );
+    db.drop().await;
+}
+
 /// An idle pass renews the publication under the same owner without even
 /// issuing a fold marker update. A successor must still fence that idle pass.
 #[tokio::test]

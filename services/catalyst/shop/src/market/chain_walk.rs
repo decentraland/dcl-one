@@ -685,7 +685,7 @@ impl Spent {
         let after = source.header(block).await?;
         self.read(after.requests);
         anyhow::ensure!(before == after.value, "chain changed {operation}");
-        if after.value.hash != stored {
+        if !after.value.hash.eq_ignore_ascii_case(stored) {
             return Err(Diverged {
                 block,
                 stored: stored.to_string(),
@@ -1978,7 +1978,7 @@ async fn bind(
             .await
             .context("the cursor block's header, to prove its history")?;
         out.requests += header.requests;
-        if header.value.hash == stored {
+        if header.value.hash.eq_ignore_ascii_case(stored) {
             Ok(())
         } else {
             Err(format!(
@@ -2145,7 +2145,7 @@ async fn rebuild(
                     .await
                     .context("the cursor block's header, to prove the history a rebuild clears")?;
                 out.requests += header.requests;
-                (header.value.hash != stored).then(|| {
+                (!header.value.hash.eq_ignore_ascii_case(stored)).then(|| {
                     format!(
                         "block {} is {} on chain {}, but its history stored {stored}",
                         cur.last_block, header.value.hash, owner.chain_id
@@ -2541,7 +2541,7 @@ pub(crate) async fn open(
         // One read on another hash may be an endpoint answering from
         // another node: the cursor is taken as diverged only when a fresh
         // read of its block agrees.
-        let header = if header.hash == stored {
+        let header = if header.hash.eq_ignore_ascii_case(stored) {
             header
         } else {
             let again = source
@@ -2549,7 +2549,7 @@ pub(crate) async fn open(
                 .await
                 .context("eth_getBlockByNumber at the cursor, read again")?;
             out.requests += again.requests;
-            if again.value.hash == stored {
+            if again.value.hash.eq_ignore_ascii_case(stored) {
                 tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
                 if shared {
                     // The shared walk read that header once for every member
@@ -2561,7 +2561,7 @@ pub(crate) async fn open(
             }
             again.value
         };
-        if header.hash != stored {
+        if !header.hash.eq_ignore_ascii_case(stored) {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
                 pool,
@@ -2634,7 +2634,7 @@ pub(crate) async fn recover(
             .await
             .with_context(|| format!("the header at recovery point {block}"))?;
         out.requests += header.requests;
-        if header.value.hash == hash {
+        if header.value.hash.eq_ignore_ascii_case(&hash) {
             found = Some((block, hash, time));
             break;
         }
