@@ -24,6 +24,7 @@ import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import invitesRequestImage from '../../assets/communities/invites-request-img.png'
 import bannedImage from '../../assets/communities/banned-img.png'
 import placesEmptyImage from '../../assets/communities/places-empty-img.png'
+import privateImage from '../../assets/communities/private-community-img.png'
 import photosEmptyImage from '../../assets/communities/photos-empty-img.png'
 import addPlaceIcon from '../../assets/events/add-icn-gradient.png'
 import eventsEmptyImage from '../../assets/events/empty-events-img.png'
@@ -882,6 +883,7 @@ export function CommunityModal({
           </div>
         </header>
 
+        {!allowed && <div className={styles.privateDivider} />}
         {allowed && (
           <div ref={tabsRow} className={styles.tabsRow}>
             <Tabs variant="underline" className={styles.tabs} items={tabItems} value={tab} onChange={setTab} aria-label="Community sections" />
@@ -906,7 +908,9 @@ export function CommunityModal({
         <div className={styles.tabScroll}>
         <div ref={scroller} className={styles.tabBody}>
           {!allowed ? (
-            <EmptyState variant="inline" title={PRIVATE_TITLE} subtitle={PRIVATE_TEXT} />
+            <div className={styles.sectionEmpty}>
+              <EmptyState icon={<img src={privateImage} alt="" className={styles.sectionEmptyImage} />} title={PRIVATE_TITLE} subtitle={PRIVATE_TEXT} />
+            </div>
           ) : tab === 'announcements' ? (
             <Announcements
               posts={posts}
@@ -1059,7 +1063,7 @@ export function CommunityModal({
         <div className={styles.eventsScroll}>
         <div ref={eventsScroller} className={styles.eventsList}>
           {!allowed ? (
-            <div className={styles.empty}>{PRIVATE_EVENTS_TEXT}</div>
+            <EmptyState className={`${styles.eventsEmpty} ${styles.eventsPrivate}`} icon={<img src={eventsEmptyImage} alt="" className={styles.sectionEmptyImage} />} subtitle={PRIVATE_EVENTS_TEXT} />
           ) : events == null || events.loading ? (
             <div className={styles.empty}>Loading…</div>
           ) : events.failed === true ? (
