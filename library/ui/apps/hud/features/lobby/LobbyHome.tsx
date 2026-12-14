@@ -58,12 +58,14 @@ import { LobbyPicture, type ConnectedFriend } from './LobbyCards'
 import { CustomizeModal, DropMarker, EditorGrids, WidgetHandle, WidgetPreview, useLayoutEditor } from './LobbyEditor'
 import { openExploreSection, type ExploreSection } from './ExploreSectionModal'
 import { LobbyProfileMenu } from './LobbyProfileMenu'
+import { inviteLink } from '../sidebar/inviteLink'
 import { LobbyWidget, widgetShown, type LobbyWidgetContext } from './LobbyWidgets'
 import { cellRect, type Rect } from './grid'
 import { offlineTitle, refreshWhere, useFriendLocations, useLanding, usePlaces } from './useLobbyData'
 import { STAGE_BACKDROPS } from './stageBackdrops'
 import styles from './LobbyHome.module.css'
 import type { EngineViewportRegion } from '@explorer-core/engine/protocol'
+import { pressedWith } from '../../lib/pressedWith'
 
 const cx = (...names: Array<string | false | null | undefined>): string => names.filter(Boolean).join(' ')
 
@@ -645,7 +647,7 @@ export function LobbyHome({
           <span className={styles.pillLabel}>Shop</span>
         </BarButton>
         {credits != null && (
-          <BarButton aria-label={`${wholeCredits(credits)} Credits. Buy Credits`} onClick={(e) => buyCredits(e.detail === 0 ? 'keyboard' : 'pointer')}>
+          <BarButton aria-label={`${wholeCredits(credits)} Credits. Buy Credits`} onClick={(e) => buyCredits(pressedWith(e))}>
             <img src={creditsIcon} alt="" width={32} height={32} draggable={false} />
             <span className={styles.pillLabel}>{wholeCredits(credits)}</span>
           </BarButton>
@@ -707,9 +709,9 @@ export function LobbyHome({
         <LobbyProfileMenu
           name={profile?.name ?? ''}
           address={profile?.address ?? null}
-          picture={profile?.picture ?? null}
           verified={profile?.hasClaimedName === true}
           nameColor={nameColor}
+          inviteLink={inviteLink(profile ?? null)}
           withClose={onClose != null}
           onClose={() => setMenuOpen(false)}
           onProfile={() => {
@@ -717,6 +719,14 @@ export function LobbyHome({
             moveOn()
             openPassport(profile.address)
           }}
+          onBadges={
+            profile == null
+              ? null
+              : () => {
+                  moveOn()
+                  openPassport(profile.address, 'badges')
+                }
+          }
           onSettings={() => openSection('settings')}
           onReportBug={() => window.open(bugReportUrl(), '_blank', 'noopener')}
           // in world the engine keeps its account while a realm is loaded

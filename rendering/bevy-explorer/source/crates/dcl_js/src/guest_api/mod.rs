@@ -145,6 +145,7 @@ services! {
     "LocalStorage" => local_storage,
     "SceneCredits" => scene_credits,
     "Host" => host,
+    "SceneStorage" => scene_storage,
 }
 
 const METHODS_PER_SERVICE: i32 = 256;

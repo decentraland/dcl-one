@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { createRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { SearchBar } from './SearchBar'
 
@@ -89,6 +89,81 @@ describe('when a SearchBar takes the hud appearance', () => {
     expect(field).not.toHaveAttribute('autocomplete')
   })
 
+  it('should mark a focus a pointer press gave, forget it when the field blurs, and not mark a press on its clear button', async () => {
+    render(<Hud variant="light" initial="moj" />)
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    const root = field.parentElement!
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Clear search' }))
+    expect(root).not.toHaveAttribute('data-pointer-focus')
+    await userEvent.click(field)
+    expect(root).toHaveAttribute('data-pointer-focus')
+    await userEvent.tab()
+    expect(root).not.toHaveAttribute('data-pointer-focus')
+    await userEvent.tab({ shift: true })
+    expect(field).toHaveFocus()
+    expect(root).not.toHaveAttribute('data-pointer-focus')
+    await userEvent.click(screen.getByTestId('magnifier'))
+    expect(root).toHaveAttribute('data-pointer-focus')
+  })
+
+  it('should keep the keyboard ring after a press that gave the field no focus and ended elsewhere', async () => {
+    render(
+      <>
+        <button type="button">Before</button>
+        <Hud variant="light" />
+      </>
+    )
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    fireEvent.pointerDown(field)
+    fireEvent.pointerUp(document.body)
+    screen.getByRole('button', { name: 'Before' }).focus()
+    await userEvent.tab()
+    expect(field).toHaveFocus()
+    expect(field.parentElement).not.toHaveAttribute('data-pointer-focus')
+  })
+
+  it('should ring a focus a script gives long after an unrelated press', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+    try {
+      render(<Hud variant="light" />)
+      const field = screen.getByRole('textbox', { name: 'Search friends' })
+      fireEvent.pointerDown(document.body)
+      now.mockReturnValue(1_500)
+      act(() => field.focus())
+      expect(field.parentElement).toHaveAttribute('data-pointer-focus')
+      act(() => field.blur())
+      fireEvent.pointerDown(document.body)
+      now.mockReturnValue(5_000)
+      act(() => field.focus())
+      expect(field.parentElement).not.toHaveAttribute('data-pointer-focus')
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('should still call the focus, blur and pointer handlers a caller passes', async () => {
+    const onFocus = vi.fn()
+    const onBlur = vi.fn()
+    const onPointerDown = vi.fn()
+    render(
+      <SearchBar
+        appearance="hud"
+        variant="light"
+        label="Search friends"
+        value=""
+        onValueChange={() => {}}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        onPointerDown={onPointerDown}
+      />
+    )
+    await userEvent.click(screen.getByRole('textbox', { name: 'Search friends' }))
+    await userEvent.tab()
+    expect(onPointerDown).toHaveBeenCalledTimes(1)
+    expect(onFocus).toHaveBeenCalledTimes(1)
+    expect(onBlur).toHaveBeenCalledTimes(1)
+  })
+
   it('should default to the dark variant and the md size', () => {
     render(<Hud />)
     const root = screen.getByRole('textbox', { name: 'Search friends' }).parentElement!
@@ -123,6 +198,40 @@ describe('when a SearchBar takes the hud appearance', () => {
     await userEvent.click(clear)
     expect(screen.getByRole('textbox', { name: 'Search friends' })).toHaveValue('')
     expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument()
+  })
+
+  it.each(['{Enter}', ' '])(
+    'should leave the focus on the box, not on the page or a text field, when %s presses the clear button',
+    async (key) => {
+      render(<Hud variant="light" initial="moj" />)
+      const field = screen.getByRole('textbox', { name: 'Search friends' })
+      field.focus()
+      await userEvent.tab()
+      expect(screen.getByRole('button', { name: 'Clear search' })).toHaveFocus()
+      await userEvent.keyboard(key)
+      expect(field).toHaveValue('')
+      const box = field.parentElement!
+      expect(box).toHaveFocus()
+      expect(box).toHaveAttribute('tabindex', '-1')
+    }
+  )
+
+  it('should leave no focus behind on the box once the focus moves on, so a press there focuses the field', async () => {
+    render(<Hud variant="light" initial="moj" />)
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    field.focus()
+    await userEvent.tab()
+    await userEvent.keyboard('{Enter}')
+    const box = field.parentElement!
+    await userEvent.click(screen.getByTestId('magnifier'))
+    expect(field).toHaveFocus()
+    expect(box).not.toHaveAttribute('tabindex')
+  })
+
+  it('should not move the focus to the box when the pointer presses the clear button', async () => {
+    render(<Hud variant="light" initial="moj" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(screen.getByRole('textbox', { name: 'Search friends' }).parentElement).not.toHaveFocus()
   })
 })
 
@@ -308,5 +417,39 @@ describe('when a hud SearchBar with a value takes Escape', () => {
     await userEvent.keyboard('{Escape}')
     expect(field).toHaveValue('moj')
     expect(outer).toHaveBeenCalledWith('Escape')
+  })
+})
+
+describe('when a host passes an inputRef', () => {
+  it('should hand it the field, as an object ref or a callback', () => {
+    const object = createRef<HTMLInputElement>()
+    const callback = vi.fn()
+    const { rerender } = render(
+      <SearchBar appearance="semiTransparent" label="Search places" value="" onValueChange={() => {}} inputRef={object} />
+    )
+    expect(object.current).toBe(screen.getByRole('textbox', { name: 'Search places' }))
+    rerender(<SearchBar appearance="semiTransparent" label="Search places" value="" onValueChange={() => {}} inputRef={callback} />)
+    expect(callback).toHaveBeenLastCalledWith(screen.getByRole('textbox', { name: 'Search places' }))
+  })
+
+  it('should still move the caret back to the field after its clear', async () => {
+    const object = createRef<HTMLInputElement>()
+    function Host() {
+      const [value, setValue] = useState('plaza')
+      return (
+        <SearchBar
+          appearance="semiTransparent"
+          label="Search places"
+          value={value}
+          onValueChange={setValue}
+          onClear={() => setValue('')}
+          clearLabel="Clear search"
+          inputRef={object}
+        />
+      )
+    }
+    render(<Host />)
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(object.current).toHaveFocus()
   })
 })

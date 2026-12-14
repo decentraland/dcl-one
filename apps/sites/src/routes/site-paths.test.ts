@@ -25,6 +25,12 @@ describe("Sites paths", () => {
     expect(served("/bounty")).toBe("routes/bounty.tsx");
   });
 
+  describe("when scanning files alongside event authoring routes", () => {
+    it("should exclude the browser-only editor fixture", () => {
+      expect(served("/events/new-event/editor-actions/browser")).toBeNull();
+    });
+  });
+
   describe("when a visitor opens an old /landings path", () => {
     it.each([
       "/landings/download",
