@@ -11,6 +11,14 @@ use crate::rpc::RpcLog;
 /// The first topics a filter takes: `None` when it takes any.
 type TopicSet = Option<BTreeSet<String>>;
 
+fn merge(entry: &mut TopicSet, more: &TopicSet) {
+    match (entry, more) {
+        (slot, None) => *slot = None,
+        (Some(have), Some(extra)) => have.extend(extra.iter().cloned()),
+        (None, Some(_)) => {}
+    }
+}
+
 /// The first topics of `group`, when its `topics` constrain the first
 /// position only, with a string or a non-empty list of strings; `None` when
 /// it has no positions at all (any log, one without topics too). `Err` for
@@ -53,13 +61,7 @@ pub fn filter_of(groups: &[LogGroup]) -> Result<Filter, RequiresSolo> {
             let entry = filter
                 .entry(address.to_ascii_lowercase())
                 .or_insert_with(|| Some(BTreeSet::new()));
-            *entry = match (entry.take(), &topics) {
-                (None, _) | (_, None) => None,
-                (Some(mut have), Some(more)) => {
-                    have.extend(more.iter().cloned());
-                    Some(have)
-                }
-            };
+            merge(entry, &topics);
         }
     }
     Ok(Filter(filter))
@@ -85,7 +87,7 @@ fn takes(filter: &Filter, address: &str, topic: Option<&str>) -> bool {
 
 /// Route in input order. Keep a single payload until a member needs its
 /// contiguous slice. The last recipient takes ownership, earlier ones copy
-/// only the logs they share. Member commits stay sequential.
+/// only the logs they share.
 pub fn route(logs: Vec<RpcLog>, filters: &[&Filter]) -> impl Iterator<Item = Vec<RpcLog>> + use<> {
     let mut routes = vec![Vec::new(); filters.len()];
     let mut remaining = Vec::with_capacity(logs.len());
@@ -128,13 +130,7 @@ pub fn union(filters: &[&Filter]) -> Vec<LogGroup> {
             let entry = by_address
                 .entry(address.clone())
                 .or_insert_with(|| Some(BTreeSet::new()));
-            *entry = match (entry.take(), topics) {
-                (None, _) | (_, None) => None,
-                (Some(mut have), Some(more)) => {
-                    have.extend(more.iter().cloned());
-                    Some(have)
-                }
-            };
+            merge(entry, topics);
         }
     }
     let mut by_topics: BTreeMap<Option<Vec<String>>, Vec<String>> = BTreeMap::new();

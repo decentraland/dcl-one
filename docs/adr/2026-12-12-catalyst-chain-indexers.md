@@ -132,6 +132,15 @@ cannot start the walk. A solo walk that already passed its gate has no
 additional time limit from this check. Revalidate mutable prerequisites
 at the write boundary when correctness depends on them.
 
+Before rollout, measure elapsed time across all collection gate phases
+against the 60-second deadline. Watch for repeated gate timeouts on
+`collections-index-matic` and increasing publication age. Compare saved
+factory hints across retries. The gate saves results in chunks of up to
+200 entries. A retry can build on completed chunks, but a slow provider
+can exhaust the deadline before the first chunk commits even when every
+request succeeds. If timeouts recur without progress, pause rollout
+and check RPC latency, batch support and database timing.
+
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
 strict cap. Neither policy changes the configured scan width. Shared Shop

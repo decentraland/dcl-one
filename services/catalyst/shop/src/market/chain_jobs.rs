@@ -173,7 +173,7 @@ pub type MakeIndex = registration::Factory;
 pub type Projection = registration::Runnable;
 
 /// The projections of one network and what their attempts read with.
-pub struct Supervisor {
+pub struct NetworkConfig {
     /// `chain-walk-<network>`.
     pub name: String,
     pub pool: PgPool,
@@ -250,25 +250,25 @@ fn standby_wait(leases: &Option<Arc<dyn TakeLease>>, name: &str) -> Duration {
 }
 
 /// Spawns the supervisor as a job of `jobs`, taking `jobs`' leases.
-pub fn spawn(jobs: &Jobs, supervisor: Supervisor) {
+pub fn spawn(jobs: &Jobs, network_config: NetworkConfig) {
     let leases = jobs
         .leases()
         .cloned()
         .map(|l| Arc::new(ProcessLeases(l)) as Arc<dyn TakeLease>);
-    spawn_with(jobs, supervisor, leases);
+    spawn_with(jobs, network_config, leases);
 }
 
 /// [`spawn`] taking its leases from `leases` (`None`: a process without
 /// leases, which walks every projection and claims on the pool).
-pub fn spawn_with(jobs: &Jobs, supervisor: Supervisor, leases: Option<Arc<dyn TakeLease>>) {
+pub fn spawn_with(jobs: &Jobs, network_config: NetworkConfig, leases: Option<Arc<dyn TakeLease>>) {
     let fleet = jobs.fleet_jobs();
-    let cfgs: Vec<PeriodicCfg> = supervisor
+    let cfgs: Vec<PeriodicCfg> = network_config
         .projections
         .iter()
         .map(|p| jobs.periodic_cfg(p.cfg.clone()))
         .collect();
-    jobs.spawn(supervisor.name.clone(), move |ctx| {
-        run(ctx, supervisor, cfgs, leases, fleet)
+    jobs.spawn(network_config.name.clone(), move |ctx| {
+        run(ctx, network_config, cfgs, leases, fleet)
     });
 }
 
@@ -367,7 +367,7 @@ fn restart(slot: &mut Slot, projection: &Projection) {
 
 async fn run(
     ctx: JobContext,
-    supervisor: Supervisor,
+    network_config: NetworkConfig,
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     fleet: bool,
@@ -378,15 +378,14 @@ async fn run(
         ctx.cancel.cancelled().await;
         return Ok(());
     }
-    let stop = ctx.cancel.clone();
     let driver = ShopDriver {
         ctx,
-        supervisor: Arc::new(supervisor),
+        network_config: Arc::new(network_config),
         cfgs,
         leases,
         running: HashMap::new(),
     };
-    supervisor::run(driver, stop).await;
+    supervisor::run(driver).await;
     Ok(())
 }
 
@@ -394,10 +393,16 @@ async fn run(
 /// cooldowns, pass factories and publication lifecycle.
 struct ShopDriver {
     ctx: JobContext,
-    supervisor: Arc<Supervisor>,
+    network_config: Arc<NetworkConfig>,
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     running: HashMap<tokio::task::Id, Running>,
+}
+
+impl supervisor::Lease for Acquisition {
+    fn lost(&self) -> &CancellationToken {
+        &self.lost
+    }
 }
 
 impl NetworkDriver for ShopDriver {
@@ -407,15 +412,15 @@ impl NetworkDriver for ShopDriver {
     type Done = Done;
 
     fn projection_count(&self) -> usize {
-        self.supervisor.projections.len()
+        self.network_config.projections.len()
     }
 
-    fn lost(acquisition: &Acquisition) -> &CancellationToken {
-        &acquisition.lost
+    fn shutdown(&self) -> &CancellationToken {
+        &self.ctx.cancel
     }
 
     fn expire(&mut self, i: usize, slot: &mut Slot, now: Instant) {
-        let projection = &self.supervisor.projections[i];
+        let projection = &self.network_config.projections[i];
         lost_lease(
             projection,
             slot,
@@ -425,7 +430,7 @@ impl NetworkDriver for ShopDriver {
     }
 
     fn dispatch(&mut self, i: usize, slots: &mut [Slot], tasks: &mut JoinSet<Done>, now: Instant) {
-        let projection = &self.supervisor.projections[i];
+        let projection = &self.network_config.projections[i];
         let slot = &mut slots[i];
         if slot.acquisition.is_none() {
             let Some(leases) = &self.leases else {
@@ -444,14 +449,14 @@ impl NetworkDriver for ShopDriver {
         }
         // Defer even a carried solo fallback before its gate, lease
         // ownership checks or RPC preflight. Keep its budget in place.
-        if defer_for_rpc(&self.supervisor, i, slot) {
+        if defer_for_rpc(&self.network_config, i, slot) {
             return;
         }
-        let others = companions(&self.supervisor, slots, i, now);
+        let others = companions(&self.network_config, slots, i, now);
         if others.is_empty() {
             dispatch_attempt(
                 &self.ctx,
-                &self.supervisor,
+                &self.network_config,
                 i,
                 &mut slots[i],
                 tasks,
@@ -462,7 +467,7 @@ impl NetworkDriver for ShopDriver {
             members.extend(others);
             dispatch_group(
                 &self.ctx,
-                &self.supervisor,
+                &self.network_config,
                 members,
                 slots,
                 tasks,
@@ -472,7 +477,8 @@ impl NetworkDriver for ShopDriver {
     }
 
     fn progress(&self, slots: &[Slot], standby: bool) {
-        self.ctx.progress(progress_line(&self.supervisor, slots));
+        self.ctx
+            .progress(progress_line(&self.network_config, slots));
         self.ctx.set_state(standby.then_some(JobState::Standby));
     }
 
@@ -485,7 +491,7 @@ impl NetworkDriver for ShopDriver {
     ) {
         settle(
             &self.ctx,
-            &self.supervisor,
+            &self.network_config,
             &self.cfgs,
             slots,
             tasks,
@@ -502,8 +508,11 @@ impl NetworkDriver for ShopDriver {
     }
 }
 
-fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
-    let Some(until) = supervisor.cooldowns.until(&supervisor.projections[i].url) else {
+fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> bool {
+    let Some(until) = network_config
+        .cooldowns
+        .until(&network_config.projections[i].url)
+    else {
         return false;
     };
     slot.due = until + Duration::from_millis(rand::random_range(0..=1_000));
@@ -517,35 +526,40 @@ fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
 /// lease, out of backoff, reading the same endpoint and standing at the same
 /// checkpoint, and either due as well or ahead of their turn after an attempt
 /// that reached the target. None when `i` walks alone this time.
-fn companions(supervisor: &Supervisor, slots: &[Slot], i: usize, now: Instant) -> Vec<usize> {
+fn companions(
+    network_config: &NetworkConfig,
+    slots: &[Slot],
+    i: usize,
+    now: Instant,
+) -> Vec<usize> {
     let Some(at) = slots[i].shared_checkpoint() else {
         return Vec::new();
     };
-    let url = &supervisor.projections[i].url;
+    let url = &network_config.projections[i].url;
     (0..slots.len())
         .filter(|&j| j != i)
         .filter(|&j| {
             slots[j].can_join(at, now, |a| !a.lost.is_cancelled() && a.failures == 0)
-                && supervisor.projections[j].url == *url
+                && network_config.projections[j].url == *url
         })
         .collect()
 }
 
 fn dispatch_attempt(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     tasks: &mut JoinSet<Done>,
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
-    let budget = slot.begin_attempt(|| Budget::fresh(supervisor.settings.requests_per_pass));
+    let budget = slot.begin_attempt(|| Budget::fresh(network_config.settings.requests_per_pass));
     let acquisition = slot
         .acquisition
         .as_ref()
         .expect("an acquisition to attempt under");
     let task = attempt(
-        supervisor.clone(),
+        network_config.clone(),
         i,
         acquisition.index.clone(),
         acquisition.holdings.clone(),
@@ -564,7 +578,7 @@ fn dispatch_attempt(
 /// short when the stop comes or any member's lease is lost.
 fn dispatch_group(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     members: Vec<usize>,
     slots: &mut [Slot],
     tasks: &mut JoinSet<Done>,
@@ -574,7 +588,7 @@ fn dispatch_group(
         .checkpoint
         .clone()
         .expect("a group gathers at a checkpoint");
-    let url = supervisor.projections[members[0]].url.clone();
+    let url = network_config.projections[members[0]].url.clone();
     let mut lost = Vec::new();
     let walkers: Vec<Member> = members
         .iter()
@@ -589,16 +603,16 @@ fn dispatch_group(
                 index: a.index.clone(),
                 holdings: a.holdings.clone(),
                 lease: a.guard.as_ref().map(LeaseGuard::control),
-                gate: supervisor.projections[j].gate.clone(),
+                gate: network_config.projections[j].gate.clone(),
             }
         })
         .collect();
     let names: Vec<&str> = members
         .iter()
-        .map(|&j| supervisor.projections[j].lease.as_str())
+        .map(|&j| network_config.projections[j].lease.as_str())
         .collect();
     let line = format!("walking together: {}", names.join(", "));
-    let (sup, stop) = (supervisor.clone(), ctx.cancel.clone());
+    let (sup, stop) = (network_config.clone(), ctx.cancel.clone());
     // The walk's count lives with the supervisor, so it outlives the task
     // even when the task panics.
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -646,7 +660,7 @@ fn dispatch_group(
 )]
 fn dispatch_close(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     out: PassOutcome,
@@ -656,7 +670,7 @@ fn dispatch_close(
 ) {
     let acquisition = slot.acquisition.as_ref().expect("a member holds its lease");
     let (sup, index, holdings, lease, lost, stop, checkpoint) = (
-        supervisor.clone(),
+        network_config.clone(),
         acquisition.index.clone(),
         acquisition.holdings.clone(),
         acquisition.guard.as_ref().map(LeaseGuard::control),
@@ -727,7 +741,7 @@ fn dispatch_close(
 /// Whether `index` walks alone next, read in its slot's own task, raced
 /// against its lease and the stop (either says no; the walk itself stands).
 async fn hint(
-    supervisor: &Supervisor,
+    network_config: &NetworkConfig,
     index: &dyn ChainIndex,
     lost: &CancellationToken,
     stop: &CancellationToken,
@@ -736,7 +750,7 @@ async fn hint(
         biased;
         _ = lost.cancelled() => false,
         _ = stop.cancelled() => false,
-        alone = chain_group::walks_alone(&supervisor.pool, index, supervisor.member_deadline) => alone,
+        alone = chain_group::walks_alone(&network_config.pool, index, network_config.member_deadline) => alone,
     }
 }
 
@@ -749,7 +763,7 @@ async fn hint(
 )]
 fn dispatch_hint(
     stop: &CancellationToken,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     out: PassOutcome,
@@ -759,7 +773,7 @@ fn dispatch_hint(
 ) {
     let acquisition = slot.acquisition.as_ref().expect("a member holds its lease");
     let (sup, index, lost, stop) = (
-        supervisor.clone(),
+        network_config.clone(),
         acquisition.index.clone(),
         acquisition.lost.clone(),
         stop.clone(),
@@ -781,8 +795,8 @@ fn lost_lease(projection: &Projection, slot: &mut Slot, now: Instant, standby: D
     slot.line = "lease lost; standing by".into();
 }
 
-fn progress_line(supervisor: &Supervisor, slots: &[Slot]) -> String {
-    supervisor
+fn progress_line(network_config: &NetworkConfig, slots: &[Slot]) -> String {
+    network_config
         .projections
         .iter()
         .zip(slots)
@@ -801,7 +815,7 @@ fn progress_line(supervisor: &Supervisor, slots: &[Slot]) -> String {
 )]
 async fn settle(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     cfgs: &[PeriodicCfg],
     slots: &mut [Slot],
     tasks: &mut JoinSet<Done>,
@@ -826,7 +840,7 @@ async fn settle(
     let now = Instant::now();
     match done {
         Done::Grouped(ends) => {
-            summarize(supervisor, &members, &ends, requests);
+            summarize(network_config, &members, &ends, requests);
             for &j in &members {
                 slots[j].phase = Phase::Idle;
             }
@@ -848,7 +862,7 @@ async fn settle(
             let batch = (idle && count > 1).then(|| {
                 Arc::new(chain_walk::PostFoldBatch::new(
                     count,
-                    supervisor.post_fold_wait,
+                    network_config.post_fold_wait,
                 ))
             });
             for (j, mut end) in ends {
@@ -859,12 +873,21 @@ async fn settle(
                     close.batch = batch.clone();
                 }
                 settle_member(
-                    ctx, supervisor, cfgs, slots, j, end, tasks, running, leases, stopping,
+                    ctx,
+                    network_config,
+                    cfgs,
+                    slots,
+                    j,
+                    end,
+                    tasks,
+                    running,
+                    leases,
+                    stopping,
                 );
             }
         }
         Done::GroupInterrupted => {
-            let stats = &supervisor.stats;
+            let stats = &network_config.stats;
             stats
                 .walks
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -874,9 +897,9 @@ async fn settle(
             stats
                 .interrupted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tracing::warn!(members = ?names(supervisor, &members), requests, "marketplace chain index: a shared walk was cut short");
+            tracing::warn!(members = ?names(network_config, &members), requests, "marketplace chain index: a shared walk was cut short");
             for &j in &members {
-                let projection = &supervisor.projections[j];
+                let projection = &network_config.projections[j];
                 let slot = &mut slots[j];
                 slot.phase = Phase::Idle;
                 restart(slot, projection);
@@ -897,7 +920,7 @@ async fn settle(
             }
         }
         Done::Crashed(msg) if sent.is_some() => {
-            let stats = &supervisor.stats;
+            let stats = &network_config.stats;
             stats
                 .walks
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -907,12 +930,12 @@ async fn settle(
             stats
                 .interrupted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tracing::error!(members = ?names(supervisor, &members), requests, panic = %msg, "marketplace chain index: a shared walk panicked");
+            tracing::error!(members = ?names(network_config, &members), requests, panic = %msg, "marketplace chain index: a shared walk panicked");
             for &j in &members {
                 slots[j].phase = Phase::Idle;
                 settle_member(
                     ctx,
-                    supervisor,
+                    network_config,
                     cfgs,
                     slots,
                     j,
@@ -931,7 +954,7 @@ async fn settle(
             let i = members[0];
             settle_one(
                 ctx,
-                supervisor,
+                network_config,
                 cfgs,
                 &mut slots[i],
                 i,
@@ -944,23 +967,23 @@ async fn settle(
     }
 }
 
-fn names<'s>(supervisor: &'s Supervisor, members: &[usize]) -> Vec<&'s str> {
+fn names<'s>(network_config: &'s NetworkConfig, members: &[usize]) -> Vec<&'s str> {
     members
         .iter()
-        .map(|&j| supervisor.projections[j].lease.as_str())
+        .map(|&j| network_config.projections[j].lease.as_str())
         .collect()
 }
 
 /// One summary of a shared walk: its members, the requests it attempted and
 /// how each member's part ended.
 fn summarize(
-    supervisor: &Supervisor,
+    network_config: &NetworkConfig,
     members: &[usize],
     ends: &[(usize, MemberEnd)],
     requests: usize,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
-    let stats = &supervisor.stats;
+    let stats = &network_config.stats;
     stats.walks.fetch_add(1, SeqCst);
     stats.requests.fetch_add(requests, SeqCst);
     let fell_back = ends
@@ -981,10 +1004,10 @@ fn summarize(
                 MemberEnd::Regroup { .. } => "regrouping",
                 MemberEnd::Fallback { .. } => "falling back alone",
             };
-            format!("{}: {what}", supervisor.projections[*j].lease)
+            format!("{}: {what}", network_config.projections[*j].lease)
         })
         .collect();
-    tracing::info!(members = ?names(supervisor, members), requests, outcomes = ?outcomes, "marketplace chain index: a shared walk");
+    tracing::info!(members = ?names(network_config, members), requests, outcomes = ?outcomes, "marketplace chain index: a shared walk");
 }
 
 fn idle_publication(o: &PassOutcome) -> bool {
@@ -1005,7 +1028,7 @@ fn idle_publication(o: &PassOutcome) -> bool {
 )]
 async fn settle_one(
     ctx: &JobContext,
-    supervisor: &Supervisor,
+    network_config: &NetworkConfig,
     cfgs: &[PeriodicCfg],
     slot: &mut Slot,
     i: usize,
@@ -1013,7 +1036,7 @@ async fn settle_one(
     leases: &Option<Arc<dyn TakeLease>>,
     stopping: bool,
 ) {
-    let projection = &supervisor.projections[i];
+    let projection = &network_config.projections[i];
     let cfg = &cfgs[i];
     let now = Instant::now();
     let standby = standby_wait(leases, &projection.lease);
@@ -1079,7 +1102,10 @@ async fn settle_one(
                 .index
                 .idle_delay_cap()
                 .filter(|_| {
-                    supervisor.settings.idle_backoff && !grouped && !alone && idle_publication(&o)
+                    network_config.settings.idle_backoff
+                        && !grouped
+                        && !alone
+                        && idle_publication(&o)
                 })
                 .map(|cap| (o.head, cap));
             slot.due = now + slot.cadence.next_delay(cfg.interval, idle);
@@ -1144,7 +1170,7 @@ async fn settle_one(
 )]
 fn settle_member(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     cfgs: &[PeriodicCfg],
     slots: &mut [Slot],
     j: usize,
@@ -1154,7 +1180,7 @@ fn settle_member(
     leases: &Option<Arc<dyn TakeLease>>,
     stopping: bool,
 ) {
-    let projection = &supervisor.projections[j];
+    let projection = &network_config.projections[j];
     let cfg = &cfgs[j];
     let now = Instant::now();
     let slot = &mut slots[j];
@@ -1173,7 +1199,16 @@ fn settle_member(
             ..
         } if !stopping => {
             slot.checkpoint = checkpoint;
-            dispatch_close(ctx, supervisor, j, slot, out, fold_since, tasks, running);
+            dispatch_close(
+                ctx,
+                network_config,
+                j,
+                slot,
+                out,
+                fold_since,
+                tasks,
+                running,
+            );
             return;
         }
         MemberEnd::Walked {
@@ -1184,7 +1219,7 @@ fn settle_member(
             slot.checkpoint = checkpoint.clone();
             dispatch_hint(
                 &ctx.cancel,
-                supervisor,
+                network_config,
                 j,
                 slot,
                 out,
@@ -1227,7 +1262,7 @@ fn settle_member(
         MemberEnd::Failed { error, tainted } if chain_walk::admission_fence_held(&error) => {
             ctx.pass_done();
             if tainted {
-                supervisor
+                network_config
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1248,7 +1283,7 @@ fn settle_member(
             let wait = cfg.wait_after_failure(failures);
             slot.due = now + wait;
             if tainted {
-                supervisor
+                network_config
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1302,7 +1337,7 @@ fn fall_back(slot: &mut Slot, budget: Budget, now: Instant) {
     reason = "the acquisition's parts, the budget, the tokens and the job's trace"
 )]
 async fn attempt(
-    supervisor: Arc<Supervisor>,
+    network_config: Arc<NetworkConfig>,
     i: usize,
     index: Arc<dyn ChainIndex>,
     holdings: Arc<Holdings>,
@@ -1313,14 +1348,15 @@ async fn attempt(
     ctx: JobContext,
 ) -> Done {
     let walk = async {
-        let projection = &supervisor.projections[i];
+        let projection = &network_config.projections[i];
         if let Some(gate) = &projection.gate {
             // Bound admission only. A stuck gate must leave its slot free
             // to retry, including when a shared walk falls back to solo.
-            let Ok(verdict) = tokio::time::timeout(supervisor.member_deadline, gate()).await else {
+            let Ok(verdict) = tokio::time::timeout(network_config.member_deadline, gate()).await
+            else {
                 let error = anyhow::anyhow!(
                     "solo gate overran the member deadline of {:?}",
-                    supervisor.member_deadline
+                    network_config.member_deadline
                 );
                 return (Attempt::Ran(Err(error)), None, false);
             };
@@ -1334,20 +1370,20 @@ async fn attempt(
         let source = Shadowed::new(
             AdmittedPortal::new(
                 chain_walk::RpcSource::new(
-                    crate::chain_index::rpc::Rpc::at(&supervisor.http, &projection.url)
-                        .with_cooldowns(&supervisor.cooldowns)
+                    crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
+                        .with_cooldowns(&network_config.cooldowns)
                         .with_cost(&cost),
                 ),
-                supervisor.portal.as_deref(),
+                network_config.portal.as_deref(),
             ),
-            supervisor.shadow.as_deref(),
+            network_config.shadow.as_deref(),
         );
         let progress = |m: String| ctx.progress(format!("{}: {m}", projection.lease));
         let outcome = chain_walk::job_pass_with(
-            &supervisor.pool,
+            &network_config.pool,
             &source,
             index.as_ref(),
-            &supervisor.settings,
+            &network_config.settings,
             &holdings,
             lease.as_ref(),
             budget,
@@ -1359,15 +1395,15 @@ async fn attempt(
         .await;
         let (checkpoint, alone) = match &outcome {
             Ok(_) => (
-                chain_walk::cursor(&supervisor.pool, index.indexer(), index.net())
+                chain_walk::cursor(&network_config.pool, index.indexer(), index.net())
                     .await
                     .ok()
                     .flatten()
                     .and_then(|c| Checkpoint::of(&c)),
                 chain_group::walks_alone(
-                    &supervisor.pool,
+                    &network_config.pool,
                     index.as_ref(),
-                    supervisor.member_deadline,
+                    network_config.member_deadline,
                 )
                 .await,
             ),
@@ -1730,7 +1766,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         });
         spawn(
             jobs,
-            Supervisor {
+            NetworkConfig {
                 name: job_name(net),
                 pool: state.pool.clone(),
                 http: state.http.clone(),
@@ -2100,7 +2136,7 @@ mod tests {
                 } else {
                     Arc::new(|| Arc::new(crate::market::committee_index::POLYGON))
                 };
-                let mut sup = supervisor(vec![job]);
+                let mut sup = network_config(vec![job]);
                 sup.settings.idle_backoff = enabled;
                 let job = &sup.projections[0];
                 let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
@@ -2177,8 +2213,8 @@ mod tests {
         slot
     }
 
-    fn supervisor(projections: Vec<Projection>) -> Supervisor {
-        Supervisor {
+    fn network_config(projections: Vec<Projection>) -> NetworkConfig {
+        NetworkConfig {
             name: "chain-walk-matic".into(),
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/unused")
@@ -2204,7 +2240,7 @@ mod tests {
             axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let sup = supervisor(vec![
+        let sup = network_config(vec![
             projection("a", &url),
             projection("b", &url),
             projection("c", "https://other.invalid/"),
@@ -2315,7 +2351,7 @@ mod tests {
         for answer in [true, false] {
             let mut p = projection("mana-transfers-index-matic", "http://rpc");
             p.make = Arc::new(move || Arc::new(Answers(answer)) as Arc<dyn ChainIndex>);
-            let sup = Arc::new(supervisor(vec![p]));
+            let sup = Arc::new(network_config(vec![p]));
             let mut s = slot(&sup.projections[0], None, Instant::now());
             let (mut tasks, mut running) = (JoinSet::new(), HashMap::new());
             let out = PassOutcome {
@@ -2348,7 +2384,7 @@ mod tests {
     /// is left out before its turn, and joins once it is due as well.
     #[tokio::test]
     async fn a_paused_projection_joins_a_shared_walk_once_due() {
-        let sup = supervisor(vec![
+        let sup = network_config(vec![
             projection("mana-transfers-index-matic", "http://rpc"),
             projection("trade-events-index-matic", "http://rpc"),
         ]);
@@ -2377,7 +2413,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_early_invitation_requires_matching_source_history_and_a_live_lease() {
-        let mut sup = supervisor(vec![
+        let mut sup = network_config(vec![
             projection("a", "http://rpc"),
             projection("b", "http://other"),
         ]);
@@ -2433,7 +2469,7 @@ mod tests {
         let jobs = Jobs::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("admission-fence-test", move |ctx| async move {
-            let sup = Arc::new(supervisor(vec![projection(
+            let sup = Arc::new(network_config(vec![projection(
                 "sales-index-matic",
                 "http://rpc",
             )]));

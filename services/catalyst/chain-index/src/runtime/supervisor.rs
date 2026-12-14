@@ -14,21 +14,32 @@ pub type SlotFor<D> = Slot<
     <D as NetworkDriver>::Budget,
 >;
 
+/// The lease reports loss independently of the driver's state.
+pub trait Lease {
+    fn lost(&self) -> &CancellationToken;
+}
+
 /// The driver binds a fixed, ordered list of projections to one network.
 /// A task may own several slots. The driver records their IDs at dispatch
 /// so it can recover them even if the task panics.
 pub trait NetworkDriver: Sized + Send {
-    type Acquisition: Send;
+    type Acquisition: Lease + Send;
     type Checkpoint: Send;
     type Budget: Send;
     type Done: Send + 'static;
 
     fn projection_count(&self) -> usize;
-    fn lost(acquisition: &Self::Acquisition) -> &CancellationToken;
+    /// Work started by dispatch or settle observes the loop's shutdown token.
+    /// Lease requests may finish during shutdown so the driver can release
+    /// any acquired lock. Return a stable token for the driver's lifetime.
+    fn shutdown(&self) -> &CancellationToken;
+    /// Remove the cancelled acquisition before returning.
     fn expire(&mut self, index: usize, slot: &mut SlotFor<Self>, now: Instant);
 
     /// Start acquisition, dispatch work or postpone the slot. Mark every
     /// participant busy before returning so a companion cannot run twice.
+    /// An idle slot must be due in the future unless it just acquired a
+    /// lease synchronously and can immediately start its first pass.
     fn dispatch(
         &mut self,
         index: usize,
@@ -51,8 +62,9 @@ pub trait NetworkDriver: Sized + Send {
 }
 
 /// Start all slots together. Each driver applies its own jitter after
-/// acquiring a lease. Running tasks must observe the same shutdown token.
-pub async fn run<D: NetworkDriver>(mut driver: D, stop: CancellationToken) {
+/// acquiring a lease. Drain pending acquisitions before releasing leases.
+pub async fn run<D: NetworkDriver>(mut driver: D) {
+    let stop = driver.shutdown().clone();
     let start = Instant::now();
     let mut slots: Vec<SlotFor<D>> = (0..driver.projection_count())
         .map(|_| Slot::new(start))
@@ -71,12 +83,21 @@ pub async fn run<D: NetworkDriver>(mut driver: D, stop: CancellationToken) {
             if slot
                 .acquisition
                 .as_ref()
-                .is_some_and(|a| D::lost(a).is_cancelled())
+                .is_some_and(|a| a.lost().is_cancelled())
             {
                 driver.expire(i, slot, now);
+                debug_assert!(slot.acquisition.is_none(), "expired acquisition retained");
             }
             if now >= slot.due {
+                let acquiring = slot.acquisition.is_none();
                 driver.dispatch(i, &mut slots, &mut tasks, now);
+                let slot = &slots[i];
+                debug_assert!(
+                    slot.phase != Phase::Idle
+                        || slot.due > now
+                        || (acquiring && slot.acquisition.is_some()),
+                    "dispatch made no progress"
+                );
             }
         }
 
@@ -88,7 +109,7 @@ pub async fn run<D: NetworkDriver>(mut driver: D, stop: CancellationToken) {
         let next = idle.clone().map(|s| s.due).min();
         let leases: Vec<_> = idle
             .filter_map(|s| s.acquisition.as_ref())
-            .map(|a| D::lost(a).clone())
+            .map(|a| a.lost().clone())
             .collect();
         tokio::select! {
             biased;
@@ -137,8 +158,17 @@ mod tests {
     // whose cancellation must interrupt its hour-long polling interval.
     struct Driver {
         events: mpsc::UnboundedSender<&'static str>,
+        stop: CancellationToken,
         idle: CancellationToken,
         finish: CancellationToken,
+        panic_once: bool,
+        crashing: Option<Id>,
+    }
+
+    impl Lease for CancellationToken {
+        fn lost(&self) -> &CancellationToken {
+            self
+        }
     }
 
     impl NetworkDriver for Driver {
@@ -151,8 +181,8 @@ mod tests {
             3
         }
 
-        fn lost(a: &CancellationToken) -> &CancellationToken {
-            a
+        fn shutdown(&self) -> &CancellationToken {
+            &self.stop
         }
 
         fn expire(&mut self, i: usize, slot: &mut SlotFor<Self>, now: Instant) {
@@ -174,7 +204,12 @@ mod tests {
                         slot.phase = Phase::Running;
                         slot.acquisition = Some(CancellationToken::new());
                     }
-                    tasks.spawn(self.finish.clone().cancelled_owned());
+                    if std::mem::take(&mut self.panic_once) {
+                        self.crashing = Some(tasks.spawn(async { panic!("failed group") }).id());
+                    } else {
+                        tasks.spawn(self.finish.clone().cancelled_owned());
+                        self.events.send("running").unwrap();
+                    }
                 }
                 2 => {
                     slots[i].acquisition = Some(self.idle.clone());
@@ -191,11 +226,23 @@ mod tests {
 
         async fn settle(
             &mut self,
-            _: &mut [SlotFor<Self>],
+            slots: &mut [SlotFor<Self>],
             _: &mut JoinSet<()>,
             result: Result<(Id, ()), JoinError>,
             stopping: bool,
         ) {
+            if let Some(id) = self.crashing.take() {
+                let error = result.unwrap_err();
+                assert!(error.is_panic() && !stopping);
+                assert_eq!(error.id(), id);
+                for slot in &mut slots[..2] {
+                    assert!(slot.phase == Phase::Running);
+                    slot.phase = Phase::Idle;
+                    slot.due = Instant::now();
+                }
+                self.events.send("recovered").unwrap();
+                return;
+            }
             result.unwrap();
             assert!(stopping);
             self.events.send("drained").unwrap();
@@ -214,24 +261,58 @@ mod tests {
         let idle = CancellationToken::new();
         let finish = CancellationToken::new();
         let start = Instant::now();
-        let handle = tokio::spawn(run(
-            Driver {
-                events,
-                idle: idle.clone(),
-                finish: finish.clone(),
-            },
-            stop.clone(),
-        ));
+        let mut handle = std::pin::pin!(run(Driver {
+            stop: stop.clone(),
+            events,
+            panic_once: false,
+            crashing: None,
+            idle: idle.clone(),
+            finish: finish.clone(),
+        },));
+        assert!(futures::poll!(&mut handle).is_pending());
+        assert_eq!(rx.recv().await, Some("running"));
         assert_eq!(rx.recv().await, Some("ready"));
         idle.cancel();
+        assert!(futures::poll!(&mut handle).is_pending());
         assert_eq!(rx.recv().await, Some("expired"));
         assert_eq!(Instant::now(), start);
         stop.cancel();
+        // Poll past the biased shutdown branch while the task is still held.
+        // Without the drain loop this poll would release leases and return.
+        assert!(futures::poll!(&mut handle).is_pending());
+        assert!(rx.is_empty());
         finish.cancel();
-        handle.await.unwrap();
+        handle.await;
         assert_eq!(rx.recv().await, Some("drained"));
         assert_eq!(rx.recv().await, Some("released"));
         assert_eq!(rx.recv().await, Some("released"));
         assert_eq!(rx.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn panicked_group_is_identified_and_dispatched_again() {
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let stop = CancellationToken::new();
+        let finish = CancellationToken::new();
+        let handle = tokio::spawn(run(Driver {
+            stop: stop.clone(),
+            events,
+            idle: CancellationToken::new(),
+            finish: finish.clone(),
+            panic_once: true,
+            crashing: None,
+        }));
+        for event in ["ready", "recovered", "running"] {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(event)
+            );
+        }
+        stop.cancel();
+        finish.cancel();
+        handle.await.unwrap();
+        assert_eq!(rx.recv().await, Some("drained"));
     }
 }

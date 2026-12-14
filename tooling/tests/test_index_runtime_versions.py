@@ -37,23 +37,46 @@ class Versions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different"):
             compare(self.old, self.new)
 
-    @patch("subprocess.run")
+    @patch("subprocess.Popen")
     def test_no_match_or_failure(self, run):
         with contextlib.redirect_stdout(io.StringIO()):
             for status, count in [(0, 0), (1, 1)]:
-                run.return_value = subprocess.CompletedProcess([], status,
-                    f"test result: ok. {count} passed; 0 failed; 0 ignored;")
+                child = run.return_value.__enter__.return_value
+                child.returncode = status
+                child.communicate.return_value = (f"test result: ok. {count} passed; 0 failed; 0 ignored;", None)
                 with self.assertRaisesRegex(ValueError, "did not run"):
                     compare(self.old, self.new)
 
-    @patch("subprocess.run")
+    @patch("subprocess.Popen")
     def test_passes_baseline_to_exact_candidate_driver(self, run):
-        run.return_value = subprocess.CompletedProcess([], 0,
-            "test result: ok. 1 passed; 0 failed; 0 ignored;")
+        child = run.return_value.__enter__.return_value
+        child.returncode = 0
+        child.communicate.return_value = ("test result: ok. 1 passed; 0 failed; 0 ignored;", None)
         with contextlib.redirect_stdout(io.StringIO()):
             compare(self.old, self.new)
         self.assertEqual(run.call_args.args[0][:4],
                          [self.new.resolve(), "--ignored", "--exact", MODULE["DRIVER"]])
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["INDEX_BASELINE_TEST_BINARY"], str(self.old.resolve()))
-        self.assertNotIn("CATALYST_TEST_RUN_ID", env)
+        self.assertEqual(env["CATALYST_TEST_RUN_ID"], "inherited")
+
+    @patch("subprocess.Popen")
+    def test_timeout_keeps_partial_output(self, run):
+        child = run.return_value.__enter__.return_value
+        child.communicate.side_effect = [subprocess.TimeoutExpired([], 1), ("partial trace", None)]
+        with patch("os.killpg") as kill, contextlib.redirect_stderr(io.StringIO()) as log:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                compare(self.old, self.new)
+        self.assertTrue(run.call_args.kwargs["start_new_session"])
+        self.assertEqual(child.communicate.call_args_list[0].kwargs["timeout"], 1200)
+        kill.assert_called_once_with(child.pid, MODULE["signal"].SIGKILL)
+        self.assertIn("partial trace", log.getvalue())
+
+    @patch("subprocess.check_output")
+    def test_build_pair_rejects_untrustworthy_inputs_before_building(self, git):
+        for replies, reason in [(["?? untracked"], "clean checkout"),
+                                (["", "same", "same"], "different commits"),
+                                (["", "new", "old", "schemas/x"], "schema changes")]:
+            git.side_effect = replies
+            with self.assertRaisesRegex(ValueError, reason):
+                MODULE["build_pair"]("base", self.old.parent, True)

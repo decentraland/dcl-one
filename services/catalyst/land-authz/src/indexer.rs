@@ -367,12 +367,14 @@ fn timestamp_header(block: &Value, expected: u64) -> Option<BlockHeader> {
 fn timestamp_window(
     request: ScanRange,
     read_end: u64,
+    estate_registry: &str,
     logs: &mut Vec<RpcLog>,
 ) -> Result<(ScanRange, bool), IndexError> {
     request
         .check_prefix(read_end)
         .map_err(|e| IndexError::Rpc(e.to_string()))?;
     let mut missing = std::collections::BTreeSet::new();
+    let mut filtered = false;
     for log in logs.iter() {
         let block = hex_to_i64(&log.block_number)
             .and_then(|n| u64::try_from(n).ok())
@@ -383,6 +385,11 @@ fn timestamp_window(
                     request.from
                 ))
             })?;
+        // Check coverage even for parcel documents discarded before hydration.
+        if !kept_log(log, estate_registry) {
+            filtered = true;
+            continue;
+        }
         if log
             .block_timestamp
             .as_deref()
@@ -391,6 +398,9 @@ fn timestamp_window(
         {
             missing.insert(block);
         }
+    }
+    if filtered {
+        logs.retain(|log| kept_log(log, estate_registry));
     }
     let needs_headers = !missing.is_empty();
     let mut read = ScanRange {
@@ -2007,14 +2017,13 @@ pub async fn sync_range(
             Err(error) => return Err(error),
         };
         outcome.requests += used;
-        // The LAND registry's parcel data documents need no timestamps.
-        logs.retain(|log| kept_log(log, &state.settings.estate_registry));
         let (read, needs_headers) = timestamp_window(
             ScanRange {
                 from: next,
                 to: upper,
             },
             read_end,
+            &state.settings.estate_registry,
             &mut logs,
         )?;
         // Both allowances are snapshots of the same request count.
@@ -2601,18 +2610,27 @@ mod tests {
     fn timestamp_window_checks_the_provider_prefix_and_each_log() {
         let request = ScanRange { from: 100, to: 200 };
         for end in [99, 201] {
-            assert!(timestamp_window(request, end, &mut vec![]).is_err());
+            assert!(timestamp_window(request, end, "estate", &mut vec![]).is_err());
         }
         let log: RpcLog = serde_json::from_value(json!({
             "address": "", "topics": [], "data": "", "blockNumber": "0xb4", "logIndex": "0x0"
         }))
         .unwrap();
-        assert!(timestamp_window(request, 150, &mut vec![log.clone()]).is_err());
+        assert!(timestamp_window(request, 150, "estate", &mut vec![log.clone()]).is_err());
         assert!(
-            timestamp_window(request, 180, &mut vec![log.clone()])
+            timestamp_window(request, 180, "estate", &mut vec![log.clone()])
                 .unwrap()
                 .1
         );
+
+        let parcel = RpcLog {
+            topics: vec![crate::events::TOPIC_UPDATE.into()],
+            ..log.clone()
+        };
+        let mut parcels = vec![parcel];
+        assert!(timestamp_window(request, 150, "estate", &mut parcels).is_err());
+        let (_, needs_headers) = timestamp_window(request, 180, "estate", &mut parcels).unwrap();
+        assert!(!needs_headers && parcels.is_empty());
 
         let mut logs: Vec<_> = (0..=HEADER_BATCH)
             .map(|i| RpcLog {
@@ -2621,7 +2639,8 @@ mod tests {
             })
             .collect();
         let end = u64::try_from(HEADER_BATCH).unwrap();
-        let (read, _) = timestamp_window(ScanRange { from: 0, to: end }, end, &mut logs).unwrap();
+        let (read, _) =
+            timestamp_window(ScanRange { from: 0, to: end }, end, "estate", &mut logs).unwrap();
         assert_eq!(logs.len(), HEADER_BATCH);
         assert_eq!(read.to, end - 1);
         assert_eq!(hydrated_end(read, Some(0)).unwrap(), None);
@@ -2630,7 +2649,7 @@ mod tests {
     #[test]
     fn hydration_can_only_shorten_the_actual_log_read() {
         let request = ScanRange { from: 100, to: 200 };
-        let (read, _) = timestamp_window(request, 150, &mut vec![]).unwrap();
+        let (read, _) = timestamp_window(request, 150, "estate", &mut vec![]).unwrap();
         assert!(hydrated_end(read, Some(180)).is_err());
         assert_eq!(hydrated_end(read, None).unwrap(), Some(150));
         assert_eq!(hydrated_end(read, Some(120)).unwrap(), Some(119));

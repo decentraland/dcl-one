@@ -13,15 +13,30 @@ MARKER = "index_rpc_observation "
 def records(lines):
     """Read text logs or one observation object per line. Reject corrupt observations."""
     for number, line in enumerate(lines, 1):
-        if MARKER in line:
+        marked = MARKER in line
+        if marked:
             line = line.split(MARKER, 1)[1]
         elif not line.lstrip().startswith("{"):
             continue
         try:
-            event, _ = json.JSONDecoder().raw_decode(line.strip())
+            payload = line.strip()
+            event, end = json.JSONDecoder().raw_decode(payload)
+        except ValueError as err:
+            if marked:
+                raise ValueError(f"Invalid observation at line {number}") from err
+            continue
+        if not marked and not (
+                isinstance(event, dict)
+                and {"kind", "scope", "replica", "filter", "seq"} <= event.keys()):
+            continue
+        try:
+            if not marked and end != len(payload):
+                raise ValueError
             if not isinstance(event, dict) or event["kind"] not in ("attempt", "accepted"):
                 raise ValueError
             keys = ["seq", "first", "last", "at_ms"]
+            if "boot" in event:
+                keys.append("boot")
             digests = ["filter"]
             if event["kind"] == "attempt":
                 keys += ["ordinal", "elapsed_ms"]
@@ -46,14 +61,19 @@ def records(lines):
         yield event
 
 
+def process(event):
+    # Old exports have no start time and require unique labels per start.
+    return event["replica"], event.get("boot", -1)
+
+
 def summarize(events, ttl_ms):
     groups = defaultdict(list)
     seen = {}
     for event in events:
-        identity = (event["scope"], event["replica"], event["seq"])
+        identity = (event["scope"], process(event), event["seq"])
         if identity in seen:
             if event != seen[identity]:
-                raise ValueError("Conflicting sequence IDs. Assign distinct replica IDs per process start.")
+                raise ValueError("Conflicting sequence IDs. Check process labels and capture integrity.")
             continue
         if len(seen) >= 250_000:
             raise ValueError("Split the capture into smaller intervals (max 250000 unique events)")
@@ -67,25 +87,30 @@ def summarize(events, ttl_ms):
                         cross_replica_exact=0, cross_replica_overlap_only=0, same_replica_exact=0,
                         accepted_windows=0, cross_replica_same_branch_windows=0)
         history = defaultdict(deque)
-        for item in sorted(batch, key=lambda row: (row["at_ms"], row["replica"], row["seq"])):
+        for item in sorted(batch, key=lambda row: (row["at_ms"], process(row), row["seq"])):
             attempt = item["kind"] == "attempt"
             if attempt:
                 stats["attempts"] += 1
                 retry, failed = item["ordinal"] > 1, item["logs"] is None
                 stats["retries"] += retry
                 stats["failed_attempts"] += failed
-                if retry or failed:
+                if failed:
                     continue
-                stats["successful_first_attempts"] += 1
+                stats["successful_first_attempts"] += not retry
             else:
                 stats["accepted_windows"] += 1
             key = (item["kind"], item["filter"], item.get("chain_id"), item.get("branch"))
             recent = history[key]
             while recent and item["at_ms"] - recent[0]["at_ms"] > ttl_ms:
                 recent.popleft()
+            # A successful retry can supply an earlier result, but is never
+            # itself counted against the first-attempt denominator.
+            if attempt and retry:
+                recent.append(item)
+                continue
             same = overlap = False
             for other in reversed(recent):
-                local = other["replica"] == item["replica"]
+                local = process(other) == process(item)
                 if (other["first"], other["last"]) == (item["first"], item["last"]):
                     if not local:
                         stats["cross_replica_exact" if attempt else
@@ -101,7 +126,7 @@ def summarize(events, ttl_ms):
                     stats["same_replica_exact"] += 1
             recent.append(item)
         reports.append(dict(scope=scope, network=network, ttl_ms=ttl_ms,
-                            replicas=len({r["replica"] for r in batch}), **stats))
+                            replicas=len({process(r) for r in batch}), **stats))
     return reports
 
 

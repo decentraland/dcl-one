@@ -46,6 +46,46 @@ class TestDuplicateReads(unittest.TestCase):
         self.assertEqual(row["accepted_windows"], 4)
         self.assertEqual(row["cross_replica_same_branch_windows"], 1)
 
+    def test_restart_can_reuse_sequence_and_label(self):
+        row = analyze(event(0, boot=100), event(0, boot=101, at_ms=1),
+                      event(0, boot=101, at_ms=1))[0]
+        self.assertEqual((row["replicas"], row["attempts"]), (2, 2))
+        self.assertEqual(row["cross_replica_exact"], 1)
+        with self.assertRaises(ValueError):
+            analyze(event(0, boot=100), event(0, boot=100, logs=4))
+        with self.assertRaises(ValueError):
+            analyze(event(0, boot=True))
+
+    def test_unrelated_json_is_skipped_but_marked_corruption_fails(self):
+        lines = ['{"level":"INFO"}', 'plain text', json.dumps(event(1))]
+        self.assertEqual(list(tool["records"](lines)), [event(1)])
+        with self.assertRaises(ValueError):
+            list(tool["records"](['index_rpc_observation {}']))
+
+    def test_timestamped_markers_with_unrelated_fragments(self):
+        lines = ["{ not json }", "{", '{"kind":"attempt"}',
+                 "2026-12-14T00:00:00Z INFO catalyst_chain_index::observe: "
+                 "index_rpc_observation " + json.dumps(event(0))]
+        self.assertEqual(list(tool["records"](lines)), [event(0)])
+        with self.assertRaisesRegex(ValueError, "line 5"):
+            list(tool["records"](lines + ["index_rpc_observation {"]))
+
+    def test_unmarked_observations_with_bad_fields_fail_instead_of_undercounting(self):
+        for fields in [dict(ordinal=0), dict(filter="x"), dict(at_ms=1.5),
+                       dict(kind="unknown"), dict(logs=False)]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "line 2"):
+                list(tool["records"]([json.dumps(event(1)), json.dumps(event(2, **fields))]))
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            list(tool["records"]([json.dumps(event(1)) + " trailing data"]))
+
+    def test_successful_retry_can_match_at_ttl_boundary_only_once_per_request(self):
+        row = analyze(event(0, ordinal=2), event(1, "b", at_ms=100),
+                      event(2, "c", at_ms=100))[0]
+        self.assertEqual(row["successful_first_attempts"], 2)
+        self.assertEqual(row["cross_replica_exact"], 2)
+        self.assertEqual(analyze(event(0, ordinal=2, logs=None),
+                                 event(1, "b"))[0]["cross_replica_exact"], 0)
+
     def test_reused_replica_or_missing_capture_fails(self):
         with self.assertRaises(ValueError):
             analyze(event(1), event(1, logs=4))

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def build(tree, dest, debug):
     if not debug:
         cmd.append("--release")
     result = subprocess.run(cmd, cwd=tree / "services/catalyst", check=True,
-                            stdout=subprocess.PIPE, text=True)
+                            stdout=subprocess.PIPE, text=True, env=dict(os.environ, DCL_ONE_ROOT=str(tree)))
     executables = [row["executable"] for row in map(json.loads, result.stdout.splitlines())
                    if row.get("executable") and row["target"]["name"] == "catalyst_shop"]
     if len(executables) != 1:
@@ -34,13 +35,18 @@ def build(tree, dest, debug):
 
 
 def build_pair(ref, output, debug):
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        raise ValueError("use a clean checkout for the candidate build")
+    candidate = git("rev-parse", "HEAD")
     base = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+    if base == candidate:
+        raise ValueError("baseline and candidate must be different commits")
     if git("diff", "--name-only", base, "HEAD", "--", "schemas"):
         raise ValueError("schema changes require a separate migration rehearsal")
     if output.exists() and any(output.iterdir()):
         raise ValueError("choose an empty build directory")
     output.mkdir(parents=True, exist_ok=True)
-    print("baseline", base, "candidate", git("rev-parse", "HEAD"), flush=True)
+    print("baseline", base, "candidate", candidate, flush=True)
     # Keep both binaries even when Cargo uses the same target directory.
     with tempfile.TemporaryDirectory(prefix="index-baseline-") as tmp:
         tree = Path(tmp) / "checkout"
@@ -62,7 +68,13 @@ def build_pair(ref, output, debug):
                 else:
                     fixture.write_bytes(old_fixture)
         finally:
-            git("worktree", "remove", str(tree))
+            building_failed = sys.exc_info()[0] is not None
+            try:
+                git("worktree", "remove", "--force", str(tree))
+            except subprocess.CalledProcessError as cleanup:
+                if not building_failed:
+                    raise
+                print(f"baseline cleanup also failed: {cleanup}", file=sys.stderr)
     build(ROOT, output / "candidate", debug)
 
 
@@ -72,13 +84,24 @@ def compare(baseline, candidate):
     if baseline.samefile(candidate):
         raise ValueError("supply two different Shop executables")
     env = dict(os.environ, INDEX_BASELINE_TEST_BINARY=str(baseline.resolve()))
-    # The worker verifies the default scratch prefix before touching a database.
-    env.pop("CATALYST_TEST_RUN_ID", None)
-    result = subprocess.run([candidate.resolve(), "--ignored", "--exact", DRIVER, "--nocapture"],
-                            env=env, text=True, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, timeout=600)
-    print(result.stdout, end="")
-    if result.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in result.stdout:
+    command = [candidate.resolve(), "--ignored", "--exact", DRIVER, "--nocapture"]
+    with subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, start_new_session=True) as child:
+        try:
+            # Two chains, three exercises, three 60-second phases each,
+            # plus two minutes for scratch setup and cleanup.
+            output, _ = child.communicate(timeout=1200)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Each phase inherits the driver's process group and output pipe.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            output, _ = child.communicate()
+            print(output, file=sys.stderr)
+            raise
+    print(output, end="")
+    if child.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in output:
         raise ValueError("version comparison failed or did not run")
 
 

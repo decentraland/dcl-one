@@ -135,7 +135,7 @@ At startup, [`spawn_jobs`](../../services/catalyst/shop/src/market/chain_jobs.rs
 starts one network supervisor for each network with runnable projections.
 A process serving Ethereum and Polygon can therefore run two jobs,
 `chain-walk-ethereum` and `chain-walk-matic`. For each job, Shop builds its
-`Supervisor` configuration and passes a `ShopDriver` to the shared loop.
+`NetworkConfig` and passes a `ShopDriver` to the shared loop.
 Networks without runnable projections skip this step.
 
 The supervisor keeps one scheduling slot per projection. In a fleet, a
@@ -147,16 +147,19 @@ process runs all its configured projections and still checks cursor ownership.
 
 - A projection has at most one attempt in flight. Different projections
   can run concurrently. By default the next regular attempt starts five
-  seconds after completion. A failed attempt increases that projection's
+  seconds after completion (`MARKETPLACE_INDEX_INTERVAL_SECS`, set to 30
+  seconds by the mirror posture). A failed attempt increases that projection's
   retry delay. An endpoint cooldown can defer several users of that endpoint.
-- A projection can require a prerequisite check (gate) before a walk.
-  For example, NFT checks catalogue readiness. Both solo and shared walks
-  bound each asynchronous gate by the supervisor's member deadline
-  (60 seconds in production). On timeout the supervisor drops the pending
-  check and retries that projection after its error backoff. Other workers
-  keep their own schedules. A gate admits one attempt. Closing it later
-  does not revoke a pass already admitted. Ownership checks still fence
-  every commit.
+- A gate checks prerequisites before a projection starts a walk. For
+  example, NFT checks catalogue readiness. A solo attempt, shared attempt
+  or fallback gives each gate the same deadline (60 seconds in production).
+  A timeout cancels that check and retries the projection after backoff.
+  Peers continue independently. The deadline ends when the gate admits
+  the walk. A later change to the prerequisite does not revoke that
+  admission. Check mutable prerequisites again at the write boundary
+  when required for correctness. Every commit still checks ownership.
+- In-flight lease requests can finish during shutdown so the supervisor
+  can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. Only independent Committee passes can slow their polling when
   idle backoff is enabled. See the [cadence and reset rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
@@ -221,7 +224,8 @@ the projection a chance to progress even when a combined query keeps failing.
 | Boundary | Contract | Invariant |
 | --- | --- | --- |
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
-| Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. Drain completions before releasing leases. |
+| Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. |
+| Network supervisor | `supervisor::run` | Observe the driver's shutdown token, drain completions and then release leases. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. A new lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
@@ -285,6 +289,12 @@ whose eligibility the reader must check in the same snapshot as its data.
 The lease controls who runs. The cursor's `owner_generation` fences writes
 that outlive that lease.
 
+Cursor-only writers can reuse an eligible publication at the same height
+for up to one minute. They still check ownership and the safe head on each
+pass and run post-publication work. Pending projection writes and missing
+NFT order proof force a new publication so database triggers can record
+the repair. Catalogue hooks always run in their publication transaction.
+
 A pass can yield before reaching its target. The next range starts after
 the last durable block. A failed head read after the fold ends the pass
 without a new publication decision. A fold that writes unsafe intermediate
@@ -315,7 +325,7 @@ sequenceDiagram
     Note over B,D: B loses its lease and the successor advances owner_generation
     B->>D: Attempt cursor advance to 108
     D-->>B: Ownership fence fails
-    Note over A,B: A retains 108 and B must reload durable state
+    Note over A,N: A retains 108 and the successor for B reloads durable state
     N->>D: Read cursor and hash
     D-->>N: Still at 100 in this example
     N->>R: Revalidate the branch before resuming at 101
@@ -404,8 +414,9 @@ is safe only when the guarded cursor update is sufficient.
 **LAND.** A range without an authorization event can advance scan coverage
 without changing rights. LAND verifies registry identity, history, branch,
 coverage and freshness according to the consumer. The [reader contracts](../../services/catalyst/land-authz/src/lib.rs)
-allow ten minutes for public queries, thirty minutes for deployment checks
-and 330 seconds for scene rewards. Missing evidence must leave the
+allow ten minutes for public queries and 330 seconds for scene rewards.
+[Deployment checks](../../services/catalyst/land-authz/src/indexer.rs)
+use the thirty-minute `READY_WINDOW`. Missing evidence must leave the
 authorization decision unavailable.
 
 ## Performance and alternatives
@@ -414,7 +425,7 @@ Grouping saves repeated header reads and overlapping log queries when
 writers align. Independent polling preserves progress when they diverge.
 A single shared cursor would make a slow writer delay its peers or lose
 its place. Per-writer cursors cost additional database updates. Skipping
-unchanged fold writes and using a single guarded update for cursor-only
+unchanged fold writes and using one guarded statement for cursor-only
 publication limit that cost without relaxing the ownership check.
 
 A central reader with a durable event stream could share work across
@@ -437,12 +448,15 @@ which fence writes, group filters, budget retries and publish results.
 
 A domain with a different cursor schema can implement `NetworkDriver`
 directly. Bind each slot to a stable registration, expose the lease loss
-token and start each task with the supervisor's shutdown token. On
+token and use the same shutdown token for work tasks and
+`NetworkDriver::shutdown`. On
 completion, advance from durable history and choose the next due time.
 During shutdown, collect any late acquisition and release it without
 starting another pass. Test lease loss during a write and a restart after
 a committed prefix before handing over a live writer.
 
-A domain can also use just the window reader or scan policies. LAND keeps
+Shop shares the window reader between solo and grouped passes. Before a
+second domain adopts it, replay its history through its current reader and
+the shared reader. Compare checkpoints, persisted rows and consumer answers. LAND keeps
 its periodic job and authorization evidence. It uses `Budget` and
 `ScanRange` independently of the network supervisor.
