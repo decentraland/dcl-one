@@ -24,8 +24,19 @@ class ConfigurationTest(unittest.TestCase):
         for policy, expected in (("", default), ("no-referrer", "no-referrer"), ("same-origin", "same-origin"),
                                  ("unsafe-url", default), ("unknown", default)):
             with self.subTest(policy=policy):
-                request = nginx_map.Request(maps, upstream_http_referrer_policy=policy)
+                request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
                 self.assertEqual(request["gateway_referrer_policy"], expected)
+
+    def test_preview_protects_the_token_when_the_upstream_cannot_supply_headers(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        maps = nginx_map.parse(gateway.render(table, cfg, "/mime.types"))
+        for uri in ("/blog/preview", "/blog/preview/"):
+            with self.subTest(uri=uri):
+                request = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(request["gateway_referrer_policy"], "no-referrer")
+        ordinary = nginx_map.Request(maps, uri="/blog/preview-guide", upstream_http_referrer_policy="")
+        self.assertEqual(ordinary["gateway_referrer_policy"], "strict-origin-when-cross-origin")
 
     def test_explicit_content_mount_preserves_legacy_default_and_redirect_gate(self):
         table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}

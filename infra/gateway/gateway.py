@@ -618,7 +618,13 @@ http {{
     # token to same-origin requests. Keep stricter policies without allowing
     # an upstream to weaken the gateway default.
     proxy_hide_header Referrer-Policy;
-    map $upstream_http_referrer_policy $gateway_referrer_policy {{
+    # A gateway error has no upstream header. The preview URL still contains the token.
+    map $uri $gateway_referrer_policy {{
+        /blog/preview no-referrer;
+        /blog/preview/ no-referrer;
+        default $upstream_referrer_policy;
+    }}
+    map $upstream_http_referrer_policy $upstream_referrer_policy {{
         no-referrer no-referrer;
         same-origin same-origin;
         default strict-origin-when-cross-origin;
