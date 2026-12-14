@@ -40,11 +40,11 @@ export function cleanErrorMessage(raw: string): string {
   // first line only, and cap the length.
   const withoutPrefix = raw.replace(/^ERROR\s+/, '');
   let firstLine = withoutPrefix.split('\\n')[0].split('\n')[0].trim();
-  // The engine serializes objects with JSON.stringify, so a thrown Error (no
+  // The web runtime serializes objects with JSON.stringify, so a thrown Error (no
   // enumerable keys) can collapse to "{}" — useless as a message. Treat contentless
   // blobs as empty so the host falls back to a generic detail.
   if (/^(\{\s*\}|\[\s*\]|null|""|'')$/.test(firstLine)) return '';
-  // JSON.stringify also wraps a plain string arg in quotes — unwrap for readability.
+  // The desktop runtime JSON-encodes a string argument, wrapping it in quotes; unwrap it.
   const quoted = firstLine.match(/^"(.*)"$/);
   if (quoted) firstLine = quoted[1];
   return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine;
