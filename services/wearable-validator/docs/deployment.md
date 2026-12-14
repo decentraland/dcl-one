@@ -68,7 +68,9 @@ A part whose settings are missing is skipped; the command exits 1 when a part th
 - Logs: one JSON line per event on stdout (`LOG_FORMAT=json`): each claim, item, renderer start and failure (with its
   last log lines), model call, picture upload, verdict and retry.
 - A stop (`SIGTERM`) cuts the item in hand and posts the verdict with it and the rest undecided, so the builder frees
-  the request after its backoff instead of waiting for the lease to lapse.
+  the request after its backoff instead of waiting for the lease to lapse. Posting it may take up to about 165 s, so
+  give the deployment a stop grace period of at least 180 s; a container killed sooner loses the verdict, and the
+  request waits for its lease to lapse.
 
 ## Local development
 

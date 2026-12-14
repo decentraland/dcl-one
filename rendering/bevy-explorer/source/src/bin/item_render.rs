@@ -57,7 +57,8 @@
 //! before it is drawn, which lets spring bones come to rest. The cameras render only on the frame
 //! of their pictures. The pictures are framed by a wide probe of the subject, read back until two
 //! readbacks in a row measure the same bounds, and failed as retryable when none do within 60
-//! frames. The lens, light and picture are `avatar_render`'s: orthographic, flat ambient
+//! frames. A body shape's moments share the frame fitted at the first one, so an emote's pictures
+//! compare with each other instead of each filling the picture. The lens, light and picture are `avatar_render`'s: orthographic, flat ambient
 //! light, rendered four times as large and shrunk in linear light.
 
 #[path = "avatar_render/picture.rs"]

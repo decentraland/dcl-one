@@ -27,7 +27,8 @@ node (builder) ◀── POST /v1/validator/claims ─────────�
    pictures whatever the code checks said.
 3. **Pictures.** `item_render` draws the views the rule book's recipe asks for (`manifest.rendering`): worn and on
    its own at 0, 90 and 180 degrees for both body shapes, worn in the category's stress poses with green skin for
-   wearables, and five moments of an emote. Pictures are 512 px with a transparent background.
+   wearables, and five moments of an emote. Pictures are 512 px with a transparent background. An emote's moments
+   share the frame fitted at the first one, so its pictures compare with each other.
 4. **Visual checks.** `render-valid` measures how much of each picture is drawn; `thumbnail-honesty`,
    `visual-quality` and `emote-quality` ask the model, which sees the pictures over the manifest's backdrop. A check
    the model did not answer is asked again after 10 s and 30 s (`VISUAL_RETRY_DELAYS_MS`), and so is one the renderer

@@ -4631,7 +4631,9 @@ object pass creates it.
 - Rows go with their request (`ON DELETE CASCADE`), when the
   `builder-validation-requests` job deletes it 30 days after it settled, or
   with its collection. The import's start-over empties the table with the
-  requests.
+  requests. The review timeline (`builder.collection_events`) keeps the
+  hashes of the pictures a verdict named, so its links to pictures of a
+  deleted request answer 404.
 
 `item_id` has no foreign key to `builder.items`: a picture belongs to its
 request, which names its items in `item_ids` (an array, which no foreign
@@ -4642,11 +4644,11 @@ is one of its request's `item_ids` holds at the one write path,
 it locks and refuses the picture (400) otherwise. Deleting an item deletes
 none of its pictures; they go with their request as above.
 
-Invariants: a picture is a PNG of 1 byte to 2 MiB with sides of 1 to 2,048
-pixels (checks on `size`, `width` and `height`); a claim keeps at most 8
-pictures of an item, 400 in all and 128 MiB together, counted under the
-request's row lock; only the open request's current claim, within its lease,
-adds one.
+Invariants: a picture is a PNG by its header (signature and IHDR) of 1
+byte to 2 MiB with sides of 1 to 2,048 pixels (checks on `size`, `width`
+and `height`); a claim keeps at most 8 pictures of an item, 400 in all and
+128 MiB together, counted under the request's row lock; only the open
+request's current claim, within its lease, adds one.
 
 Size: one review a day of a median of one item, a few pictures an item, kept
 30 days past settlement: hundreds of rows and, at the bounds, at most 128
