@@ -54,7 +54,7 @@ const AUTHORIZE_NOT_THROUGH = "The authorization didn't go through. Try again."
 const AUTHORIZE_RELAY_OFF = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
 
 /** Whether an approve failed for want of the relay itself: in-world it goes only through the relay, so it can't go now. */
-export function relayOff(e: unknown): boolean {
+function relayOff(e: unknown): boolean {
   return isGaslessUnavailable(e) && e.reason === 'disabled'
 }
 /**

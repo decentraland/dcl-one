@@ -975,6 +975,23 @@ describe('the purchase dialog over the app', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('takes Authorize MANA to CLOSE alone when nothing could go again, the focus on CLOSE, and Escape there closes it', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    const onAuthorize = vi.fn()
+    const step = { step: 'authorize' as const, venue: 'the Marketplace', network: 'Polygon', required: 10n ** 18n }
+    await act(async () => ui.show({ ...step, state: 'waiting' }, { onClose, onAuthorize }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+    await act(async () => ui.show({ ...step, state: 'failed', retry: false, message }, { onClose, onAuthorize }))
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(within(screen.getByRole('dialog')).getAllByRole('button')).toEqual([close])
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onAuthorize).not.toHaveBeenCalled()
+  })
+
   it('keeps Tab within the dialog', async () => {
     const ui = createShopOverlay(vi.fn())
     await act(async () => ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))

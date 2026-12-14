@@ -492,8 +492,9 @@ export function ShopPurchaseDialog({
       return <MethodStep view={view} cancel={cancel} onPay={onPay} onClose={onClose} avatar={avatar} />
     case 'authorize': {
       const waiting = view.state === 'waiting'
-      // Nothing it could send: CLOSE alone, the step's own way out.
-      const closeOnly = view.state === 'failed' && view.retry === false
+      // Nothing it could send: CLOSE alone, the step's own way out (as `shopStepLeave` names it). The flow sends
+      // `retry: false` only with a failed authorization, and never asks again once it has.
+      const closeOnly = view.retry === false
       return (
         <ShopModal
           label="Authorize MANA"
