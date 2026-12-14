@@ -1,9 +1,9 @@
 /**
  * What the deployed container can do, one JSON line per part: a signed claim (the secret, the route, the flag and the
- * clock), a fixture item rendered, one model call. `self-test [claim] [render] [model] [--out <dir>]`; no part named
- * runs `render` and `model`. `claim` runs only when named: it claims a real request when one is open and holds it until
- * its lease lapses. A part whose settings are missing is skipped, not failed, so the image's smoke test runs `render`
- * with no secrets. Exits 1 when a part that ran failed.
+ * clock), a fixture item rendered twice to the same pictures, one model call. `self-test [claim] [render] [model]
+ * [--out <dir>]`; no part named runs `render` and `model`. `claim` runs only when named: it claims a real request when
+ * one is open and holds it until its lease lapses. A part whose settings are missing is skipped, not failed, so the
+ * image's smoke test runs `render` with no secrets. Exits 1 when a part that ran failed.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -94,14 +94,20 @@ async function renderAndAsk(): Promise<void> {
       const started = Date.now();
       const result = await validate(input, { checks: ["render-valid"], services: { renderer: drawer } });
       const valid = row(result, "render-valid");
+      await save(result.captures);
+      const ms = Date.now() - started;
+      // the same pictures again from the now warm renderer: a fresh process's first job must not draw differently
+      const again = await validate(input, { checks: ["render-valid"], services: { renderer: drawer } });
       captures = result.captures;
-      await save(captures);
+      const changed = captures.filter((capture) => again.captures.find((other) => other.request.id === capture.request.id)?.sha256 !== capture.sha256).map((capture) => capture.request.id);
+      const passed = (entry: ReturnType<typeof row>) => entry?.status === "passed" || entry?.status === "warning";
       report("render", {
-        ok: valid?.status === "passed" || valid?.status === "warning",
-        ms: Date.now() - started,
+        ok: passed(valid) && passed(row(again, "render-valid")) && changed.length === 0,
+        ms,
         status: valid?.status,
         measured: valid?.measured ?? valid?.skipReason,
-        views: captures.map((capture) => capture.request.id)
+        views: captures.map((capture) => capture.request.id),
+        ...(changed.length ? { changedOnRepeat: changed } : {})
       });
     }
     if (parts.has("model")) {
