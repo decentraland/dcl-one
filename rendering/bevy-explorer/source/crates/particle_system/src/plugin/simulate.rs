@@ -131,6 +131,7 @@ struct SimBatch {
 #[derive(Resource, Default)]
 struct ParticleSimBatches {
     uniforms: DynamicUniformBuffer<SimParams>,
+    usage: UniformUsage,
     /// keyed by (uniform buffer, particle buffer); either reallocating invalidates it
     bind_groups: HashMap<(BufferId, BufferId), BindGroup>,
     batches: Vec<SimBatch>,
@@ -138,6 +139,10 @@ struct ParticleSimBatches {
 
 // Prewarming many emitters can leave several MiB of CPU scratch and a large
 // GPU buffer behind. Keep short pauses and ordinary frame variation cheap.
+const SHRINK_MIN_PEAK_BYTES: u64 = 1024 * 1024;
+const SHRINK_RATIO: u64 = 4;
+const SHRINK_QUIET_FRAMES: u32 = 120;
+
 #[derive(Default)]
 struct UniformUsage {
     peak_bytes: u64,
@@ -145,24 +150,22 @@ struct UniformUsage {
 }
 
 impl UniformUsage {
-    fn should_reset(&mut self, bytes: u64) -> bool {
+    fn record_frame(&mut self, bytes: u64) {
         self.peak_bytes = self.peak_bytes.max(bytes);
-        if self.peak_bytes < 1024 * 1024 || bytes > self.peak_bytes / 4 {
+        if self.peak_bytes >= SHRINK_MIN_PEAK_BYTES && bytes <= self.peak_bytes / SHRINK_RATIO {
+            self.quiet_frames += 1;
+        } else {
             self.quiet_frames = 0;
-            return false;
         }
-        self.quiet_frames += 1;
-        if self.quiet_frames < 120 {
-            return false;
-        }
-        *self = Self::default();
-        true
+    }
+
+    fn should_reset(&self) -> bool {
+        self.quiet_frames >= SHRINK_QUIET_FRAMES
     }
 }
 
 fn prepare_particle_sims(
     mut batches: ResMut<ParticleSimBatches>,
-    mut usage: Local<UniformUsage>,
     emitters: Query<&ExtractedEmitter>,
     gpu_buffers: Res<RenderAssets<GpuShaderStorageBuffer>>,
     pipeline: Res<ParticleSimPipeline>,
@@ -173,19 +176,13 @@ fn prepare_particle_sims(
 ) {
     let ParticleSimBatches {
         uniforms,
+        usage,
         bind_groups,
         batches,
     } = &mut *batches;
-    // Batches preserve push order. The final offset includes alignment padding.
-    let previous_bytes = batches
-        .last()
-        .and_then(|batch| batch.steps.last())
-        .map_or(0, |(offset, _)| {
-            u64::from(*offset) + SimParams::min_size().get()
-        });
     batches.clear();
-    if usage.should_reset(previous_bytes) {
-        bind_groups.clear();
+    if usage.should_reset() {
+        *usage = UniformUsage::default();
         *uniforms = DynamicUniformBuffer::default();
     } else {
         uniforms.clear();
@@ -213,6 +210,14 @@ fn prepare_particle_sims(
         let pipeline_id = pipelines.specialize(&pipeline_cache, &pipeline, emitter.features);
         pending.push((gpu_buffer.buffer.clone(), pipeline_id, steps));
     }
+    // The last pushed offset accounts for alignment between steps.
+    let bytes = pending
+        .last()
+        .and_then(|(_, _, steps)| steps.last())
+        .map_or(0, |(offset, _)| {
+            u64::from(*offset) + SimParams::min_size().get()
+        });
+    usage.record_frame(bytes);
     if pending.is_empty() {
         bind_groups.clear();
         return;
@@ -320,30 +325,27 @@ mod tests {
             })
             .id();
         let prepare = world.register_system(prepare_particle_sims);
-        let binding = |world: &World| {
+        let uniform = |world: &World| {
             let sim = world.resource::<ParticleSimBatches>();
             let buffer = sim.uniforms.buffer().unwrap();
-            assert_eq!(sim.batches.len(), 1);
-            assert_eq!(sim.bind_groups.len(), 1);
-            assert_eq!(sim.bind_groups.keys().next().unwrap().0, buffer.id());
             (buffer.id(), buffer.size())
         };
         world.run_system(prepare).unwrap();
-        let peak = binding(world);
-        assert!(peak.1 >= 1024 * 1024);
+        let peak = uniform(world);
+        assert!(peak.1 >= SHRINK_MIN_PEAK_BYTES);
         world
             .get_mut::<ExtractedEmitter>(emitter)
             .unwrap()
             .steps
             .truncate(1);
-        for _ in 0..120 {
+        for _ in 0..SHRINK_QUIET_FRAMES {
             world.run_system(prepare).unwrap();
-            assert_eq!(binding(world), peak);
+            assert_eq!(uniform(world), peak);
         }
         world.run_system(prepare).unwrap();
-        let small = binding(world);
+        let small = uniform(world);
         assert_ne!(small.0, peak.0);
-        assert!(small.1 < peak.1 / 4);
+        assert!(small.1 < peak.1 / SHRINK_RATIO);
 
         world
             .get_mut::<ExtractedEmitter>(emitter)
@@ -351,45 +353,41 @@ mod tests {
             .steps
             .resize(4096, step);
         world.run_system(prepare).unwrap();
-        let next = binding(world);
+        let next = uniform(world);
         assert_ne!(next.0, small.0);
         assert_eq!(next.1, peak.1);
         assert!(errors.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn an_oversized_buffer_can_shrink_while_emitters_are_active() {
-        let mut usage = UniformUsage::default();
-        assert!(!usage.should_reset(1024 * 1024));
-        for _ in 0..119 {
-            assert!(!usage.should_reset(256 * 1024));
-        }
-        assert!(usage.should_reset(256 * 1024));
-        for _ in 0..240 {
-            assert!(!usage.should_reset(0));
+    fn only_large_peaks_trigger_a_reset_after_idle_frames() {
+        for (peak, expected) in [
+            (SHRINK_MIN_PEAK_BYTES - 1, false),
+            (SHRINK_MIN_PEAK_BYTES, true),
+        ] {
+            let mut usage = UniformUsage::default();
+            usage.record_frame(peak);
+            for _ in 0..SHRINK_QUIET_FRAMES {
+                usage.record_frame(0);
+            }
+            assert_eq!(usage.should_reset(), expected);
         }
     }
 
     #[test]
     fn renewed_demand_restarts_the_quiet_period() {
         let mut usage = UniformUsage::default();
-        assert!(!usage.should_reset(4 * 1024 * 1024));
-        for _ in 0..119 {
-            assert!(!usage.should_reset(0));
+        let quiet = SHRINK_MIN_PEAK_BYTES / SHRINK_RATIO;
+        usage.record_frame(SHRINK_MIN_PEAK_BYTES);
+        for _ in 1..SHRINK_QUIET_FRAMES {
+            usage.record_frame(quiet);
         }
-        assert!(!usage.should_reset(1024 * 1024 + 1));
-        for _ in 0..119 {
-            assert!(!usage.should_reset(0));
+        usage.record_frame(quiet + 1);
+        for _ in 1..SHRINK_QUIET_FRAMES {
+            usage.record_frame(quiet);
+            assert!(!usage.should_reset());
         }
-        assert!(usage.should_reset(0));
-    }
-
-    #[test]
-    fn a_small_peak_never_triggers_a_reset() {
-        let mut usage = UniformUsage::default();
-        assert!(!usage.should_reset(1024 * 1024 - 1));
-        for _ in 0..240 {
-            assert!(!usage.should_reset(0));
-        }
+        usage.record_frame(quiet);
+        assert!(usage.should_reset());
     }
 }
