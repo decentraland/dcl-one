@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
+storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
+`mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
+tier-1, in `library/ui/apps/hud/test`: `hosted/gallery.page.test.tsx`, `reelGrid.test.tsx`.
+
 **Updating baselines** (only when the change is intentional):
 ```bash
 pnpm run test:visual:update      # regenerates the PNGs

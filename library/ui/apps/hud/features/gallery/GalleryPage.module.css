@@ -42,7 +42,7 @@
   min-height: 0;
 }
 .storageText {
-  font-size: 15.3px;
+  font-size: 15.3px; /* the meter's own size, between two type steps; no token */
   font-weight: 400;
   line-height: 19px;
   color: var(--text);
@@ -68,8 +68,8 @@
 .full .fullTip {
   --tooltip-bg: var(--dcl-neutrals-black);
   --tooltip-pad: 14px 15px;
-  --tooltip-radius: 8px;
-  max-width: 394px;
+  --tooltip-radius: var(--r-sm);
+  max-width: 394px; /* the sentence on two lines; no token */
   font-weight: 600;
 }
 
@@ -94,7 +94,7 @@
   --es-screen-opacity: 1;
   --es-icon-size: 100px;
   --es-icon-gap: 7px;
-  --es-sub-size: 18px;
+  --es-sub-size: var(--dcl-font-size-body-lg);
   --es-sub-width: 546px;
   --es-pad: 58px 20px 40px;
 }

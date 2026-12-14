@@ -15470,7 +15470,7 @@
     },
     {
       "path": "library/ui/apps/hud/assets/camera-reel/empty.png",
-      "sha256": "5e6ae6f9edc10a030d4fa335dbb60b4068c61ac866d274ab1d97934e7470bd71"
+      "sha256": "0872ace6df0f5410536871907407dba52f3bd838a69662b7e6a9081ed8de0b9f"
     },
     {
       "path": "library/ui/apps/hud/assets/camera-reel/hide-show.png",
@@ -17522,11 +17522,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.module.css",
-      "sha256": "c4d94e202227b5b3e558a2c0fba7c0856f2ffb1c8d7ab30d1aee8d87546676fc"
+      "sha256": "da33d6884bf38113e6fb01177ff18c4ef4a2e16f156ef605840473566ea0a7e8"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "sha256": "3e804b2e1c61184c5c05a340b1f2e2a4028639f67583a3cc35acb6009d61aeb7"
+      "sha256": "8f83a990a75dadcf931c8d4a4dae3ffaf20b42935dfdf0cd0fa3d700e9cd2bf0"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PassportPhotos.module.css",
@@ -18890,7 +18890,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "78e71ce39a822c6f63cc47e380e6b45acd24d2628488cbcd2e52eb94e1e90dd6"
+      "sha256": "b786e28ffbd112a470a20b419d9d8b8ff05acfb8d30c33d8938fe3c357068b91"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
@@ -21994,7 +21994,7 @@
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
-      "sha256": "8a32a66fa00300bf95ed358ca6a19a67eadb6aecf4bd27a159c23385b6e61e67"
+      "sha256": "9d7f6e8da46afdc7b26494a751ffa4689607182a9a9238b55be49827fd19f133"
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",

@@ -30,7 +30,7 @@ const GALLERY_LAYOUT: ReelGridLayout = {
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
 
-const storageFullText = (max: number): string => `Your Gallery is full: ${max}/${max}. Please download/delete some photos to restore Camera access.`
+const storageFullText = (total: number, max: number): string => `Your Gallery is full: ${total}/${max}. Please download/delete some photos to restore Camera access.`
 
 export function GalleryPage({
   gallery,
@@ -227,14 +227,22 @@ export function GalleryPage({
           <ProgressBar
             className={styles.storageBar}
             aria-label="Storage"
-            aria-valuetext={counted ? `${list.total} of ${list.max} photos` : 'Loading'}
+            aria-valuetext={counted ? `${list.total} of ${list.max} photos` : 'Unknown'}
             value={counted ? list.total : 0}
             max={counted ? list.max : 1}
           />
         </div>
         {counted && list.total >= list.max && (
-          <Tooltip appearance="hud" side="right" multiline label={storageFullText(list.max)} className={styles.full} tipClassName={styles.fullTip}>
-            <span className={styles.fullMark} role="img" aria-label={storageFullText(list.max)}>
+          // The mark's name is the sentence; the tip repeats it for the eye only.
+          <Tooltip
+            appearance="hud"
+            side="right"
+            multiline
+            content={<span aria-hidden="true">{storageFullText(list.total, list.max)}</span>}
+            className={styles.full}
+            tipClassName={styles.fullTip}
+          >
+            <span className={styles.fullMark} role="img" aria-label={storageFullText(list.total, list.max)}>
               <MaskIcon src={warningIcon} size={18} />
             </span>
           </Tooltip>
