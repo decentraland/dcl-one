@@ -1086,13 +1086,12 @@ impl State {
 
     /// Every node runs the maintenance tick (authorization expiry and
     /// captcha cleanup) and the credits jobs below.
-    pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) -> anyhow::Result<()> {
-        // Commit the cutover before either sender starts. A delayed first
-        // tick must resume this epoch even once its activation is old.
+    pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        let mut delivery = self.alerts.clone();
         if self.settings.writes_enabled {
-            self.alerts
-                .activate(&self.credits, chrono::Utc::now().timestamp())
-                .await?;
+            delivery
+                .prepare(&self.credits, chrono::Utc::now().timestamp())
+                .await;
         }
         // The balance streams end with the node, so its graceful shutdown
         // never waits on them.
@@ -1113,7 +1112,7 @@ impl State {
         alerts::spawn(
             jobs,
             self.credits.clone(),
-            self.alerts.clone(),
+            delivery,
             self.settings.writes_enabled,
         );
         daily_summary::spawn(
@@ -1132,7 +1131,6 @@ impl State {
                 "OPS_WRITES_ENABLED=false: credits routes serve reads and quotes; every write answers 503"
             );
         }
-        Ok(())
     }
 
     /// The `credits-usage-index` job, when `CREDITS_USAGE_INDEX_ENABLED`, the

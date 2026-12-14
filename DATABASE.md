@@ -6399,8 +6399,15 @@ migration to finish before starting the sender.
 Set `SHOP_SLACK_ACTIVATED_AT` to the same Unix second on all live replicas.
 For each handoff use a new timestamp within the past 15 minutes. Keep it
 unchanged across ordinary restarts. The writer commits the epoch before
-starting either job. A stale new, future or regressing activation fails
-startup. Each network starts at the last finalized block strictly before
+starting either live job. A refused handoff logs an error and disables
+the proposed Shop sender until restart. The node and unrelated alarms
+continue. Claims check the committed epoch under a shared lock before
+the batch limit. Until first activation the legacy webhook still owns
+its alerts. After activation a stale replica skips migrated kinds and
+cannot hold the current epoch's job leases. Missing event evidence at
+24 hours leaves a failed alert for manual reconciliation. A private
+financial post can expire after 15 minutes like any other Shop notice.
+Each network starts at the last finalized block strictly before
 activation. A private search row records the first finalized header
 before any numbered probe. The initial scan follows every parent hash
 from that anchor until the first earlier block. Each of at most eight
@@ -6422,6 +6429,12 @@ frozen dispatch. Proof consumers compare the claimed fact in the same
 transaction as admission so a stronger observation survives a stale worker.
 When the sales generation or trade history changes, the worker checks the
 current and previous UTC days for relocated transactions behind its cursor.
+Per lane, each pass seeks up to 16 transaction hashes plus one lookahead
+using the day and hash indexes on activity and proof. A proof hash index
+locates the siblings together. The same transaction saves the last hash
+and target revision with its proof changes. A different target restarts
+the scan. The lane publishes the revision only with the final page.
+Receipt work and forward scans can advance between pages.
 The recap flags unscanned revisions and positions below the sales,
 trade or Polygon collection publication height. Forward windows also
 check tracked transactions for re-inclusion beyond the old cursor.

@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use alloy_primitives::U256;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Row};
+use sqlx::{Acquire, PgConnection, Row};
 
 use super::errors::ApiError;
 use super::store::{Credits, now};
@@ -433,6 +433,48 @@ impl Delivery {
         self
     }
 
+    pub(super) async fn prepare(&mut self, credits: &Credits, now: i64) {
+        if let Err(error) = self.activate(credits, now).await {
+            tracing::error!(%error, "Shop sender inactive until restart. Check activation and reconcile the handoff");
+            self.activity = None;
+        }
+    }
+
+    pub(super) fn job_name(&self) -> String {
+        self.activity
+            .as_ref()
+            .map_or_else(|| JOB_NAME.to_owned(), |s| s.job_name(JOB_NAME))
+    }
+
+    // Unknown or superseded ownership must leave the Shop rows for a
+    // healthy sender. A savepoint contains a busy epoch row or SQL error
+    // so unrelated alarms can still be claimed in the same pass.
+    async fn claim_epoch(&self, conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+        let mut check = conn.begin().await?;
+        let result = async {
+            let available: bool = sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('shop-alert-activation',0))")
+                .fetch_one(&mut *check).await?;
+            if !available {
+                return Ok::<_,sqlx::Error>(None);
+            }
+            let epoch:i64 = sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE NOWAIT")
+                .fetch_optional(&mut *check).await?.unwrap_or(0);
+            Ok((epoch==0 || self.activity.as_ref().is_some_and(|s| s.owns(epoch))).then_some(epoch))
+        }.await;
+        match result {
+            Ok(epoch) => {
+                check.commit().await?;
+                Ok(epoch)
+            }
+            Err(error) => {
+                check.rollback().await?;
+                tracing::warn!(%error, "Shop claims deferred while ownership is unavailable");
+                Ok(None)
+            }
+        }
+    }
+
     pub(super) async fn activate(
         &self,
         credits: &Credits,
@@ -456,28 +498,23 @@ impl Delivery {
         credits: &Credits,
         now: chrono::NaiveDateTime,
     ) -> Result<PassOutcome, ApiError> {
-        let cutover = self
-            .activate(credits, now.and_utc().timestamp())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Shop alert handoff failed: {e}")))?;
-        // The claim and each suppression must see the same epoch. Release
-        // the transaction before rendering or making any webhook request.
+        // Check the committed owner at claim time, even on a replica
+        // which started before the first handoff or with delivery off.
         let mut tx = credits.pool.begin().await?;
-        if let Some(s) = self.activity.as_ref().filter(|s| s.live) {
-            super::activity::fence(&mut tx, s)
-                .await
-                .map_err(|e| ApiError::Internal(format!("Shop alert fence failed: {e}")))?;
-        }
+        let epoch = self.claim_epoch(&mut tx).await?;
+        let cutover = epoch.filter(|start| *start > 0);
         let lease_until = now + LEASE;
         let mut claimed: Vec<Claimed> = sqlx::query(
             "UPDATE credits.alerts a SET attempts = a.attempts + 1, next_attempt_at = $2 \
              WHERE a.id IN (SELECT id FROM credits.alerts WHERE status = 'pending' AND next_attempt_at <= $1 \
+                            AND ($4 OR kind NOT IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary')) \
                             ORDER BY next_attempt_at, id LIMIT $3 FOR UPDATE SKIP LOCKED) \
              RETURNING a.id, a.kind, a.payload, a.attempts, a.created_at, a.last_error",
         )
         .bind(now)
         .bind(lease_until)
         .bind(BATCH)
+        .bind(epoch.is_some())
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
@@ -523,6 +560,18 @@ impl Delivery {
                     .execute(&mut *tx)
                     .await?;
                     outcome.skipped += 1;
+                }
+                None if alert.created_at <= now - MAX_AGE => {
+                    super::activity::terminal(&mut tx, alert.id, &alert.kind, &alert.payload)
+                        .await?;
+                    tracing::error!(
+                        id = alert.id,
+                        kind = alert.kind,
+                        "Shop ownership evidence missing after 24 hours. Reconcile manually"
+                    );
+                    sqlx::query("UPDATE credits.alerts SET status='failed',finished_at=$2,attempts=attempts-1,last_error='missing Shop ownership evidence after 24h' WHERE id=$1")
+                        .bind(alert.id).bind(now).execute(&mut *tx).await?;
+                    outcome.failed += 1;
                 }
                 None => {
                     tracing::warn!(
@@ -1197,7 +1246,7 @@ pub fn spawn(jobs: &Jobs, credits: Credits, delivery: Delivery, writes_enabled: 
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
     jobs.spawn_periodic_leased(
-        JOB_NAME,
+        delivery.job_name(),
         PeriodicCfg::every(INTERVAL)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),

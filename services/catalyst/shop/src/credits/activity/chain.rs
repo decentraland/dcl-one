@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool};
+use sqlx::{Acquire, FromRow, PgPool};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, FromRow, serde::Serialize, serde::Deserialize)]
@@ -906,8 +906,44 @@ fn matches_observation(old: &Fact, new: &Fact) -> bool {
     assets(old) == assets(new)
 }
 
-// Re-read all tracked transactions in the open recap horizon, including
-// unchanged coordinates. The block hash and UTC day can both change.
+// Seek both UTC days in each source. Each arm contributes at most one
+// page plus lookahead. Group by transaction before matching log siblings.
+const REPAIR_PAGE: i64 = 16;
+
+async fn repair_page(
+    conn: &mut sqlx::PgConnection,
+    s: &Settings,
+    net: ChainNet,
+    now: i64,
+    after: &str,
+) -> Result<Vec<String>> {
+    let hashes = sqlx::query_scalar(
+        "SELECT DISTINCT h.hash FROM unnest($4::bigint[]) AS d(day)
+         CROSS JOIN LATERAL (
+           (SELECT DISTINCT data->>'hash' AS hash FROM credits.shop_activity
+             WHERE live=$1 AND epoch=$2 AND kind='sale' AND data->>'network'=$3
+               AND coalesce(canonical_time,occurred)/86400=d.day AND data->>'hash'>$5
+             ORDER BY 1 LIMIT $6)
+           UNION ALL
+           (SELECT DISTINCT fact->>'tx_hash' AS hash FROM credits.shop_activity_proof
+             WHERE live=$1 AND epoch=$2 AND network=$3 AND (fact->>'block_time')::bigint/86400=d.day
+               AND fact->>'tx_hash'>$5 AND (fact->'facts'->>'relocation') IS DISTINCT FROM 'true'
+             ORDER BY 1 LIMIT $6)
+         ) h ORDER BY 1 LIMIT $6",
+    )
+    .bind(s.live)
+    .bind(s.activation)
+    .bind(net.db_name())
+    .bind([now.div_euclid(86400) - 1, now.div_euclid(86400)])
+    .bind(after)
+    .bind(REPAIR_PAGE + 1)
+    .fetch_all(conn)
+    .await?;
+    Ok(hashes)
+}
+
+// Re-read tracked transactions in this page or the forward interval,
+// including unchanged coordinates. The block hash and UTC day can change.
 async fn relocated(
     conn: &mut sqlx::PgConnection,
     s: &Settings,
@@ -915,16 +951,16 @@ async fn relocated(
     lane: &str,
     through: i64,
     now: i64,
-    forward: Option<&[String]>,
+    forward: &[String],
 ) -> Result<(Vec<Fact>, HashSet<String>, Vec<i64>)> {
     let since = now.div_euclid(86400) * 86400 - 86400;
     let pending = sqlx::query_as::<_, (i64, Value)>(
         "SELECT id,fact FROM credits.shop_activity_proof WHERE live=$1 AND epoch=$2 AND network=$3
           AND (fact->'facts'->>'sourceKind' IN ($4,'both') OR fact->'facts'->>'trackedBoth'='true')
-          AND ($6::text[] IS NULL OR fact->>'tx_hash'=ANY($6))
+          AND fact->>'tx_hash'=ANY($6)
           AND (fact->>'block_time')::bigint >= $5
           AND (fact->'facts'->>'relocation') IS DISTINCT FROM 'true'
-          ORDER BY block_number,log_index FOR UPDATE",
+          ORDER BY block_number,log_index FOR UPDATE NOWAIT",
     )
     .bind(s.live)
     .bind(s.activation)
@@ -945,7 +981,7 @@ async fn relocated(
          WHERE live=$1 AND epoch=$2 AND kind='sale' AND data->>'network'=$3
            AND coalesce(canonical_time,occurred)>=$4
            AND (CASE WHEN $5='sale' THEN saw_sale ELSE saw_raw END OR data->>'trackedBoth'='true')
-           AND ($6::text[] IS NULL OR data->>'hash'=ANY($6))",
+           AND data->>'hash'=ANY($6)",
     )
     .bind(s.live)
     .bind(s.activation)
@@ -1063,12 +1099,13 @@ pub(super) async fn observe(
                 .bind(&key).bind(tip).execute(&mut *tx).await?;
         }
         let Some(until) = until else { continue };
-        let (from,previous):(i64,Option<String>) = sqlx::query_as(
-            "SELECT position,revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",
+        let mut page = tx.begin().await?;
+        let (from,previous,repair,after):(i64,Option<String>,Option<String>,Option<String>) = sqlx::query_as(
+            "SELECT position,revision,repair_revision,repair_after FROM credits.shop_activity_progress WHERE live=$1 AND source=$2 FOR UPDATE",
         )
         .bind(s.live)
         .bind(&key)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *page)
         .await?;
         let to = until.min(tip).min(from + 512);
         if from > to {
@@ -1079,43 +1116,85 @@ pub(super) async fn observe(
             "raw" => trade_revision.clone(),
             _ => None,
         };
-        let (mut candidates, mut tracked, mut matched) = (Vec::new(), HashSet::new(), Vec::new());
-        if previous != revision {
+        let mut hashes = Vec::new();
+        if previous != revision || after.is_some() {
             if previous.is_some() {
-                (candidates, tracked, matched) =
-                    relocated(&mut tx, s, net, lane, to, now, None).await?;
+                let resume = if repair == revision {
+                    after.as_deref().unwrap_or("")
+                } else {
+                    ""
+                };
+                hashes = repair_page(&mut page, s, net, now, resume).await?;
             }
+            let more = i64::try_from(hashes.len())? > REPAIR_PAGE;
+            if more {
+                hashes.pop();
+            }
+            // Publish the revision only with the last page. A changed
+            // revision restarts the walk, even after an interrupted pass.
             sqlx::query(
-                "UPDATE credits.shop_activity_progress SET revision=$3 WHERE live=$1 AND source=$2",
+                "UPDATE credits.shop_activity_progress
+                SET revision=CASE WHEN $4 THEN revision ELSE $3 END,
+                    repair_revision=CASE WHEN $4 THEN $3 END,
+                    repair_after=CASE WHEN $4 THEN $5 END
+                WHERE live=$1 AND source=$2",
             )
             .bind(s.live)
             .bind(&key)
             .bind(&revision)
-            .execute(&mut *tx)
+            .bind(more)
+            .bind(hashes.last())
+            .execute(&mut *page)
             .await?;
         }
+        let mut appended = Vec::new();
         if from < to {
-            let appended = rows(&mut tx, net, from, to, lane).await?;
-            // A re-inclusion can cross the old cursor or arrive several
-            // bounded passes after the rewind. Tracked transactions must
-            // pass the same sibling checks on either side of that cursor.
-            if lane != "collection" && previous == revision && !appended.is_empty() {
-                let hashes = appended
-                    .iter()
-                    .map(|f| f.tx_hash.clone())
-                    .collect::<Vec<_>>();
-                (candidates, tracked, matched) =
-                    relocated(&mut tx, s, net, lane, to, now, Some(&hashes)).await?;
+            appended = rows(&mut page, net, from, to, lane).await?;
+            if lane != "collection" {
+                hashes.extend(appended.iter().map(|f| f.tx_hash.clone()));
             }
-            candidates.extend(
-                appended
-                    .into_iter()
-                    .filter(|f| !tracked.contains(&f.tx_hash)),
-            );
-
+        }
+        // Check forward re-inclusions in the same match as any repair
+        // siblings. A moved execution can cross either side of the cursor.
+        let prepared=async {
+            let (mut candidates,tracked,matched)=if hashes.is_empty() {
+                (Vec::new(),HashSet::new(),Vec::new())
+            } else {
+                relocated(&mut page,s,net,lane,to,now,&hashes).await?
+            };
+            candidates.extend(appended.into_iter().filter(|f|!tracked.contains(&f.tx_hash)));
+            if !candidates.is_empty() {
+                // A moved purchase can displace an observation on a
+                // different page. Lock the targets before releasing the
+                // savepoint, so a busy occupant defers only this lane.
+                let (blocks,logs):(Vec<_>,Vec<_>)=candidates.iter().map(|f|(f.block_number,f.log_index)).unzip();
+                sqlx::query("SELECT p.id FROM credits.shop_activity_proof p
+                    JOIN unnest($3::bigint[],$4::integer[]) t(block_number,log_index)
+                    USING(block_number,log_index)
+                    WHERE p.live=$1 AND p.network=$2 AND (p.fact->'facts'->>'unresolved') IS DISTINCT FROM 'true'
+                    ORDER BY p.block_number,p.log_index FOR UPDATE OF p NOWAIT")
+                    .bind(s.live).bind(net.db_name()).bind(blocks).bind(logs)
+                    .fetch_all(&mut *page).await?;
+            }
+            Ok::<_,anyhow::Error>((candidates,matched))
+        }.await;
+        let (candidates, matched) = match prepared {
+            Ok(result) => result,
+            Err(error)
+                if matches!(error.downcast_ref::<sqlx::Error>(),
+                 Some(sqlx::Error::Database(db)) if db.code().as_deref()==Some("55P03")) =>
+            {
+                page.rollback().await?;
+                tracing::warn!(network = net.db_name(), lane, "Shop repair page busy");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        page.commit().await?;
+        if from < to {
             positions.push((key, from, to));
         }
-        replaced.append(&mut matched);
+        replaced.extend(matched);
         for mut f in candidates {
             if f.block_time < start {
                 continue;
@@ -1150,6 +1229,8 @@ pub(super) async fn observe(
             f.facts["sourceKind"] = json!(lane);
             if lane == "sale" {
                 f.facts["generation"] = json!(generation);
+            } else if lane == "raw" {
+                f.facts["rawRevision"] = json!(trade_revision);
             }
             events.insert(k, f);
         }
@@ -1191,6 +1272,22 @@ async fn queue(
     f: Fact,
     now: i64,
 ) -> Result<()> {
+    // A replacement may occupy another transaction's coordinates
+    // before that transaction's own repair page. Retain its evidence.
+    sqlx::query(
+        "UPDATE credits.shop_activity_proof SET fact=jsonb_set(fact,'{facts,unresolved}','true')
+        WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND epoch=$5
+          AND (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true'
+          AND fact->>'tx_hash'<>$6 AND (fact->'facts'->>'relocation') IS DISTINCT FROM 'true'",
+    )
+    .bind(s.live)
+    .bind(net.db_name())
+    .bind(f.block_number)
+    .bind(f.log_index)
+    .bind(s.activation)
+    .bind(&f.tx_hash)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("INSERT INTO credits.shop_activity_proof AS q(live,network,block_number,log_index,observed,due,fact,epoch)
                 VALUES($1,$2,$3,$4,$5,$5,$6,$7)
                 ON CONFLICT(live,network,block_number,log_index) WHERE (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true' DO UPDATE SET
@@ -1282,18 +1379,27 @@ async fn recover_headers(
     Ok(())
 }
 
-async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i64) -> Result<()> {
-    // Defer each attempt separately. A slow receipt cannot hold the next
-    // transaction behind it, including after a cancelled worker pass.
-    let pending = sqlx::query_scalar::<_, Value>(
+pub(super) async fn due_proofs(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    now: i64,
+) -> sqlx::Result<Vec<Value>> {
+    sqlx::query_scalar::<_, Value>(
         "SELECT fact FROM credits.shop_activity_proof
-        WHERE live=$1 AND network=$2 AND due<=$3 AND epoch=$4 ORDER BY due,block_number,log_index LIMIT 32",
+         WHERE live=$1 AND network=$2 AND due<=$3 AND epoch=$4 ORDER BY due,block_number,log_index LIMIT 32 FOR UPDATE SKIP LOCKED",
     )
     .bind(s.live)
     .bind(net.db_name())
     .bind(now).bind(s.activation)
     .fetch_all(pool)
-    .await?;
+    .await
+}
+
+async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i64) -> Result<()> {
+    // Defer each attempt separately. A slow receipt cannot hold the next
+    // transaction behind it, including after a cancelled worker pass.
+    let pending = due_proofs(pool, s, net, now).await?;
     let mut reads = ProofReads::default();
     // Reserve recovery time between ordinary attempts. Even a full
     // backlog cannot starve this pass, and each height has one result.
@@ -1452,7 +1558,7 @@ pub(super) async fn recap_omissions(
                 continue;
             }
             let scanned: Option<(i64,Option<String>)> = sqlx::query_as(
-                "SELECT position,revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",
+                "SELECT position,revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2 AND repair_after IS NULL",
             )
             .bind(live)
             .bind(format!("{}:{lane}", net.db_name()))
@@ -1526,6 +1632,46 @@ pub(super) async fn recap_omissions(
     Ok((omit, incomplete))
 }
 
+// A page can commit while another page, or another publication, is
+// still outstanding. Check the source and completed scan at reservation
+// as well as before the RPC. Never hold a transaction across that RPC.
+pub(super) async fn revision_ready(
+    conn: &mut sqlx::PgConnection,
+    s: &Settings,
+    e: &Event,
+) -> Result<bool> {
+    let evidence = &e.data["validation"];
+    let (lane, proof) = if evidence["sourceKind"] == "raw" {
+        ("raw", &evidence["rawRevision"])
+    } else {
+        ("sale", &evidence["generation"])
+    };
+    let Some(stamp) = proof.as_str() else {
+        return Ok(true);
+    };
+    let net = ChainNet::parse(e.field("network")).context("invalid network")?;
+    let current = if lane == "raw" {
+        trade_revision(conn, net).await?
+    } else {
+        sqlx::query_scalar("SELECT generation::text FROM shop.sale_publication WHERE network=$1")
+            .bind(net.db_name())
+            .fetch_optional(&mut *conn)
+            .await?
+    };
+    if current.as_deref() != Some(stamp) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM credits.shop_activity_progress
+        WHERE live=$1 AND source=$2 AND revision=$3 AND repair_after IS NULL)",
+    )
+    .bind(s.live)
+    .bind(format!("{}:{lane}", net.db_name()))
+    .bind(stamp)
+    .fetch_one(conn)
+    .await?)
+}
+
 // Recheck publication ownership and canonical block hash after waiting
 // for the window. Keep RPC outside the queue transaction.
 pub(super) async fn current(
@@ -1551,6 +1697,9 @@ pub(super) async fn current(
         .execute(&mut *tx)
         .await?;
     let (sale, raw, collection, generation) = heights(&mut tx, net).await?;
+    if !revision_ready(&mut tx, s, e).await? {
+        return Ok(None);
+    }
     tx.commit().await?;
     if validation["generation"].is_string() && validation["generation"] != json!(generation) {
         return Ok(None);

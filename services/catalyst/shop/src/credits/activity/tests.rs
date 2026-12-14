@@ -594,6 +594,91 @@ async fn handoff_fences_a_paused_intake_and_a_late_rate_limit() {
 }
 
 #[tokio::test]
+async fn late_evidence_cannot_reopen_a_terminal_payment_through_either_reader() {
+    let Some(db) = OwnDatabase::create("activity_evidence_deadline").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let credits = super::super::Credits::new(pool.clone());
+    let now = Utc::now().timestamp();
+    let at = now - 86400;
+    let time = |stamp| {
+        chrono::DateTime::from_timestamp(stamp, 0)
+            .unwrap()
+            .naive_utc()
+    };
+    let mut s = simulated_live(at - 1);
+    Arc::get_mut(&mut s).unwrap().test_endpoint = Some("http://127.0.0.1:1/".into());
+    let sender =
+        alerts::Delivery::new(None, "", Outbound::for_tests()).with_activity(Some(s.clone()));
+    sender.activate(&credits, at).await.unwrap();
+    let payload = json!({"activityKey":"expired","reversalKind":"chargeback","paymentIntent":"expired","disputeId":"expired"});
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+       VALUES('pack_reversed','deadline',$1,$2,$2)",
+    )
+    .bind(&payload)
+    .bind(time(at))
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sender.run_pass(&credits, time(now)).await.unwrap().failed,
+        1
+    );
+    let proof = json!({"created":now,"livemode":true,"data":{"object":{"payment_intent":"expired","id":"expired","status":"needs_response","amount":500}}});
+    sqlx::query(
+        "INSERT INTO credits.stripe_events(event_id,type,payload,processed_at)
+        VALUES('late','charge.dispute.funds_withdrawn',$1,now())",
+    )
+    .bind(proof)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload) VALUES('pack_reversed','sibling',$1)",
+    )
+    .bind(payload)
+    .execute(pool)
+    .await
+    .unwrap();
+    ledger::intake(pool, &s, s.activation, now + 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        sender
+            .run_pass(&credits, time(now + 5))
+            .await
+            .unwrap()
+            .skipped,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credits.shop_activity")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        delivery::dispatch(pool, &s, &Outbound::for_tests())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM credits.alerts WHERE dedupe_key='deadline'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        "failed"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn dispute_uses_the_first_actionable_provider_time_in_both_arrival_orders() {
     let Some(db) = OwnDatabase::create("activity_dispute").await else {
         return;
@@ -1403,6 +1488,186 @@ async fn sibling_rpc_reads_in_one_pass() {
     );
 }
 #[tokio::test]
+async fn revision_pages_survive_cancellation_and_restart_with_a_new_publication() {
+    let now = Utc::now().timestamp();
+    let day = now.div_euclid(86400) * 86400;
+    let old = day - 86400;
+    let mut baseline = None;
+    let hash = |n: i32| format!("0x{n:064x}");
+    for interrupted in [false, true] {
+        let Some(db) = OwnDatabase::create("activity_pages").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let s = config();
+        ledger::start(pool, false, old, 0).await.unwrap();
+        let net = ChainNet::Matic;
+        for n in [net, ChainNet::Ethereum] {
+            test_support::publish(pool, n, 90).await;
+            chain::observe(pool, &s, n, old, if n == net { 40 } else { 90 }, now)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer,network,chain_id,start_block,last_block,last_block_hash,full_history,folded_block,folded_at)
+            VALUES($1,'matic',137,1,90,'0x'||repeat('0',64),true,90,timezone('UTC', now()))")
+            .bind(crate::market::chain_walk::INDEXER_COLLECTIONS).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.collection_projection(network,owned_at,projected_through) VALUES('matic',now(),90)").execute(pool).await.unwrap();
+        let install = |round: i64| async move {
+            sqlx::query("DELETE FROM shop.sale_execution")
+                .execute(pool)
+                .await
+                .unwrap();
+            for n in 1..=33 {
+                let t = if round == 2 { now } else { day - 1 };
+                let block = if round == 1 {
+                    80 - i64::from(n)
+                } else {
+                    40 + i64::from(n)
+                };
+                put_order(pool, &hash(n), block, 1, t, 100).await;
+                if n == 16 || n == 17 {
+                    put_order(pool, &hash(n), block, 2, t, 200).await;
+                }
+            }
+            test_support::publish(pool, net, 90).await;
+        };
+        let pass = || chain::observe(pool, &s, net, old, 90, now);
+        let cursor = || {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT repair_after FROM credits.shop_activity_progress WHERE source='matic:sale'",
+            )
+            .fetch_one(pool)
+        };
+        let mut longest = std::time::Duration::ZERO;
+        if interrupted {
+            install(0).await;
+            pass().await.unwrap();
+            install(1).await;
+            // Hash 16 moves onto hash 24's position on another page.
+            let mut target = pool.begin().await.unwrap();
+            sqlx::query(
+                "SELECT id FROM credits.shop_activity_proof WHERE fact->>'tx_hash'=$1 FOR UPDATE",
+            )
+            .bind(hash(24))
+            .fetch_one(&mut *target)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE credits.shop_activity_progress SET position=88 WHERE source='matic:collection'").execute(pool).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), pass())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(cursor().await.unwrap(), None);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT position FROM credits.shop_activity_progress WHERE source='matic:collection'").fetch_one(pool).await.unwrap(),90);
+            target.rollback().await.unwrap();
+            let tick = std::time::Instant::now();
+            pass().await.unwrap();
+            longest = tick.elapsed();
+            assert_eq!(cursor().await.unwrap(), Some(hash(16)));
+            let mut blocker = pool.begin().await.unwrap();
+            sqlx::query(
+                "SELECT id FROM credits.shop_activity_proof WHERE fact->>'tx_hash'=$1 FOR UPDATE",
+            )
+            .bind(hash(17))
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE credits.shop_activity_progress SET position=88 WHERE source='matic:collection'").execute(pool).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), pass())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT position FROM credits.shop_activity_progress WHERE source='matic:collection'").fetch_one(pool).await.unwrap(),90);
+            assert_eq!(cursor().await.unwrap(), Some(hash(16)));
+            let ready = chain::due_proofs(pool, &s, net, now).await.unwrap();
+            assert!(!ready.is_empty());
+            assert!(ready.iter().all(|fact| fact["tx_hash"] != hash(17)));
+            blocker.rollback().await.unwrap();
+            assert_eq!(cursor().await.unwrap(), Some(hash(16)));
+            pass().await.unwrap();
+            assert_eq!(cursor().await.unwrap(), Some(hash(32)));
+            assert_eq!(
+                ledger::recap(pool, false, old).await.unwrap()["incomplete"],
+                true
+            );
+        }
+        install(2).await;
+        if interrupted {
+            for next in [Some(hash(16)), Some(hash(32)), None] {
+                let tick = std::time::Instant::now();
+                pass().await.unwrap();
+                longest = longest.max(tick.elapsed());
+                assert_eq!(cursor().await.unwrap(), next);
+            }
+            eprintln!("largest repair pass {longest:?}");
+            assert!(longest < std::time::Duration::from_secs(20));
+        } else {
+            pass().await.unwrap();
+        }
+        let writes = || {
+            sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT array_agg(v ORDER BY v) FROM (
+            SELECT xmin::text v FROM credits.shop_activity_proof UNION ALL
+            SELECT xmin::text FROM credits.shop_activity_progress) AS stamps",
+            )
+            .fetch_one(pool)
+        };
+        let before = writes().await.unwrap();
+        pass().await.unwrap();
+        assert_eq!(writes().await.unwrap(), before);
+        let work: Vec<Value> =
+            sqlx::query_scalar("UPDATE credits.shop_activity_proof SET due=$1 RETURNING fact")
+                .bind(now + 60)
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(work.len(), 35);
+        for f in work {
+            assert_eq!(f["block_time"], now);
+            let tx = f["tx_hash"].as_str().unwrap();
+            let index = f["log_index"].as_u64().unwrap();
+            let mut e = proven_order(tx, usize::try_from(index - 1).unwrap(), &f);
+            e.data["generation"] = f["facts"]["generation"].clone();
+            chain::consume(pool, &s, net, &f, now + 60, Some(&e))
+                .await
+                .unwrap();
+        }
+        let mut batches = Vec::new();
+        for n in 0..8 {
+            let at = now + 60 + 3 * n;
+            let rows = reserve(pool, &s, at).await.unwrap();
+            if rows.is_empty() {
+                break;
+            }
+            batches.push(rows.iter().map(|r| r.identity.clone()).collect::<Vec<_>>());
+            delivery::finish(
+                pool,
+                &s,
+                rows[0].batch.unwrap(),
+                at,
+                delivery::Outcome::Shadow,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(batches.len(), 7);
+        let mut totals = Vec::new();
+        for date in [old, day] {
+            let recap = ledger::recap(pool, false, date).await.unwrap();
+            assert_eq!(recap["incomplete"], false);
+            totals.push(recap["sales"].as_i64().unwrap());
+        }
+        assert_eq!(totals, [0, 35]);
+        if let Some(clean) = &baseline {
+            assert_eq!(clean, &batches);
+        } else {
+            baseline = Some(batches);
+        }
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn replay_across_cursor_and_midnight_matches_the_original_observations() {
     // Deterministic final receipts. The last move lands beyond the next
     // 512-block pass, after the new generation has already been seen.
@@ -2151,7 +2416,8 @@ async fn repeated_rejection_only_clears_the_current_occupant() {
 }
 
 #[tokio::test]
-async fn live_startup_rejects_bad_epochs_before_claims_and_delayed_ticks_resume() {
+async fn refused_shop_activation_keeps_legacy_and_unrelated_alarms_available() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let Some(db) = OwnDatabase::create("activity_startup").await else {
         return;
     };
@@ -2159,16 +2425,42 @@ async fn live_startup_rejects_bad_epochs_before_claims_and_delayed_ticks_resume(
     let credits = super::super::Credits::new(pool.clone());
     let at = Utc::now().timestamp();
     let time = |t| chrono::DateTime::from_timestamp(t, 0).unwrap().naive_utc();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            async { "ok" }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let sender = |epoch| {
-        alerts::Delivery::new(None, "", Outbound::for_tests())
+        alerts::Delivery::new(Some(url.clone()), "", Outbound::for_tests())
             .with_activity(Some(simulated_live(epoch)))
     };
-    sqlx::query("INSERT INTO credits.alerts(kind,dedupe_key,payload,next_attempt_at) VALUES('pack_credited','pending','{\"stripeEvent\":\"missing\"}',$1)").bind(time(at)).execute(pool).await.unwrap();
-    for invalid in [at + 1, at - FRESH - 1] {
-        let d = sender(invalid);
-        assert!(d.activate(&credits, at).await.is_err());
-        assert!(d.run_pass(&credits, time(at)).await.is_err());
+    for invalid in [at + 1, at - FRESH - 1, at - 20] {
+        // Old-format grant blocks the third handoff.
+        sqlx::query(
+            "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+            VALUES('pack_credited','legacy','{}',$1,$1),('unpaid_consumption','alarm','{}',$1,$1)",
+        )
+        .bind(time(at))
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut d = sender(invalid);
+        d.prepare(&credits, at).await;
+        assert_eq!(d.job_name(), alerts::JOB_NAME);
+        assert_eq!(d.run_pass(&credits, time(at)).await.unwrap().sent, 2);
+        sqlx::query("DELETE FROM credits.alerts")
+            .execute(pool)
+            .await
+            .unwrap();
     }
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credits.shop_activity_progress")
             .fetch_one(pool)
@@ -2177,32 +2469,79 @@ async fn live_startup_rejects_bad_epochs_before_claims_and_delayed_ticks_resume(
         0
     );
     let epoch = at - FRESH;
-    let (a, b) = (sender(epoch), sender(epoch));
-    let (one, two) = tokio::join!(a.activate(&credits, at), b.activate(&credits, at));
-    assert_eq!((one.unwrap(), two.unwrap()), (Some(epoch), Some(epoch)));
-    assert!(
-        sender(epoch - 1)
-            .run_pass(&credits, time(at))
+    let (mut a, mut b) = (sender(epoch), sender(epoch));
+    tokio::join!(a.prepare(&credits, at), b.prepare(&credits, at));
+    assert_ne!(a.job_name(), alerts::JOB_NAME);
+    assert_eq!(a.job_name(), b.job_name());
+    // Change the epoch after preflight. The stale sender can pass a
+    // backlog of migrated rows, but cannot take or suppress any of them.
+    let mut healthy = sender(at);
+    healthy.prepare(&credits, at).await;
+    assert_ne!(healthy.job_name(), a.job_name());
+    sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES(true,'matic:sale',123)").execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+        SELECT 'daily_summary',i::text,'{}',$1,$1 FROM generate_series(1,21) i",
+    )
+    .bind(time(at))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+        VALUES('unpaid_consumption','alarm','{}',$1,$1)",
+    )
+    .bind(time(at + 1))
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(a.run_pass(&credits, time(at + 2)).await.unwrap().sent, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM credits.alerts WHERE attempts=0 AND status='pending'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        21
+    );
+    b.prepare(&credits, at + 3600).await;
+    assert_eq!(b.job_name(), alerts::JOB_NAME);
+    healthy.prepare(&credits, at + 3600).await;
+    let (stale, valid) = tokio::join!(
+        b.run_pass(&credits, time(at + 3600)),
+        healthy.run_pass(&credits, time(at + 3600))
+    );
+    assert_eq!(stale.unwrap(), alerts::PassOutcome::default());
+    assert_eq!(valid.unwrap().skipped, 20);
+    assert_eq!(
+        healthy
+            .run_pass(&credits, time(at + 3601))
             .await
-            .is_err()
+            .unwrap()
+            .skipped,
+        1
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT position FROM credits.shop_activity_progress WHERE live AND source='matic:sale'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        123
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i32>("SELECT attempts FROM credits.alerts")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
-        0
+        sqlx::query_scalar::<_, i64>(
+            "SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        at
     );
-    assert_eq!(b.activate(&credits, at + 3600).await.unwrap(), Some(epoch));
-    let pass = a.run_pass(&credits, time(at + 3600)).await.unwrap();
-    assert_eq!(pass.retried, 1);
-    assert_eq!(
-        sqlx::query_scalar::<_, i32>("SELECT attempts FROM credits.alerts")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
-        0
-    );
+    server.abort();
     db.drop().await;
 }
 
@@ -2479,13 +2818,46 @@ async fn handoff_routes_delayed_webhooks_expiries_and_usage_by_transition() {
         VALUES(137,1,1,$1,$2,$3,$1,$2,$2,5,20,1)").bind(ADDRESS).bind(&hash).bind(time(start-1)).execute(pool).await.unwrap();
     assert_eq!(
         sender
-            .run_pass(&credits, time(now + 3600))
+            .run_pass(&credits, time(now + 86399))
             .await
             .unwrap()
             .sent,
         1
     );
     assert_eq!(calls.load(Ordering::SeqCst), 4);
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+        VALUES('purchase_settled','no-block','{}',$1,$1)",
+    )
+    .bind(time(now))
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sender
+            .run_pass(&credits, time(now + 86360))
+            .await
+            .unwrap()
+            .retried,
+        1
+    );
+    let mut restarted = sender.clone();
+    restarted.prepare(&credits, now + 86400).await;
+    assert_eq!(
+        restarted
+            .run_pass(&credits, time(now + 86400))
+            .await
+            .unwrap()
+            .failed,
+        1
+    );
+    assert_eq!(
+        sender.run_pass(&credits, time(now + 86500)).await.unwrap(),
+        alerts::PassOutcome::default()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(sqlx::query_scalar::<_,String>("SELECT last_error FROM credits.alerts WHERE dedupe_key='no-block' AND status='failed' AND attempts=0")
+        .fetch_one(pool).await.unwrap(),"missing Shop ownership evidence after 24h");
     let times: Vec<i64> =
         sqlx::query_scalar("SELECT occurred FROM credits.shop_activity ORDER BY occurred")
             .fetch_all(pool)
@@ -2601,14 +2973,20 @@ async fn a_legacy_claim_waiting_at_the_epoch_fence_cannot_skip_for_a_replaced_wr
             .unwrap()
             .naive_utc(),
     );
-    tokio::pin!(pass);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut pass)
-            .await
-            .is_err()
-    );
+    assert_eq!(pass.await.unwrap(), alerts::PassOutcome::default());
     tx.commit().await.unwrap();
-    assert!(pass.await.is_err());
+    assert_eq!(
+        sender
+            .run_pass(
+                &credits,
+                chrono::DateTime::from_timestamp(now + 11, 0)
+                    .unwrap()
+                    .naive_utc()
+            )
+            .await
+            .unwrap(),
+        alerts::PassOutcome::default()
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i32>("SELECT attempts FROM credits.alerts")
             .fetch_one(pool)
@@ -3083,6 +3461,19 @@ async fn interrupted_legacy_post_and_partially_acknowledged_group_reject_handoff
             received=rx.recv()=>assert!(received.unwrap()["text"].is_string()),
         }
         drop(legacy);
+        if !grouped {
+            // The first HTTP reply is still unknown. Its source predates
+            // activation but a sibling for this key arrived afterwards.
+            sqlx::query(
+                "UPDATE credits.alerts SET created_at=to_timestamp($1::bigint) AT TIME ZONE 'UTC'",
+            )
+            .bind(live.activation - 1)
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO credits.alerts(kind,dedupe_key,payload) SELECT kind,'later-copy',payload FROM credits.alerts")
+                .execute(pool).await.unwrap();
+        }
         if grouped {
             sqlx::query("UPDATE credits.alerts SET status='sent' WHERE dedupe_key='one'")
                 .execute(pool)

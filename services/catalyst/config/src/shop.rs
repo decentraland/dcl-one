@@ -547,9 +547,15 @@ pub struct EconomyConfig {
     pub usd_pegged_slippage_bps: u64,
 }
 
+impl std::fmt::Debug for ShopConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShopConfig").finish_non_exhaustive()
+    }
+}
+
 /// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
 /// shop-server fold and the CreditUsed index.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ShopConfig {
     // credits (the old catalyrst-credits): the operator bearer, Stripe,
     // hCaptcha, the maintenance tick and the on-chain authorize signer.

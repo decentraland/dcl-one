@@ -20,6 +20,13 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
         return Ok(started);
     }
     let mut tx = pool.begin().await?;
+    if live {
+        // The first legacy claim and handoff can race before there is
+        // an epoch row to lock. Pair with claim_epoch's shared lock.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop-alert-activation',0))")
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO credits.shop_activity_progress(live,source,position)
         VALUES ($1,'start',$2),($1,'send',0),($1,'epoch',0) ON CONFLICT DO NOTHING",
@@ -44,7 +51,9 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
             // outlive the HTTP response, even between two per-row finishes
             // of a grouped purchase. Never infer non-delivery from a lease.
             let unsafe_overlap:bool=sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM credits.alerts WHERE created_at>=to_timestamp($1::bigint) AT TIME ZONE 'UTC'
+                "SELECT EXISTS(SELECT FROM credits.alerts WHERE status='pending' AND attempts>0
+                    AND kind IN ('pack_credited','pack_reversed','repeated_expiry'))
+                OR EXISTS(SELECT FROM credits.alerts WHERE created_at>=to_timestamp($1::bigint) AT TIME ZONE 'UTC'
                 AND kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary')
                 AND (status='failed' OR (status='pending' AND attempts>0)
                   OR (kind IN ('purchase_settled','repeated_expiry') AND status='sent')
@@ -135,6 +144,27 @@ fn payment_key(id: i64, kind: &str, data: &Value) -> String {
         Some(key) => format!("{kind}:{key}"),
         None => format!("alert:{id}"),
     }
+}
+
+// Pin an unresolved payment against both later intake and a sibling
+// whose evidence becomes available after the deadline. Zero is outside
+// every live epoch. Neither path may infer a send from elapsed time.
+pub(in super::super) async fn terminal(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    kind: &str,
+    data: &Value,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO credits.shop_activity_input
+        (live,alert_id,logical_key,epoch,transition,activity_owned,processed)
+        VALUES(true,$1,$2,0,0,false,true) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(payment_key(id, kind, data))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn decision(

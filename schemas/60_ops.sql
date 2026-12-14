@@ -1574,6 +1574,8 @@ CREATE TABLE credits.shop_activity_input (
 CREATE UNIQUE INDEX shop_activity_input_owner_idx ON credits.shop_activity_input (logical_key)
     WHERE live AND logical_key IS NOT NULL;
 CREATE TABLE credits.shop_activity_progress (
+    repair_revision text,
+    repair_after text,
     seek_height bigint,
     seek_hash text,
     seek_time bigint,
@@ -1606,6 +1608,8 @@ CREATE INDEX shop_activity_pending_idx ON credits.shop_activity (live,due,identi
 CREATE INDEX shop_activity_expired_headers_idx ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
     WHERE kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader';
 CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canonical_time,occurred));
+CREATE INDEX shop_activity_repair_idx ON credits.shop_activity
+    (live,epoch,(data->>'network'),(coalesce(canonical_time,occurred)/86400),(data->>'hash')) WHERE kind='sale';
 CREATE INDEX shop_activity_receipt_idx ON credits.shop_activity
     (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
 CREATE INDEX shop_activity_batch_idx ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
@@ -1630,6 +1634,11 @@ CREATE TABLE credits.shop_activity_proof (
 CREATE UNIQUE INDEX shop_activity_proof_target_idx ON credits.shop_activity_proof(live,network,block_number,log_index)
     WHERE (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true';
 CREATE INDEX shop_activity_proof_due_idx ON credits.shop_activity_proof(live,network,due);
+CREATE INDEX shop_activity_proof_repair_idx ON credits.shop_activity_proof
+    (live,epoch,network,(((fact->>'block_time')::bigint)/86400),(fact->>'tx_hash'))
+    WHERE (fact->'facts'->>'relocation') IS DISTINCT FROM 'true';
+CREATE INDEX shop_activity_proof_tx_idx ON credits.shop_activity_proof
+    (live,epoch,network,(fact->>'tx_hash'));
 CREATE INDEX shop_activity_reversal_source_idx ON credits.stripe_events
     ((payload->'data'->'object'->>'payment_intent'), received_at, event_id)
     WHERE type IN ('charge.refunded','charge.dispute.created','charge.dispute.funds_withdrawn');

@@ -1170,6 +1170,26 @@ mod tests {
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
     ];
 
+    #[test]
+    fn shop_debug_omits_credentials() {
+        let (mut config, _) =
+            Config::parse_with_matches_for_tests(&["catalyst", "--database-url", "postgres://x/y"])
+                .unwrap();
+        let sentinel = "shop-test-credential";
+        config.shop.shop_slack_bot_token = Some(sentinel.into());
+        config.shop.credits_alerts_slack_webhook =
+            Some(format!("https://example.invalid/{sentinel}"));
+        config.shop.stripe_secret_key = Some(sentinel.into());
+        for output in [
+            format!("{:?}", config.shop),
+            format!("{:#?}", config.shop),
+            format!("{config:?}"),
+            format!("{config:#?}"),
+        ] {
+            assert!(!output.contains(sentinel));
+        }
+    }
+
     /// A new secret slot is classified here: an inbound operator secret is length-checked.
     #[test]
     fn every_secret_slot_is_classified_once() {

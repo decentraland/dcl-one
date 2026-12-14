@@ -4,7 +4,7 @@ mod cards;
 mod chain;
 mod delivery;
 mod ledger;
-pub(super) use ledger::{activity_owns, fence};
+pub(super) use ledger::{activity_owns, terminal};
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +34,20 @@ pub struct Settings {
 }
 
 impl Settings {
+    // A superseded replica may retain its periodic lease until shutdown.
+    // It must never hold the next epoch's lease.
+    pub(super) fn job_name(&self, name: &str) -> String {
+        if self.live {
+            format!("{name}-{}", self.activation)
+        } else {
+            name.to_owned()
+        }
+    }
+
+    pub(super) fn owns(&self, epoch: i64) -> bool {
+        self.live && self.activation == epoch
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Validate the deployment's independent inputs once at startup"
@@ -215,7 +229,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     let row=sqlx::query("INSERT INTO credits.shop_activity AS a
         (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw,canonical,canonical_time)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
+            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
           canonical=excluded.canonical, canonical_time=excluded.canonical_time,
           due=CASE WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL AND (a.canonical IS NULL OR a.canonical?'pendingHeader')
@@ -266,7 +280,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
 
 pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Settings>) {
     jobs.spawn_periodic_leased(
-        JOB,
+        settings.job_name(JOB),
         PeriodicCfg::every(Duration::from_secs(10)).with_error_backoff(Duration::from_secs(30)),
         move |ctx: JobContext| {
             let (pool, http, s) = (pool.clone(), http.clone(), settings.clone());

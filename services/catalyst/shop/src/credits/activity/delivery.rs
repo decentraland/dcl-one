@@ -117,6 +117,11 @@ pub(super) async fn reserve(
     {
         return Ok(Vec::new());
     }
+    for row in &rows {
+        if !super::chain::revision_ready(&mut tx, s, row).await? {
+            return Ok(Vec::new());
+        }
+    }
     let batch = rows[0].batch.unwrap_or_else(Uuid::new_v4);
     let keys = rows.iter().map(|r| r.identity.as_str()).collect::<Vec<_>>();
     let n=sqlx::query("UPDATE credits.shop_activity SET state='reserved',batch=$1,canonical=canonical-'pendingHeader' WHERE live=$2 AND identity=ANY($3) AND state='pending'")
