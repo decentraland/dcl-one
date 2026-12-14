@@ -42,11 +42,11 @@ const IDENTITY: AuthIdentity = {
 const PLACE_ID = "66ef7bd9-3060-4e1a-a6d7-edc8d251e0cb";
 const PLACE = { id: PLACE_ID, title: "New Scene 12", base_position: "34,17", positions: ["34,17"], world: false, world_name: null, contact_name: "Studio", owner: null, like_rate: 0.874, favorites: 135 };
 
-function mount(livePlayers = 0, client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } }), liveEvent?: { placeId: string; name: string }) {
-  const loaderData = { place: PLACE, scenes: [], sid: "sid-1", unavailable: false, travel: { playBase: "/play/", jumpHref: "/play/?position=34%2C17" }, livePlayers, mobile: false };
+function mount(livePlayers = 0, client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } }), liveName?: string, staleEvent?: { placeId: string; name: string }) {
+  const loaderData = { place: liveName ? { ...PLACE, live: true, live_event_name: liveName } : PLACE, scenes: [], sid: "sid-1", unavailable: false, travel: { playBase: "/play/", jumpHref: "/play/?position=34%2C17" }, livePlayers, mobile: false };
   const router = createMemoryRouter(
     [{ id: "place", path: "/places/:id", Component: PlaceDetailRoute as never }],
-    { initialEntries: [{ pathname: `/places/${PLACE_ID}`, state: { liveEvent } }], hydrationData: { loaderData: { place: loaderData } } },
+    { initialEntries: [{ pathname: `/places/${PLACE_ID}`, state: staleEvent ? { liveEvent: staleEvent } : null }], hydrationData: { loaderData: { place: loaderData } } },
   );
   return render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
 }
@@ -65,19 +65,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it("shows the selected destination's live event with no visitors", () => {
-  mount(0, undefined, { placeId: PLACE_ID, name: "Encore" });
+  mount(0, undefined, "Encore");
   expect(screen.getByLabelText("Live: Encore").textContent).toBe("LIVE");
   expect(screen.queryByLabelText(/online$/)).toBeNull();
 });
 
 it("opens the standalone scene for a populated live destination", async () => {
-  mount(7, undefined, { placeId: PLACE_ID, name: "Encore" });
+  mount(7, undefined, "Encore");
   expect(await screen.findByRole("button", { name: /Explore the scene/i })).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("keeps another place's event off a populated detail", () => {
-  mount(7, undefined, { placeId: "another-place", name: "Encore" });
+it("ignores a matching but expired history event after hydration", () => {
+  mount(7, undefined, undefined, { placeId: PLACE_ID, name: "Encore" });
   expect(screen.queryByText("LIVE")).toBeNull();
   expect(screen.getByLabelText("7 online").textContent).toBe("7");
 });

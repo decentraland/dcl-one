@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { GeneralLive, GeneralPin } from '../../foundations/icons'
 import { Button } from '../Button/Button'
 import { MaskIcon } from '../MaskIcon/MaskIcon'
 import { ScrollThumb } from '../ScrollThumb/ScrollThumb'
@@ -20,7 +21,6 @@ import parcelsIcon from '../../apps/hud/assets/map/panel/parcels.png'
 import playersIcon from '../../apps/hud/assets/map/panel/players.png'
 import featuredIcon from '../../apps/hud/assets/map/icons/layer-poi.png'
 import likeRateIcon from '../../apps/hud/assets/places/like-rate.png'
-import locationIcon from '../../apps/hud/assets/places/location.png'
 import visitsIcon from '../../apps/hud/assets/places/visits.png'
 
 const categoryIcons: Record<string, string> = {
@@ -100,7 +100,6 @@ export function PlaceDetailPanel({
       data-web={!hud || undefined}
       onClick={(e) => e.stopPropagation()}
     >
-      <span className={styles.glow} />
       <div className={styles.thumbnail}>
         <img
           src={thumbFailed || !image ? defaultPlace : image}
@@ -113,7 +112,7 @@ export function PlaceDetailPanel({
             <Tooltip
               surface="dark-bold"
               side="bottom"
-              label={liveName ?? undefined}
+              label={liveName || undefined}
               keepInViewport
               maxWidth={256}
               tipClassName={styles.liveTip}
@@ -123,6 +122,7 @@ export function PlaceDetailPanel({
                 tabIndex={liveName ? 0 : undefined}
                 aria-label={liveName ? `Live: ${liveName}` : 'Live'}
               >
+                <GeneralLive size={16} aria-hidden="true" />
                 LIVE
               </span>
             </Tooltip>
@@ -183,7 +183,7 @@ export function PlaceDetailPanel({
               {categories.map((c) => (
                 <li key={c.id} className={styles.chip}>
                   {c.icon != null && (
-                    <img src={c.icon} alt="" width={16} height={16} draggable={false} />
+                    <img src={c.icon} alt="" width={24} height={24} draggable={false} />
                   )}
                   {c.name.toUpperCase()}
                 </li>
@@ -195,7 +195,7 @@ export function PlaceDetailPanel({
           <section className={styles.section}>
             <h3 className={styles.label}>LOCATION</h3>
             <p className={styles.value}>
-              <MaskIcon src={locationIcon} size={22} />
+              <GeneralPin size={22} aria-hidden="true" />
               {location}
             </p>
           </section>
@@ -227,7 +227,7 @@ export function PlaceDetailPanel({
         {children}
       </div>
 
-      <ScrollThumb target={scroller} tone={hud ? 'dark' : 'web'} className={styles.detailThumb} />
+      <ScrollThumb target={scroller} tone="outline" className={styles.detailThumb} />
       {onClose && (
         <Button
           appearance="hud"

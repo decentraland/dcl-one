@@ -24,6 +24,35 @@ describe('when a populated place opens on desktop', () => {
     ).toEqual([1, 0, false])
   })
 
+  it('should keep the cover and equal actions above the inset scroll area', async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920,
+      height: 1080,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.navigate(browser.origin + '?long')
+    await browser.session.send('Page.bringToFront')
+    await expect
+      .poll(() =>
+        browser.evaluate(
+          "Boolean(document.querySelector('dialog[open] [data-web] [data-scrolls]'))"
+        )
+      )
+      .toBe(true)
+    expect(
+      await browser.evaluate(`(() => {
+      const panel = document.querySelector('dialog [data-web]')
+      const details = panel.querySelector('[role=region]')
+      const cover = panel.querySelector('img')
+      const buttons = [...panel.querySelectorAll('button[aria-pressed],button[aria-haspopup=menu]')]
+      return [cover.offsetWidth, cover.offsetHeight, details.offsetLeft, details.offsetTop,
+        details.offsetWidth, details.offsetHeight, getComputedStyle(details).backgroundColor,
+        buttons.map(button => button.offsetWidth),panel.querySelector('[aria-label="Like rate"]').textContent]
+    })()`)
+    ).toEqual([458, 320, 40, 406, 1100, 400, 'rgba(0, 0, 0, 0.4)', [100, 100, 100, 100], '-%'])
+  })
+
   it('should keep the live event viewer beside chat on its own page', async () => {
     await browser.session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,

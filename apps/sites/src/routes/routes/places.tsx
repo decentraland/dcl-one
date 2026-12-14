@@ -366,9 +366,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     const place = places.get(card.id);
     const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
-    else void navigate(card.href, {
-      state: { fromPlaces: true, liveEvent: card.live ? { placeId: card.id, name: card.liveEventName } : undefined },
-    });
+    else void navigate(card.href, { state: { fromPlaces: true } });
   };
   // On desktop, as source: an empty Explore card opens JUMP IN in place and a busy one the place page;
   // Favourites and My places always open JUMP IN (source reads their rows as empty); Live Now cards always
