@@ -233,7 +233,7 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
             } else {
                 String::new()
             };
-            if e.field("reason") == "chargeback" {
+            if e.field("reversalKind") == "chargeback" {
                 (
                     "⚠️ Chargeback opened".into(),
                     format!(

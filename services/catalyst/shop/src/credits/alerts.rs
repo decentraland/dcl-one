@@ -277,9 +277,9 @@ pub(crate) async fn record_reversal(
             .fetch_optional(&mut *conn)
             .await?;
             let (pack, currency, id, dispute) = pack.unwrap_or_default();
-            let reason = if *is_dispute { "chargeback" } else { "refund" };
+            let reversal_kind = if *is_dispute { "chargeback" } else { "refund" };
             let amount = *refund_delta;
-            let activity_key = if reason == "refund" {
+            let activity_key = if reversal_kind == "refund" {
                 format!("{id}:refund:{cumulative}")
             } else {
                 format!("{id}:dispute:{}", dispute.as_deref().unwrap_or(event_id))
@@ -291,7 +291,7 @@ pub(crate) async fn record_reversal(
                 json!({
                     "address": address, "chargedBack": charged_back, "shortfall": shortfall,
                     "hasShortfall": has_shortfall, "packId": pack, "removed":removed,"amount":amount,"cumulative":cumulative,"disputeId":dispute,"currency":currency,"stripeEvent":event_id,"activityKey":activity_key, "paymentIntent": payment_intent,
-                    "reason": reason,
+                    "reason": reason,"reversalKind":reversal_kind,
                 }),
             )
             .await
@@ -433,6 +433,19 @@ impl Delivery {
         self
     }
 
+    pub(super) async fn activate(
+        &self,
+        credits: &Credits,
+        now: i64,
+    ) -> anyhow::Result<Option<i64>> {
+        match self.activity.as_ref().filter(|s| s.live) {
+            Some(s) => super::activity::handoff(&credits.pool, s, now)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// One pass at `now`: claims up to [`BATCH`] due alerts for [`LEASE`],
     /// then ends each `sent`, `skipped` or `failed`, or schedules its retry.
     /// Each alert is a message of its own, except the settled purchases, which
@@ -443,11 +456,18 @@ impl Delivery {
         credits: &Credits,
         now: chrono::NaiveDateTime,
     ) -> Result<PassOutcome, ApiError> {
-        let cutover = if let Some(s) = self.activity.as_ref().filter(|s| s.live) {
-            Some(super::activity::handoff(&credits.pool, s, now.and_utc().timestamp()).await)
-        } else {
-            None
-        };
+        let cutover = self
+            .activate(credits, now.and_utc().timestamp())
+            .await
+            .map_err(|e| ApiError::Internal(format!("Shop alert handoff failed: {e}")))?;
+        // The claim and each suppression must see the same epoch. Release
+        // the transaction before rendering or making any webhook request.
+        let mut tx = credits.pool.begin().await?;
+        if let Some(s) = self.activity.as_ref().filter(|s| s.live) {
+            super::activity::fence(&mut tx, s)
+                .await
+                .map_err(|e| ApiError::Internal(format!("Shop alert fence failed: {e}")))?;
+        }
         let lease_until = now + LEASE;
         let mut claimed: Vec<Claimed> = sqlx::query(
             "UPDATE credits.alerts a SET attempts = a.attempts + 1, next_attempt_at = $2 \
@@ -458,7 +478,7 @@ impl Delivery {
         .bind(now)
         .bind(lease_until)
         .bind(BATCH)
-        .fetch_all(&credits.pool)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .map(|row| Claimed {
@@ -476,27 +496,50 @@ impl Delivery {
         .collect();
         claimed.sort_by_key(|alert| alert.id);
         let mut outcome = PassOutcome::default();
-        let mut due = Vec::new();
+        let mut legacy = Vec::new();
         for alert in claimed {
-            if alert.kind == "dispute_won" {
-                finish(credits, alert.id, "skipped", now).await?;
-                outcome.skipped += 1;
-                continue;
-            }
-            if let Some(boundary) = &cutover
-                && super::activity::migrated(&alert.kind)
-            {
-                let Ok(start) = boundary else {
-                    // Leave the claim retryable. Other financial alarms still run.
-                    tracing::warn!("Shop handoff unavailable, holding overlapping notification");
-                    continue;
-                };
-                if alert.created_at.and_utc().timestamp() >= *start {
-                    finish(credits, alert.id, "skipped", now).await?;
+            let owned = if alert.kind == "dispute_won" {
+                Some(true)
+            } else if let Some(start) = cutover {
+                super::activity::activity_owns(
+                    &mut tx,
+                    alert.id,
+                    &alert.kind,
+                    &alert.payload,
+                    alert.created_at.and_utc().timestamp(),
+                    start,
+                )
+                .await?
+            } else {
+                Some(false)
+            };
+            match owned {
+                Some(true) => {
+                    sqlx::query(
+                        "UPDATE credits.alerts SET status='skipped',finished_at=$2 WHERE id=$1",
+                    )
+                    .bind(alert.id)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
                     outcome.skipped += 1;
-                    continue;
                 }
+                None => {
+                    tracing::warn!(
+                        id = alert.id,
+                        kind = alert.kind,
+                        "Missing evidence for Shop alert handoff"
+                    );
+                    sqlx::query("UPDATE credits.alerts SET next_attempt_at=$2,attempts=attempts-1,last_error='awaiting Shop event time' WHERE id=$1")
+                        .bind(alert.id).bind(now+BACKOFF).execute(&mut *tx).await?;
+                    outcome.retried += 1;
+                }
+                Some(false) => legacy.push(alert),
             }
+        }
+        tx.commit().await?;
+        let mut due = Vec::new();
+        for alert in legacy {
             if self.webhook.is_none() {
                 let text = render(&alert.kind, &alert.payload, &self.shop);
                 tracing::error!(alert = %text, kind = alert.kind, "CREDITS_ALERTS_SLACK_WEBHOOK is unset: a credits alert is logged here and not sent");

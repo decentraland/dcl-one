@@ -246,13 +246,10 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
         );
     }
     let outcome = if s.live {
-        post(
-            http,
-            "https://slack.com/api/chat.postMessage",
-            &s.token,
-            body,
-        )
-        .await
+        let endpoint = "https://slack.com/api/chat.postMessage";
+        #[cfg(test)]
+        let endpoint = s.test_endpoint.as_deref().unwrap_or(endpoint);
+        post(http, endpoint, &s.token, body).await
     } else {
         Outcome::Shadow
     };

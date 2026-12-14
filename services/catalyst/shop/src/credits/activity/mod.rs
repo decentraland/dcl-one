@@ -4,6 +4,7 @@ mod cards;
 mod chain;
 mod delivery;
 mod ledger;
+pub(super) use ledger::{activity_owns, fence};
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,8 @@ pub struct Settings {
     site: String,
     channels: [String; 2],
     token: String,
+    #[cfg(test)]
+    test_endpoint: Option<String>,
     endpoints: [String; 2],
     manager: Option<String>,
 }
@@ -112,6 +115,8 @@ impl Settings {
             site: url.origin().ascii_serialization(),
             channels,
             token,
+            #[cfg(test)]
+            test_endpoint: None,
             endpoints,
             manager,
         })))
@@ -120,18 +125,6 @@ impl Settings {
 
 pub(super) async fn handoff(pool: &PgPool, s: &Settings, now: i64) -> Result<i64> {
     ledger::start(pool, true, now, s.activation).await
-}
-
-pub(super) fn migrated(kind: &str) -> bool {
-    matches!(
-        kind,
-        alerts::PACK_CREDITED
-            | alerts::PACK_REVERSED
-            | alerts::PURCHASE_SETTLED
-            | alerts::REPEATED_EXPIRY
-            | super::daily_summary::DAILY_SUMMARY
-            | "dispute_won"
-    )
 }
 
 #[derive(FromRow, Clone, Debug)]

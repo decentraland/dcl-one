@@ -10,21 +10,20 @@ WITH attempts AS (
          ))) AS succeeded
     FROM credits.authorizations a LEFT JOIN credits.authorization_lines l ON l.authorization_id=a.id
     WHERE a.address=$1 AND a.status IN ('expired','released','consumed')
-      AND a.created_at >= to_timestamp($3::bigint) AT TIME ZONE 'UTC'
       AND COALESCE(l.asset_contract || ':' || COALESCE(l.asset_item_id::text,l.asset_token_id::text,lower(l.registered_name)),
                    l.asset_contract,a.contract_address || ':' || a.item_id)=$2
 ), boundaries AS (
-    SELECT *, succeeded OR created_at-lag(created_at) OVER w >= $4::bigint * interval '1 second' AS reset
+    SELECT *, succeeded OR created_at-lag(created_at) OVER w >= $3::bigint * interval '1 second' AS reset
     FROM attempts WINDOW w AS (ORDER BY created_at,id)
 ), numbered AS (
     SELECT *, sum(coalesce(reset,true)::int) OVER (ORDER BY created_at,id) AS episode
     FROM boundaries
 ), active AS (
     SELECT *, count(*) OVER (ORDER BY created_at RANGE BETWEEN
-        ($4::bigint * interval '1 second' - interval '1 microsecond') PRECEDING AND CURRENT ROW) AS attempts
+        ($3::bigint * interval '1 second' - interval '1 microsecond') PRECEDING AND CURRENT ROW) AS attempts
     FROM numbered WHERE NOT succeeded AND episode=(SELECT max(episode) FROM numbered)
 )
 SELECT (SELECT id FROM active ORDER BY created_at,id LIMIT 1) AS first_id,
-       extract(epoch FROM expires_at)::bigint AS occurred, attempts
-FROM active WHERE attempts >= $5 AND EXISTS (SELECT FROM active WHERE id=$6)
+       floor(extract(epoch FROM expires_at))::bigint AS occurred, attempts
+FROM active WHERE attempts >= $4 AND EXISTS (SELECT FROM active WHERE id=$5)
 ORDER BY created_at,id LIMIT 1

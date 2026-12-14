@@ -614,6 +614,71 @@ pub(super) async fn rows(
         .await?)
 }
 
+// A lane cursor is exclusive. Find the last strictly earlier finalized
+// header, including every tie at activation in the first interval. A tip
+// still behind the boundary is itself safe. Bracket from finality before bisecting,
+// outside any database transaction and under the scan's RPC deadline.
+async fn seed_live(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    rpc: &Rpc<'_>,
+    tip: &crate::chain_index::rpc::BlockHeader,
+) -> Result<()> {
+    let keys = ["sale", "raw", "collection"].map(|lane| format!("{}:{lane}", net.db_name()));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.shop_activity_progress WHERE live AND source=ANY($1)",
+    )
+    .bind(&keys[..])
+    .fetch_one(pool)
+    .await?;
+    if count == 3 {
+        return Ok(());
+    }
+    let mut before = -1_i64;
+    let mut through = i64::try_from(tip.number)?;
+    if tip.timestamp < s.activation {
+        before = through;
+    } else {
+        // A fresh epoch usually trails finality by only a few blocks.
+        // Double the distance on each probe, with at most 64 doublings.
+        let mut distance = 1;
+        while let Some(number) = tip.number.checked_sub(distance) {
+            let header = rpc.block_header(number).await?;
+            if header.timestamp < s.activation {
+                before = i64::try_from(number)?;
+                break;
+            }
+            through = i64::try_from(number)?;
+            distance *= 2;
+        }
+        while through.abs_diff(before) > 1 {
+            let mid = before.midpoint(through);
+            if rpc.block_header(u64::try_from(mid)?).await?.timestamp < s.activation {
+                before = mid;
+            } else {
+                through = mid;
+            }
+        }
+    }
+    ensure!(
+        rpc.block_header(tip.number).await? == *tip,
+        "finalized branch changed during Shop handoff"
+    );
+    let mut tx = pool.begin().await?;
+    super::ledger::fence(&mut tx, s).await?;
+    sqlx::query(
+        "INSERT INTO credits.shop_activity_progress(live,source,position)
+        SELECT true,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
+    )
+    .bind(&keys[..])
+    .bind(before)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(super) async fn scan(
     pool: &PgPool,
     s: &Settings,
@@ -625,7 +690,12 @@ pub(super) async fn scan(
         usage::chain_id(rpc).await? == net.chain_id(),
         "wrong activity chain"
     );
-    let tip = i64::try_from(rpc.finalized_header().await?.number)?;
+    let header = rpc.finalized_header().await?;
+    if s.live {
+        ensure!(start == s.activation, "Shop activation changed");
+        seed_live(pool, s, net, rpc, &header).await?;
+    }
+    let tip = i64::try_from(header.number)?;
     let now = Utc::now().timestamp();
     observe(pool, s, net, start, tip, now).await?;
     prove(pool, s, net, rpc, now).await
@@ -857,8 +927,10 @@ pub(super) async fn observe(
     let mut replaced = Vec::new();
     for (lane, until) in [("sale", sales), ("raw", raw), ("collection", collection)] {
         let key = format!("{}:{lane}", net.db_name());
-        sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-            .bind(s.live).bind(&key).bind(tip).execute(&mut *tx).await?;
+        if !s.live {
+            sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES(false,$1,$2) ON CONFLICT DO NOTHING")
+                .bind(&key).bind(tip).execute(&mut *tx).await?;
+        }
         let Some(until) = until else { continue };
         let (from,previous):(i64,Option<String>) = sqlx::query_as(
             "SELECT position,revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",

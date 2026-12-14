@@ -65,7 +65,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
 
 // Acquire before any writer changes the epoch's state. A handoff takes
 // the exclusive lock and invalidates earlier work before reopening intake.
-pub(super) async fn fence(conn: &mut sqlx::PgConnection, s: &Settings) -> Result<()> {
+pub(in super::super) async fn fence(conn: &mut sqlx::PgConnection, s: &Settings) -> Result<()> {
     if s.live {
         let epoch:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE").fetch_one(conn).await?;
         anyhow::ensure!(epoch == s.activation, "Shop activation changed");
@@ -83,23 +83,119 @@ struct Fact {
     stripe_time: Option<i64>,
 }
 
-async fn episode(pool: &PgPool, data: &Value, start: i64) -> Result<Option<(String, i64, i64)>> {
-    Ok(sqlx::query_as(include_str!("episode.sql"))
+async fn episode(
+    pool: &mut sqlx::PgConnection,
+    data: &Value,
+) -> sqlx::Result<Option<(String, i64, i64)>> {
+    sqlx::query_as(include_str!("episode.sql"))
         .bind(data["address"].as_str())
-        .bind(data["sourceItem"].as_str())
-        .bind(start)
+        .bind(
+            data["sourceItem"]
+                .as_str()
+                .or_else(|| data["item"].as_str()),
+        )
         .bind(alerts::REPEATED_EXPIRY_WINDOW_SECS)
         .bind(alerts::REPEATED_EXPIRY_ATTEMPTS)
         .bind(data["newest"].as_str())
         .fetch_optional(pool)
-        .await?)
+        .await
+}
+
+// Both senders race for the same decision. In particular a dispute's
+// earlier provider record can arrive between them. Once either reader
+// commits, later evidence must not transfer the alert to the other.
+async fn decision(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    at: i64,
+    start: i64,
+) -> sqlx::Result<(i64, bool)> {
+    sqlx::query(
+        "INSERT INTO credits.shop_activity_input(live,alert_id,transition,activity_owned,processed)
+        VALUES(true,$1,$2,$3,false) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(at)
+    .bind(at >= start)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query_as("SELECT coalesce(transition,$2),activity_owned FROM credits.shop_activity_input WHERE live AND alert_id=$1")
+        .bind(id).bind(at).fetch_one(conn).await
+}
+
+// None means the evidence is not available yet. Do not spend a posting
+// attempt or mark the financial alarm delivered while ownership is unknown.
+pub(in super::super) async fn activity_owns(
+    pool: &mut sqlx::PgConnection,
+    id: i64,
+    kind: &str,
+    data: &Value,
+    created: i64,
+    start: i64,
+) -> sqlx::Result<Option<bool>> {
+    if !matches!(
+        kind,
+        alerts::PACK_CREDITED
+            | alerts::PACK_REVERSED
+            | alerts::PURCHASE_SETTLED
+            | alerts::REPEATED_EXPIRY
+            | super::super::daily_summary::DAILY_SUMMARY
+    ) {
+        return Ok(Some(false));
+    }
+    if let Some(owned) = sqlx::query_scalar(
+        "SELECT activity_owned FROM credits.shop_activity_input WHERE live AND alert_id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *pool)
+    .await?
+    {
+        return Ok(Some(owned));
+    }
+    if created < start {
+        return Ok(Some(false));
+    }
+    let occurred = match kind {
+        alerts::PACK_CREDITED | alerts::PACK_REVERSED => {
+            sqlx::query_as::<_, Fact>(include_str!("ledger.sql"))
+                .bind(start)
+                .bind(true)
+                .bind(id)
+                .fetch_optional(&mut *pool)
+                .await?
+                .and_then(|f| f.stripe_time)
+        }
+        alerts::PURCHASE_SETTLED => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT floor(extract(epoch FROM block_time))::bigint FROM credits.usages
+            WHERE salt=$1 AND chain_id=$2 AND tx_hash=$3 AND block_time IS NOT NULL
+            ORDER BY block_number,log_index LIMIT 1",
+            )
+            .bind(data["salt"].as_str())
+            .bind(data["chainId"].as_i64())
+            .bind(data["txHash"].as_str())
+            .fetch_optional(&mut *pool)
+            .await?
+        }
+        alerts::REPEATED_EXPIRY => {
+            // A successful sibling or a resolved episode suppresses both messages.
+            let Some((_, at, _)) = episode(pool, data).await? else {
+                return Ok(Some(true));
+            };
+            Some(at)
+        }
+        super::super::daily_summary::DAILY_SUMMARY => Some(created),
+        _ => return Ok(Some(false)),
+    };
+    let Some(at) = occurred else { return Ok(None) };
+    if kind == alerts::PURCHASE_SETTLED {
+        return Ok(Some(at >= start));
+    }
+    Ok(Some(decision(pool, id, at, start).await?.1))
 }
 
 pub(super) async fn unresolved(pool: &PgPool, e: &Event) -> Result<bool> {
-    let Some(start) = e.data["start"].as_i64() else {
-        return Ok(false);
-    };
-    Ok(episode(pool, &e.data, start)
+    Ok(episode(&mut *pool.acquire().await?, &e.data)
         .await?
         .is_some_and(|(first, _, _)| e.data["first"] == first))
 }
@@ -142,6 +238,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
     let facts = sqlx::query_as::<_, Fact>(include_str!("ledger.sql"))
         .bind(start.max(now.div_euclid(86400) * 86400 - 86400))
         .bind(s.live)
+        .bind(None::<i64>)
         .fetch_all(pool)
         .await?;
     // Acknowledge source rows independently of the event key. Multiple
@@ -156,12 +253,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
         let mut data = fact.payload;
         let mut id = format!("{}:{}", fact.kind, fact.dedupe_key);
         let occurred = match fact.kind.as_str() {
-            "daily_summary" => {
-                let day = now.div_euclid(86400) * 86400 - 86400;
-                let Some(closed) = chrono::DateTime::from_timestamp(day, 0) else {
-                    continue;
-                };
-                let date = closed.format("%Y-%m-%d").to_string();
+            super::super::daily_summary::DAILY_SUMMARY => {
                 // Retain the original operator report and its accounting basis
                 // separately from the activity channel's purchase counts.
                 admit(
@@ -177,7 +269,17 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
                     },
                 )
                 .await?;
-                if day < start || date != fact.dedupe_key {
+                let date = &fact.dedupe_key;
+                let Some(closed) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .ok()
+                    .filter(|d| d.to_string() == *date)
+                    .and_then(|d| d.and_hms_opt(0, 0, 0))
+                else {
+                    tracing::warn!(id = fact.id, "Malformed Shop summary day");
+                    continue;
+                };
+                let day = closed.and_utc().timestamp();
+                if day < start || day + 86400 > fact.created {
                     continue;
                 }
                 data = recap(pool, s.live, day).await?;
@@ -186,8 +288,9 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
             }
             alerts::REPEATED_EXPIRY => {
                 data["sourceItem"] = data["item"].clone();
-                data["start"] = json!(start);
-                let Some((first, expired, attempts)) = episode(pool, &data, start).await? else {
+                let Some((first, expired, attempts)) =
+                    episode(&mut *pool.acquire().await?, &data).await?
+                else {
                     continue;
                 };
                 id = format!(
@@ -222,9 +325,24 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
                 at
             }
         };
-        if occurred < start || occurred > now {
+        if occurred > now {
+            processed.pop();
             continue;
         }
+        let occurred = if s.live {
+            let mut tx = pool.begin().await?;
+            fence(&mut tx, s).await?;
+            let (transition, owned) = decision(&mut tx, fact.id, occurred, start).await?;
+            tx.commit().await?;
+            if !owned || transition < start {
+                continue;
+            }
+            transition
+        } else if occurred < start {
+            continue;
+        } else {
+            occurred
+        };
         data["alertKey"] = json!(fact.dedupe_key);
         admit(
             pool,
@@ -242,7 +360,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
     }
     let mut tx = pool.begin().await?;
     fence(&mut tx, s).await?;
-    sqlx::query("INSERT INTO credits.shop_activity_input(live,alert_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO credits.shop_activity_input(live,alert_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT(live,alert_id) DO UPDATE SET processed=true")
         .bind(s.live).bind(processed).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())

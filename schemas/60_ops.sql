@@ -1563,6 +1563,9 @@ CREATE TRIGGER packs_packs_revision_changed_delete
 CREATE TABLE credits.shop_activity_input (
     live boolean NOT NULL,
     alert_id bigint NOT NULL,
+    transition bigint,
+    activity_owned boolean NOT NULL DEFAULT true,
+    processed boolean NOT NULL DEFAULT true,
     PRIMARY KEY (live,alert_id)
 );
 CREATE TABLE credits.shop_activity_progress (
@@ -1591,14 +1594,14 @@ CREATE TABLE credits.shop_activity (
     slack_ts text,
     PRIMARY KEY (live,identity)
 );
-CREATE INDEX shop_activity_pending ON credits.shop_activity (live,due,identity) WHERE state='pending';
-CREATE INDEX shop_activity_expired_headers ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
+CREATE INDEX shop_activity_pending_idx ON credits.shop_activity (live,due,identity) WHERE state='pending';
+CREATE INDEX shop_activity_expired_headers_idx ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
     WHERE kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader';
-CREATE INDEX shop_activity_day ON credits.shop_activity (live,coalesce(canonical_time,occurred));
-CREATE INDEX shop_activity_receipt ON credits.shop_activity
+CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canonical_time,occurred));
+CREATE INDEX shop_activity_receipt_idx ON credits.shop_activity
     (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
-CREATE INDEX shop_activity_batch ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
-CREATE INDEX alerts_activity_created ON credits.alerts (created_at,id)
+CREATE INDEX shop_activity_batch_idx ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
+CREATE INDEX alerts_activity_created_idx ON credits.alerts (created_at,id)
     WHERE kind IN ('pack_credited','pack_reversed','dispute_won','repeated_expiry','daily_summary');
 
 -- Intake positions and observations commit together. Only a verified
@@ -1614,9 +1617,9 @@ CREATE TABLE credits.shop_activity_proof (
     fact jsonb NOT NULL,
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY
 );
-CREATE UNIQUE INDEX shop_activity_proof_target ON credits.shop_activity_proof(live,network,block_number,log_index)
+CREATE UNIQUE INDEX shop_activity_proof_target_idx ON credits.shop_activity_proof(live,network,block_number,log_index)
     WHERE (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true';
-CREATE INDEX shop_activity_proof_due ON credits.shop_activity_proof(live,network,due);
-CREATE INDEX shop_activity_reversal_source ON credits.stripe_events
+CREATE INDEX shop_activity_proof_due_idx ON credits.shop_activity_proof(live,network,due);
+CREATE INDEX shop_activity_reversal_source_idx ON credits.stripe_events
     ((payload->'data'->'object'->>'payment_intent'), received_at, event_id)
     WHERE type IN ('charge.refunded','charge.dispute.created','charge.dispute.funds_withdrawn');

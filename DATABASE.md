@@ -6344,7 +6344,10 @@ wallet whenever decoration is absent.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
 dispatch key. Multiple retries or suppressed episodes can collapse into
-one post without blocking subsequent payments.
+one post without blocking subsequent payments. The first live decision
+records the original transition second and owner before either sender
+acts. Later evidence cannot move an alert between senders. A decision
+remains eligible for intake until the source row is acknowledged.
 `credits.shop_activity_progress` holds activation time, the send cooldown
 and each source position per mode. `credits.shop_activity` retains one
 event per mode and stable source key, with the original occurrence time,
@@ -6384,14 +6387,17 @@ and the Credits manager for payment attribution. For live dispatch mount
 IDs in `SHOP_SLACK_ACTIVITY_CHANNEL_ID` and `SHOP_SLACK_OPS_CHANNEL_ID`.
 The bot must already be a member. No channel or application is provisioned
 by the service. Run schema migration with delivery off. The object pass
-installs the tables and indexes on an existing database. Building the
-indexes on `credits.alerts`, `credits.stripe_events` and
-`shop.broker_purchases` blocks writes on those tables until commit. For
-busy deployments prebuild the same definitions concurrently before migration.
+installs the activity tables and their indexes. On populated sources the
+migrator builds the four indexes on `credits.alerts`, `credits.stripe_events`
+and `shop.broker_purchases` concurrently after the transaction. Wait for
+migration to finish before starting the sender.
 
 Set `SHOP_SLACK_ACTIVATED_AT` to the same Unix second on all live replicas.
 For each handoff use a new timestamp within the past 15 minutes. Keep it
-unchanged across ordinary restarts. A new handoff expires pending live
+unchanged across ordinary restarts. The writer commits the epoch before
+starting either job. A stale new, future or regressing activation fails
+startup. Each network starts at the last finalized block strictly before
+activation and retries missing headers without advancing. A new handoff expires pending live
 events and resets the scan positions. Old reservations become uncertain. Writers
 check the activation under a shared lock, and intake and retry work carries
 its original epoch. Each lane can record coverage of a purchase even
