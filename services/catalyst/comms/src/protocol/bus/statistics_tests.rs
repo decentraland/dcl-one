@@ -508,6 +508,36 @@ fn a_malformed_upsert_still_overrides_the_removal_of_its_wallet() {
 }
 
 #[test]
+fn an_assemblers_drop_warning_is_rate_limited_by_its_own_state() {
+    fn feed(assembler: &mut Assembler, producer: uuid::Uuid, sequence: u64, update: &Update) {
+        let now = std::time::Instant::now();
+        for frame in Frames::new(update, producer, sequence, MAX_FRAME_BYTES).unwrap() {
+            assembler.receive_update(&frame, now);
+        }
+    }
+    let mut bad = member(5);
+    bad.realm = Some("".into());
+    let producer = uuid::Uuid::new_v4();
+    let mut assembler = Assembler::default();
+    feed(
+        &mut assembler,
+        producer,
+        1,
+        &snapshot_update(Snapshot::default()),
+    );
+    assert!(assembler.last_drop_warning.is_none(), "nothing was dropped");
+    let dropping = |other: u32| members_change(vec![bad.clone(), member(other)], vec![]);
+    feed(&mut assembler, producer, 2, &dropping(6));
+    let first = assembler.last_drop_warning;
+    assert!(first.is_some(), "the first drop warns");
+    feed(&mut assembler, producer, 3, &dropping(7));
+    assert_eq!(
+        assembler.last_drop_warning, first,
+        "a second drop inside the interval stays quiet"
+    );
+}
+
+#[test]
 fn dropped_member_records_are_counted_and_the_warning_is_rate_limited() {
     let mut bad = member(5);
     bad.realm = Some("".into());
@@ -620,4 +650,45 @@ fn malformed_member_records_are_dropped_and_the_update_still_commits() {
     };
     assert_eq!(kept_upserts(&applied), vec![member(5)]);
     assert_eq!(kept_removes(&applied), vec![wallet(0)]);
+}
+
+/// Pinned wire forms: a change here is a change to what every reader decodes.
+#[test]
+fn member_wire_forms_are_pinned() {
+    let member = Member {
+        wallet: "0x00000000000000000000000000000000000000a1".into(),
+        realm: Some("genesis".into()),
+        position: [1.5, 0.0, -2.25],
+        parcel: Some((3, -4)),
+        updated_ms: 1_700_000_000_000,
+    };
+    let placed_nowhere = Member {
+        wallet: "0x00000000000000000000000000000000000000b2".into(),
+        realm: None,
+        position: [0.0; 3],
+        parcel: None,
+        updated_ms: 1_700_000_000_001,
+    };
+    assert_eq!(
+        serde_json::to_string(&member).unwrap(),
+        r#"{"wallet":"0x00000000000000000000000000000000000000a1","realm":"genesis","position":[4609434218613702656,0,13835621005235585024],"parcel":[3,-4],"updated_ms":1700000000000}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&placed_nowhere).unwrap(),
+        r#"{"wallet":"0x00000000000000000000000000000000000000b2","realm":null,"position":[0,0,0],"parcel":null,"updated_ms":1700000000001}"#
+    );
+    let update = Update::Change {
+        revision: 7,
+        change: Change::Members {
+            taken_at_ms: 1_700_000_000_002,
+            upserts: vec![member],
+            removes: vec!["0x00000000000000000000000000000000000000c3".into()],
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&update).unwrap(),
+        r#"{"Change":{"revision":7,"change":{"Members":{"taken_at_ms":1700000000002,"upserts":[{"wallet":"0x00000000000000000000000000000000000000a1","realm":"genesis","position":[4609434218613702656,0,13835621005235585024],"parcel":[3,-4],"updated_ms":1700000000000}],"removes":["0x00000000000000000000000000000000000000c3"]}}}}"#
+    );
+    let decoded: Update = serde_json::from_str(&serde_json::to_string(&update).unwrap()).unwrap();
+    assert_eq!(decoded, update);
 }
