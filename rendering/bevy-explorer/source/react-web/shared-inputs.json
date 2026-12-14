@@ -7780,6 +7780,14 @@
           "kind": "regular"
         },
         {
+          "name": "illustration-pending.png",
+          "kind": "regular"
+        },
+        {
+          "name": "illustration-sign-in.png",
+          "kind": "regular"
+        },
+        {
           "name": "illustration-sign.png",
           "kind": "regular"
         },

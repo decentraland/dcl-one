@@ -359,6 +359,16 @@ describe('the purchase dialog', () => {
     expect(h.onSignIn).toHaveBeenCalled()
   })
 
+  it('draws the design’s illustration above Sign in to buy and Purchase in progress, hidden from screen readers', () => {
+    const drawn = (title: string) =>
+      screen.getByRole('dialog', { name: title }).querySelector<HTMLImageElement>('[aria-hidden="true"] > img')?.getAttribute('src') ?? ''
+    show({ step: 'signIn' })
+    expect(drawn('Sign in to buy')).toMatch(/illustration-sign-in\.png$/)
+    cleanup()
+    show({ step: 'pending' })
+    expect(drawn('Purchase in progress')).toMatch(/illustration-pending\.png$/)
+  })
+
   describe('Buy Item with its payment options', () => {
     const MANA = 10n ** 18n
     const credits = { price: 500, balance: 700, pays: true }
