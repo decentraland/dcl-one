@@ -248,11 +248,7 @@ async fn five_per_batch_with_a_crash_retry_refusal_and_no_shadow_promotion() {
 }
 
 async fn reserve(pool: &PgPool, s: &Settings, at: i64) -> Result<Vec<Event>> {
-    let keys = delivery::reserve(pool, s, at, None)
-        .await?
-        .into_iter()
-        .map(|e| e.identity)
-        .collect::<Vec<_>>();
+    let keys = delivery::reserve(pool, s, at, None).await?;
     delivery::reserve(pool, s, at, Some(&keys)).await
 }
 
@@ -269,7 +265,8 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     let mut e = event("purchase", at);
     e.data["address"] = Value::Null;
     e.data["method"] = json!("unknown");
-    e.data["block"] = json!(123);
+    e.data["payment"] = json!("Payment details unavailable");
+    e.data["block"] = json!(122);
     e.data["hash"] = json!(hash);
     e.data["lines"] = json!([{"contract":ADDRESS,"item":"42","label":"Wearable"}]);
     e.data["funding"] = json!({"manager":ADDRESS,"buyer":ADDRESS,"topup":"10000000000000000000","coverage":"40","salts":[salt]});
@@ -323,6 +320,16 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
         .execute(pool)
         .await
         .unwrap();
+    // The original location cannot use a valid settlement at 123.
+    sqlx::query("UPDATE credits.shop_activity SET data=data||$1 WHERE identity='purchase'")
+        .bind(json!({"signer":ADDRESS,"marketplace":venue,"signature":digest}))
+        .execute(pool)
+        .await
+        .unwrap();
+    chain::resolve(pool, &s).await.unwrap();
+    assert_eq!(method().await.unwrap(), "unknown");
+    e.data["block"] = json!(123);
+    admit(pool, &s, &e).await.unwrap();
     for (signer, marketplace, signature, expected) in [
         (venue, venue, digest.as_str(), "unknown"),
         (ADDRESS, ADDRESS, &digest, "unknown"),
@@ -357,6 +364,20 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     })
     .await
     .unwrap();
+    // The previously valid debit cannot be reused at another block,
+    // even if the purchase itself and manager split remain unchanged.
+    e.data["block"] = json!(124);
+    admit(pool, &s, &e).await.unwrap();
+    chain::resolve(pool, &s).await.unwrap();
+    let pending: Value =
+        sqlx::query_scalar("SELECT data FROM credits.shop_activity WHERE identity='purchase'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(pending["method"], "unknown");
+    assert_eq!(pending["payment"], "Payment details unavailable");
+    assert!(pending["address"].is_null() && pending["profile"].is_null());
+    assert!(pending["funding"].is_object());
     db.drop().await;
 }
 
@@ -936,6 +957,10 @@ async fn receipt_siblings_move_independently_of_their_frozen_cards() {
 }
 
 async fn put_order(pool: &PgPool, hash: &str, block: i64, index: i32, at: i64, price: i64) {
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,tx_hash,detail)
+       VALUES('matic',$1,$2,$3,'order_successful',$4,$4,42,$5,$6)
+       ON CONFLICT(network,block_number,log_index) DO UPDATE SET tx_hash=excluded.tx_hash,detail=excluded.detail")
+       .bind(block).bind(index).bind(at).bind(ADDRESS).bind(hash).bind(format!("0x{:064x}",9)).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('matic',$1,$2,$3,$4,'order',$5)")
         .bind(block).bind(index).bind(hash).bind(ADDRESS).bind(at).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,settled) VALUES('matic',$1,$2,0,$3,$4::bigint,$3,true)")
@@ -1026,7 +1051,7 @@ async fn a_rewrite_before_first_proof_requires_an_unambiguous_purchase() {
         let i = fact["log_index"].as_u64().unwrap();
         assert_eq!(fact["facts"]["relocation"], !matches!(i, 5 | 7));
         if matches!(i, 5 | 7) {
-            assert_eq!(fact["facts"]["venueLogs"], if i == 5 { 1 } else { 2 });
+            assert!(fact["facts"]["observedDays"].is_object());
         }
         let hash = fact["tx_hash"].as_str().unwrap();
         let ordinal = usize::from(matches!(i, 7 | 9));
@@ -1272,7 +1297,7 @@ async fn idle_activation_and_send_locks() {
     }
     let due = event("live-purchase", at);
     admit(pool, &s, &due).await.unwrap();
-    let ids = [due.identity];
+    let ids = [due];
     let (a, b) = tokio::join!(
         delivery::reserve(pool, &s, at, Some(&ids)),
         delivery::reserve(pool, &s, at, Some(&ids))
@@ -1535,12 +1560,12 @@ async fn prior_raw_signature_cannot_mask_an_order_or_admit_a_replacement_swap() 
 
 #[tokio::test]
 async fn both_lanes_retain_the_original_trade_until_matching_is_complete() {
-    for sales_late in [false, true] {
-        rewind_shared_trade(sales_late).await;
+    for late in ["none", "sale", "raw", "absent"] {
+        rewind_shared_trade(late).await;
     }
 }
 
-async fn rewind_shared_trade(sales_late: bool) {
+async fn rewind_shared_trade(late: &str) {
     let Some(db) = OwnDatabase::create("activity_both_rewind").await else {
         return;
     };
@@ -1554,7 +1579,8 @@ async fn rewind_shared_trade(sales_late: bool) {
         .unwrap();
     let hash = format!("0x{:064x}", 7);
     let venue = crate::market::trade_events::marketplaces(net)[0].0;
-    for (block, orders) in [(41, vec![(1, 8)]), (46, vec![(6, 9), (7, 8)])] {
+    ledger::start(pool, false, at - 20, 0).await.unwrap();
+    for (block, orders) in [(41, vec![(1, 8)]), (557, vec![(6, 9), (7, 8)])] {
         sqlx::query("DELETE FROM shop.sale_execution")
             .execute(pool)
             .await
@@ -1575,35 +1601,46 @@ async fn rewind_shared_trade(sales_late: bool) {
             .execute(pool)
             .await
             .unwrap();
-        if block == 46 {
-            sqlx::query(
-                "UPDATE shop.chain_cursor SET last_block=47,folded_block=47 WHERE network='matic'",
-            )
-            .execute(pool)
-            .await
-            .unwrap();
-            if sales_late {
+        if block == 557 {
+            sqlx::query("UPDATE shop.chain_cursor SET last_block=557,folded_block=557 WHERE network='matic'").execute(pool).await.unwrap();
+            if late == "absent" {
                 sqlx::query("DELETE FROM shop.sale_publication WHERE network='matic'")
                     .execute(pool)
                     .await
                     .unwrap();
-                chain::observe(pool, &s, net, at - 20, 47, at)
+                chain::observe(pool, &s, net, at - 20, 557, at)
                     .await
                     .unwrap();
-                let raw: Value = sqlx::query_scalar(
-                    "SELECT fact FROM credits.shop_activity_proof WHERE log_index=7",
+            } else if late != "none" {
+                sqlx::query(
+                    "UPDATE credits.shop_activity_progress SET position=44 WHERE source=$1",
                 )
-                .fetch_one(pool)
+                .bind(format!("matic:{late}"))
+                .execute(pool)
                 .await
                 .unwrap();
-                assert_eq!(raw["facts"]["sourceKind"], "raw");
-                assert_eq!(raw["facts"]["trackedBoth"], true);
             }
-            test_support::publish(pool, net, 47).await;
+            test_support::publish(pool, net, 557).await;
         }
-        chain::observe(pool, &s, net, at - 20, 47, at)
+        chain::observe(pool, &s, net, at - 20, 557, at)
             .await
             .unwrap();
+        if block == 557 && matches!(late, "raw" | "sale") {
+            let first: Value = sqlx::query_scalar(
+                "SELECT fact FROM credits.shop_activity_proof WHERE log_index=7",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                first["facts"]["sourceKind"],
+                if late == "sale" { "raw" } else { "sale" }
+            );
+            assert_eq!(first["facts"]["trackedBoth"], true);
+            chain::observe(pool, &s, net, at - 20, 557, at)
+                .await
+                .unwrap();
+        }
     }
     let queue: Vec<Value> =
         sqlx::query_scalar("SELECT fact FROM credits.shop_activity_proof ORDER BY log_index")
@@ -1613,10 +1650,213 @@ async fn rewind_shared_trade(sales_late: bool) {
     assert_eq!(queue.len(), 2);
     assert_eq!(queue[0]["facts"]["relocation"], true);
     assert_eq!(queue[1]["facts"]["relocation"], false);
-    assert_eq!(
-        queue[1]["facts"]["sourceKind"],
-        if sales_late { "sale" } else { "both" }
-    );
+    assert_eq!(queue[1]["facts"]["sourceKind"], "both");
     assert_eq!(queue[1]["facts"]["trackedBoth"], true);
+    let mut e = proven_order(&hash, 1, &queue[1]);
+    e.data = queue[1]["facts"].clone();
+    e.data["block"] = json!(557);
+    e.data["index"] = json!(7);
+    e.data["hash"] = json!(hash);
+    e.data["venue"] = json!("trade");
+    e.data["network"] = json!("matic");
+    e.data["method"] = json!("unknown");
+    chain::consume(pool, &s, net, &queue[1], at, Some(&e))
+        .await
+        .unwrap();
+    let mut sibling = proven_order(
+        &hash,
+        2,
+        &json!({"block_number":557,"log_index":8,"block_time":at}),
+    );
+    sibling.data["sourceKind"] = json!("sale");
+    admit(pool, &s, &sibling).await.unwrap();
+    let flags: Vec<(bool, bool)> =
+        sqlx::query_as("SELECT saw_sale,saw_raw FROM credits.shop_activity ORDER BY identity")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(flags, [(true, true), (true, false)]);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn fresh_admitted_repaired_purchase_dispatches_once() {
+    replay_order(false).await;
+    replay_order(true).await;
+}
+async fn replay_order(replaced: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let Some(db) = OwnDatabase::create("activity_repaired_send").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut s = config();
+    let at = Utc::now().timestamp();
+    let net = ChainNet::Matic;
+    let h = format!("0x{:064x}", 7);
+    let venue = crate::market::nft_index::deployments::Deployments::mainnet(net).markets[0].0;
+    let height = Arc::new(AtomicU64::new(41));
+    let choice = height.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let settings = Arc::get_mut(&mut s).unwrap();
+    settings.endpoints[1] = url.clone();
+    settings.manager = Some(ADDRESS.into());
+    let buyer = format!("0x{:040x}", 2);
+    let seller = format!("0x{:040x}", 1);
+    let mana = crate::market::listings::mana_token(net.chain_id()).unwrap();
+    let txhash = h.clone();
+    let app=axum::Router::new().route("/", axum::routing::post(move |axum::Json(q):axum::Json<Value>| {
+        let n=choice.load(Ordering::SeqCst); let hash=txhash.clone(); async move {
+            let id=if replaced && n==42 {10} else {9};
+            let b=format!("0x{n:x}"); let bh=format!("0x{n:064x}"); let block_time=format!("0x{at:x}");
+            let result=match q["method"].as_str().unwrap() {
+                "eth_chainId"=>json!("0x89"),
+                "eth_getBlockByNumber"=>json!({"number":if q["params"][0]=="finalized"{"0x2d"}else{b.as_str()},"timestamp":block_time,"hash":bh}),
+                _=>json!({"transactionHash":hash,"blockNumber":b,"blockHash":bh,"status":"0x1","logs":[{"address":venue,"blockNumber":b,"blockHash":bh,"transactionHash":hash,"logIndex":"0x5","topics":[crate::market::nft_index::TOPIC_ORDER_SUCCESSFUL,format!("0x{:064x}",42),format!("0x{:064x}",1),format!("0x{:064x}",2)],"data":format!("0x{id:064x}{:064x}{:064x}",2,100)}]})
+            };
+            axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":result}))
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = crate::http::Outbound::for_tests();
+    let rpc = crate::chain_index::rpc::Rpc::at(&http, &url);
+    ledger::start(pool, false, at - 20, 0).await.unwrap();
+    test_support::publish(pool, net, 45).await;
+    chain::observe(pool, &s, net, at - 20, 40, at)
+        .await
+        .unwrap();
+    let mut stale = Vec::new();
+    for n in [41, 42] {
+        height.store(n, Ordering::SeqCst);
+        sqlx::query("DELETE FROM shop.sale_execution")
+            .execute(pool)
+            .await
+            .unwrap();
+        put_order(pool, &h, i64::try_from(n).unwrap(), 5, at, 100).await;
+        sqlx::query("UPDATE shop.sale_execution SET venue=$1")
+            .bind(venue)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.sale_payment SET payer=$1,beneficiary=$2,currency=$3")
+            .bind(&buyer)
+            .bind(&seller)
+            .bind(mana)
+            .execute(pool)
+            .await
+            .unwrap();
+        if n == 42 {
+            if replaced {
+                sqlx::query("UPDATE shop.nft_event SET detail=$1 WHERE block_number=42")
+                    .bind(format!("0x{:064x}", 10))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            test_support::publish(pool, net, 45).await;
+        }
+        chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
+        if replaced && n == 42 {
+            assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+            let unchanged:(bool,String)=sqlx::query_as("SELECT canonical IS NULL,data->>'executionId' FROM credits.shop_activity WHERE kind='sale'").fetch_one(pool).await.unwrap();
+            assert_eq!(unchanged, (true, format!("0x{:064x}", 9)));
+            server.abort();
+            db.drop().await;
+            return;
+        }
+        let loc:String=sqlx::query_scalar("SELECT canonical->>'block' FROM credits.shop_activity WHERE kind='sale' AND state='pending' AND batch IS NULL").fetch_one(pool).await.unwrap();
+        assert_eq!(loc, n.to_string());
+        if n == 41 {
+            sqlx::query("UPDATE credits.shop_activity SET due=$1")
+                .bind(at)
+                .execute(pool)
+                .await
+                .unwrap();
+            stale = delivery::reserve(pool, &s, at, None).await.unwrap();
+            assert_eq!(stale.len(), 1);
+        } else {
+            assert!(
+                delivery::reserve(pool, &s, at, Some(&stale))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+    sqlx::query("UPDATE credits.shop_activity SET due=$1")
+        .bind(at)
+        .execute(pool)
+        .await
+        .unwrap();
+    let dispatched = delivery::dispatch(pool, &s, &http).await.unwrap();
+    assert_eq!(dispatched, 1);
+    let before: (String, Value, uuid::Uuid) =
+        sqlx::query_as("SELECT state,data,batch FROM credits.shop_activity WHERE kind='sale'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(before.0, "shadow");
+    assert_eq!(before.1["block"], 41);
+    assert_eq!(before.1["address"], buyer);
+    assert_eq!(before.1["method"], "MANA");
+    test_support::publish(pool, net, 45).await;
+    chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
+    assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+    let after: (String, Value, uuid::Uuid) =
+        sqlx::query_as("SELECT state,data,batch FROM credits.shop_activity WHERE kind='sale'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after);
+    server.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn historical_overlap_survives_a_single_current_source_and_does_not_reopen_delivery() {
+    let Some(db) = OwnDatabase::create("activity_historical_overlap").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    ledger::start(pool, false, at - 20, 0).await.unwrap();
+    for (i, lane) in ["sale", "raw"].into_iter().enumerate() {
+        let hash = format!("0x{i:064x}");
+        let fact = json!({"block_number":42,"log_index":i,"block_time":at,"facts":{"sourceKind":lane,"trackedBoth":true}});
+        let mut e = proven_order(&hash, 0, &fact);
+        e.data = json!({"sourceKind":lane,"trackedBoth":true,"network":"matic","block":42,"index":i,
+            "venue":"trade","hash":hash,"window":at,"method":"unknown","payment":"Payment details unavailable"});
+        sqlx::query("INSERT INTO credits.shop_activity_proof(epoch,live,network,block_number,log_index,observed,due,fact) VALUES(0,false,'matic',42,$1,$2,$2,$3)")
+            .bind(i32::try_from(i).unwrap()).bind(at).bind(&fact).execute(pool).await.unwrap();
+        chain::consume(pool, &s, ChainNet::Matic, &fact, at, Some(&e))
+            .await
+            .unwrap();
+        let flags: (bool, bool, String) = sqlx::query_as(
+            "SELECT saw_sale,saw_raw,data->>'method' FROM credits.shop_activity WHERE identity=$1",
+        )
+        .bind(&e.identity)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(flags, (true, true, "unknown".into()));
+        let rows = reserve(pool, &s, at + 10 * i64::try_from(i).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        delivery::finish(
+            pool,
+            &s,
+            rows[0].batch.unwrap(),
+            at,
+            delivery::Outcome::Shadow,
+        )
+        .await
+        .unwrap();
+        e.data["block"] = json!(43);
+        admit(pool, &s, &e).await.unwrap();
+        assert!(reserve(pool, &s, at + 20).await.unwrap().is_empty());
+    }
     db.drop().await;
 }

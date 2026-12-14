@@ -6417,7 +6417,18 @@ by ID, even at the same coordinates. Unseen siblings cannot open
 a dispatch during repair. Non-trade first admissions after a move check
 the decoded receipt payload against the matched purchase. Header and
 receipt results, including failures, are shared only within one network
-scan. Dispatch checks the canonical header independently. An unchanged
+scan. Dispatch checks the latest verified location, publication generation and
+canonical header independently. The final reservation compares the same
+proof again without changing the saved presentation. A changed receipt
+event at the original ordinal invalidates the old purchase. Outstanding
+Credits debits must match the current location and funding proof, which
+the update compares again before accepting the settlement. A location
+or funding change clears any earlier Credits attribution before the first
+reservation. Batched messages retain their saved presentation. Order and bid moves
+require matching execution IDs from the source event and receipt. Store
+matching uses the original Bought ordinals, item, recipient and price of
+each verified Shop line, independent of later settlement fields. Historical
+overlap flags never establish payment. An unchanged
 activation and an idle send queue need no exclusive progress row lock.
 The receipt index finds siblings when the new position displaces the
 previous owner of a block-global log index. An older activation cannot reserve

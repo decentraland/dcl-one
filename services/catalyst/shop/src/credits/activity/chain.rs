@@ -331,18 +331,29 @@ fn verify_rebound(f: &Fact, log: &RpcLog) -> Result<()> {
     let agrees = match f.kind.as_str() {
         "store" => {
             let (_, items) = sales_index::decode_bought(log)?.context("missing Bought")?;
-            !items.is_empty()
-                && lines.as_array().is_some_and(|l| l.len() == items.len())
-                && money.as_array().is_some_and(|m| m.len() == items.len())
-                && items
-                    .iter()
-                    .enumerate()
-                    .all(|(i, (contract, item, to, price))| {
-                        lines[i]["contract"] == contract.as_str()
-                            && lines[i]["item"] == item.as_str()
-                            && lines[i]["recipient"] == to.as_str()
-                            && money[i][2] == price.as_str()
-                    })
+            // The fold admits Shop lines only, and keeps their original
+            // Bought ordinal even if an earlier line belongs elsewhere.
+            let tracked = lines.as_array().context("missing Shop lines")?;
+            let legs = money.as_array().context("missing consideration")?;
+            !tracked.is_empty()
+                && legs.len() == tracked.len()
+                && tracked.iter().all(|line| {
+                    let Some(i) = line["ordinal"]
+                        .as_u64()
+                        .and_then(|i| usize::try_from(i).ok())
+                    else {
+                        return false;
+                    };
+                    let Some((contract, item, to, price)) = items.get(i) else {
+                        return false;
+                    };
+                    line["contract"] == contract.as_str()
+                        && line["item"] == item.as_str()
+                        && line["recipient"] == to.as_str()
+                        && legs
+                            .iter()
+                            .any(|leg| leg[0] == line["ordinal"] && leg[2] == price.as_str())
+                })
         }
         "name_fee" => {
             let n = ethereum_sales::decode_name(log, f.block_time)?;
@@ -352,7 +363,7 @@ fn verify_rebound(f: &Fact, log: &RpcLog) -> Result<()> {
                 && d["gross"] == n.price
         }
         "order" | "bid" => {
-            let (contract, token, buyer, seller, price) = if f.kind == "order" {
+            let (contract, token, buyer, seller, price, id) = if f.kind == "order" {
                 let v = nft_index::decode_log(log, f.block_time)?.context("missing order")?;
                 (
                     v.contract_address,
@@ -360,6 +371,7 @@ fn verify_rebound(f: &Fact, log: &RpcLog) -> Result<()> {
                     v.to_address,
                     v.from_address,
                     v.amount,
+                    v.detail,
                 )
             } else {
                 let v = sales_index::decode_log(log, f.block_time)?.context("missing bid")?;
@@ -369,9 +381,12 @@ fn verify_rebound(f: &Fact, log: &RpcLog) -> Result<()> {
                     Some(v.buyer),
                     v.seller,
                     v.price,
+                    v.bid_id,
                 )
             };
-            lines[0]["contract"] == contract
+            id.is_some()
+                && d["executionId"] == json!(id)
+                && lines[0]["contract"] == contract
                 && lines[0]["token"] == token
                 && buyer.is_some()
                 && lines[0]["recipient"] == json!(buyer)
@@ -383,6 +398,18 @@ fn verify_rebound(f: &Fact, log: &RpcLog) -> Result<()> {
         _ => false,
     };
     ensure!(agrees, "changed purchase evidence");
+    Ok(())
+}
+
+fn unique_rebound(net: ChainNet, f: &Fact, logs: &[RpcLog], pos: usize) -> Result<()> {
+    verify_rebound(f, &logs[pos])?;
+    ensure!(
+        !logs.iter().enumerate().any(|(i, l)| i != pos
+            && l.address.eq_ignore_ascii_case(&f.venue)
+            && sale_fold::venue_event(net, l) == Some(&f.kind)
+            && verify_rebound(f, l).is_ok()),
+        "ambiguous purchase in receipt"
+    );
     Ok(())
 }
 
@@ -443,20 +470,16 @@ async fn enrich(
         .context("missing activity receipt")?;
     let logs = receipt(&reply["result"], &f.tx_hash, f.block_number, &header.hash)?;
     let pos = anchor(net, f, &logs)?;
-    if let Some(expected) = f.facts["venueLogs"].as_u64() {
-        verify_rebound(f, &logs[pos])?;
-        let count = logs
-            .iter()
-            .filter(|l| {
-                l.address.eq_ignore_ascii_case(&f.venue)
-                    && sale_fold::venue_event(net, l) == Some(&f.kind)
-            })
-            .count();
-        ensure!(
-            u64::try_from(count)? == expected,
-            "incomplete venue evidence"
-        );
+    if f.kind != "trade" && f.facts["observedDays"].is_object() {
+        unique_rebound(net, f, &logs, pos)?;
     }
+    // A replacement can keep the transaction and ordinal but change the
+    // execution. Bind the saved card to the event bytes, excluding all
+    // block coordinates and the transaction's other logs.
+    let log = &logs[pos];
+    let evidence =
+        serde_json::to_string(&(&log.address, &log.topics, &log.data))?.to_ascii_lowercase();
+    f.facts["eventDigest"] = json!(format!("{:#x}", keccak256(evidence)));
     f.facts["hash"] = json!(f.tx_hash);
     f.facts["blockHash"] = json!(header.hash);
     f.facts["block"] = json!(f.block_number);
@@ -612,6 +635,37 @@ fn matches_observation(old: &Fact, new: &Fact) -> bool {
             && old.facts["signature"].is_string()
             && same(&["raw", "signature", "signer"]);
     }
+    if old.kind == "store" {
+        // Settlement and Issue evidence may arrive later. Neither the
+        // assigned token nor the settlement payer identifies the Bought.
+        let cart = |f: &Fact| -> Option<Vec<Value>> {
+            let legs = f.facts["consideration"].as_array()?;
+            let lines = f.facts["lines"].as_array()?;
+            if lines.is_empty() || lines.len() != legs.len() {
+                return None;
+            }
+            lines
+                .iter()
+                .map(|a| {
+                    let p = legs.iter().find(|p| p[0] == a["ordinal"])?;
+                    Some(json!([
+                        a["ordinal"],
+                        a["contract"],
+                        a["item"],
+                        a["recipient"],
+                        p[1],
+                        p[2]
+                    ]))
+                })
+                .collect()
+        };
+        return cart(old).is_some_and(|c| cart(new) == Some(c));
+    }
+    if matches!(old.kind.as_str(), "order" | "bid")
+        && (!old.facts["executionId"].is_string() || !same(&["executionId"]))
+    {
+        return false;
+    }
     if !old.facts["consideration"].is_array()
         || !same(&["consideration", "name", "caller", "beneficiary"])
     {
@@ -735,16 +789,7 @@ async fn relocated(
                     .count()
                     == 1
             });
-        if let Some((i, new)) = unique {
-            let count = out
-                .iter()
-                .filter(|f| f.tx_hash == new.tx_hash && f.kind == new.kind && f.venue == new.venue)
-                .count();
-            // The raw lane is signature-scoped and the sale fold omits
-            // mixed swaps. Trade proof decodes and checks the actual log.
-            if new.kind != "trade" {
-                out[i].facts["venueLogs"] = json!(count);
-            }
+        if let Some((i, _)) = unique {
             out[i].facts["relocation"] = json!(false);
             // Remember which scans saw this transaction before the
             // rewind, without treating that as current payment evidence.
@@ -757,7 +802,17 @@ async fn relocated(
                 .unwrap_or_default();
             days.insert(old.block_time.div_euclid(86400).to_string(), json!(true));
             out[i].facts["observedDays"] = Value::Object(days);
-            matched_ids.push(*id);
+            // If the other feed already holds this same replacement,
+            // let queue merge the two observations at its active target.
+            let merge_here = old.facts["unresolved"] != true
+                && ((lane == "sale" && old.facts["sourceKind"] == "raw")
+                    || (lane == "raw" && old.facts["sourceKind"] == "sale"))
+                && old.block_number == out[i].block_number
+                && old.log_index == out[i].log_index
+                && old.block_time == out[i].block_time;
+            if !merge_here {
+                matched_ids.push(*id);
+            }
         } else {
             // Do not let an old coordinate prove an inserted sibling.
             sqlx::query("UPDATE credits.shop_activity_proof SET fact=jsonb_set(fact,'{facts,unresolved}','true') WHERE id=$1")
@@ -860,9 +915,6 @@ pub(super) async fn observe(
                     );
                     if f.facts["relocation"] != true {
                         existing.facts["relocation"] = json!(false);
-                    }
-                    if f.facts["venueLogs"].is_number() {
-                        existing.facts["venueLogs"] = f.facts["venueLogs"].clone();
                     }
                     if let Some(other) = f.facts["observedDays"].as_object() {
                         let mut days = existing.facts["observedDays"]
@@ -1186,7 +1238,11 @@ pub(super) async fn current(
     http: &crate::http::Outbound,
     e: &Event,
 ) -> Result<Option<bool>> {
-    let Some(block) = e.data["block"].as_i64() else {
+    let validation = &e.data["validation"];
+    let Some(block) = validation["block"].as_i64() else {
+        if e.data["block"].is_number() {
+            return Ok(None);
+        }
         return if e.kind == super::alerts::REPEATED_EXPIRY {
             Ok(Some(super::ledger::unresolved(pool, e).await?))
         } else {
@@ -1200,10 +1256,10 @@ pub(super) async fn current(
         .await?;
     let (sale, raw, collection, generation) = heights(&mut tx, net).await?;
     tx.commit().await?;
-    if e.data["generation"].is_string() && e.data["generation"] != json!(generation) {
+    if validation["generation"].is_string() && validation["generation"] != json!(generation) {
         return Ok(None);
     }
-    let height = match e.field("sourceKind") {
+    let height = match validation["sourceKind"].as_str().unwrap_or_default() {
         "raw" => raw,
         "collection" => collection,
         _ => sale,
@@ -1214,16 +1270,21 @@ pub(super) async fn current(
     let i = usize::from(net == ChainNet::Matic);
     let rpc = Rpc::at(http, &s.endpoints[i]);
     let header = rpc.block_header(u64::try_from(block)?).await?;
-    Ok(Some(header.hash.eq_ignore_ascii_case(e.field("blockHash"))))
+    Ok(Some(
+        validation["blockTime"] == header.timestamp
+            && validation["blockHash"]
+                .as_str()
+                .is_some_and(|h| header.hash.eq_ignore_ascii_case(h)),
+    ))
 }
 
 pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
     let live = s.live;
-    let pending=sqlx::query_as::<_,Event>("SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity
-        WHERE live=$1 AND epoch=$2 AND state='pending' AND kind='sale' AND data?'funding' AND batch IS NULL ORDER BY due LIMIT 50")
+    let pending=sqlx::query_as::<_,Event>("SELECT identity,kind,occurred,due,data||jsonb_build_object('validation',canonical) AS data,batch FROM credits.shop_activity
+        WHERE live=$1 AND epoch=$2 AND state='pending' AND kind='sale' AND data?'funding' AND jsonb_typeof(canonical->'funding')='object' AND batch IS NULL ORDER BY due LIMIT 50")
         .bind(live).bind(s.activation).fetch_all(pool).await?;
     for e in pending {
-        let funding = &e.data["funding"];
+        let funding = &e.data["validation"]["funding"];
         let salts: Vec<_> = funding["salts"]
             .as_array()
             .into_iter()
@@ -1251,7 +1312,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
             AND (SELECT count(*) FROM authorized)=(SELECT count(*) FROM credits.authorization_lines WHERE authorization_id=ANY($1))
             AND EXISTS (SELECT FROM expected) AND NOT EXISTS ((TABLE expected EXCEPT ALL SELECT contract,item FROM authorized)
                UNION ALL (SELECT contract,item FROM authorized EXCEPT ALL TABLE expected))")
-            .bind(salts).bind(e.field("hash")).bind(buyer).bind(e.data["block"].as_i64()).bind(funding["manager"].as_str())
+            .bind(salts).bind(e.field("hash")).bind(buyer).bind(e.data["validation"]["block"].as_i64()).bind(funding["manager"].as_str())
             .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).bind(e.data["marketplace"].as_str()).bind(e.data["signer"].as_str()).fetch_optional(pool).await?;
         let Some(total) = total else { continue };
         let topup = funding["topup"].as_str().context("missing top-up")?;
@@ -1264,8 +1325,8 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
             )
         };
         let patch = json!({"method":method,"payment":payment,"address":buyer});
-        let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND epoch=$4 AND identity=$2 AND state='pending' AND batch IS NULL")
-            .bind(live).bind(&e.identity).bind(patch).bind(s.activation).execute(pool).await?;
+        let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND epoch=$4 AND identity=$2 AND state='pending' AND batch IS NULL AND canonical=$5 AND data?'funding'")
+            .bind(live).bind(&e.identity).bind(patch).bind(s.activation).bind(&e.data["validation"]).execute(pool).await?;
         if updated.rows_affected() == 1 {
             super::cards::decorate(pool.clone(), live, e.identity, buyer.to_owned())
         }
@@ -1564,7 +1625,7 @@ mod tests {
                 .unwrap();
         assert_eq!(rows, [(true, true, "MANA".to_owned())]);
         assert_eq!(
-            super::super::delivery::reserve(pool, &s, at, Some(&[parent.identity]))
+            super::super::delivery::reserve(pool, &s, at, Some(&[parent]))
                 .await
                 .unwrap()
                 .len(),
@@ -1588,11 +1649,11 @@ mod rebound_tests {
         let venue = Deployments::mainnet(ChainNet::Matic).markets[0].0;
         let wallet = format!("0x{:040x}", 1);
         let token = format!("0x{:040x}", 2);
-        let log = |amount: u64| {
+        let log = |order: u64, amount: u64| {
             serde_json::from_value::<RpcLog>(json!({
           "address":venue,"blockNumber":"0x2a","logIndex":"0x5","transactionHash":format!("0x{:064x}",7),
           "topics":[nft_index::TOPIC_ORDER_SUCCESSFUL,format!("0x{:064x}",42),format!("0x{:064x}",1),format!("0x{:064x}",1)],
-          "data":format!("0x{:064x}{:064x}{amount:064x}",9,2)
+          "data":format!("0x{order:064x}{:064x}{amount:064x}",2)
         })).unwrap()
         };
         let fact = Fact {
@@ -1602,10 +1663,167 @@ mod rebound_tests {
             tx_hash: format!("0x{:064x}", 7),
             kind: "order".to_owned(),
             venue: venue.to_owned(),
-            facts: json!({"lines":[{"contract":token,"token":"42","recipient":wallet}],
+            facts: json!({"executionId":format!("0x{:064x}",9),"lines":[{"contract":token,"token":"42","recipient":wallet}],
               "consideration":[[0,"mana","100",wallet,wallet]]}),
         };
-        verify_rebound(&fact, &log(100)).unwrap();
-        assert!(verify_rebound(&fact, &log(200)).is_err());
+        verify_rebound(&fact, &log(9, 100)).unwrap();
+        assert!(verify_rebound(&fact, &log(9, 200)).is_err());
+        assert!(verify_rebound(&fact, &log(10, 100)).is_err());
+        let mut replacement = fact.clone();
+        replacement.facts["executionId"] = json!(format!("0x{:064x}", 10));
+        assert!(!matches_observation(&fact, &replacement));
+    }
+}
+
+#[cfg(test)]
+mod store_replay {
+    use super::*;
+    const LOCAL: &str = "0x0000000000000000000000000000000000000001";
+    const FOREIGN: &str = "0x0000000000000000000000000000000000000002";
+    const BUYER: &str = "0x0000000000000000000000000000000000000003";
+    async fn store_fixture(pool: &PgPool, mixed: bool) -> (Fact, RpcLog) {
+        let hash = format!("0x{:064x}", 7);
+        let mut items = Vec::new();
+        if mixed {
+            items.push((FOREIGN, 9u64, 130u128, BUYER));
+        }
+        items.push((LOCAL, 15, 100, BUYER));
+        let log = sales_index::tests::bought_log(&items, &hash, 42, 5);
+        sqlx::query("INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at) VALUES('matic',$1,137,'collection',$1,$1,'urn:fixture',true,true,true,1,1,1,now())").bind(LOCAL).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('matic',42,5,$1,$2,'store',100)").bind(&hash).bind(sales_index::STORE_MATIC).execute(pool).await.unwrap();
+        for (i, (c, item, price, to)) in items.iter().enumerate() {
+            sqlx::query("INSERT INTO shop.store_sale_line(block_number,bought_log,block_time,ordinal,tx_hash,contract_address,item_id,beneficiary,price) VALUES(42,5,100,$1,$2,$3,$4::bigint,$5,$6::bigint)").bind(i32::try_from(i).unwrap()).bind(&hash).bind(c).bind(i64::try_from(*item).unwrap()).bind(to).bind(i64::try_from(*price).unwrap()).execute(pool).await.unwrap();
+            if *c == LOCAL {
+                sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,beneficiary) VALUES('matic',42,5,$1,$2,$3::bigint,NULL,NULL)").bind(i32::try_from(i).unwrap()).bind(LOCAL).bind(i64::try_from(*price).unwrap()).execute(pool).await.unwrap();
+            }
+        }
+        let fact = rows(
+            &mut pool.acquire().await.unwrap(),
+            ChainNet::Matic,
+            41,
+            42,
+            "sale",
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+        (fact, log)
+    }
+    #[tokio::test]
+    async fn mixed_store_receipt_rebound() {
+        let Some(db) = crate::test_db::OwnDatabase::create("activity_store_mixed").await else {
+            return;
+        };
+        let (f, log) = store_fixture(&db.pool, true).await;
+        assert_eq!(f.facts["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(f.facts["lines"][0]["ordinal"], 1);
+        assert_eq!(
+            sales_index::decode_bought(&log).unwrap().unwrap().1.len(),
+            2
+        );
+        let result = verify_rebound(&f, &log);
+        let foreign =
+            sales_index::tests::bought_log(&[(FOREIGN, 9, 130, BUYER)], &f.tx_hash, 42, 4);
+        unique_rebound(ChainNet::Matic, &f, &[foreign, log.clone()], 1).unwrap();
+        assert!(unique_rebound(ChainNet::Matic, &f, &[log.clone(), log.clone()], 1).is_err());
+        let altered = sales_index::tests::bought_log(
+            &[(FOREIGN, 9, 130, BUYER), (LOCAL, 15, 101, BUYER)],
+            &f.tx_hash,
+            42,
+            5,
+        );
+        assert!(verify_rebound(&f, &altered).is_err());
+        assert!(!f.facts["lines"].to_string().contains(FOREIGN));
+        db.drop().await;
+        assert!(
+            result.is_ok(),
+            "one verified Shop line (ordinal 1), two receipt lines: {result:?}"
+        );
+    }
+    #[tokio::test]
+    async fn store_settlement_progress() {
+        let Some(db) = crate::test_db::OwnDatabase::create("activity_store_refine").await else {
+            return;
+        };
+        let (old, log) = store_fixture(&db.pool, false).await;
+        assert!(verify_rebound(&old, &log).is_ok());
+        sqlx::query("UPDATE shop.sale_payment SET settled=true,payer=$1,beneficiary=$2")
+            .bind(BUYER)
+            .bind(LOCAL)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let new = rows(
+            &mut db.pool.acquire().await.unwrap(),
+            ChainNet::Matic,
+            41,
+            42,
+            "sale",
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+        assert!(verify_rebound(&new, &log).is_ok());
+        let matched = matches_observation(&old, &new);
+        let mut candidate = new.clone();
+        let mut settings = super::super::tests::config();
+        std::sync::Arc::get_mut(&mut settings).unwrap().manager = Some(FOREIGN.to_owned());
+        candidate.facts["currency"] = json!(listings::mana_token(137));
+        funding(&settings, ChainNet::Matic, &mut candidate, &[log]);
+        assert_eq!(candidate.facts["address"], BUYER);
+        assert_eq!(candidate.facts["method"], "MANA");
+        db.drop().await;
+        assert!(
+            matched,
+            "same Bought bytes, before={:?} after={:?}",
+            old.facts["consideration"], new.facts["consideration"]
+        );
+    }
+
+    #[test]
+    fn historical_overlap_never_proves_payment() {
+        let mut f = Fact {
+            block_number: 42,
+            log_index: 1,
+            tx_hash: "hash".to_owned(),
+            block_time: 100,
+            kind: "trade".to_owned(),
+            venue: LOCAL.to_owned(),
+            facts: json!({"sourceKind":"raw","trackedBoth":true,"payer":BUYER,"gross":"100","currency":listings::mana_token(137)}),
+        };
+        let mut settings = super::super::tests::config();
+        std::sync::Arc::get_mut(&mut settings).unwrap().manager = Some(FOREIGN.to_owned());
+        funding(&settings, ChainNet::Matic, &mut f, &[]);
+        assert_eq!(f.facts["method"], "unknown");
+        assert!(f.facts["address"].is_null());
+    }
+    #[test]
+    fn same_price_bid_requires_its_own_id() {
+        let accepted = |id| {
+            sales_index::tests::bid_accepted_log(
+                LOCAL,
+                U256::from(42),
+                BUYER,
+                FOREIGN,
+                id,
+                100,
+                42,
+                5,
+            )
+        };
+        let f = Fact {
+            block_number: 42,
+            log_index: 5,
+            block_time: 100,
+            tx_hash: "hash".to_owned(),
+            kind: "bid".to_owned(),
+            venue: sales_index::BID_V2_MATIC.to_owned(),
+            facts: json!({"executionId":format!("0x{}","09".repeat(32)),
+            "lines":[{"contract":LOCAL,"token":"42","recipient":BUYER}],"consideration":[[0,"mana","100",BUYER,FOREIGN]]}),
+        };
+        verify_rebound(&f, &accepted(9)).unwrap();
+        assert!(verify_rebound(&f, &accepted(10)).is_err());
     }
 }

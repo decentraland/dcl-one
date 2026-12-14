@@ -3,9 +3,13 @@
 -- can pay for many NFTs, so aggregate each side independently.
 SELECT e.block_number,e.log_index,e.tx_hash,e.block_time,e.kind,e.venue,
     jsonb_build_object('lines',l.lines,'payer',p.payer,'currency',p.currency,'gross',p.gross,
-        'consideration',p.legs,'settled',p.settled,'primary',l.mint,'payment',p.paid,'broker',b.broker,
+        'executionId',coalesce(o.detail,bid.bid_id),'consideration',p.legs,'settled',p.settled,'primary',l.mint,'payment',p.paid,'broker',b.broker,
         'caller',n.caller,'beneficiary',n.beneficiary,'name',n.name,'raw',t.assets,'signature',t.hashed_signature,'signer',t.signer,'marketplace',t.marketplace_address) facts
 FROM shop.sale_execution e
+LEFT JOIN shop.nft_event o ON e.kind='order' AND o.kind='order_successful'
+    AND (o.network,o.block_number,o.log_index,o.tx_hash)=(e.network,e.block_number,e.log_index,e.tx_hash)
+LEFT JOIN shop.sale_event bid ON e.kind='bid' AND bid.kind='bid_accepted'
+    AND (bid.network,bid.block_number,bid.log_index,bid.tx_hash)=(e.network,e.block_number,e.log_index,e.tx_hash)
 LEFT JOIN shop.name_purchase n ON e.kind='name_fee' AND (n.block_number,n.log_index,n.tx_hash)=(e.block_number,e.log_index,e.tx_hash)
 LEFT JOIN shop.trade_event t ON e.kind='trade' AND (t.network,t.block_number,t.log_index,t.tx_hash)=(e.network,e.block_number,e.log_index,e.tx_hash)
 LEFT JOIN LATERAL (

@@ -197,25 +197,55 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     let age = now - e.occurred;
     let stale = age >= FRESH;
     let lane = e.field("sourceKind");
+    if e.sale() && e.data["eventDigest"].is_string() {
+        let displaced = sqlx::query(
+            "UPDATE credits.shop_activity SET canonical=NULL
+            WHERE live=$1 AND epoch=$2 AND identity=$3 AND data?'eventDigest' AND
+              (data->>'eventDigest'<>$4 OR (data->>'executionId') IS DISTINCT FROM $5)",
+        )
+        .bind(s.live)
+        .bind(s.activation)
+        .bind(&e.identity)
+        .bind(e.field("eventDigest"))
+        .bind(e.data["executionId"].as_str())
+        .execute(&mut *conn)
+        .await?;
+        if displaced.rows_affected() != 0 {
+            clear_displaced(conn, s, e).await?;
+            return Ok(false);
+        }
+    }
     // Observation flags are independent of the frozen presentation. A
     // later lane can close the overlap without reopening a delivery.
     let row=sqlx::query("INSERT INTO credits.shop_activity AS a
         (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw,canonical,canonical_time)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash') END,$4)
+            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
           canonical=excluded.canonical, canonical_time=excluded.canonical_time,
           saw_sale=a.saw_sale OR excluded.saw_sale, saw_raw=a.saw_raw OR excluded.saw_raw,
-          data=CASE WHEN a.state='pending' AND a.batch IS NULL AND NOT a.saw_sale AND excluded.saw_sale
+          data=CASE WHEN a.state='pending' AND a.batch IS NULL AND a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both')
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
+             WHEN a.state='pending' AND a.batch IS NULL AND a.kind='sale'
+               AND (jsonb_typeof(a.canonical->'funding')='object' OR jsonb_typeof(excluded.canonical->'funding')='object'
+                    OR a.data->>'method' IN ('Credits','Credits + MANA'))
+               AND (a.canonical->'block' IS DISTINCT FROM excluded.canonical->'block'
+                    OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
+                    OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding')
+             THEN (a.data - ARRAY['address','profile','method','payment','funding'])
+                 || jsonb_strip_nulls(jsonb_build_object('address',excluded.data->'address',
+                    'method',excluded.data->'method','payment',excluded.data->'payment','funding',excluded.data->'funding'))
              ELSE a.data END
           WHERE a.epoch=excluded.epoch AND
+              (a.data->>'eventDigest') IS NOT DISTINCT FROM (excluded.data->>'eventDigest') AND
               ((excluded.canonical IS NOT NULL AND (a.canonical IS DISTINCT FROM excluded.canonical OR a.canonical_time IS DISTINCT FROM excluded.canonical_time))
+               OR (a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both'))
                OR (NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
         .bind(e.due.min(e.occurred+FRESH-30)).bind(&e.data)
         .bind(if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
-        .bind(matches!(lane,"sale"|"both")).bind(matches!(lane,"raw"|"both"))
+        .bind(matches!(lane,"sale"|"both") || e.data["trackedBoth"]==true)
+        .bind(matches!(lane,"raw"|"both") || e.data["trackedBoth"]==true)
         .execute(&mut *conn).await?;
     if row.rows_affected() == 1 {
         // A re-included receipt can occupy an old sibling's global log
