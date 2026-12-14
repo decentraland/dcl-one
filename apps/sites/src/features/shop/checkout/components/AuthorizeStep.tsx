@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Alert, Button, GeneralExternalLink, Modal, ShopManaMark, StepIndicator } from "@dcl/one-ui";
+import { Alert, Button, GeneralExternalLink, Modal, ShopManaMark, Step } from "@dcl/one-ui";
 import { CHAIN, chainLabel } from "@shop/model/chain";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -26,6 +26,7 @@ import {
   DirectGrantInFlightError,
   DirectGrantRecordError,
   DirectGrantUnsettledError,
+  NetworkFeeError,
   type DirectGrantLeg,
 } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import type { DirectApproval } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
@@ -46,9 +47,10 @@ export type AuthorizeStepProps = {
   direct?: DirectApproval;
   /**
    * Grants the approval (lib/authorizations setAuthorization, or grantDirect, which tells `onLeg` which approval the wallet
-   * is about to be asked for); throws on a declined prompt or a failure.
+   * is about to be asked for, once its network fee checked out, and `onCleared` once a clearing mined); throws on a
+   * declined prompt or a failure.
    */
-  grant(onLeg?: (leg: DirectGrantLeg) => void): Promise<void>;
+  grant(onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void): Promise<void>;
   onAuthorized(): void;
   onCancel(): void;
   closeOnEscape?: boolean;
@@ -116,26 +118,34 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
     // A retry names its prompt only once the wallet gets it: nothing is left from the attempt before.
     setProgress(null);
     setAsking(null);
-    let last: DirectGrantLeg | null = null;
+    // Whether a clearing mined in this attempt: told on its own, before the new approval's fee is checked or asked for.
+    let clearedNow = false;
     try {
-      await grant((next) => {
-        const was = last;
-        last = next;
-        if (!shown.current) return;
-        setAsking(next);
-        if (next === "reset") {
-          // A clearing runs: two prompts again, naming the earlier allowance only while it is the one read before.
-          learn({ ...known.current, state: "needed" });
-          setProgress(1);
-        } else if (was === "reset") {
-          // The cap is asked for after a clearing only once that clearing mined: the earlier allowance is gone.
+      await grant(
+        (next) => {
+          if (!shown.current) return;
+          setAsking(next);
+          if (next === "reset") {
+            // A clearing runs: two prompts again, naming the earlier allowance only while it is the one read before.
+            learn({ ...known.current, state: "needed" });
+            setProgress(1);
+          } else if (clearedNow) {
+            setProgress(2);
+          } else {
+            // The cap alone, its attempt's only prompt: after a clearing this step saw mine, still that one.
+            learn({ state: known.current.state === "cleared" || known.current.state === "held-cleared" ? "cleared" : "none", stated: 0n });
+          }
+        },
+        () => {
+          clearedNow = true;
+          if (!shown.current) return;
+          // The clearing mined: the earlier allowance is gone whatever the new approval's check does, and the wallet asks
+          // for nothing until that check passes.
           learn({ state: "cleared", stated: 0n });
-          setProgress(2);
-        } else {
-          // The cap alone, its attempt's only prompt: after a clearing this step saw mine, still that one.
-          learn({ state: known.current.state === "cleared" || known.current.state === "held-cleared" ? "cleared" : "none", stated: 0n });
-        }
-      });
+          setAsking(null);
+          setProgress(null);
+        },
+      );
       if (shown.current) authorized.current();
     } catch (e) {
       if (!shown.current) return;
@@ -145,6 +155,8 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
         const cleared = known.current.state === "cleared" || known.current.state === "held-cleared";
         learn({ state: e.leg === "reset" ? (known.current.state === "checking" ? "checking" : "unknown") : cleared ? "held-cleared" : "held", stated: 0n });
       }
+      // The clearing's own fee didn't check out: the earlier allowance still stands and has to be cleared first.
+      if (e instanceof NetworkFeeError && e.leg === "reset") learn({ ...known.current, state: "needed" });
       setError(
         // The page's own guard refused it before the wallet got it: its words, not the buyer's turn-down.
         e instanceof RefusedBeforeWallet
@@ -159,7 +171,8 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
               e instanceof DirectGrantInFlightError ||
               e instanceof DirectGrantUnsettledError ||
               e instanceof DirectGrantRecordError ||
-              e instanceof AllowanceUnreadError
+              e instanceof AllowanceUnreadError ||
+              e instanceof NetworkFeeError
             ? e.message
             : isAuthorizationPending(e) || e instanceof TxPendingError
               ? "Your approval was sent and is still confirming. Try again in a moment: no second approval goes out until it lands."
@@ -220,7 +233,8 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
         <>
           <Button size="md" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>
           <Button size="md" onClick={() => void authorize()} disabled={busy} data-testid="authorize-step-action">
-            {busy ? "Confirm in your wallet…" : "Approve"}
+            {/* Off the relay's chain the wallet is asked only once its fee checked out: until then it is being checked. */}
+            {busy ? (direct && !asking ? "Checking…" : "Confirm in your wallet…") : "Approve"}
           </Button>
         </>
       }
@@ -275,28 +289,36 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
         </dl>
         {stepped ? (
           <div className={styles.stepsBlock} data-testid="authorize-step-reset">
+            {/* The design system's Step, two of them down this list: each its own state (none is current while the wallet
+                holds no prompt), its words and, while the wallet holds its prompt, the badge that says so. */}
             <ol className={styles.steps} aria-label="In your wallet">
-              <li className={styles.step} aria-current={first === "current" ? "step" : undefined}>
-                <StepIndicator number={1} state={first} />
-                <span>
-                  {first === "done" ? (
-                    "Earlier approval cleared"
-                  ) : clearing.stated > 0n ? (
-                    <>Clear the earlier approval of {mana(clearing.stated)}</>
-                  ) : (
-                    "Clear the earlier approval"
-                  )}
-                  {first === "current" ? <span className={styles.now}>In your wallet</span> : null}
-                </span>
-              </li>
-              <li className={styles.step} aria-current={second === "current" ? "step" : undefined}>
-                <StepIndicator number={2} state={second} />
-                <span>
-                  {/* Held: whether it was sent at all is the alert's to say (a lost wallet reply holds it too). */}
-                  {clearing.state === "held-cleared" ? <>Approval of up to {mana(requiredWei)}: outcome unknown</> : <>Approve up to {mana(requiredWei)}</>}
-                  {second === "current" ? <span className={styles.now}>In your wallet</span> : null}
-                </span>
-              </li>
+              <Step
+                number={1}
+                state={first}
+                label={
+                  <>
+                    {first === "done" ? (
+                      "Earlier approval cleared"
+                    ) : clearing.stated > 0n ? (
+                      <>Clear the earlier approval of {mana(clearing.stated)}</>
+                    ) : (
+                      "Clear the earlier approval"
+                    )}
+                    {first === "current" ? <span className={styles.now}>In your wallet</span> : null}
+                  </>
+                }
+              />
+              <Step
+                number={2}
+                state={second}
+                label={
+                  <>
+                    {/* Held: whether it was sent at all is the alert's to say (a lost wallet reply holds it too). */}
+                    {clearing.state === "held-cleared" ? <>Approval of up to {mana(requiredWei)}: outcome unknown</> : <>Approve up to {mana(requiredWei)}</>}
+                    {second === "current" ? <span className={styles.now}>In your wallet</span> : null}
+                  </>
+                }
+              />
             </ol>
             {clearing.state === "needed" ? (
               <p className={styles.note}>

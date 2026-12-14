@@ -111,8 +111,15 @@ function sentLines(state: PurchaseState | null): Set<string> {
   return new Set((state?.groups ?? []).filter((g) => g.status === "submitted" || g.status === "pending" || g.status === "confirmed").flatMap((g) => g.lineIds));
 }
 
-/** `grant`: `onLeg` is told which approval the wallet is about to be asked for, for an approval off the relay's chain. */
-export type PendingApproval = { request: ApprovalRequest; grant(onLeg?: (leg: DirectGrantLeg) => void): Promise<void>; resolve(granted: boolean): void };
+/**
+ * `grant`: off the relay's chain, `onLeg` is told which approval the wallet is about to be asked for (once its fee checked
+ * out), and `onCleared` once a clearing of the earlier approval mined.
+ */
+export type PendingApproval = {
+  request: ApprovalRequest;
+  grant(onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void): Promise<void>;
+  resolve(granted: boolean): void;
+};
 
 export type CheckoutView = {
   wallet: ShopWalletState;
@@ -525,12 +532,12 @@ export function useCheckout(
       new Promise<boolean>((resolve) => {
         setApproval({
           request,
-          grant: async (onLeg) => {
+          grant: async (onLeg, onCleared) => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
-            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait, onLeg });
+            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait, onLeg, onCleared });
             await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });
           },
           resolve: (granted) => {

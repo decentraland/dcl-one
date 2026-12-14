@@ -80,27 +80,14 @@
 }
 
 .steps {
+  /* The dialog is a brand surface: a step still to come takes the secondary text of that surface, as before. */
+  --dcl-text-secondary: var(--dcl-text-secondary-on-brand);
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-12);
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.step {
-  display: flex;
-  gap: var(--dcl-space-12);
-  align-items: center;
-  color: var(--dcl-text-secondary-on-brand);
-  font-size: var(--dcl-font-size-body-sm);
-  font-weight: 600;
-  line-height: 20px;
-}
-
-.step[aria-current="step"],
-.step:has([data-state="done"]) {
-  color: var(--dcl-text-primary);
 }
 
 .now {

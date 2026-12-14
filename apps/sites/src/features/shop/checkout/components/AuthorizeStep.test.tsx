@@ -13,6 +13,7 @@ import {
   DirectGrantInFlightError,
   DirectGrantRecordError,
   DirectGrantUnsettledError,
+  NetworkFeeError,
   type DirectGrantLeg,
 } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { RefusedBeforeWallet, TxRevertedError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
@@ -216,8 +217,10 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
   /**
    * A grant the test walks: each call announces its legs in turn (a later call takes the last list), each prompt held open
    * until `next`; with `reads`, a call first waits for `next` before its first leg, as a grant reading the allowance does.
+   * A clearing that mined (its prompt let go) is told as cleared before the next leg, as `grantDirect` tells it; with
+   * `checks`, the next leg then waits for `next` too, as its network fee is checked.
    */
-  function walkedGrant(calls: { legs: DirectGrantLeg[]; reads?: boolean }[] = [{ legs: ["reset", "cap"] }]) {
+  function walkedGrant(calls: { legs: DirectGrantLeg[]; reads?: boolean; checks?: boolean }[] = [{ legs: ["reset", "cap"] }]) {
     let step: (() => void) | null = null;
     let fail: ((e: unknown) => void) | null = null;
     let made = 0;
@@ -226,12 +229,16 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
         step = resolve;
         fail = reject;
       });
-    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void) => {
+    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) => {
       const call = calls[Math.min(made++, calls.length - 1)]!;
       if (call.reads) await hold();
       for (const leg of call.legs) {
         onLeg?.(leg);
         await hold();
+        if (leg === "reset") {
+          onCleared?.();
+          if (call.checks) await hold();
+        }
       }
     });
     return { grant, next: () => act(async () => step?.()), fail: (e: unknown) => act(async () => fail?.(e)) };
@@ -253,11 +260,69 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     const { grant, next } = walkedGrant([{ legs: ["reset", "cap"], reads: true }]);
     render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
     await click();
-    expect(button()).toBe("Confirm in your wallet…");
+    // Nothing is in the wallet yet: the button says so, and no step is marked.
+    expect(button()).toBe("Checking…");
     expect(current()).toBe(null);
     expect(steps()).toEqual(["Clear the earlier approval of 0.24 MANA", "Approve up to 2.04 MANA"]);
     await next();
     expect(current()).toBe(1);
+    expect(button()).toBe("Confirm in your wallet…");
+  });
+
+  it("shows the clearing done once it mined, and asks for nothing while the new approval's fee is checked", async () => {
+    const { grant, next } = walkedGrant([{ legs: ["reset", "cap"], checks: true }]);
+    render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
+    await click();
+    expect(current()).toBe(1);
+    await next();
+    expect(steps()).toEqual(["Earlier approval cleared", "Approve up to 2.04 MANA"]);
+    expect(current()).toBe(null);
+    expect(button()).toBe("Checking…");
+    expect(progress()).toBe(null);
+    await next();
+    expect(current()).toBe(2);
+    expect(button()).toBe("Confirm in your wallet…");
+    expect(progress()).toBe("Step 2 of 2: approve up to 2.04 MANA in your wallet.");
+  });
+
+  it("after a clearing mined, a new approval whose fee didn't check out: the clearing shown done, the new one not sent, and a retry asks only for it", async () => {
+    const onAuthorized = vi.fn();
+    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) => {
+      if (grant.mock.calls.length === 1) {
+        onLeg?.("reset");
+        onCleared?.();
+        throw new NetworkFeeError("short", "cap", true, 1);
+      }
+      onLeg?.("cap");
+    });
+    render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={onAuthorized} onCancel={() => {}} />);
+    await click();
+    expect(steps()).toEqual(["Earlier approval cleared", "Approve up to 2.04 MANA"]);
+    expect(current()).toBe(null);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Your earlier MANA approval was cleared, but your wallet doesn't hold enough ETH for the new approval's estimated network fee, so the new one wasn't sent.",
+    );
+    expect(button()).toBe("Approve");
+    expect(onAuthorized).not.toHaveBeenCalled();
+    await click();
+    expect(grant).toHaveBeenCalledTimes(2);
+    expect(onAuthorized).toHaveBeenCalledTimes(1);
+    // The retry asked for the new approval alone: the clearing stays done.
+    expect(steps()?.[0]).toBe("Earlier approval cleared");
+    expect(current()).toBe(2);
+  });
+
+  it("the clearing's own fee didn't check out: it still has to be cleared first, and nothing was asked of the wallet", async () => {
+    const grant = vi.fn(async () => {
+      throw new NetworkFeeError("short", "reset", false, 1);
+    });
+    render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
+    expect(steps()).toBe(null);
+    await click();
+    expect(steps()).toEqual(["Clear the earlier approval", "Approve up to 2.04 MANA"]);
+    expect(current()).toBe(null);
+    expect(progress()).toBe(null);
+    expect(screen.getByRole("alert").textContent).toBe("Your wallet doesn't hold enough ETH for this approval's estimated network fee, so it wasn't sent.");
   });
 
   it("lists no steps, and one confirmation, when there's nothing to clear", () => {
@@ -444,8 +509,8 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
   describe("an approval whose outcome isn't known, holding the next", () => {
     it("held before any prompt, names no earlier allowance and counts no prompts; a later try that clears lists the two steps again", async () => {
       const { grant: walked } = walkedGrant([{ legs: ["reset", "cap"] }]);
-      const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void) =>
-        grant.mock.calls.length > 1 ? walked(onLeg) : Promise.reject(new DirectGrantInFlightError("unknown", "cap")),
+      const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) =>
+        grant.mock.calls.length > 1 ? walked(onLeg, onCleared) : Promise.reject(new DirectGrantInFlightError("unknown", "cap")),
       );
       render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
       await click();
@@ -482,8 +547,8 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
 
     it("after a clearing that mined, a cap of unknown outcome keeps the clearing and leaves whether it was sent to the alert; a retry for the cap alone asks once", async () => {
       const { grant: walked, next, fail } = walkedGrant([{ legs: ["reset", "cap"] }, { legs: ["cap"] }]);
-      const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void) =>
-        grant.mock.calls.length === 2 ? Promise.reject(new DirectGrantInFlightError("sent", "cap")) : walked(onLeg),
+      const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) =>
+        grant.mock.calls.length === 2 ? Promise.reject(new DirectGrantInFlightError("sent", "cap")) : walked(onLeg, onCleared),
       );
       render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
       await click();
@@ -510,8 +575,8 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
       const retries = [new DirectGrantInFlightError("prompt", "cap"), new DirectGrantInFlightError("unknown", "cap")];
       const { grant: walked, next, fail } = walkedGrant([{ legs: ["reset", "cap"] }]);
       // Each retry after the first answer is refused as still held; the last one waits, as a check of it does.
-      const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void) =>
-        grant.mock.calls.length === 1 ? walked(onLeg) : retries.length ? Promise.reject(retries.shift()) : new Promise<void>(() => {}),
+      const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) =>
+        grant.mock.calls.length === 1 ? walked(onLeg, onCleared) : retries.length ? Promise.reject(retries.shift()) : new Promise<void>(() => {}),
       );
       render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
       await click();
@@ -602,7 +667,7 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
   it("keeps a clearing whose outcome isn't known apart from one that mined", async () => {
     const errors = [new DirectGrantInFlightError("sent", "reset")];
     const { grant: walked, fail } = walkedGrant([{ legs: ["reset"] }]);
-    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void) => (grant.mock.calls.length > 1 ? Promise.reject(errors.shift()) : walked(onLeg)));
+    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) => (grant.mock.calls.length > 1 ? Promise.reject(errors.shift()) : walked(onLeg, onCleared)));
     render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
     await click();
     await fail(new DirectGrantUnsettledError(true, "reset"));
@@ -627,8 +692,8 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     ];
     const { grant: walked, fail } = walkedGrant([{ legs: ["reset"] }]);
     let retry = 0;
-    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void) =>
-      grant.mock.calls.length > 1 ? Promise.reject(retries[retry++]![0]) : walked(onLeg),
+    const grant = vi.fn(async (onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void) =>
+      grant.mock.calls.length > 1 ? Promise.reject(retries[retry++]![0]) : walked(onLeg, onCleared),
     );
     render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
     await click();
