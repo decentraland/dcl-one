@@ -324,7 +324,7 @@ async fn a_grant_enqueues_one_receipt_and_one_pass_sends_it() {
     assert!(
         sent[0]
             .html
-            .contains("https://shop.example.org/shop/email/logo.png")
+            .contains("https://node.example.org/notifications/assets/email/logo.png")
     );
     assert_eq!(
         sent[0].args,
