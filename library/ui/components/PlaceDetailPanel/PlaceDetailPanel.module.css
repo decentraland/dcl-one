@@ -126,9 +126,16 @@
   height: 48px;
   padding-inline: 0;
 }
-.body {
+.body,
+.detailThumb {
   position: absolute;
-  inset: 406px 40px 44px;
+  top: 406px;
+  bottom: 44px;
+}
+.body {
+  left: 40px;
+  right: 40px;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -146,9 +153,7 @@
 }
 .detailThumb {
   --scroll-thumb-w: 10px;
-  top: 424px;
   right: 50px;
-  bottom: 62px;
 }
 .section {
   display: flex;

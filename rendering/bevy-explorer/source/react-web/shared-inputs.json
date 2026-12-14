@@ -22581,7 +22581,7 @@
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
-      "sha256": "4d5410e2e7bbaca2baee7f27b2c49ea32521b2d21ec1e7b3bb4cc07632c8489d"
+      "sha256": "d52d6dc02605da52a6d7f9a34d59fc7d498b5b16ef0edb8a49daf4324c3198e5"
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",

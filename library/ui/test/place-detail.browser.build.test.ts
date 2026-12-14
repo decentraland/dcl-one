@@ -53,6 +53,58 @@ describe('when a populated place opens on desktop', () => {
     ).toEqual([458, 320, 40, 406, 1100, 400, 'rgba(0, 0, 0, 0.4)', [100, 100, 100, 100], '-%'])
   })
 
+  it('should drag through the full details region to the last facts without moving Jump In', async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.navigate(browser.origin + '?long')
+    await browser.session.send('Page.bringToFront')
+    await expect
+      .poll(() => browser.evaluate("Boolean(document.querySelector('[data-web] [data-scrolls]'))"))
+      .toBe(true)
+    const start = await browser.evaluate<{
+      x: number
+      y: number
+      bottom: number
+      jump: number
+      fullHeight: boolean
+    }>(`(() => {
+      const panel = document.querySelector('[data-web]')
+      const track = panel.querySelector('[data-scrolls]').getBoundingClientRect()
+      const body = panel.querySelector('[role=region]').getBoundingClientRect()
+      return { x: track.left + track.width / 2, y: track.top + 4, bottom: track.bottom - 1,
+        jump: panel.querySelector('a[href*="/play"]').getBoundingClientRect().top,
+        fullHeight: track.top === body.top && track.bottom === body.bottom }
+    })()`)
+    expect(start.fullHeight).toBe(true)
+    for (const type of ['mousePressed', 'mouseMoved', 'mouseReleased']) {
+      await browser.session.send('Input.dispatchMouseEvent', {
+        type,
+        x: start.x,
+        y: type === 'mousePressed' ? start.y : start.bottom,
+        button: 'left',
+        buttons: type === 'mouseReleased' ? 0 : 1,
+        clickCount: 1
+      })
+    }
+    await expect
+      .poll(() =>
+        browser.evaluate(`(() => {
+      const panel = document.querySelector('[data-web]')
+      const body = panel.querySelector('[role=region]')
+      const bounds = body.getBoundingClientRect()
+      const facts = [...body.querySelectorAll('h3')].filter(h => ['FAVORITES','UPDATED'].includes(h.textContent))
+      return [body.scrollTop > 0 && body.scrollHeight - body.clientHeight - body.scrollTop < 2,
+        facts.length === 2 && facts.every(h => h.parentElement.getBoundingClientRect().bottom <= bounds.bottom),
+        panel.querySelector('a[href*="/play"]').getBoundingClientRect().top]
+    })()`)
+      )
+      .toEqual([true, true, start.jump])
+  })
+
   it('should keep the live event viewer beside chat on its own page', async () => {
     await browser.session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
