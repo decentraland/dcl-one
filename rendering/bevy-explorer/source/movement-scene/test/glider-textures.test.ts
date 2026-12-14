@@ -1,13 +1,14 @@
+import { hashV1 } from '@dcl/hashing'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-test('gliding clips share the same four texture files', (t) => {
+test('gliding clips share the same four texture files by scene path and content hash', async (t) => {
   const dir = join('assets', 'animations')
   const files = readdirSync(dir)
   const clips = files.filter((file) => /^Gliding_.*\.glb$/.test(file))
-  const textures = files.filter((file) => /^glider-.*\.png$/.test(file)).sort()
+  const textures = files.filter((file) => /^baf[a-z2-7]+\.png$/.test(file)).sort()
   assert.equal(clips.length, 7)
   assert.equal(textures.length, 4)
 
@@ -23,6 +24,8 @@ test('gliding clips share the same four texture files', (t) => {
   for (const { file, bytes } of assets) {
     if (file.endsWith('.png')) {
       assert.equal(bytes.readUInt32BE(0), 0x89504e47, file)
+      // A remote clip loaded by hash resolves its sibling URI as a content hash.
+      assert.equal(file, (await hashV1(bytes)) + '.png')
       continue
     }
     assert.equal(bytes.toString('ascii', 0, 4), 'glTF', file)
