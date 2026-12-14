@@ -6400,7 +6400,9 @@ Set `SHOP_SLACK_ACTIVATED_AT` to the same Unix second on all live replicas.
 For each handoff use a new timestamp within the past 15 minutes. Keep it
 unchanged across ordinary restarts. The writer commits the epoch before
 starting either live job. A refused handoff logs an error and disables
-the proposed Shop sender until restart. The node and unrelated alarms
+the proposed Shop sender until restart. A transient database failure
+retains the configured sender. The job retries activation under a
+three-second deadline before intake. The node and unrelated alarms
 continue. Claims check the committed epoch under a shared lock before
 the batch limit. Until first activation the legacy webhook still owns
 its alerts. After activation a stale replica skips migrated kinds and
@@ -6434,7 +6436,10 @@ using the day and hash indexes on activity and proof. A proof hash index
 locates the siblings together. The same transaction saves the last hash
 and target revision with its proof changes. A different target restarts
 the scan. The lane publishes the revision only with the final page.
-Receipt work and forward scans can advance between pages.
+Receipt work and forward scans can advance between pages. Scans skip
+busy progress rows and avoid locking an idle lane. Final reservation
+rechecks publication, coverage and completed revision together on a
+repeatable-read snapshot after the RPC.
 The recap flags unscanned revisions and positions below the sales,
 trade or Polygon collection publication height. Forward windows also
 check tracked transactions for re-inclusion beyond the old cursor.

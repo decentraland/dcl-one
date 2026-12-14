@@ -92,7 +92,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
 // the exclusive lock and invalidates earlier work before reopening intake.
 pub(in super::super) async fn fence(conn: &mut sqlx::PgConnection, s: &Settings) -> Result<()> {
     if s.live {
-        let epoch:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE").fetch_one(conn).await?;
+        let epoch:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE NOWAIT").fetch_one(conn).await?;
         anyhow::ensure!(epoch == s.activation, "Shop activation changed");
     }
     Ok(())

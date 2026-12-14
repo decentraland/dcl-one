@@ -2336,6 +2336,7 @@ async fn historical_overlap_survives_a_single_current_source_and_does_not_reopen
     let s = config();
     let at = Utc::now().timestamp();
     ledger::start(pool, false, at - 20, 0).await.unwrap();
+    test_support::publish(pool, ChainNet::Matic, 45).await;
     for (i, lane) in ["sale", "raw"].into_iter().enumerate() {
         let hash = format!("0x{i:064x}");
         let fact = json!({"block_number":42,"log_index":i,"block_time":at,"facts":{"sourceKind":lane,"trackedBoth":true}});
@@ -2413,6 +2414,193 @@ async fn repeated_rejection_only_clears_the_current_occupant() {
     assert_eq!(version().await.unwrap(), cleared);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM credits.shop_activity WHERE canonical IS NOT NULL OR data->>'eventDigest'='replacement'").fetch_one(pool).await.unwrap(),0);
     db.drop().await;
+}
+
+#[tokio::test]
+async fn transient_startup_error_keeps_the_committed_sender_and_alarm_claims() {
+    let Some(db) = OwnDatabase::create("activity_start_retry").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let credits = super::super::Credits::new(pool.clone());
+    let now = Utc::now().timestamp();
+    let time = chrono::DateTime::from_timestamp(now + 10, 0)
+        .unwrap()
+        .naive_utc();
+    let s = simulated_live(now - 10);
+    handoff(pool, &s, now).await.unwrap();
+    let mut sender =
+        alerts::Delivery::new(None, "", Outbound::for_tests()).with_activity(Some(s.clone()));
+    let name = sender.job_name();
+    sqlx::query("INSERT INTO credits.alerts(kind,dedupe_key,payload) VALUES ('daily_summary','closing','{}'),('unpaid_consumption','alarm','{}')").execute(pool).await.unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE credits.shop_activity_progress IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), sender.prepare(&credits, now))
+        .await
+        .unwrap();
+    assert_eq!(sender.job_name(), name);
+    let pass = tokio::time::timeout(Duration::from_secs(2), sender.run_pass(&credits, time))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pass.skipped, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT attempts FROM credits.alerts WHERE kind='daily_summary'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(sender.run_pass(&credits, time).await.unwrap().skipped, 1);
+    assert_eq!(handoff(pool, &s, now + 3600).await.unwrap(), s.activation);
+    assert_eq!(sender.job_name(), name);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_locked_sale_cursor_does_not_hold_raw_or_claim_an_idle_cursor() {
+    let Some(db) = OwnDatabase::create("activity_busy_lane").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let net = ChainNet::Matic;
+    let now = Utc::now().timestamp();
+    test_support::publish(pool, net, 45).await;
+    chain::observe(pool, &s, net, now - 30, 40, now)
+        .await
+        .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT position FROM credits.shop_activity_progress WHERE source='matic:sale' FOR UPDATE",
+    )
+    .fetch_one(&mut *held)
+    .await
+    .unwrap();
+    let pass = || chain::observe(pool, &s, net, now - 30, 45, now);
+    let heights = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT position FROM credits.shop_activity_progress
+           WHERE source IN ('matic:raw','matic:sale') ORDER BY source",
+        )
+        .fetch_all(pool)
+    };
+    tokio::time::timeout(Duration::from_secs(2), pass())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(heights().await.unwrap(), [45, 40]);
+    held.rollback().await.unwrap();
+    pass().await.unwrap();
+    assert_eq!(heights().await.unwrap(), [45, 45]);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn reservation_rechecks_sale_and_raw_coverage_after_the_header_reply() {
+    for (lane, indexer) in [("sale", "sales"), ("raw", "trade_events")] {
+        let Some(db) = OwnDatabase::create("activity_withdrawal").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let now = Utc::now().timestamp();
+        let mut s = simulated_live(now - 30);
+        let net = ChainNet::Matic;
+        let hash = format!("0x{:064x}", 41);
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Arc::get_mut(&mut s).unwrap().endpoints[1] =
+            format!("http://{}/", socket.local_addr().unwrap());
+        handoff(pool, &s, now).await.unwrap();
+        test_support::publish(pool, net, 45).await;
+        sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position)
+                     VALUES(true,'matic:sale',40),(true,'matic:raw',40),(true,'matic:collection',40)").execute(pool).await.unwrap();
+        chain::observe(pool, &s, net, s.activation, 45, now)
+            .await
+            .unwrap();
+        let revision: String = sqlx::query_scalar(
+            "SELECT revision FROM credits.shop_activity_progress WHERE source=$1",
+        )
+        .bind(format!("matic:{lane}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mut e = proven_order(
+            &hash,
+            0,
+            &json!({"block_number":41,"log_index":1,"block_time":now}),
+        );
+        e.data["blockHash"] = json!(hash);
+        e.data["sourceKind"] = json!(lane);
+        e.data[if lane == "raw" {
+            "rawRevision"
+        } else {
+            "generation"
+        }] = json!(revision);
+        admit(pool, &s, &e).await.unwrap();
+        let p = pool.clone();
+        let header = json!({"number":"0x29","timestamp":format!("0x{now:x}"),"hash":hash});
+        let app=axum::Router::new().route("/", axum::routing::post(move |axum::Json(q):axum::Json<Value>| {
+            let p=p.clone();
+            let header=header.clone();
+            async move {
+                sqlx::query("UPDATE shop.chain_cursor SET folded_block=NULL WHERE network='matic' AND indexer=$1").bind(indexer).execute(&p).await.unwrap();
+                axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":header}))
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let picked = delivery::reserve(pool, &s, now, None).await.unwrap();
+        assert_eq!(picked.len(), 1);
+        assert_eq!(
+            chain::current(pool, &s, &Outbound::for_tests(), &picked[0])
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        assert!(
+            delivery::reserve(pool, &s, now, Some(&picked))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET folded_block=45 WHERE network='matic' AND indexer=$1",
+        )
+        .bind(indexer)
+        .execute(pool)
+        .await
+        .unwrap();
+        for lock in [
+            "SELECT position FROM credits.shop_activity_progress WHERE live AND source='send' FOR UPDATE",
+            "SELECT identity FROM credits.shop_activity WHERE live AND state='pending' FOR UPDATE",
+        ] {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query(lock).fetch_one(&mut *held).await.unwrap();
+            let attempt = tokio::time::timeout(
+                Duration::from_secs(2),
+                delivery::reserve(pool, &s, now, Some(&picked)),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(attempt.is_empty());
+            held.rollback().await.unwrap();
+        }
+        assert_eq!(
+            delivery::reserve(pool, &s, now, Some(&picked))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        server.abort();
+        db.drop().await;
+    }
 }
 
 #[tokio::test]

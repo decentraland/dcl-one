@@ -59,7 +59,34 @@ pub(super) async fn reserve(
     now: i64,
     verified: Option<&[Event]>,
 ) -> Result<Vec<Event>> {
+    if verified.is_some_and(<[Event]>::is_empty) {
+        return Ok(Vec::new());
+    }
+    match reserve_snapshot(pool, s, now, verified).await {
+        // Never carry this snapshot through contention. PostgreSQL
+        // aborted the reservation. Revalidate on the next pass.
+        Err(error)
+            if matches!(error.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::Database(db)) if matches!(db.code().as_deref(),Some("40001"|"55P03"))) =>
+        {
+            Ok(Vec::new())
+        }
+        other => other,
+    }
+}
+
+async fn reserve_snapshot(
+    pool: &PgPool,
+    s: &Settings,
+    now: i64,
+    verified: Option<&[Event]>,
+) -> Result<Vec<Event>> {
     let mut tx = pool.begin().await?;
+    if verified.is_some() {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
+    }
     super::ledger::fence(&mut tx, s).await?;
     let due: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM credits.shop_activity
@@ -74,23 +101,25 @@ pub(super) async fn reserve(
         tx.commit().await?;
         return Ok(vec![]);
     }
-    let next:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source='send' FOR UPDATE")
+    let next:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source='send' FOR UPDATE NOWAIT")
         .bind(s.live).fetch_one(&mut *tx).await?;
     if next > now {
         return Ok(vec![]);
     }
     // A refused batch can be retried only while every member is eligible.
-    sqlx::query(
-        "UPDATE credits.shop_activity SET state='expired',
+    if verified.is_none() {
+        sqlx::query(
+            "UPDATE credits.shop_activity SET state='expired',
             due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
          WHERE live=$1 AND state='pending' AND (occurred <= $2 OR batch IN
            (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
               AND batch IS NOT NULL AND occurred <= $2))",
-    )
-    .bind(s.live)
-    .bind(now - FRESH)
-    .execute(&mut *tx)
-    .await?;
+        )
+        .bind(s.live)
+        .bind(now - FRESH)
+        .execute(&mut *tx)
+        .await?;
+    }
     let rows=sqlx::query_as::<_,Event>(
         "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2 ORDER BY due,identity LIMIT 1)
          SELECT a.identity,a.kind,a.occurred,a.due,a.data||jsonb_build_object('validation',a.canonical) AS data,a.batch FROM credits.shop_activity a,head h
@@ -98,7 +127,7 @@ pub(super) async fn reserve(
          AND (a.identity=h.identity OR (h.batch IS NOT NULL AND a.batch=h.batch)
             OR (h.batch IS NULL AND a.batch IS NULL AND h.kind='sale' AND a.kind='sale' AND a.data->>'window'=h.data->>'window'))
          ORDER BY a.occurred,a.data->>'network',(a.data->>'block')::bigint,
-                  (a.data->>'index')::integer,a.identity LIMIT 5 FOR UPDATE OF a")
+                  (a.data->>'index')::integer,a.identity LIMIT 5 FOR UPDATE OF a NOWAIT")
         .bind(s.live).bind(now).bind(s.activation).fetch_all(&mut *tx).await?;
     if rows.is_empty() {
         tx.commit().await?;
@@ -110,6 +139,7 @@ pub(super) async fn reserve(
     };
     // A repair may commit while the header request is in flight.
     if rows.len() != verified.len()
+        || rows.iter().any(|e| e.occurred <= now - FRESH)
         || rows
             .iter()
             .zip(verified)

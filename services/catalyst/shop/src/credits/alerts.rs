@@ -434,9 +434,17 @@ impl Delivery {
     }
 
     pub(super) async fn prepare(&mut self, credits: &Credits, now: i64) {
-        if let Err(error) = self.activate(credits, now).await {
-            tracing::error!(%error, "Shop sender inactive until restart. Check activation and reconcile the handoff");
-            self.activity = None;
+        // The leased activity pass retries transient failures before
+        // touching any Shop work. Only a policy refusal disables it.
+        match tokio::time::timeout(Duration::from_secs(3), self.activate(credits, now)).await {
+            Ok(Ok(_)) => (),
+            Ok(Err(error)) if !error.is::<sqlx::Error>() => {
+                tracing::error!(%error, "Shop sender inactive until restart. Check activation and reconcile the handoff");
+                self.activity = None;
+            }
+            _ => tracing::warn!(
+                "Shop activation unavailable. The activity job will retry under the epoch fence"
+            ),
         }
     }
 
@@ -458,6 +466,8 @@ impl Delivery {
             if !available {
                 return Ok::<_,sqlx::Error>(None);
             }
+            sqlx::query("LOCK TABLE credits.shop_activity_progress IN ROW SHARE MODE NOWAIT")
+                .execute(&mut *check).await?;
             let epoch:i64 = sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE NOWAIT")
                 .fetch_optional(&mut *check).await?.unwrap_or(0);
             Ok((epoch==0 || self.activity.as_ref().is_some_and(|s| s.owns(epoch))).then_some(epoch))

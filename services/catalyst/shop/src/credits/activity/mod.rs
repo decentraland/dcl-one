@@ -288,7 +288,11 @@ pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Set
                 let at = Utc::now().timestamp();
                 // The first pass of each mode starts at its own cutover, never
                 // promoting shadow rows or rebuilding history after a restart.
-                let start = ledger::start(&pool, s.live, at, s.activation).await?;
+                let start = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    ledger::start(&pool, s.live, at, s.activation),
+                )
+                .await??;
                 let ledger = ledger::intake(&pool, &s, start, at).await;
                 // Dispatch already due work before potentially slow receipt reconciliation.
                 chain::resolve(&pool, &s).await?;

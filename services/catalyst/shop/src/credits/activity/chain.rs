@@ -1074,6 +1074,14 @@ async fn relocated(
     Ok((out, hashes.into_iter().collect(), matched_ids))
 }
 
+#[derive(FromRow)]
+struct LaneCursor {
+    position: i64,
+    revision: Option<String>,
+    repair_revision: Option<String>,
+    repair_after: Option<String>,
+}
+
 pub(super) async fn observe(
     pool: &PgPool,
     s: &Settings,
@@ -1099,23 +1107,34 @@ pub(super) async fn observe(
                 .bind(&key).bind(tip).execute(&mut *tx).await?;
         }
         let Some(until) = until else { continue };
-        let mut page = tx.begin().await?;
-        let (from,previous,repair,after):(i64,Option<String>,Option<String>,Option<String>) = sqlx::query_as(
-            "SELECT position,revision,repair_revision,repair_after FROM credits.shop_activity_progress WHERE live=$1 AND source=$2 FOR UPDATE",
-        )
-        .bind(s.live)
-        .bind(&key)
-        .fetch_one(&mut *page)
-        .await?;
-        let to = until.min(tip).min(from + 512);
-        if from > to {
-            continue;
-        }
         let revision = match lane {
             "sale" => generation.map(|g| g.to_string()),
             "raw" => trade_revision.clone(),
             _ => None,
         };
+        let limit = until.min(tip);
+        let mut page = tx.begin().await?;
+        // Never lock an idle cursor, or wait behind another lane's
+        // repair. A skipped cursor publishes no progress this tick.
+        let row=sqlx::query_as::<_,LaneCursor>(
+            "SELECT position,revision,repair_revision,repair_after
+             FROM credits.shop_activity_progress WHERE live=$1 AND source=$2
+               AND position<=$3 AND (position<$3 OR revision IS DISTINCT FROM $4 OR repair_after IS NOT NULL)
+             FOR UPDATE SKIP LOCKED",
+        )
+        .bind(s.live).bind(&key).bind(limit).bind(&revision)
+        .fetch_optional(&mut *page).await?;
+        let Some(LaneCursor {
+            position: from,
+            revision: previous,
+            repair_revision: repair,
+            repair_after: after,
+        }) = row
+        else {
+            page.commit().await?;
+            continue;
+        };
+        let to = limit.min(from + 512);
         let mut hashes = Vec::new();
         if previous != revision || after.is_some() {
             if previous.is_some() {
@@ -1641,6 +1660,19 @@ pub(super) async fn revision_ready(
     e: &Event,
 ) -> Result<bool> {
     let evidence = &e.data["validation"];
+    let Some(block) = evidence["block"].as_i64() else {
+        return Ok(true);
+    };
+    let net = ChainNet::parse(e.field("network")).context("invalid network")?;
+    let (sale, raw, collection, generation) = heights(conn, net).await?;
+    let height = match evidence["sourceKind"].as_str().unwrap_or_default() {
+        "raw" => raw,
+        "collection" => collection,
+        _ => sale,
+    };
+    if height.is_none_or(|h| h < block) {
+        return Ok(false);
+    }
     let (lane, proof) = if evidence["sourceKind"] == "raw" {
         ("raw", &evidence["rawRevision"])
     } else {
@@ -1649,25 +1681,22 @@ pub(super) async fn revision_ready(
     let Some(stamp) = proof.as_str() else {
         return Ok(true);
     };
-    let net = ChainNet::parse(e.field("network")).context("invalid network")?;
     let current = if lane == "raw" {
         trade_revision(conn, net).await?
     } else {
-        sqlx::query_scalar("SELECT generation::text FROM shop.sale_publication WHERE network=$1")
-            .bind(net.db_name())
-            .fetch_optional(&mut *conn)
-            .await?
+        generation.map(|g| g.to_string())
     };
     if current.as_deref() != Some(stamp) {
         return Ok(false);
     }
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM credits.shop_activity_progress
-        WHERE live=$1 AND source=$2 AND revision=$3 AND repair_after IS NULL)",
+        WHERE live=$1 AND source=$2 AND revision=$3 AND repair_after IS NULL AND position>=$4)",
     )
     .bind(s.live)
     .bind(format!("{}:{lane}", net.db_name()))
     .bind(stamp)
+    .bind(block)
     .fetch_one(conn)
     .await?)
 }
@@ -1696,22 +1725,10 @@ pub(super) async fn current(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let (sale, raw, collection, generation) = heights(&mut tx, net).await?;
     if !revision_ready(&mut tx, s, e).await? {
         return Ok(None);
     }
     tx.commit().await?;
-    if validation["generation"].is_string() && validation["generation"] != json!(generation) {
-        return Ok(None);
-    }
-    let height = match validation["sourceKind"].as_str().unwrap_or_default() {
-        "raw" => raw,
-        "collection" => collection,
-        _ => sale,
-    };
-    if height.is_none_or(|h| h < block) {
-        return Ok(None);
-    }
     let i = usize::from(net == ChainNet::Matic);
     let rpc = Rpc::at(http, &s.endpoints[i]);
     let header = rpc.block_header(u64::try_from(block)?).await?;
