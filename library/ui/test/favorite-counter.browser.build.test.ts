@@ -35,7 +35,8 @@ const pill = (row: string) =>
     }
   })()`)
 
-const selected = (row: string) => browser.evaluate<string | null>(`document.getElementById('${row}').dataset.selected`)
+const selected = (row: string) =>
+  browser.evaluate<string | null>(`document.getElementById('${row}').dataset.selected`)
 
 const press = async (x: number, y: number) => {
   for (const type of ['mousePressed', 'mouseReleased'] as const)

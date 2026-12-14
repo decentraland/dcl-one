@@ -346,7 +346,8 @@ function DefaultButton(props: DefaultProps) {
     disabled = false,
     ...native
   } = props
-  const layout = contentLayout === 'fill' || contentLayout === 'center' ? contentLayout : 'intrinsic'
+  const layout =
+    contentLayout === 'fill' || contentLayout === 'center' ? contentLayout : 'intrinsic'
   const compact = iconOnly || variant === 'iconOnly'
   const unavailable =
     disabled || loading || native['aria-disabled'] === true || native['aria-disabled'] === 'true'

@@ -459,10 +459,6 @@
     "primitives": 0,
     "tokens": 54
   },
-  "apps/sites/src/features/shop/market/components/SavedBy.module.css": {
-    "primitives": 0,
-    "tokens": 8
-  },
   "apps/sites/src/features/shop/market/frames/assetactionlayout.css": {
     "primitives": 0,
     "tokens": 16

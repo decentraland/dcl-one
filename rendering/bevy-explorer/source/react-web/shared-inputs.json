@@ -21956,7 +21956,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "9632032dfa80683f831823ebc8ecac04a9ce2514ef9a71b30d98442d12ed7ff8"
+      "sha256": "6a2e040c8ac32d87361e6b4b1122807beb3e605a30467e9a6343c6235c839be1"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
