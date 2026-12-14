@@ -125,7 +125,6 @@ export function PreviewSurface({
         <img
           className={styles.thumb}
           data-cover={overlay || undefined}
-          data-pending={pending || undefined}
           src={thumbnail}
           alt={name}
         />
@@ -153,7 +152,7 @@ export function PreviewSurface({
           {t('itemDetail.showPreview')}
         </button>
       )}
-      {shapeNote && (
+      {shapeNote && !pending && (
         <p className={styles.note} data-testid="shape-note">
           {t('itemDetail.shownOnBody', { shape: shapeLabel(shapeNote) })}
         </p>

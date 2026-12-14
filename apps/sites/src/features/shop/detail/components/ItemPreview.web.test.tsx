@@ -139,7 +139,6 @@ describe("what the iframe mounts with", () => {
     // the frame is mounted and loading: ItemPreview.module.css hides it (opacity 0) while data-status is loading
     expect(surface.getAttribute("data-status")).toBe("loading");
     expect(surface.hasAttribute("data-hidden")).toBe(true);
-    expect(thumb()!.hasAttribute("data-pending")).toBe(true);
     const pending = screen.getByTestId("preview-pending");
     expect(pending.getAttribute("role")).toBe("status");
     expect(pending.textContent).toBe("Loading 3D preview…");
@@ -286,7 +285,7 @@ describe("what the iframe mounts with", () => {
       expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
       expect(screen.queryByTestId("preview-pending")).toBeNull();
       // the thumbnail stays over it at full size, as before this loading state
-      expect(thumb()!.hasAttribute("data-pending")).toBe(false);
+      expect(thumb()).not.toBeNull();
       fromPreview({ type: "load", payload: { renderer: "babylon" } });
       expect(thumb()).toBeNull();
     } finally {
@@ -298,7 +297,7 @@ describe("what the iframe mounts with", () => {
     env.linkUndecided = true;
     render(<ItemPreview item={item()} />);
     expect(frame()).toBeNull();
-    expect(thumb()!.hasAttribute("data-pending")).toBe(false);
+    expect(thumb()).not.toBeNull();
     expect(screen.queryByTestId("preview-pending")).toBeNull();
   });
 
@@ -335,6 +334,10 @@ describe("what the iframe mounts with", () => {
     });
     expect(params().get("profile")).toBe("default");
     expect(params().get("bodyShape")).toBe(MALE);
+    expect(screen.getByTestId("preview-pending")).toBeTruthy();
+    expect(screen.queryByTestId("shape-note")).toBeNull();
+    fromPreview({ type: "load" });
+    expect(screen.queryByTestId("preview-pending")).toBeNull();
     expect(screen.getByTestId("shape-note")).toBeTruthy();
   });
 
@@ -683,6 +686,9 @@ describe("the Bevy avatar preview", () => {
         expect(post).toHaveBeenCalledTimes(1);
         const [{ type, payload }, origin] = post.mock.calls[0]!;
         expect([type, origin]).toEqual(["update", window.location.origin]);
+        for (const key of params().keys()) {
+          if (key !== "mode") expect(payload.options).toHaveProperty(key === "urn" ? "urns" : key);
+        }
         expect(payload.options.urns).toEqual([second]);
         expect(payload.options).toHaveProperty("type", undefined);
         expect(payload.options).toHaveProperty("emote", undefined);
@@ -720,17 +726,29 @@ describe("the Bevy avatar preview", () => {
     });
 
     test("a signed-in shopper starts a fresh frame after an anonymous preview", async () => {
-      const view = render(product(URN));
-      const first = frame();
-      loaded();
-      env.account = ACCOUNT;
-      view.rerender(product(second));
-      await act(async () => {
-        await vi.waitFor(() => expect(env.profile).not.toBeNull());
-        env.profile!({ avatar: { bodyShape: MALE, wearables: [] } });
-      });
-      expect(frame()).not.toBe(first);
-      expect(params().get("profile")).toBe(ACCOUNT);
+      vi.useFakeTimers();
+      try {
+        const view = render(product(URN));
+        const first = frame()!;
+        loaded();
+        env.account = ACCOUNT;
+        view.rerender(product(second));
+        await act(async () => {
+          await vi.waitFor(() => expect(env.profile).not.toBeNull());
+          expect(first.isConnected).toBe(true);
+          env.profile!({ avatar: { bodyShape: MALE, wearables: [] } });
+        });
+        expect(frame()).not.toBe(first);
+        expect(params().get("profile")).toBe(ACCOUNT);
+        const signedIn = frame();
+        loaded();
+        env.account = null;
+        view.rerender(product(URN));
+        expect(frame()).not.toBe(signedIn);
+        expect(params().get("profile")).toBe("default");
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     test("discards the engine when the next product has no 3D preview", () => {
