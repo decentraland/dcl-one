@@ -14692,7 +14692,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "c644ec79f65016b015b34aa14d5197894dea6206cc858a914552e0ce0a2330bb"
+      "sha256": "0621089ed4596df45354256383d16838fd8a85d7842d944f13b38d5be3ed341d"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -14756,7 +14756,7 @@
     },
     {
       "path": "library/explorer-core/features/map/satellitePyramid.ts",
-      "sha256": "49b56fd0f849113533a64e57887351087610f248ef0606a1db2d344066327bf7"
+      "sha256": "c451579ead3001c7c91f87d6ad54b2b65219ea5a64fc55540d09461ddca2068e"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
