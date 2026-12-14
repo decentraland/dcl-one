@@ -14,6 +14,10 @@ export type HomeCardProps = {
   videoUrl?: string;
   icon?: ReactNode;
   meta?: ReactNode;
+  /** An icon button shown on hover beside the title (the template card's code button). */
+  action?: { icon: ReactNode; label: string; onClick: () => void };
+  /** Marks a card that opens an external page with the open-in-new icon. */
+  external?: boolean;
   onClick?: () => void;
 };
 

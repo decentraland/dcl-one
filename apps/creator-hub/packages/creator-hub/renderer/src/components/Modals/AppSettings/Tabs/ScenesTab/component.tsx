@@ -1,5 +1,5 @@
-import { useCallback } from 'react';
-import { FolderIcon } from '/@/atoms/icons-material';
+import { useCallback, useId } from 'react';
+import { WarningAmberIcon } from '/@/atoms/icons-material';
 import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
 import Radio, { RadioGroup } from '/@/atoms/Radio';
@@ -9,6 +9,7 @@ import TextField from '/@/atoms/TextField';
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
 import { t } from '/@/modules/store/translation/utils';
 import type { ScenesTabProps } from '../../types';
+import { FolderOpenedIcon } from './FolderOpenedIcon';
 
 import './styles.css';
 
@@ -21,6 +22,8 @@ const ScenesTab: React.FC<ScenesTabProps> = ({
   onResetScenesFolder,
   onValidateScenesPath,
 }) => {
+  const errorId = useId();
+
   const handleChangeSceneFolder = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const newSettings = { ...settings, scenesPath: event.target.value };
@@ -47,13 +50,16 @@ const ScenesTab: React.FC<ScenesTabProps> = ({
         <Text
           variant="body1"
           id="scenes-folder-label"
+          className="SettingsSectionTitle"
         >
           {t('modal.app_settings.fields.scenes_folder.label')}
         </Text>
-        <div className="ScenesFolderInputContainer">
+        <div className="ScenesFolderInput">
           <TextField
             tone="neutral"
+            className="ScenesFolderField"
             aria-labelledby="scenes-folder-label"
+            aria-describedby={error ? errorId : undefined}
             value={settings.scenesPath}
             onChange={handleChangeSceneFolder}
             error={!!error}
@@ -64,6 +70,7 @@ const ScenesTab: React.FC<ScenesTabProps> = ({
                   <Button
                     variant="text"
                     tone="neutral"
+                    size="sm"
                     onClick={onResetScenesFolder}
                     className="ResetScenesFolderButton"
                   >
@@ -71,29 +78,31 @@ const ScenesTab: React.FC<ScenesTabProps> = ({
                   </Button>
                 )}
                 <IconButton
+                  className="ScenesFolderButton"
                   onClick={onOpenFolder}
-                  edge="end"
                   aria-label={t('modal.app_settings.fields.scenes_folder.change_button')}
                 >
-                  <FolderIcon />
+                  <FolderOpenedIcon />
                 </IconButton>
               </span>
             }
           />
+          {error && (
+            <p
+              id={errorId}
+              className="ScenesFolderError"
+            >
+              <WarningAmberIcon />
+              <span>{error}</span>
+            </p>
+          )}
         </div>
-        {error && (
-          <Text
-            variant="body1"
-            className="error"
-          >
-            {error}
-          </Text>
-        )}
       </div>
       <div className="FormGroup DependencyUpdateFormGroup">
         <Text
           variant="body1"
           id="scene-dependencies-label"
+          className="SettingsSectionTitle"
         >
           {t('modal.app_settings.fields.scene_editor_dependencies.label')}
         </Text>

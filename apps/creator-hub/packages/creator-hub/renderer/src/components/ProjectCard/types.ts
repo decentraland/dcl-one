@@ -15,6 +15,8 @@ export type Props = {
   height?: number;
   publishedAt?: number;
   dropdownOptions?: Option[];
+  /** One icon button shown on hover in place of the menu (the template card's code button). */
+  action?: { icon: ReactNode; label: string; onClick: () => void };
   titleVariant?: TextProps['variant'];
   status?: Status;
   'data-testid'?: string;

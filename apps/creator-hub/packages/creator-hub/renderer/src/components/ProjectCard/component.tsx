@@ -1,4 +1,6 @@
 import { type MouseEvent, useCallback } from 'react';
+import { Tooltip } from '@dcl/one-ui';
+import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 
@@ -11,6 +13,7 @@ import type { Props } from './types';
 
 import './styles.css';
 
+/** A scene or template card (Figma `scene-card` and `template-card`). */
 export function ProjectCard({
   title,
   description,
@@ -18,6 +21,7 @@ export function ProjectCard({
   videoUrl,
   content,
   dropdownOptions,
+  action,
   width = 256,
   height = 240,
   publishedAt = 0,
@@ -41,75 +45,96 @@ export function ProjectCard({
     [],
   );
 
-  const widthPx = `${width}px`;
-  const heightPx = `${height}px`;
+  const handleClickAction = useCallback(
+    (e: MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      action?.onClick();
+    },
+    [action],
+  );
 
   return (
     <div
       className="ProjectCard"
       data-testid={dataTestId}
       onClick={onClick}
-      style={{ width: widthPx, height: heightPx }}
+      style={{ width: `${width}px`, height: `${height}px` }}
     >
-      <Overlay
-        status={status}
-        width={widthPx}
-        height={heightPx}
-      />
-      {videoUrl ? (
-        <video
-          className="video"
-          src={videoUrl}
-          poster={imageUrl}
-          onMouseEnter={handleMouseEnterVideo}
-          onMouseLeave={handleMouseLeaveVideo}
-        />
-      ) : (
-        <div
-          className="thumbnail"
-          style={imageUrl ? { backgroundImage: `url(${imageUrl})` } : {}}
-        />
-      )}
-      {isTimeAgo(publishedAt, minutes(10)) && (
-        <span className="badge">{t('scene_list.badges.published')}</span>
-      )}
+      <Overlay status={status} />
+      <div className="thumbnail">
+        {videoUrl ? (
+          <video
+            className="video"
+            src={videoUrl}
+            poster={imageUrl}
+            onMouseEnter={handleMouseEnterVideo}
+            onMouseLeave={handleMouseLeaveVideo}
+          />
+        ) : (
+          <div
+            className="image"
+            style={imageUrl ? { backgroundImage: `url(${imageUrl})` } : {}}
+          />
+        )}
+        {isTimeAgo(publishedAt, minutes(10)) && (
+          <span className="badge">{t('scene_list.badges.published')}</span>
+        )}
+      </div>
       <div className="info">
         <div className="title">
           <Text variant="h6">{title}</Text>
-          {!!dropdownOptions?.length && (
-            <Dropdown
-              label={t('menu.options_for', { name: title })}
-              options={dropdownOptions}
-            />
+          {action ? (
+            <div className="action">
+              <Tooltip
+                label={action.label}
+                side="top"
+                portal
+              >
+                <IconButton
+                  aria-label={action.label}
+                  onClick={handleClickAction}
+                >
+                  {action.icon}
+                </IconButton>
+              </Tooltip>
+            </div>
+          ) : (
+            !!dropdownOptions?.length && (
+              <div className="action">
+                <Dropdown
+                  label={t('menu.options_for', { name: title })}
+                  options={dropdownOptions}
+                  variant="filled"
+                />
+              </div>
+            )
           )}
         </div>
-        {description && <p className="description">{description}</p>}
+        {description && (
+          <p
+            className="description"
+            title={description}
+          >
+            {description}
+          </p>
+        )}
         {content && <div className="content">{content}</div>}
       </div>
     </div>
   );
 }
 
-function Overlay({
-  status,
-  width,
-  height,
-}: {
-  status: Props['status'];
-  width: string;
-  height: string;
-}) {
-  if (status !== 'loading') return null;
-
+function Overlay({ status }: { status: Props['status'] }) {
   const handleClick = useCallback((e: MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
   }, []);
 
+  if (status !== 'loading') return null;
+
   return (
     <div
       className="Overlay"
-      style={{ width, height }}
       onClick={handleClick}
     >
       <Spinner
