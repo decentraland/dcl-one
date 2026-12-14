@@ -123,12 +123,18 @@ export function BountyPage() {
               </div>
             </div>
             <div className={styles['body-panel']}>
-              <span className={styles['panel-label']}>Rewards Body</span>
+              <span className={styles['panel-label']}>Reward assessment</span>
               <div className={styles['prose']}>
                 <p>
-                  The saved program uses a simplified 5-level severity scale, with separate scales
-                  for websites/apps, smart contracts, and blockchains/DLTs, focusing on the impact
-                  of the vulnerability reported.
+                  The program uses a simplified 5-level severity scale, with separate scales for
+                  websites/apps, smart contracts, and blockchains/DLTs, focusing on the impact of
+                  the vulnerability reported.
+                </p>
+                <p>
+                  Severity and rewards reflect the demonstrated real-world impact in the affected
+                  asset's current operating context, including its use and exposure and the users,
+                  data, or funds at risk. The vulnerability category is considered alongside these
+                  factors when determining the final severity and reward.
                 </p>
                 <p>
                   All web/app bug reports must come with a PoC with an end-effect impacting an
