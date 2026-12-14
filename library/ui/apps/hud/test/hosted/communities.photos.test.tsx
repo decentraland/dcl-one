@@ -16,7 +16,7 @@ afterEach(resetPopups)
 
 const community = (role: string): Community => ({ id: 'c1', name: 'Builders', description: '', membersCount: 3, role, ownerName: 'Owner', privacy: 'public' })
 const photo = (n: number): GalleryPhoto => ({ id: `ph${n}`, url: `https://img/${n}.png`, thumbnailUrl: `https://img/${n}-t.png`, dateTime: String(1_700_000_000 + n), isPublic: true })
-const held = (list: GalleryPhoto[], over: Partial<CommunityPhotos> = {}): CommunityPhotos => ({ id: 'c1', photos: list, total: list.length, loading: false, loadingMore: false, done: true, failed: false, ...over })
+const held = (list: GalleryPhoto[], over: Partial<CommunityPhotos> = {}): CommunityPhotos => ({ id: 'c1', photos: list, total: list.length, loading: false, loadingMore: false, done: true, failed: false, moreFailed: false, ...over })
 const detailWith = (places: CommunityPlace[]): CommunityDetailMessage => ({ kind: 'communityDetail', id: 'c1', places, events: [] })
 const place = (id: string): CommunityPlace => ({ id, title: id, positions: '1,2' })
 const world: CommunityPlace = {
@@ -147,6 +147,16 @@ describe('community card photos', () => {
     expect(screen.queryByText(NO_PHOTOS)).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
     expect(s.onRetryPhotos).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the photos held when a later page failed, and reads that page again on RETRY', async () => {
+    const s = renderCard('member', { photos: held([photo(0), photo(1)], { total: 30, done: false, moreFailed: true }) })
+    await openTab('PHOTOS')
+    expect(screen.getAllByRole('button', { name: /^Open photo/ })).toHaveLength(2)
+    expect(screen.getByText(SECTION_LOAD_ERROR)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
+    expect(s.onLoadMorePhotos).toHaveBeenCalledTimes(1)
+    expect(s.onRetryPhotos).not.toHaveBeenCalled()
   })
 
   it('opens a photo by its place in the list', async () => {
@@ -297,8 +307,15 @@ describe('community photos session', () => {
     act(() => h.driver.emit({ kind: 'communityPhotos', id: 'c1', offset: 0, photos: page(0, 15), total: 40 }))
     act(() => h.session().communities.loadMorePhotos())
     act(() => h.driver.emit({ kind: 'communityPhotos', id: 'c1', offset: 15, photos: [], total: 0, failed: true }))
-    expect(h.session().communities.photos).toMatchObject({ failed: false, loadingMore: false, done: false })
+    expect(h.session().communities.photos).toMatchObject({ failed: false, moreFailed: true, loadingMore: false, done: false })
     expect(h.session().communities.photos?.photos).toHaveLength(15)
+    act(() => h.session().communities.loadMorePhotos())
+    expect(h.driver.last('getCommunityPhotos')).toEqual({ kind: 'getCommunityPhotos', id: 'c1', offset: 15, limit: 15 })
+    expect(h.driver.sentOf('getCommunityPhotos')).toHaveLength(4)
+    expect(h.session().communities.photos).toMatchObject({ moreFailed: false, loadingMore: true })
+    act(() => h.driver.emit({ kind: 'communityPhotos', id: 'c1', offset: 15, photos: page(15, 15), total: 40 }))
+    expect(h.session().communities.photos).toMatchObject({ moreFailed: false, loadingMore: false, done: false })
+    expect(h.session().communities.photos?.photos).toHaveLength(30)
   })
 
   it('drops the photos when another card opens', async () => {

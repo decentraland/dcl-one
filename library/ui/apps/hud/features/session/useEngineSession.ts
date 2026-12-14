@@ -451,6 +451,8 @@ export interface CommunityPhotos {
   done: boolean
   /** The first page could not be read. */
   failed: boolean
+  /** A further page could not be read. */
+  moreFailed: boolean
 }
 
 /** The open card's Announcements tab: the pages read so far, newest first. */
@@ -1980,7 +1982,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const startCommunityPhotos = useCallback((id: string, hasPlaces: boolean) => {
     communityPhotosNext.current = 0
     communityPhotosAsked.current = hasPlaces ? 0 : -1
-    updateCommunityPhotos(() => ({ id, photos: [], total: 0, loading: hasPlaces, loadingMore: false, done: !hasPlaces, failed: false }))
+    updateCommunityPhotos(() => ({ id, photos: [], total: 0, loading: hasPlaces, loadingMore: false, done: !hasPlaces, failed: false, moreFailed: false }))
     if (hasPlaces) driverRef.current?.send({ kind: 'getCommunityPhotos', id, offset: 0, limit: COMMUNITY_PHOTOS_PAGE })
   }, [updateCommunityPhotos])
   const [communitiesOpen, setCommunitiesOpen] = useState(false)
@@ -2930,8 +2932,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (current == null || current.id !== msg.id || msg.offset !== communityPhotosAsked.current) break
           communityPhotosAsked.current = -1
           if (msg.failed === true) {
-            // a further page that failed leaves the ones held; the grid's end asks again
-            updateCommunityPhotos((prev) => (prev == null ? prev : { ...prev, loading: false, loadingMore: false, failed: prev.photos.length === 0 }))
+            // a further page that failed leaves the ones held; the grid's end offers to read it again
+            updateCommunityPhotos((prev) => (prev == null ? prev : { ...prev, loading: false, loadingMore: false, failed: prev.photos.length === 0, moreFailed: prev.photos.length > 0 }))
             break
           }
           communityPhotosNext.current = msg.offset + COMMUNITY_PHOTOS_PAGE
@@ -5123,7 +5125,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const current = communityPhotosRef.current
     if (current == null || current.loading || current.loadingMore || current.done || current.failed) return
     communityPhotosAsked.current = communityPhotosNext.current
-    updateCommunityPhotos((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
+    updateCommunityPhotos((prev) => (prev == null ? prev : { ...prev, loadingMore: true, moreFailed: false }))
     driverRef.current?.send({ kind: 'getCommunityPhotos', id: current.id, offset: communityPhotosNext.current, limit: COMMUNITY_PHOTOS_PAGE })
   }, [updateCommunityPhotos])
   const retryCommunityPhotos = useCallback(() => {

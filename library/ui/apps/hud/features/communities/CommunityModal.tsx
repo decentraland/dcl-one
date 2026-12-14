@@ -331,7 +331,11 @@ function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { phot
       <div className={styles.photoGrid}>
         {photos.photos.map((ph, i) => <PhotoTile key={ph.id} photo={ph} label={`Open photo ${i + 1}`} onOpen={() => onOpen(i)} />)}
       </div>
-      {!photos.done && <LoadMore count={photos.photos.length} onVisible={onLoadMore} />}
+      {photos.moreFailed ? (
+        <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: onLoadMore }]} />
+      ) : (
+        !photos.done && <LoadMore count={photos.photos.length} onVisible={onLoadMore} />
+      )}
       {photos.loadingMore && (
         <div className={styles.loadingMore}>
           <Spinner variant="thin" size={20} />
