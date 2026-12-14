@@ -29,8 +29,9 @@ pub trait NetworkDriver: Sized + Send {
     type Done: Send + 'static;
 
     fn projection_count(&self) -> usize;
-    /// The loop observes this same token as every task started by dispatch
-    /// or settle. Return a stable token for the lifetime of the driver.
+    /// Work started by dispatch or settle observes the loop's shutdown token.
+    /// Lease requests may finish during shutdown so the driver can release
+    /// any acquired lock. Return a stable token for the driver's lifetime.
     fn shutdown(&self) -> &CancellationToken;
     /// Remove the cancelled acquisition before returning.
     fn expire(&mut self, index: usize, slot: &mut SlotFor<Self>, now: Instant);
@@ -61,7 +62,7 @@ pub trait NetworkDriver: Sized + Send {
 }
 
 /// Start all slots together. Each driver applies its own jitter after
-/// acquiring a lease. Running tasks must observe the same shutdown token.
+/// acquiring a lease. Drain pending acquisitions before releasing leases.
 pub async fn run<D: NetworkDriver>(mut driver: D) {
     let stop = driver.shutdown().clone();
     let start = Instant::now();

@@ -135,7 +135,7 @@ At startup, [`spawn_jobs`](../../services/catalyst/shop/src/market/chain_jobs.rs
 starts one network supervisor for each network with runnable projections.
 A process serving Ethereum and Polygon can therefore run two jobs,
 `chain-walk-ethereum` and `chain-walk-matic`. For each job, Shop builds its
-`NetworkConfig` configuration and passes a `ShopDriver` to the shared loop.
+`NetworkConfig` and passes a `ShopDriver` to the shared loop.
 Networks without runnable projections skip this step.
 
 The supervisor keeps one scheduling slot per projection. In a fleet, a
@@ -150,6 +150,13 @@ process runs all its configured projections and still checks cursor ownership.
   seconds after completion (`MARKETPLACE_INDEX_INTERVAL_SECS`, set to 30
   seconds by the mirror posture). A failed attempt increases that projection's
   retry delay. An endpoint cooldown can defer several users of that endpoint.
+- A gate checks prerequisites before a projection starts a walk. For
+  example, NFT checks catalogue readiness. A solo attempt, shared attempt
+  or fallback gives each gate the same deadline (60 seconds in production).
+  A timeout cancels that check and retries the projection after backoff.
+  Peers continue independently. The deadline ends when the gate admits
+  the walk. In-flight lease requests can finish during shutdown so the
+  supervisor can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. Only independent Committee passes can slow their polling when
   idle backoff is enabled. See the [cadence and reset rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
@@ -278,6 +285,12 @@ processing progress. `folded_block` and `folded_at` identify a publication
 whose eligibility the reader must check in the same snapshot as its data.
 The lease controls who runs. The cursor's `owner_generation` fences writes
 that outlive that lease.
+
+Cursor-only writers can reuse an eligible publication at the same height
+for up to one minute. They still check ownership and the safe head on each
+pass and run post-publication work. Pending projection writes and missing
+NFT order proof force a new publication so database triggers can record
+the repair. Catalogue hooks always run in their publication transaction.
 
 A pass can yield before reaching its target. The next range starts after
 the last durable block. A failed head read after the fold ends the pass
@@ -409,7 +422,7 @@ Grouping saves repeated header reads and overlapping log queries when
 writers align. Independent polling preserves progress when they diverge.
 A single shared cursor would make a slow writer delay its peers or lose
 its place. Per-writer cursors cost additional database updates. Skipping
-unchanged fold writes and using a single guarded update for cursor-only
+unchanged fold writes and using one guarded statement for cursor-only
 publication limit that cost without relaxing the ownership check.
 
 A central reader with a durable event stream could share work across
@@ -428,7 +441,8 @@ which fence writes, group filters, budget retries and publish results.
 
 A domain with a different cursor schema can implement `NetworkDriver`
 directly. Bind each slot to a stable registration, expose the lease loss
-token and use the same shutdown token for tasks and `NetworkDriver::shutdown`. On
+token and use the same shutdown token for work tasks and
+`NetworkDriver::shutdown`. On
 completion, advance from durable history and choose the next due time.
 During shutdown, collect any late acquisition and release it without
 starting another pass. Test lease loss during a write and a restart after
