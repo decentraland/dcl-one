@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { DEFAULT_REALM } from '@hud-host'
 import { Minimap } from '../../features/minimap/Minimap'
-import { fakeSession, renderSettled } from '../harness'
+import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
+import { fakeSession, renderSettled, soundsPlayed } from '../harness'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import { navigation } from '@explorer-core/features/map/navigation'
 import { mapPins } from '@explorer-core/features/map/mapPins'
@@ -89,6 +90,23 @@ describe('minimap header', () => {
   it('shows no restrictions icon where the scene turns nothing off', async () => {
     await renderMinimap('Genesis Plaza')
     expect(screen.queryByRole('img', { name: /Scene restrictions/ })).toBeNull()
+  })
+})
+
+describe('minimap sounds', () => {
+  it("its map highlights and clicks with the map's sounds", async () => {
+    const session = fakeSession()
+    await renderSettled(
+      <UiSoundRoot play={session.playSound}>
+        <Minimap minimap={session.minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />
+      </UiSoundRoot>
+    )
+    const map = screen.getByRole('button', { name: 'Open map' })
+    soundsPlayed(session)
+    fireEvent.pointerOver(map)
+    expect(soundsPlayed(session)).toEqual(['mapHover'])
+    fireEvent.click(map)
+    expect(soundsPlayed(session)).toEqual(['mapClick'])
   })
 })
 
@@ -295,14 +313,14 @@ describe('minimap menu, closing', () => {
     expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
     expect(document.activeElement).not.toBe(button)
     const reload = screen.getByRole('menuitem', { name: 'Reload Scene' })
-    reload.focus()
+    act(() => reload.focus())
     fireEvent.click(reload, { detail: 1 })
     expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
     expect(document.activeElement).not.toBe(button)
 
     button.focus()
     fireEvent.click(button, { detail: 1 })
-    screen.getByRole('menuitem', { name: 'Copy Link' }).focus()
+    act(() => screen.getByRole('menuitem', { name: 'Copy Link' }).focus())
     act(() => {
       expect(dispatchCancelLayer()).toBe(true)
     })
@@ -358,7 +376,7 @@ describe('minimap menu, closing', () => {
     const button = screen.getByRole('button', { name: 'Minimap settings' })
     fireEvent.click(button, { detail: 0 })
     const reload = screen.getByRole('menuitem', { name: 'Reload Scene' })
-    reload.focus()
+    act(() => reload.focus())
     fireEvent.click(reload)
     expect(document.activeElement).toBe(button)
   })
@@ -439,7 +457,8 @@ describe('minimap layers', () => {
     const container = await renderAt()
     act(() => navigation.start({ id: 'p', title: 'Near', positions: ['1,0'], base_position: '1,0' } as never))
     const edge = container.querySelector<HTMLElement>('[data-marker="destination-edge"]')
-    await new Promise((r) => setTimeout(r, 50))
+    // the map's frames run in this wait
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
     expect(edge?.hidden).toBe(true)
   })
 })

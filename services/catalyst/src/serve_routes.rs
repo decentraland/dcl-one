@@ -169,6 +169,10 @@ pub(super) fn build_routes(
         .merge(component(shop::market::router(market.clone()), "shop"))
         .merge(component(
             shop_routes(shop::States {
+                campaign_images: Arc::new(shop::campaigns::images::ImageState {
+                    market: market.clone(),
+                    storage: outfits.storage.clone(),
+                }),
                 market: market.clone(),
                 credits: stage5_ops.credits.clone(),
                 economy: economy_state,

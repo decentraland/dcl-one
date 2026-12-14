@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile } from './DateRangePicker'
+import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile, formatDateRange } from './DateRangePicker'
 
 describe('DateRangePickerMobile', () => {
   const apply = vi.fn()
@@ -79,6 +79,40 @@ describe('DateRangePicker', () => {
       )
       expect(screen.getByText(/^[A-Z][a-z]+ 2026$/)).toHaveTextContent('October 2026')
       expect(screen.getByRole('button', { name: 'Monday, October 26, 2026' })).toHaveAttribute('tabindex', '0')
+    })
+  })
+
+  describe('when the value spans far ahead and openOn names an earlier day', () => {
+    it('should open on that day and its month instead of the end of the value', () => {
+      render(
+        <DateRangePicker
+          value={{ start: '2026-10-06', end: '2027-10-06' }}
+          openOn="2026-10-06"
+          locale="en-US"
+          min="2026-10-06"
+          max="2027-10-06"
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 202[67]$/).map((heading) => heading.textContent)).toEqual(['October 2026', 'November 2026'])
+      expect(screen.getByRole('button', { name: 'Tuesday, October 6, 2026' })).toHaveAttribute('tabindex', '0')
+    })
+  })
+
+  describe('when openOn is not given', () => {
+    it('should open on the end of the value', () => {
+      render(
+        <DateRangePicker
+          value={{ start: '2026-10-06', end: '2027-10-06' }}
+          locale="en-US"
+          min="2026-10-06"
+          max="2027-10-06"
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 202[67]$/).map((heading) => heading.textContent)).toEqual(['September 2027', 'October 2027'])
     })
   })
 
@@ -284,13 +318,16 @@ describe('DateRangeDropdown', () => {
     cancel.mockClear()
     user = userEvent.setup()
     render(
-      <DateRangeDropdown
-        triggerLabel="Last 7 days"
-        value={{ start: '2026-10-04', end: '2026-10-10' }}
-        locale="en-US"
-        onApply={vi.fn()}
-        onCancel={cancel}
-      />
+      <>
+        <DateRangeDropdown
+          triggerLabel="Last 7 days"
+          value={{ start: '2026-10-04', end: '2026-10-10' }}
+          locale="en-US"
+          onApply={vi.fn()}
+          onCancel={cancel}
+        />
+        <button type="button">After</button>
+      </>
     )
     await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
   })
@@ -307,10 +344,87 @@ describe('DateRangeDropdown', () => {
     expect(cancel).not.toHaveBeenCalled()
   })
 
+  it('should close on an outside press without cancelling or returning focus to the trigger', async () => {
+    await user.pointer({ keys: '[MouseLeft>]', target: document.body })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Last 7 days' })).not.toHaveFocus()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('should close when tabbing past Apply and leave focus on the next control', async () => {
+    act(() => screen.getByRole('button', { name: 'Apply' }).focus())
+    await user.tab()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('should stay open while the focus moves inside it', async () => {
+    await user.tab()
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+  })
+
   it('should give the focus back to the trigger on Cancel', async () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Last 7 days' })).toHaveFocus()
     expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
+describe('when a single-day dropdown excludes today', () => {
+  it('should disable Today and commit the chosen date immediately', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(
+      <DateRangeDropdown
+        selection="day"
+        today="2026-10-25"
+        todayLabel="Today"
+        min="2026-10-26"
+        value="2026-10-26"
+        locale="en-US"
+        triggerLabel="Event dates"
+        onSelect={onSelect}
+      />
+    )
+    const trigger = screen.getByRole('button', { name: 'Event dates' })
+    await user.click(trigger)
+    expect(screen.getByRole('button', { name: 'Today' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Tuesday, October 27, 2026' }))
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('2026-10-27')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+})
+
+describe('formatDateRange', () => {
+  const range = (start: string, end: string) => formatDateRange({ start, end }, 'es')
+
+  describe.each([
+    ['Node', '11\u2009–\u200913 dic 2026'],
+    ['Chrome', '11–13 dic 2026'],
+    ['Safari', '11 – 13 dic 2026']
+  ])('when the engine is %s', (_engine, written) => {
+    it('should write one plain space on each side of the separator', () => {
+      const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatRange').mockReturnValue(written)
+      try {
+        expect(range('2026-12-11', '2026-12-13')).toBe('11 – 13 dic 2026')
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
+
+  describe('when the range is one day', () => {
+    it('should name the day once', () => {
+      expect(formatDateRange({ start: '2026-12-11', end: '2026-12-11' }, 'en')).toBe('Dec 11, 2026')
+    })
+  })
+
+  describe('when the range spans years', () => {
+    it('should write plain spaces around the separator', () => {
+      expect(formatDateRange({ start: '2026-12-30', end: '2027-01-02' }, 'en')).toBe('Dec 30, 2026 – Jan 2, 2027')
+    })
   })
 })

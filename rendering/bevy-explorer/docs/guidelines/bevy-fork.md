@@ -92,6 +92,9 @@ across workers:
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
+  view bind groups once per frame. Their layouts
+  depend only on the render device. Each material still specializes its own prepass pipelines.
 - Pipeline cache: `PipelineCompilationMode::async_with_handler` with a
   `PipelineCompilationHandler` that is notified as pipelines compile.
 - **Skinning, where skins use storage buffers**: the joint matrix buffer holds one world matrix
@@ -140,6 +143,14 @@ across workers:
   balance showed a few frames with no curve and no grading.
 - `rgb_to_hsv` gives a grey hue 0. Stock bevy divides by a chroma of 0, and the NaN reaches the
   image wherever a GPU's `min`/`max` keep it.
+- The lit PBR shader can't give NaN from a two-component normal map (BC5, the texture variants'
+  normal maps) whose texel has x² + y² over 1, nor from the Schlick fresnel when `VdotH` rounds
+  past 1 (upstream #26473; the other sites it guards are not in 0.16). Depth of field and bloom
+  spread such a pixel into a block.
+- The vertex shader leaves a tangent with a zero direction unnormalized whatever its sign.
+  Stock bevy skips only an all-zero tangent, but mikktspace writes `(0, 0, 0, 1)` for a vertex
+  whose triangles give it no direction, and normalizing it made every triangle at that vertex
+  NaN.
 
 ## glTF and images
 
@@ -321,10 +332,28 @@ across workers:
 - `ComputedCameraValues` fields, `RenderMaterialInstance` fields public; `Projection` is
   `PartialEq`.
 - Web screenshots blit through the sRGB swapchain view (upstream #22090).
+- **Throwaway**: a skinned mesh marked `DynamicSkinnedMeshBounds` is culled by its joints
+  (upstream #21837). `Mesh::generate_skinned_mesh_bounds` stores one box per joint, and
+  `update_skinned_mesh_bounds` (`bevy_render::view::visibility`, after `calculate_bounds`)
+  rebuilds the entity's `Aabb` from the joints' transforms each frame. The glTF loader adds
+  neither: the explorer marks the meshes it wants (an avatar's body, wearables and ghost, an
+  emote's prop). Morph targets are not covered, and a mesh with a joint that no longer exists
+  keeps the box it had. A marked mesh's `Aabb` changes every frame, so a system that reacts
+  to `Changed<Aabb>` runs for it every frame: leave marked meshes out of one that does work
+  (`update_bias` in `scene_runner` does). Generate the boxes while the mesh still has its
+  vertices: `Mesh::attribute` panics on a mesh kept for the render world alone.
+- **Throwaway**: a `VisibilityRange` keeps its index in the GPU table of ranges for the life of
+  the app (upstream #24381). A mesh's instance data holds that index and is written again only
+  when the mesh changes, so stock 0.16, which numbers the ranges again whenever one is added or
+  removed, leaves the other meshes fading over another mesh's distances. The landscape's trees
+  and impostors carry a range per size, and come and go as the camera walks.
 - A web window with `fit_canvas_to_parent` takes its canvas's size when it is created
   (`bevy_winit` `create_windows`): winit's first resize arrives before the window is registered
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas
   would stop following the page.
+- `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
+  makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
+  that hold `ViewVisibility` again each time.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).
