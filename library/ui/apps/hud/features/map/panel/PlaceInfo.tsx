@@ -25,9 +25,9 @@ import { eventSchedule, eventShareLinks, placeShareLinks } from '@explorer-core/
 import tipIcon from '../../../assets/donate/tip.png'
 import { useDonate } from '../../donate/useDonate'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
-import { ShareMenu, useShareMenu } from './ShareMenu'
+import { ShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
-import { pressedWith, releasePointerFocus } from '../../../lib/pressedWith'
+import { pressedWith, releasePointerFocus, useMenuOpener } from '../../../lib/pressedWith'
 import styles from './MapPanel.module.css'
 import { Button, CardActionButton, MaskIcon } from '@dcl/one-ui'
 
@@ -54,7 +54,7 @@ function ActionButton({ label, on, icon, iconOn, disabled, size, flipped, onClic
 
 function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void; onJumpIn: () => void }): React.JSX.Element {
   const [attending, setAttending] = useState(event.attending === true)
-  const share = useShareMenu()
+  const share = useMenuOpener()
   const reminds = useRef(0)
   const remind = (): void => {
     const run = ++reminds.current
@@ -224,7 +224,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
   const { place, origin, liveEvent } = view
   const [tab, setTab] = useState<Tab>('overview')
   const [photoCount, setPhotoCount] = useState<number | null>(null)
-  const share = useShareMenu()
+  const share = useMenuOpener()
   const [imageFailed, setImageFailed] = useState(false)
   // the latest place, for a write that lands after another has changed it
   const current = useRef(place)

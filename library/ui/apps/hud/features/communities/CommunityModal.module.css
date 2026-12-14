@@ -438,6 +438,10 @@
   height: 100%;
   --es-pad: 0 0 22px;
 }
+.eventsPrivate p {
+  max-width: 400px;
+  font-size: var(--type-16);
+}
 .eventsEmptyImage {
   width: 80px;
   height: 80px;
@@ -784,6 +788,11 @@
 .memberTabs {
   gap: 10px;
   margin: 10px 0 0;
+}
+.privateDivider {
+  height: 2px;
+  margin-top: 33px;
+  background: var(--white-5);
 }
 .sectionEmpty {
   display: flex;
