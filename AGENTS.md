@@ -14,6 +14,7 @@
 - Make focused edits; preserve other agents' work.
 - Top-level tool versions (toolchains and system tools) are pinned in `tooling/versions.toml`, per the [Windows tool versions ADR](docs/adr/2026-12-01-windows-tool-versions.md); library dependencies stay in each workspace's own manifest and lockfile. Consumers still repeat some of these versions; a version change updates those copies in the same change.
 - When a build, test or tool fails because a tool is missing or at the wrong version: on Windows, run `make windoctor`, show the user the install commands it prints, and after the user approves them run `make windoctor-install DEPS=<tool> YES=1`; `YES=1` also runs the commands the wrapper prints for the Visual Studio C++ Build Tools, rustup and rust-script when one is missing; on Linux and macOS, use the Nix development shell (`nix develop`, [development](docs/development.md)).
+- Before asking for approval or pushing a fix round, fetch `origin/main` and test-merge it (`git merge-tree --write-tree HEAD origin/main`). On a conflict, merge `origin/main` into the branch with a normal merge commit (rebase only when the requester asks), resolve it, rerun the affected tests and push without force. Never hand over a PR that cannot merge or has no CI run on its head.
 - Before merging a PR or enabling auto-merge, follow [PR merge verification](docs/pr-merge-verification.md).
 
 For formal verification of LiveKit or networking decisions, or maintenance of
