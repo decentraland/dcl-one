@@ -174,6 +174,8 @@ use crate::{
     point_at_ik::PointAtIkPlugin,
     point_at_marker::PointAtMarkerPlugin,
 };
+#[cfg(feature = "explorer")]
+use colliders::AvatarColliderCorePlugin;
 
 use self::{
     animate::AvatarAnimationPlugin,
@@ -181,9 +183,9 @@ use self::{
 };
 
 /// The render-free part of the avatar stack: what a headless server needs from foreign players
-/// (their bevy transforms, their profile in scene crdt, their emotes reported to scenes, what
-/// scenes attach to them) without spawning an avatar. `AvatarPlugin` builds on it; the headless
-/// binary adds it alone.
+/// (their bevy transforms, their colliders for trigger areas, their profile in scene crdt, their
+/// emotes reported to scenes, what scenes attach to them) without spawning an avatar.
+/// `AvatarPlugin` builds on it; the headless binary adds it alone.
 #[cfg(feature = "explorer")]
 pub struct AvatarCorePlugin;
 
@@ -192,6 +194,7 @@ impl Plugin for AvatarCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(PlayerMovementPlugin);
         app.add_plugins(EmoteReportPlugin);
+        app.add_plugins(AvatarColliderCorePlugin);
         app.add_plugins(AttachCorePlugin);
         app.add_systems(Update, update_avatar_info);
     }

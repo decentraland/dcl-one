@@ -2,37 +2,16 @@
 // takes the focus, which goes back to the Share button when the menu closes from the keyboard; opened with the
 // pointer, or closed by a pointer press on one of its rows, none. While open it is a cancel layer, so the engine's Cancel closes it wherever the focus is.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { ShareLinks } from '@explorer-core/features/map/shareLinks'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { ContextMenu, showToast } from '../../../design'
 import { PANEL_ART } from '../mapArt'
 import styles from './MapPanel.module.css'
 import { MaskIcon } from '@dcl/one-ui'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../../../lib/pressedWith'
+import type { MenuOpener } from '../../../lib/pressedWith'
 
-/** A Share button's menu: how the button last pressed it (null while it is closed) and how many keyboard presses it
- *  took, each of which moves the focus into the menu, also while it is open. A pointer press leaves the button
- *  unfocused, as it leaves the menu. */
-export interface ShareMenuState {
-  openedWith: PressedWith | null
-  keyboardPresses: number
-  press: (event: React.MouseEvent<HTMLElement>) => void
-  close: () => void
-}
-
-export function useShareMenu(): ShareMenuState {
-  const [state, setState] = useState<{ openedWith: PressedWith | null; keyboardPresses: number }>({ openedWith: null, keyboardPresses: 0 })
-  const press = useCallback((event: React.MouseEvent<HTMLElement>): void => {
-    releasePointerFocus(event)
-    const by = pressedWith(event)
-    setState((was) => ({ openedWith: by, keyboardPresses: was.keyboardPresses + (by === 'keyboard' ? 1 : 0) }))
-  }, [])
-  const close = useCallback((): void => setState((was) => ({ ...was, openedWith: null })), [])
-  return { ...state, press, close }
-}
-
-export function ShareMenu({ links, menu }: { links: ShareLinks; menu: ShareMenuState }): React.JSX.Element {
+export function ShareMenu({ links, menu }: { links: ShareLinks; menu: MenuOpener }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   // the latest `close`, so a parent drawing again does not take the focus back to the first item
   const close = useRef(menu.close)

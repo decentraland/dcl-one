@@ -191,9 +191,10 @@ pub fn assemble(
         .add_plugins(UtilsPlugin)
         .add_plugins(SceneRunnerPlugin)
         // the render-free part of the avatar stack: foreign avatar bevy transforms (without
-        // these, engine-side position logic — scene membership, avatar colliders, trigger
-        // areas — sees every remote player at the origin), profile info, emote reports and
-        // AvatarAttach in scene crdt. After SceneRunnerPlugin, which owns crdt registration.
+        // these, engine-side position logic such as scene membership sees every remote player
+        // at the origin), the avatar colliders trigger areas test players against (on a
+        // server, remote players only), profile info, emote reports and AvatarAttach in scene
+        // crdt. After SceneRunnerPlugin, which owns crdt registration.
         .add_plugins(AvatarCorePlugin)
         // tweens drive transforms (moving platforms → colliders), so they run headless
         // like AnimatorPlugin; texture-move no-ops without material components
@@ -401,6 +402,12 @@ fn show_out_of_bounds(launch: &LaunchOptions, realm: &str, multi_tenant: bool) -
 
 #[cfg(test)]
 mod tests {
+    use comms::global_crdt::CrdtContexts;
+    use dcl_component::SceneEntityId;
+    use scene_runner::{
+        update_scene::pointer_results::AvatarColliderSet, update_world::mesh_collider::ColliderId,
+    };
+
     use super::*;
 
     #[test]
@@ -425,14 +432,10 @@ mod tests {
             preview,
             ..Default::default()
         };
-        assemble(
-            &mut app,
-            AppConfig::default(),
-            &launch,
-            realm,
-            true,
-            Wallet::default(),
-        );
+        // finalized as `main` does, which `setup` needs to run
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([1; 32]);
+        assemble(&mut app, AppConfig::default(), &launch, realm, true, wallet);
         app
     }
 
@@ -455,6 +458,33 @@ mod tests {
         assert_eq!(
             *app.world().resource::<avatar::attach::AttachTargets>(),
             avatar::attach::AttachTargets::Players
+        );
+    }
+
+    /// The assembled app keeps its crdt context's player colliders for trigger areas. Which players
+    /// they hold (remote Pulse players, a server's primary user left out) is `avatar`'s tests'.
+    #[test]
+    fn the_headless_app_keeps_player_colliders_for_trigger_areas() {
+        let mut app = assembled(false, "https://realm.example.test/main");
+        app.finish();
+        app.cleanup();
+        app.update();
+        app.update();
+
+        let context = app.world().resource::<CrdtContexts>().shared();
+        // not latched as a server, so its primary user is one of the players
+        let primary = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(app.world())
+            .unwrap();
+        let player = ColliderId::new(SceneEntityId::PLAYER, None, 0);
+        assert_eq!(
+            app.world()
+                .get::<AvatarColliderSet>(context)
+                .and_then(|avatars| avatars.lookup.get(&player)),
+            Some(&primary),
+            "trigger areas would see no players"
         );
     }
 }

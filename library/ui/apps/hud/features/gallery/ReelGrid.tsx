@@ -7,7 +7,7 @@ import { useOptionalSession } from '../session/SessionContext'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { copyReelLink, downloadReel, shareReelToX } from './reelActions'
 import { track } from '@explorer-core/lib/analytics'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../../lib/pressedWith'
+import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
 import shareIcon from '../../assets/camera-reel/share-x.png'
 import linkIcon from '../../assets/camera-reel/copy-link.png'
 import downloadIcon from '../../assets/camera-reel/download.png'
@@ -154,12 +154,14 @@ export function ReelGrid({
     if (view.measured) onVisibleIndex(lastOnScreen)
   }, [view.measured, lastOnScreen, photos.length, onVisibleIndex])
 
-  const [menuFor, setMenuFor] = useState<{ photo: GalleryPhoto; anchor: { x: number; y: number }; trigger: HTMLElement; openedWith: PressedWith } | null>(null)
+  const photoMenu = useMenuOpener<{ photo: GalleryPhoto; anchor: { x: number; y: number }; trigger: HTMLElement }>()
+  const menuFor = photoMenu.target
+  const closeMenu = photoMenu.close
   const openPhoto = menuFor != null ? photos.find((p) => p.id === menuFor.photo.id) : undefined
   const selecting = selection != null
   useEffect(() => {
-    if (menuFor != null && (openPhoto == null || selecting)) setMenuFor(null)
-  }, [menuFor, openPhoto, selecting])
+    if (menuFor != null && (openPhoto == null || selecting)) closeMenu()
+  }, [menuFor, openPhoto, selecting, closeMenu])
 
   return (
     <div className={styles.grid}>
@@ -173,7 +175,7 @@ export function ReelGrid({
           setView((v) => (v.top === el.scrollTop ? v : { ...v, top: el.scrollTop }))
           // The menu is placed once, at its ⋮: a scroll would leave it floating over another photo, or
           // over none once the row unmounts.
-          if (menuFor != null) setMenuFor(null)
+          if (menuFor != null) closeMenu()
         }}
       >
         <div className={styles.canvas} style={{ height }}>
@@ -199,13 +201,15 @@ export function ReelGrid({
                     onToggle={selection != null ? () => selection.onToggle(photo) : undefined}
                     menuOpen={menuFor?.photo.id === photo.id}
                     onOpen={() => onOpen(r.start + i)}
-                    onMenu={(trigger, openedWith) => {
+                    onMenu={(event) => {
                       if (menuFor?.photo.id === photo.id) {
-                        setMenuFor(null)
+                        releasePointerFocus(event)
+                        closeMenu()
                         return
                       }
+                      const trigger = event.currentTarget
                       const box = trigger.getBoundingClientRect()
-                      setMenuFor({ photo, trigger, openedWith, anchor: { x: box.left + box.width / 2, y: box.top + box.height / 2 } })
+                      photoMenu.press(event, { photo, trigger, anchor: { x: box.left + box.width / 2, y: box.top + box.height / 2 } })
                     }}
                   />
                 ))}
@@ -222,7 +226,7 @@ export function ReelGrid({
           </div>
         )}
         {menu != null && !selecting && menuFor != null && openPhoto != null && (
-          <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={menuFor.openedWith} menu={menu} onClose={() => setMenuFor(null)} />
+          <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={photoMenu.openedWith ?? 'pointer'} menu={menu} onClose={closeMenu} />
         )}
       </div>
       {layout.scrollThumb === 'outline' ? (
@@ -254,7 +258,7 @@ function Thumbnail({
   onToggle?: () => void
   menuOpen: boolean
   onOpen: () => void
-  onMenu: (trigger: HTMLElement, openedWith: PressedWith) => void
+  onMenu: (event: React.MouseEvent<HTMLElement>) => void
 }): React.JSX.Element {
   const src = photo.thumbnailUrl ?? photo.url
   if (onToggle != null) {
@@ -281,11 +285,7 @@ function Thumbnail({
           ? {
               label: 'Photo options',
               expanded: menuOpen,
-              onClick: (event) => {
-                const trigger = event.currentTarget
-                releasePointerFocus(event)
-                onMenu(trigger, pressedWith(event))
-              }
+              onClick: onMenu
             }
           : undefined
       }
