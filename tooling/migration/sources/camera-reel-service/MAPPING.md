@@ -14,13 +14,20 @@ be the target's literal configured Camera API base. A trailing slash is retained
 not normalized. Export a quiescent source database
 and its original objects to a flat local folder; point `CAMERA_REEL_DATABASE_URL`
 at the exported database. The migration client needs access to the target's
-shared `STORAGE_ROOT_FOLDER`. These commands use that existing database and
-blob pipeline:
+content tree: `STORAGE_CONTENT_DIR` when configured, otherwise
+`<STORAGE_ROOT_FOLDER>/contents`. These commands inherit the node's storage
+environment for copying, dry/real imports and verification. Explicit alternatives
+are `--content-dir "$STORAGE_CONTENT_DIR"` on each command, or, only for a
+legacy-root target with no named content tree, `--to "$STORAGE_ROOT_FOLDER"`
+on copies/verification and `--storage-root "$STORAGE_ROOT_FOLDER"` on imports.
+Do not combine a named content tree with a legacy root flag. See
+[Storage destinations](../../README.md#storage-destinations).
 
 ```sh
-python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAMERA_OBJECTS" --object-metadata "$CAMERA_OBJECT_METADATA" --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py run camera-reel-service --dry-run --storage-root "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py run camera-reel-service --storage-root "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAMERA_OBJECTS" --object-metadata "$CAMERA_OBJECT_METADATA"
+python3 tooling/migration/migrate.py run camera-reel-service --dry-run
+python3 tooling/migration/migrate.py run camera-reel-service
+python3 tooling/migration/migrate.py blobs camera-reel-service --verify
 ```
 
 `--object-metadata` is required for Camera copies. Supply original object metadata

@@ -180,8 +180,27 @@ Use Python 3.11+ and `psql`/libpq 16+; S3 copying additionally needs `boto3`.
 The [importer README](../tooling/migration/README.md) documents TLS and credential
 handling. Supply `DATABASE_URL` for the CLI, `TARGET_DATABASE_URL` for the importer
 (both pointing to the same target), the source variables in the
-[source table](#database-sources), and `STORAGE_ROOT_FOLDER`. Reserve space for source snapshots, blob copies and staged
-extracts, including whole-source dry runs.
+[source table](#database-sources), and the target's storage settings below.
+Reserve space for source snapshots, blob copies and staged extracts, including
+whole-source dry runs.
+
+**Select storage destinations once, for copies, imports and verification.**
+Use the node's effective environment on every migration command. The examples
+below omit destination flags so each command reads those settings:
+
+| Tree | Explicitly named tree | Legacy root layout | Optional explicit flags |
+| --- | --- | --- | --- |
+| Public content (Worlds, Camera, Shop pictures, community pictures, event posters) | `STORAGE_CONTENT_DIR` is the existing absolute content directory. | With no named content tree, `STORAGE_ROOT_FOLDER` selects `<root>/contents`. | Named tree: `--content-dir "$STORAGE_CONTENT_DIR"` on copies, imports and verification. Legacy: `--to "$STORAGE_ROOT_FOLDER"` on copies/verification; `--storage-root "$STORAGE_ROOT_FOLDER"` on row imports. |
+| Private Builder item files | `STORAGE_ITEM_FILES_DIR` is the existing absolute item-files directory. | With no named item-files tree, `STORAGE_ROOT_FOLDER` selects `<root>/item-files`. | Named tree: `--item-files-dir "$STORAGE_ITEM_FILES_DIR"` on copies, imports and verification. Legacy: `--to "$STORAGE_ROOT_FOLDER"` on Builder copies/verification; `--storage-root "$STORAGE_ROOT_FOLDER"` on Builder row imports. |
+| Badge art | `BADGES_ASSETS_DIR` is the separate existing art directory. | No content-root fallback. | `--to "$BADGES_ASSETS_DIR"` on badge copies/verification; never pass `--content-dir` for badge art. |
+
+Do not combine a named-tree setting or flag with its legacy root flag: the
+importer rejects that combination. In particular, never add `--to` or
+`--storage-root` to public-content commands while `STORAGE_CONTENT_DIR` is set,
+or to Builder commands while `STORAGE_ITEM_FILES_DIR` is set. A root environment
+variable may coexist with a named tree; the named tree takes precedence for
+that tree. Keep content, private item files and badge art separate, with the
+same mounts and backing storage the node uses.
 
 For a **new** destination:
 
@@ -215,13 +234,16 @@ effective configuration rather than assuming an unset variable disables a feed.
 **Check the destination before bulk copying.** Record the deployed API and
 importer versions, effective paths, mounts and backing access points for content
 and private `item-files`, plus the badge art directory `BADGES_ASSETS_DIR`.
-The commands below use the existing layout: the blob
-importer appends `contents` to `--to`, giving
-`<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`. The
-[proposed shared layout](adr/2026-11-24-node-volume-layout.md#rollout-and-recovery)
-instead mounts content at `/shared/content`; setting `--to /shared` would write
-to `/shared/contents`, a different tree. The proposal is not evidence that a
-deployment or importer supports it.
+The importer supports both destination forms in step 1. In the legacy form,
+`--to` appends `contents`, giving `<root>/contents/<shard>/<cid>`; in the
+named-tree form, `--content-dir` names the content directory itself, giving
+`<content-dir>/<shard>/<cid>`. For the
+[shared layout](adr/2026-11-24-node-volume-layout.md#rollout-and-recovery),
+set `STORAGE_CONTENT_DIR` to the actual content mount (for example,
+`/shared/content`), not `--to /shared`, which selects `/shared/contents`.
+The private item-files tree is addressed independently through
+`STORAGE_ITEM_FILES_DIR`. Supported paths do not establish that a deployed
+mount points at the intended backing storage.
 
 Verify that the importer's resolved content directory and the API's directory
 reach the **same backing content access point**, including its bucket prefix
@@ -253,32 +275,62 @@ record the target URL, backing mount, source checksum and response checksum for
 each tree. A presence-only check or a response from an old CDN is insufficient.
 
 ```sh
-python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir "$WORLDS_OBJECTS" --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAMERA_OBJECTS" --object-metadata "$CAMERA_OBJECT_METADATA" --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir "$WORLDS_OBJECTS"
+python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAMERA_OBJECTS" --object-metadata "$CAMERA_OBJECT_METADATA"
 ```
 
 - World blobs go **before places as well as worlds**. Export the source's
   effective `BLOCKED_WORLD_NAMES` as `WORLD_BLOCKED_NAMES_FILE`, a JSON array.
-  A nonempty array currently stops the World import: do not replace it with `[]`
-  to bypass the missing exact-name policy. Export the whitelist and default
-  `MAX_SIZE` for `worlds-limits` too.
+  Configure the target's `BLOCKED_WORLD_NAMES` with every source exact name,
+  apply that setting to all target replicas, and export the running target's
+  effective list as `TARGET_WORLD_BLOCKED_NAMES_FILE` (also a JSON array).
+  Pass both exports to every dry and real World import. After trimming and
+  lowercasing, every source name must appear in the target export; additional
+  target blocks are allowed. A confirmed empty source list is supported, but
+  never substitute `[]` for a nonempty source list. Export the whitelist and
+  default `MAX_SIZE` for `worlds-limits` too.
 - Camera needs an offline, consistent DB/object snapshot; `CAMERA_OBJECT_METADATA`
   is the original-object JSONL MIME inventory. Set `CAMERA_REEL_IMPORT_API_URL`
   exactly as the [Camera mapping](../tooling/migration/sources/camera-reel-service/MAPPING.md)
   requires for both source and target. Changed origins and historical direct links
   require a separate routing decision. Missing thumbnails cannot be regenerated
   as substitutes.
-- **Builder has no built-in blob copier.** Transfer exact bytes into the target's
-  `item-files` tree, verify hashes/sizes and populate
-  `dcl_migration.blob_inventory` as its mapping requires before `item_content`.
-  Verify actual stored bytes independently: the row import does not do that check.
-- **Shop outfit-picture copying is already being implemented in
-  [#3731](https://github.com/decentraland/dcl-one/pull/3731).** It copies bytes
-  directly from the Shop database and adds checksum verification. It is not
-  available in this checkout; until it merges, use the mapped external transfer
-  and inventory procedure only if the copy cannot wait. Do this before importing
-  outfits. Selecting only the outfit steps avoids treasury; a full Shop run
-  still needs the separate financial handover.
+- **Builder item files.** Copy files and videos into the private item-files tree
+  before `run builder-server`. The copier reads each required hash from the
+  source's bucket `contents/` prefix (`--from-s3`), an export of that prefix
+  (`--from-dir`), or its public file base (`--from-url`). It verifies the source
+  bytes and records hash/size inventory. The commands below use an export:
+
+  ```sh
+  python3 tooling/migration/migrate.py blobs builder-server --from-dir "$BUILDER_OBJECTS"
+  ```
+
+  After the Builder row import in step 4, run its byte verification:
+
+  ```sh
+  python3 tooling/migration/migrate.py blobs builder-server --verify
+  ```
+
+  Use the same source option with `--repair` to recheck and replace corrupt
+  copied files. Resolve missing/corrupt files and repeat verification; neither
+  inventory rows nor the row import's presence check proves byte integrity.
+  Keep private-file read authorization intact as required above.
+- **Shop outfit pictures.** The copier reads `outfit_thumbnails.bytes` directly
+  from `SHOP_SERVER_DATABASE_URL`, checks SHA-256/size and records the files in
+  the public content tree. No bucket export is needed. Copy and verify before
+  the outfit-only import, then verify the imported rows too:
+
+  ```sh
+  python3 tooling/migration/migrate.py blobs shop-server
+  python3 tooling/migration/migrate.py blobs shop-server --verify
+  python3 tooling/migration/migrate.py run shop-server --step outfit_thumbnail --step outfit --dry-run
+  python3 tooling/migration/migrate.py run shop-server --step outfit_thumbnail --step outfit
+  python3 tooling/migration/migrate.py blobs shop-server --verify
+  ```
+
+  Selecting these two steps avoids treasury and its guard. Keep all target
+  external effects disabled; a full Shop run still requires the separate
+  financial handover in step 7.
 
 Keep scheduled and manual garbage collection and immediate reclaim off throughout
 the copy, including after rows reference the files, until the
@@ -335,13 +387,14 @@ This uses the target's `DATABASE_URL`, `STORAGE_ROOT_FOLDER` and `SYNC_SOURCE`.
 For each command below, first execute the same command with `--dry-run`, inspect
 its counts/skips, then execute it without that flag. All other prerequisites must
 already hold, including completed Genesis content preparation in
-[step 3](#3-copy-genesis-content-before-dependent-database-imports), Builder's external file transfer and `FORUM_URL`.
+[step 3](#3-copy-genesis-content-before-dependent-database-imports), Builder's file copy and `FORUM_URL`.
 This is the full sequence for a restricted rehearsal or authoritative replacement;
 public development copies use the exclusions above and do not run this block.
 
 ```sh
 python3 tooling/migration/migrate.py run places
-python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE"
+python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE" --dry-run
+python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE"
 ```
 
 Before the next commands, verify the imported catalogue's required Genesis scenes
@@ -374,24 +427,25 @@ that all data was copied. Do not use it to hide an unavailable required source.
 
 ```sh
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"
-python3 tooling/migration/migrate.py blobs social-service-ea --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs social-service-ea
+python3 tooling/migration/migrate.py blobs events
 python3 tooling/migration/migrate.py blobs badges --verify --to "$BADGES_ASSETS_DIR"
+python3 tooling/migration/migrate.py blobs builder-server --verify
 # Retry missing community pictures; this source has no --verify.
-python3 tooling/migration/migrate.py blobs social-service-ea --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs events --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs camera-reel-service --verify --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs social-service-ea
+python3 tooling/migration/migrate.py blobs events --verify
+python3 tooling/migration/migrate.py blobs worlds-content-server --verify
+python3 tooling/migration/migrate.py blobs camera-reel-service --verify
 ```
 
 Community thumbnails do not support `--verify`. Their repeated copy command
 retries only imported communities still without a thumbnail and keeps pictures
 already held by the node. Check its report: resolve failed, invalid or corrupt
 pictures, and distinguish genuinely absent upstream pictures from transfer
-failures. This retry is not a full audit of bytes already stored. The other four
-media sources above retain their supported `--verify` checks: Camera rehashes
-stored files; Worlds, badge art and event posters check presence (and poster
-indexing), not a fresh checksum of every stored file.
+failures. This retry is not a full audit of bytes already stored. Builder and
+Camera `--verify` rehash stored files; Worlds, badge art and event posters check
+presence (and poster indexing), not a fresh checksum of every stored file.
+Shop's byte verification is shown separately in step 2.
 
 Repeat the [destination read-back checks](#2-copy-files-that-must-precede-rows)
 for public content, private Builder files and locally served badge art now that
@@ -461,9 +515,9 @@ the development-copy sequence. For treasury only, the documented selection is
 is included automatically. A full Shop run includes treasury as well as outfits. An outfit-only import
 already supports `run shop-server --step outfit_thumbnail --step outfit`, without
 treasury steps or their guard, once its files and inventory are ready.
-[Pending #3731](https://github.com/decentraland/dcl-one/pull/3731) supplies the
-Shop picture copier and documents this outfit-only procedure; its new blob
-command is not available in this checkout.
+Use `blobs shop-server` and `blobs shop-server --verify` as shown in
+[step 2](#2-copy-files-that-must-precede-rows) before selecting those outfit steps;
+verify again afterward. These file commands do not transfer treasury ownership.
 
 The existing imports have these coverage limits:
 
@@ -685,7 +739,7 @@ mapping, including omissions, source revision, skips and additional prerequisite
 | LAND rentals — [signatures-server](../tooling/migration/sources/signatures-server/MAPPING.md) | `SIGNATURES_SERVER_DATABASE_URL` | Rental assets, signed rental listings/agreements and rental periods. Check current ownership and cancellations against the chain. |
 | Saved scene/player data — [world-storage-service](../tooling/migration/sources/world-storage-service/MAPPING.md) | `WORLD_STORAGE_DATABASE_URL` | Values a scene saves for a World or player, plus encrypted scene configuration. **After places and worlds-content-server, with Genesis content already synced**; encrypted values need the original key. |
 | Credits and budgets — [credits-server](../tooling/migration/sources/credits-server/MAPPING.md) | `CREDITS_SERVER_DATABASE_URL` | Balances, purchases, money history, studio budgets and grant records. **Separate production handover only**, excluded from `run all`. |
-| Saved outfits and Shop funds — [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, picture references, waitlist and treasury records. Copy outfit pictures first; [pending #3731](https://github.com/decentraland/dcl-one/pull/3731) adds the copier and documents outfit-only selection without treasury. **Full runs need the separate financial handover**; the source is excluded from `run all`. |
+| Saved outfits and Shop funds — [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, picture references, waitlist and treasury records. Copy outfit pictures first with `blobs shop-server` and check them with `--verify`; select only `outfit_thumbnail` and `outfit` to avoid treasury. **Full runs need the separate financial handover**; the source is excluded from `run all`. |
 | Marketplace offers — [marketplace-server](../tooling/migration/sources/marketplace-server/MAPPING.md) | `MARKETPLACE_SERVER_DATABASE_URL` | Signed buy/sell offers, their assets and coupons. **Separate production handover only**, excluded from `run all`; a second deployment must not execute these offers. |
 | Saved Marketplace lists — [marketplace-favorites-server](../tooling/migration/sources/marketplace-favorites-server/MAPPING.md) | `MARKETPLACE_FAVORITES_SERVER_DATABASE_URL` | Lists, selected items and who can access them. **Separate production handover only**, excluded from `run all`. |
 
@@ -751,13 +805,19 @@ blocks. Neither result preserves the production rule.
 
 1. Export the source deployment's actual `BLOCKED_WORLD_NAMES` setting as a JSON
    array, including blocked names that have no World database row.
-2. Pass it through `--worlds-blocked-names` as the
-   [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight)
-   requires. A confirmed empty array is accepted; a nonempty array stops the import.
-3. For a nonempty list, keep this gap open until equivalent exact-name checks are
-   implemented and verified for both deployment and read routes. Test the blocked
-   name, its allowed sibling and a blocked name without a row. Do not substitute
-   `[]` to get past the check or transfer production responsibility early.
+2. Configure the target's `BLOCKED_WORLD_NAMES` to include each source exact
+   name, apply it to all replicas and export its effective value as another
+   JSON array. Do not use the shared banned-name list as a substitute.
+3. Pass the source file through `--worlds-blocked-names` and the target file
+   through `--target-worlds-blocked-names` on both dry and real imports, as
+   shown in [step 4](#4-import-nonfinancial-sources-in-dependency-order).
+   The check accepts an empty source list and additional target blocks, but
+   rejects a missing source export or any source name absent from the target.
+4. Test a blocked name, its allowed sibling and a blocked name without a row
+   on deployment and read routes. Keep the source restrictions in force until
+   the target's effective configuration and behavior are verified; never pass
+   a fabricated empty export to bypass the check. See the
+   [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight).
 
 #### Builder item files and Shop outfit pictures
 
@@ -765,21 +825,21 @@ blocks. Neither result preserves the production rule.
 not; or a saved outfit arrives without its picture. Copying metadata alone leaves
 an incomplete feature, even if the row counts match.
 
-1. Identify every required file using the
-   [Builder](../tooling/migration/sources/builder-server/MAPPING.md) or
-   [Shop](../tooling/migration/sources/shop-server/MAPPING.md) mapping. These two
-   sources have no built-in file copier in this checkout. Copier work already exists for
-   [Builder (#3700)](https://github.com/decentraland/dcl-one/pull/3700) and
-   [Shop (#3731)](https://github.com/decentraland/dcl-one/pull/3731); use those
-   pending implementations after merge rather than commissioning another copier.
-   Shop copies thumbnail bytes directly from its source database.
-2. Transfer the exact bytes and record the required hash/size inventory before
-   loading the rows. Keep automatic deletion of unreferenced files disabled.
-3. Independently verify stored bytes, then test representative item files and
-   outfit picture URLs. An inventory entry does not prove the file is present.
-   Shop's full import still requires the separate financial handover in step 7.
-   Selecting only `outfit_thumbnail` and `outfit` avoids treasury; #3731 documents
-   that procedure together with its pending copy and verification commands.
+1. Use the [Builder](../tooling/migration/sources/builder-server/MAPPING.md)
+   and [Shop](../tooling/migration/sources/shop-server/MAPPING.md) mappings to
+   identify required files. Both built-in copiers are available; follow the
+   copy and verification commands in [step 2](#2-copy-files-that-must-precede-rows).
+   Builder reads the source bucket, local export or public file base into the
+   private item-files tree; Shop reads picture bytes directly from its database
+   into public content.
+2. Copy exact bytes and record inventory before dependent rows. Keep automatic
+   deletion of unreferenced files disabled through the cleanup acceptance gate.
+3. Run `blobs builder-server --verify` after Builder rows are imported, and
+   `blobs shop-server --verify` before and after outfit rows. Then perform the
+   independent authorized/private and public URL read-back checks in step 2.
+   Inventory alone does not prove file presence or integrity. Shop's full import
+   still requires the financial handover; selecting only `outfit_thumbnail`
+   and `outfit` avoids treasury.
 
 #### Generated files and pending storage work
 
@@ -793,8 +853,6 @@ The following implementation work is already open. Status was checked on
 
 | Pending change | Checked scope | What it does not establish |
 | --- | --- | --- |
-| [#3700](https://github.com/decentraland/dcl-one/pull/3700), head `c3a6aa355d58` | Builder file copier from the source bucket's `contents/` or a local export into `<STORAGE_ROOT_FOLDER>/item-files`; checksum verification and repair. Builder reads stay in the item-files tree. | A completed production file transfer. It requires no physical namespace move. |
-| [#3731](https://github.com/decentraland/dcl-one/pull/3731) | Shop outfit-picture copier (`blobs shop-server`) reads `outfit_thumbnails.bytes` directly from the source database; verifies SHA-256/size, records the inventory and adds `--verify`. Documents outfit-only import without treasury. | Availability in this checkout before merge, a completed production transfer, or a financial handover. |
 | [#3643](https://github.com/decentraland/dcl-one/pull/3643), head `a86768cd3c2b` | Separate storage bindings, durable asset bundles/manifests and realm-scoped imposter publications, including published-imposter seeding. | A complete production archive inventory or transfer. Its full activation remains blocked on scratch admission, physical mount identity and shared-filesystem recovery/replacement/restore acceptance. |
 | [#3642](https://github.com/decentraland/dcl-one/pull/3642), head `72d263ae8d64` | Direct gateway content mount with protected-route handling. | Copying files, or proving the mounted deployment's recovery behavior. |
 
@@ -991,8 +1049,8 @@ not speculative histories inferred from empty target tables.
 
 | Data / affected feature | What is missing in this checkout | Required action and completion check |
 | --- | --- | --- |
-| Builder wearable/emote item files and videos | Row import exists, but its built-in file copier is pending in [#3700](https://github.com/decentraland/dcl-one/pull/3700). | Use that work after merge, or the [mapped external-copy procedure](../tooling/migration/sources/builder-server/MAPPING.md). Copy before item rows; independently compare required hashes/sizes and open item files from the target. Do not infer file presence from the inventory alone. |
-| Shop saved-outfit pictures | Row import exists; the database-byte copier and verification command are pending in [#3731](https://github.com/decentraland/dcl-one/pull/3731). | Copy and verify pictures before outfits. An outfit-only import selects `outfit_thumbnail` and `outfit`; it does not need treasury handover. Confirm target picture URLs. |
+| Builder wearable/emote item files and videos | `blobs builder-server` copies files; a completed deployment transfer remains to be verified. | Follow step 2: copy into the private item-files tree before rows, run `blobs builder-server --verify` afterward, and compare authorized target reads with source bytes. Do not infer file presence from inventory alone. |
+| Shop saved-outfit pictures | `blobs shop-server` copies source database bytes; a completed deployment transfer remains to be verified. | Copy and run `blobs shop-server --verify` before importing outfits, then verify again and check target picture URLs. An outfit-only import selects `outfit_thumbnail` and `outfit`; it does not need treasury handover. |
 | Accumulated referral login days in Redis | SQL imports progress, but does not read the Redis sets. The [mapping](../tooling/migration/sources/social-service-ea/MAPPING.md#referral-state) gives a separate merge procedure, not a command of this importer. | Before replacing the source, drain its login consumer, freeze writers, import final progress and merge day sets as documented. Compare days for unfinished eligible referrals before enabling target rewards. Skipping this loses accumulated reward progress; it is not disposable session data. Future login coverage also requires the client integration check in section 2. |
 | Generated bundles and distant-view pictures | Fetching/seeding exists, but does not prove a complete durable transfer. [#3643](https://github.com/decentraland/dcl-one/pull/3643) adds storage/publication safeguards; [#3642](https://github.com/decentraland/dcl-one/pull/3642) adds direct gateway reads, not a copier. | Inventory required source objects, transfer/seed them and check the target with old-store fallback and generation disabled. Complete the pending storage acceptance checks before relying on it. This is an inventory/transfer and durability requirement, not evidence that another SQL database is missing. |
 | Historical Camera URLs and files outside canonical photo rows | The [Camera importer](../tooling/migration/sources/camera-reel-service/MAPPING.md) covers canonical rows and exact original/thumbnail bytes. It cannot represent arbitrary orphan filenames or guarantee old-origin links. | Inventory actual noncanonical/orphan objects and old links. Preserve required origins/routing or provide a verified transfer path for the identified objects. Check MIME, privacy, original bytes and representative old URLs; an empty exception inventory closes this item without new tooling. |
@@ -1021,7 +1079,7 @@ the client/features actually offered.
 
 | Feature | Checked limitation / user impact | Required action before offering it |
 | --- | --- | --- |
-| Exact-name World blocking | A nonempty source `BLOCKED_WORLD_NAMES` list stops import. The shared name denylist cannot distinguish a blocked `example.eth` from an allowed `example.dcl`. | Implement and verify equivalent deployment/read restrictions, or keep the affected World migration closed. Test blocked names with and without DB rows. Never substitute an empty export to bypass it. See the [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight). |
+| Exact-name World blocking | The target supports `BLOCKED_WORLD_NAMES`; imports require coverage of every source exact-name block. The shared name denylist has different matching rules. | Apply the target setting, export source and target effective lists, and pass both exports on dry and real World imports. Verify deployment/read restrictions, including blocked names without DB rows and allowed sibling names. Never substitute an empty export to bypass coverage. See the [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight). |
 | Apple in-app purchases and subsequent refunds | Shop's [pending routes](../services/catalyst/shop/src/lib.rs) return `503` for `/v1/iap/quote`, `/v1/iap/register` and `/v1/iap/verify`. Imported Apple-funded USD grants have no automatic Apple refund reversal. [#1773](https://github.com/decentraland/dcl-one/pull/1773) is pending. | Complete and verify purchase/refund support, including imported purchases, or explicitly withdraw those purchase flows and resolve outstanding refunds. The [credits decision](adr/2026-12-05-credits-boundaries-at-cutover.md) calls this unsupported, not approved permanent scope. |
 | Version-2 seasonal-program API | `/shop-api/v2/credit-program/seasons` is explicitly pending and answers `503`; version 1 and the seasonal runtime exist. | Check the launch clients' actual API version. Implement version 2 if needed, or use the supported version and verify its responses. Do not describe the whole seasonal feature as absent. |
 | Unity Explorer's in-app bug/support ticket submission | The checked client calls `intercom-proxy.<domain>/intercom/tickets`. No matching ticket handler or gateway route was found in DCL-One. The Sites Intercom widget is a different integration. | Retain an explicitly configured working proxy or implement the signed ticket contract and origin checks. Submit a test report and verify receipt before advertising this client feature. Source use is confirmed; production enablement and the launch proxy remain to be verified. |
