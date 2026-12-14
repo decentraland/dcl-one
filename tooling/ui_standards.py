@@ -1058,10 +1058,33 @@ def tracked_control_sources(paths=CONTROL_PATHS):
 
 
 def base_control_sources(base, paths=CONTROL_PATHS):
-    """The component files under the paths at the base revision."""
-    files = [name for name in git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0')
-             if control_path(name, paths)]
-    return {name: git('show', f'{base}:{name}') for name in files}
+    """The component files under the paths at the base revision, read in one `git cat-file --batch` by object id, so
+    a file's name never reaches the batch's line protocol. A blob the batch does not answer is an error."""
+    blobs = {}
+    for entry in git('ls-tree', '-r', '-z', base, '--', *paths).split('\0'):
+        if not entry:
+            continue
+        meta, name = entry.split('\t', 1)
+        _, kind, oid = meta.split()
+        if kind == 'blob' and control_path(name, paths):
+            blobs[name] = oid
+    if not blobs:
+        return {}
+    oids = list(dict.fromkeys(blobs.values()))
+    out = subprocess.run(['git', 'cat-file', '--batch'], cwd=ROOT, check=True, capture_output=True,
+                         input=''.join(f'{oid}\n' for oid in oids).encode('ascii')).stdout
+    texts = {}
+    at = 0
+    for oid in oids:
+        end = out.index(b'\n', at)
+        header = out[at:end].split()
+        if len(header) != 3 or header[0].decode('ascii') != oid or header[1] != b'blob':
+            raise ValueError(f'git cat-file did not return blob {oid} of {base}: {out[at:end]!r}')
+        size = int(header[2])
+        # Decoded as git() decodes `git show`: UTF-8, with surrogateescape for bytes that are not.
+        texts[oid] = out[end + 1:end + 1 + size].decode('utf-8', errors='surrogateescape')
+        at = end + 1 + size + 1
+    return {name: texts[oid] for name, oid in blobs.items()}
 
 
 def gained_controls(path, before, current, paths=CONTROL_PATHS):

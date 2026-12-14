@@ -860,6 +860,31 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(json.dumps({**dict.fromkeys(ui_standards.CONTROL_PATHS, 0), ui_standards.CONTROL_PATHS[0]: total}))
 
+    def test_base_control_sources_read_every_name_at_the_base_and_fail_on_a_missing_blob(self):
+        # One batch by object id: a name with a space, a non-ASCII letter or a newline (not on Windows, which refuses
+        # one) reads as `git show` reads it, and two files with the same bytes read once.
+        files = {'market/With space.tsx': self.BUTTON, 'market/Caf\u00e9.tsx': '<input placeholder="Caf\u00e9" />\n',
+                 'market/Same.tsx': self.BUTTON}
+        if sys.platform != 'win32':
+            files['market/Two\nlines.tsx'] = '<select />\n'
+        # Bytes that are not UTF-8 read as ui_standards.git reads them, with surrogateescape.
+        raw = self.root / ui_standards.CONTROL_PATHS[0] / 'market/Latin.tsx'
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_bytes(b'<textarea title="Caf\xe9" />\n')
+        shop = self.shop(files)
+        (shop / 'market/With space.tsx').write_text('changed after the base\n')
+        read = ui_standards.base_control_sources('HEAD')
+        latin = f'{ui_standards.CONTROL_PATHS[0]}/market/Latin.tsx'
+        self.assertEqual(read, {**{f'{ui_standards.CONTROL_PATHS[0]}/{name}': text for name, text in files.items()},
+                                latin: '<textarea title="Caf\udce9" />\n'})
+        self.assertEqual(read, {name: ui_standards.git('show', f'HEAD:{name}') for name in read})
+        listing = self.git('ls-tree', '-r', '-z', 'HEAD', '--', ui_standards.CONTROL_PATHS[0])
+        gone = listing.replace(listing.split('\t', 1)[0].split()[2], '0' * 40, 1)
+        real = ui_standards.git
+        with patch.object(ui_standards, 'git', lambda *args: gone if args[0] == 'ls-tree' else real(*args)):
+            with self.assertRaisesRegex(ValueError, 'did not return blob 0{40}'):
+                ui_standards.base_control_sources('HEAD')
+
     def test_control_ceiling_counts_tracked_files_only_and_skips_tests(self):
         shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
         (shop / 'market/Scratch.tsx').write_text(self.BUTTON)
