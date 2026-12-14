@@ -8,6 +8,7 @@
 // forward SystemApi results verbatim.
 
 import type {
+  AutoGraphicsNotice,
   Color3,
   CommunityVoiceStatus,
   ConnectivitySnapshot,
@@ -279,6 +280,7 @@ export type PageToScene =
   | ManageCommunityRequestRequest
   | UnbanCommunityMemberRequest
   | GetCommunityPostsRequest
+  | GetCommunityEventsRequest
   | CreateCommunityPostRequest
   | DeleteCommunityPostRequest
   | LikeCommunityPostRequest
@@ -289,6 +291,7 @@ export type PageToScene =
   | GetInvitableCommunitiesRequest
   | InviteToCommunityRequest
   | GetCommunityDetailRequest
+  | GetCommunityPhotosRequest
   | GetCommunityNotificationsRequest
   | SetCommunityNotificationsRequest
   | GetCommunityChannelsRequest
@@ -1285,6 +1288,13 @@ export interface PlatformBanMessage {
   ban: PlatformBanNotice
 }
 
+/** What Auto Graphics lowered for the session, when it starts lowering graphics and when it stops
+ *  (scene → page). Not repeated on `hello`. */
+export interface AutoGraphicsMessage {
+  kind: 'autoGraphics'
+  notice: AutoGraphicsNotice
+}
+
 /** Check the platform ban now (a click on a ban notification). Answered by a
  *  PlatformBanCheckedMessage once the engine's check ends. */
 export interface CheckPlatformBanRequest {
@@ -2003,19 +2013,47 @@ export interface CommunityPostLikedMessage {
   ok: boolean
 }
 
-/** An upcoming event (right-hand sidebar). */
-export interface CommunityEvent {
+/** Read a page of the events a community holds that have not finished, live ones included (page →
+ *  scene → signed GET {events}/api/events?community_id=…, COMMUNITY_EVENTS_PAGE a page). */
+export interface GetCommunityEventsRequest {
+  kind: 'getCommunityEvents'
   id: string
-  name: string
-  thumbnail?: string
-  startsAt: number
+  /** 1-based. */
+  page: number
 }
 
-/** A camera-reel photo shared in the community (Photos tab). */
-export interface CommunityPhoto {
+/** A page of a community's events (scene → page), each as the Events page holds it: with the
+ *  signed-in user's reminder and who is there now. */
+export interface CommunityEventsMessage {
+  kind: 'communityEvents'
   id: string
-  url: string
-  thumbnail?: string
+  page: number
+  events: EventData[]
+  /** Every event the list has. */
+  total: number
+  /** The read failed; `events` is empty. */
+  failed?: boolean
+}
+
+/** A page of the public photos taken at a community's places, newest first (page → scene → signed
+ *  POST camera-reel /api/places/images with the community's place ids). */
+export interface GetCommunityPhotosRequest {
+  kind: 'getCommunityPhotos'
+  id: string
+  offset: number
+  limit: number
+}
+
+/** The answer to GetCommunityPhotosRequest, naming the offset it is for (scene → page). */
+export interface CommunityPhotosMessage {
+  kind: 'communityPhotos'
+  id: string
+  offset: number
+  photos: GalleryPhoto[]
+  /** How many photos the community's places have in all. */
+  total: number
+  /** The read failed; `photos` is empty. */
+  failed?: boolean
 }
 
 /** Request the per-community detail when the modal opens. */
@@ -2027,8 +2065,6 @@ export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
   places: CommunityPlace[]
-  events: CommunityEvent[]
-  photos: CommunityPhoto[]
 }
 
 /** The failures of the card's Notifications toggle, each with its own text: the read of whether the
@@ -3078,6 +3114,7 @@ export type SceneToPage =
   | NearbyMutesMessage
   | CommunityActionFailedMessage
   | CommunityPostsMessage
+  | CommunityEventsMessage
   | CommunityPostCreatedMessage
   | CommunityPostLikedMessage
   | CommunitySaveResultMessage
@@ -3089,6 +3126,7 @@ export type SceneToPage =
   | OutfitEquippedMessage
   | RequestFailedMessage
   | CommunityDetailMessage
+  | CommunityPhotosMessage
   | CommunityNotificationsMessage
   | CommunityInvitesMessage
   | CommunityInvitesCountMessage
@@ -3140,6 +3178,7 @@ export type SceneToPage =
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage
+  | AutoGraphicsMessage
   | PlatformBanCheckedMessage
   | SceneBanMessage
   | EditorSceneResultMessage

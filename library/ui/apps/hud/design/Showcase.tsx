@@ -65,6 +65,7 @@ import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
 import streamBadge from '../assets/voice/stream-badge.png'
+import nameColorIcon from '../assets/passport/color.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
 const MOJITO = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
@@ -497,7 +498,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
   ),
 
   NameColorPicker: () => (
-    <ColorPicker label="Name color" value="#40eaff" presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']} hueOnly swatch onChange={() => undefined} />
+    <ColorPicker
+      label="Name color"
+      value="#40eaff"
+      presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']}
+      hueOnly
+      trigger={(button) => (
+        <ControlButton variant="solid" size="lg" aria-pressed={undefined} {...button}>
+          <MaskIcon src={nameColorIcon} size={20} />
+        </ControlButton>
+      )}
+      onChange={() => undefined}
+    />
   ),
 
   Brand: () => (
@@ -688,14 +700,15 @@ function AnchoredMenuDemo(): React.JSX.Element {
           ignore={anchor.opener}
           openedWith={anchor.openedWith}
           onClose={() => setAnchor(null)}
+          width={186}
           aria-label="Photo options"
           items={[
             { kind: 'toggle', label: 'Set as Public', checked: pub, onChange: setPub },
             { kind: 'separator' },
-            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={18} />, onClick: () => {} },
-            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={18} />, onClick: () => {} },
-            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={18} />, onClick: () => {} },
-            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={18} />, onClick: () => {} }
+            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={20} />, onClick: () => {} },
+            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
+            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={20} />, onClick: () => {} },
+            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, onClick: () => {} }
           ]}
         />
       )}

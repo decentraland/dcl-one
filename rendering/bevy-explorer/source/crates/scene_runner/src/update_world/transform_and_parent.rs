@@ -41,6 +41,7 @@ impl Plugin for TransformAndParentPlugin {
                 PostUpdateSets::EarlyBillboard,
                 PostUpdateSets::ColliderUpdate,
                 PostUpdateSets::PlayerUpdate,
+                PostUpdateSets::PlayerHold,
                 PostUpdateSets::CameraUpdate,
                 PostUpdateSets::InverseKinematics,
                 PostUpdateSets::SpringBones,
@@ -59,6 +60,11 @@ impl Plugin for TransformAndParentPlugin {
         app.configure_sets(
             PostUpdate,
             PostUpdateSets::CameraFit.after(CameraUpdateSystem),
+        );
+        // the player's frame goes out once this frame's pose has propagated
+        app.configure_sets(
+            PostUpdate,
+            PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
         );
 
         app.add_crdt_lww_interface::<DclTransformAndParent>(
