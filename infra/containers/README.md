@@ -812,8 +812,10 @@ the [bundled PNGs](../../services/catalyst/social/src/notifications/assets/) eve
 A blank override uses the default. A custom base must serve the corresponding files
 at the same relative paths, including `seasonal-banner.png` and `seasonal-icon.png`
 for seasonal grants. Keep previous bases reachable for already delivered mail.
-Inbox reads and pending delivery resolve the three known icons from the legacy
-CDNs without changing stored metadata. Other image URLs and navigation links stay intact.
+By default, notices store relative icon paths. Inbox reads and pending delivery
+resolve those paths and the three known legacy CDN icons against the current
+base without changing stored metadata. Explicit custom icon URLs and navigation
+links stay intact.
 
 - `NOTIFICATIONS_BROADCAST_HORIZON_DAYS` now defaults to 0: producer broadcasts are kept and listed forever, as upstream. Set it to 90 to keep the previous hide-and-prune behaviour.
 - Without `SENDGRID_API_KEY`, a sender, a template or `SENDGRID_API_URL`, notification emails stay pending (expiring after `NOTIFICATION_DELIVERY_MAX_AGE_SECS`) instead of ending skipped. `SENDGRID_EMAIL_FROM` and `SENDGRID_EMAIL_TEMPLATE_ID` are accepted as fallbacks.

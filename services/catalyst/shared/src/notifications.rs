@@ -93,7 +93,7 @@ macro_rules! emailable_consts {
 
 with_emailable_kinds!(emailable_consts);
 
-/// The public mount on a node. Serve resolves absolute URLs before writing notices or mail.
+/// The public mount stored in notices. Inbox and email readers resolve the node's origin.
 pub const DEFAULT_CDN_URL: &str = "/notifications/assets";
 
 /// `path` under the notification icons' CDN `base` (upstream `${CDN_URL}<path>`).

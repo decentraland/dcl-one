@@ -513,7 +513,7 @@ pub(super) async fn comms_states(
 
     let social_directory = Arc::new(
         social::comms_directory::Directory::new(pool.clone())
-            .with_notifications_cdn_url(config.notifications_cdn_url()),
+            .with_notifications_cdn_url(config.stored_notification_icon_base().into()),
     );
     let gatekeeper = comms::gatekeeper::CommsState::new(
         pool.clone(),
