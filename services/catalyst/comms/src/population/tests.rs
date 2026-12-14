@@ -65,8 +65,8 @@ fn classification_table() {
         ("FOO", "main", world_of("foo.dcl.eth")),
         ("alice.eth", "main", world_of("alice.eth")),
         ("Alice.ETH", "main", world_of("alice.eth")),
-        // Collision: the bare spelling of a World named like Genesis is Genesis (not in this
-        // table: it is the exact match above); its `.dcl.eth` spelling stays a World.
+        // Collision: the bare spelling of a World named like Genesis is Genesis (the exact
+        // match above); its `.dcl.eth` spelling stays a World.
         ("main.dcl.eth", "main", world_of("main.dcl.eth")),
         ("alice", "main", world_of("alice.dcl.eth")),
         // Anything else is other.
@@ -303,6 +303,34 @@ fn a_new_producer_replaces_the_members_and_the_old_one_is_ignored() {
     assert_eq!(view.parcel_counts(&Realm::Genesis), vec![((5, 5), 1)]);
 }
 
+#[test]
+fn a_failed_over_producers_changes_make_the_view_stale_until_its_snapshot() {
+    let clock = ManualClock::new();
+    let reader = reader_with_clock(clock);
+    let view = reader.population();
+    let mut old = Feed::new(&reader);
+    old.snapshot(7, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    assert_eq!(view.state(), State::Fresh);
+
+    // The new Pulse speaks changes before its first checkpoint: the old members are still held,
+    // so the view says so, once.
+    let mut new = Feed::new(&reader);
+    new.skew = crate::protocol::bus::statistics::PRODUCER_QUIET;
+    new.members(1, 20, vec![member(2, Some("main"), Some((5, 5)))], &[]);
+    new.members(2, 21, vec![member(3, Some("main"), Some((5, 5)))], &[]);
+    assert_eq!(view.state(), State::Stale);
+    assert!(view.read().gap());
+    assert_eq!(view.total(), 1, "the old members are still served");
+    assert!(view.member(&wallet(2)).is_none());
+
+    // Its first checkpoint repairs the view.
+    new.snapshot(2, vec![member(2, Some("main"), Some((5, 5)))], 22);
+    assert_eq!(view.state(), State::Fresh);
+    assert!(!view.read().gap());
+    assert!(view.member(&wallet(1)).is_none());
+    assert_eq!(view.as_of(), 22);
+}
+
 fn hand_built() -> View {
     let view = View::new("main");
     view.replace(
@@ -435,14 +463,14 @@ fn a_reader_sees_the_old_state_or_the_new_one_never_a_mix() {
     };
     view.replace(&snapshot(at((0, 0)), 0), Instant::now());
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Every reader has read once, and is about to keep reading, before the writer starts, so
+    // the reads overlap the writes whatever the scheduler does.
+    let started = Arc::new(std::sync::Barrier::new(4));
     let readers: Vec<_> = (0..3)
         .map(|_| {
-            let (view, stop) = (view.clone(), stop.clone());
+            let (view, stop, started) = (view.clone(), stop.clone(), started.clone());
             std::thread::spawn(move || {
-                let mut reads = 0_u64;
-                // At least one read, even if the writer has already finished on a loaded
-                // machine.
-                loop {
+                let check = || {
                     let population = view.read();
                     let counts = population.parcel_counts(&Realm::Genesis);
                     assert_eq!(counts.len(), 1, "members on two parcels: {counts:?}");
@@ -452,15 +480,19 @@ fn a_reader_sees_the_old_state_or_the_new_one_never_a_mix() {
                     assert_eq!(population.realm_count(&Realm::Genesis), 200);
                     assert_eq!(population.wallets_in(&Realm::Genesis, &[parcel]).len(), 200);
                     assert_eq!(population.as_of() % 2 == 0, parcel == (0, 0));
+                };
+                check();
+                started.wait();
+                let mut reads = 1_u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    check();
                     reads += 1;
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
-                    }
                 }
                 reads
             })
         })
         .collect();
+    started.wait();
     for step in 1..=300_i64 {
         let parcel = if step % 2 == 0 { (0, 0) } else { (1, 1) };
         view.apply_members(step, &at(parcel), &[], Instant::now());
@@ -694,9 +726,9 @@ fn the_reader_stamps_the_views_receipt_time_from_the_time_it_was_given() {
     let clock = ManualClock::new();
     let reader = reader_with_clock(clock.clone());
     let view = reader.population();
-    let mut feed = Feed::new(&reader);
-    // Frames delivered "10 s ago" by the view's own clock make the view stale on arrival.
-    feed.skew = Duration::ZERO;
+    let feed = Feed::new(&reader);
+    // Frames received 12 s ago by the view's own clock (past `FRESH_WITHIN`) make the view
+    // stale on arrival.
     let past = clock.now() - Duration::from_secs(12);
     for frame in Frames::new(
         &Update::Snapshot {
@@ -910,7 +942,11 @@ fn publish_metrics_sets_state_age_and_member_classes() {
         "{out}"
     );
     assert!(
-        out.contains("comms_population_members{realm_class=\"other\"} 2"),
+        out.contains("comms_population_members{realm_class=\"other\"} 1"),
+        "{out}"
+    );
+    assert!(
+        out.contains("comms_population_members{realm_class=\"none\"} 1"),
         "{out}"
     );
 
@@ -921,7 +957,7 @@ fn publish_metrics_sets_state_age_and_member_classes() {
         out.contains("comms_population_state{state=\"unavailable\"} 1"),
         "{out}"
     );
-    for class in ["genesis", "world", "other"] {
+    for class in ["genesis", "world", "other", "none"] {
         assert!(
             out.contains(&format!(
                 "comms_population_members{{realm_class=\"{class}\"}} 0"
@@ -980,6 +1016,7 @@ fn incremental_indexes_match_a_rebuild_after_random_changes() {
         let rebuilt = Index::build(&members.iter().collect::<Vec<_>>(), "main");
         assert_eq!(held.index.genesis, rebuilt.genesis, "genesis, step {step}");
         assert_eq!(held.index.world, rebuilt.world, "world, step {step}");
+        assert_eq!(held.index.none, rebuilt.none, "none, step {step}");
         assert_eq!(held.index.by_wallet, rebuilt.by_wallet, "step {step}");
         assert_eq!(
             held.index.realms.len(),

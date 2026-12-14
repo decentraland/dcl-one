@@ -78,7 +78,8 @@ impl Reader {
         self.population.clone()
     }
     /// A reader that feeds `population`, a view built for the node's Genesis realm name.
-    pub fn with_population(population: Arc<crate::population::View>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_population(population: Arc<crate::population::View>) -> Self {
         Self {
             population,
             ..Self::default()
@@ -117,6 +118,13 @@ impl Reader {
         let reader = self;
         let mut replica = reader.transfer.lock();
         let Some((producer, update)) = replica.assembler.receive_update(bytes, now) else {
+            // A failed-over Pulse speaks changes before its first checkpoint, which the
+            // assembler refuses: the view still holds the old producer's members, so it is
+            // stale until that checkpoint, as after a missed revision.
+            if replica.assembler.take_foreign_change() && !replica.gap {
+                reader.population.open_gap();
+                replica.gap = true;
+            }
             return;
         };
         let revision = update.revision();

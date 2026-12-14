@@ -1,4 +1,4 @@
-//! Gatekeeper, recovery, presence and topology metric contracts.
+//! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
@@ -285,7 +285,7 @@ pub(crate) const POPULATION_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
 );
 pub(crate) const POPULATION_MEMBERS: GaugeFamily<1> = GaugeFamily::new(
     "comms_population_members",
-    "Members in the population view by realm class: genesis, world or other.",
+    "Members in the population view by realm class: genesis, world, other (a stated realm that is neither) or none (no realm stated yet). Reads 0 while the view is unavailable; see comms_population_state.",
     None,
     &["realm_class"],
 );

@@ -25,8 +25,12 @@
 //! grid per exact realm string.
 //!
 //! Each update builds a new immutable [`Population`] and swaps it in, so a read sees one
-//! state: indexes, receipt time and gap flag agree. The heavy indexes are shared between
-//! states until a member change needs a copy.
+//! state: indexes, receipt time and gap flag agree. A checkpoint where nobody changed place
+//! shares the realm and parcel indexes with the state before it; a member change copies them.
+//!
+//! Only [`View::read`] gives one consistent state. The per-field getters on [`View`] each read
+//! the current state on their own, so two of them can answer from different states; a consumer
+//! that combines facts takes one [`Population`] and asks it everything.
 use crate::protocol::bus::statistics::{Member, Snapshot};
 use crate::world_identity::{WorldName, bare_world, is_world_realm_name};
 use parking_lot::{Mutex, RwLock};
@@ -155,6 +159,8 @@ struct Index {
     realms: Arc<HashMap<Realm, RealmEntry>>,
     genesis: usize,
     world: usize,
+    /// Members that have stated no realm.
+    none: usize,
 }
 impl Index {
     /// `members` holds one record per wallet (see [`first_per_wallet`]).
@@ -169,6 +175,9 @@ impl Index {
         index
     }
     fn insert(&mut self, member: Member, genesis: &str) {
+        if member.realm.is_none() {
+            self.none += 1;
+        }
         if let Some(realm) = member.realm.as_deref().and_then(|r| classify(r, genesis)) {
             match realm {
                 Realm::Genesis => self.genesis += 1,
@@ -190,6 +199,9 @@ impl Index {
         let Some(member) = self.by_wallet.remove(wallet) else {
             return;
         };
+        if member.realm.is_none() {
+            self.none -= 1;
+        }
         let Some(realm) = member.realm.as_deref().and_then(|r| classify(r, genesis)) else {
             return;
         };
@@ -379,8 +391,9 @@ impl View {
     }
 
     /// Sets the Genesis realm name (this node's `REALM_NAME`) and reclassifies what is
-    /// held. `serve` calls it once at startup; it is safe at any time, since it swaps in a
-    /// reclassified state like any other update (and does nothing for an unchanged name).
+    /// held. `serve` calls it once at startup, after the reader has subscribed with the default
+    /// name, so what arrived in between is reclassified here. It is safe at any time: it swaps in
+    /// a reclassified state like any other update (and does nothing for an unchanged name).
     pub fn set_genesis_realm(&self, genesis_realm: &str) {
         let _writer = self.writer.lock();
         let previous = self.read();
@@ -398,7 +411,8 @@ impl View {
 
     /// A complete snapshot received at `now` replaces everything and closes any gap. When no
     /// member changed realm or parcel, the realm and parcel indexes are reused. For a wallet
-    /// listed twice the first record counts, as in the reader's own copy.
+    /// listed twice the first record counts here and in the reader's `member_indexes`; the
+    /// reader's `snapshot().members` keeps the records as Pulse sent them.
     pub(crate) fn replace(&self, snapshot: &Snapshot, now: Instant) {
         let _writer = self.writer.lock();
         let previous = self.read();
@@ -426,6 +440,7 @@ impl View {
                 realms: previous.index.realms.clone(),
                 genesis: previous.index.genesis,
                 world: previous.index.world,
+                none: previous.index.none,
             })
         } else {
             // Only a full rebuild is timed: the fast path above is not the cost the series
@@ -456,10 +471,13 @@ impl View {
         now: Instant,
     ) {
         let _writer = self.writer.lock();
-        let mut next = (*self.read()).clone();
+        // `previous` outlives the swap below, so the old state is freed after the write lock
+        // is released, not while readers wait on it.
+        let previous = self.read();
+        let mut next = (*previous).clone();
         let genesis = next.genesis.clone();
-        // Always copies the indexes: the state being replaced still holds them until the
-        // swap below, so a writer never mutates what a reader may be looking at.
+        // Always copies the indexes: `previous` and the current state still hold them, so a
+        // writer never mutates what a reader may be looking at.
         let index = Arc::make_mut(&mut next.index);
         for wallet in removes {
             index.remove(wallet, &genesis);
@@ -476,7 +494,8 @@ impl View {
     /// Another applied change (islands, discovery) received at `now`: the stream is alive.
     pub(crate) fn touch(&self, now: Instant) {
         let _writer = self.writer.lock();
-        let mut next = (*self.read()).clone();
+        let previous = self.read();
+        let mut next = (*previous).clone();
         next.received = Some(now);
         *self.current.write() = Arc::new(next);
     }
@@ -484,7 +503,8 @@ impl View {
     /// Changes were missed. Counts once per gap, not per ignored change.
     pub(crate) fn open_gap(&self) {
         let _writer = self.writer.lock();
-        let mut next = (*self.read()).clone();
+        let previous = self.read();
+        let mut next = (*previous).clone();
         if next.gap {
             return;
         }
