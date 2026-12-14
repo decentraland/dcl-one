@@ -244,6 +244,10 @@ export function ShopCartDrawer({
   const focusedLine = useRef<string | null>(null)
   const focusedControl = useRef<HTMLElement | null>(null)
   const shownLines = useRef<string[]>([])
+  // The control focus was just moved to, while the key that pressed the one before may still be held. That key's
+  // repeats are not presses on it: a held Enter would otherwise reverse the change, or press a Remove or Close. Only
+  // repeats are dropped, and the next fresh press ends it, so no press is ever swallowed and no release is awaited.
+  const handedTo = useRef<HTMLElement | null>(null)
   // A line that leaves while it holds focus, or a stepper that reaches its limit while focused, takes focus with it to
   // the page, where a keyboard user is lost and Escape reaches the dialog only as a cancel the browser may not let it
   // refuse. Focus goes to the line's other stepper, else its Remove; for a line that left, to the next line's Remove,
@@ -262,7 +266,8 @@ export function ShopCartDrawer({
       const other = [...(li?.querySelectorAll<HTMLButtonElement>('[data-line-step]') ?? [])].find(
         (step) => step !== control && !step.disabled
       )
-      ;(other ?? li?.querySelector<HTMLElement>('[data-line-remove]'))?.focus()
+      handedTo.current = other ?? li?.querySelector<HTMLElement>('[data-line-remove]') ?? null
+      handedTo.current?.focus()
       return
     }
     focusedLine.current = null
@@ -273,10 +278,10 @@ export function ShopCartDrawer({
         .slice(0, Math.max(at, 0))
         .reverse()
         .find((id) => shown.includes(id))
-    const target =
+    handedTo.current =
       (survivor !== undefined ? removeButton(dialog, survivor) : null) ??
       dialog.querySelector<HTMLElement>('[data-drawer-close]')
-    target?.focus()
+    handedTo.current?.focus()
   })
 
   // The dialog leaves the document only after its own close() has given focus back.
@@ -320,6 +325,11 @@ export function ShopCartDrawer({
       aria-label="Shopping cart"
       data-testid="cart-drawer"
       onKeyDown={(event) => {
+        if (event.repeat && event.key === 'Enter' && event.target === handedTo.current) {
+          event.preventDefault()
+          return
+        }
+        if (!event.repeat) handedTo.current = null
         // Taken here, the press never becomes the dialog's cancel: the drawer stays open.
         if (event.key === 'Escape' && dismissTop()) event.preventDefault()
       }}

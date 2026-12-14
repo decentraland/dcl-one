@@ -248,6 +248,133 @@ describe("a cart drawer whose focused stepper reaches its limit", () => {
   }, 30_000);
 });
 
+describe("a cart drawer under a held key", () => {
+  const step = (which: "Decrease" | "Increase") => `[data-testid=cart-drawer] button[aria-label='${which} quantity of Mint Cap']`;
+  const remove = (name: string) => `[data-testid=cart-drawer] button[aria-label='Remove ${name}']`;
+  const quantity = () => page.evaluate<number | null>(`(() => { const q = document.querySelector(${JSON.stringify(`${step("Decrease")} + span`)}); return q ? Number(q.textContent) : null })()`);
+  const present = (name: string) => page.evaluate<boolean>(`document.querySelector(${JSON.stringify(remove(name))}) !== null`);
+  const frames = () => page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => true)");
+  const ENTER = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" };
+  const SPACE = { key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: " ", unmodifiedText: " " };
+  /** A key going down: fresh, or one of a held key's repeats (`autoRepeat`, as the keyboard sends them). */
+  async function down(key: typeof ENTER, repeat = false) {
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key, autoRepeat: repeat });
+    await frames();
+  }
+  async function up(key: typeof ENTER) {
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.windowsVirtualKeyCode });
+    await frames();
+  }
+
+  it("stops at one copy under a held Enter on Decrease: focus moves to Increase, the repeats change nothing, and a fresh press still counts", async () => {
+    await visit("drawer", "lines=mint");
+    await tab();
+    expect(await focused()).toBe("button Decrease quantity of Mint Cap");
+    await down(ENTER);
+    expect(await quantity()).toBe(1);
+    expect(await focused()).toBe("button Increase quantity of Mint Cap");
+    for (let n = 1; n <= 4; n++) {
+      await down(ENTER, true);
+      expect(await quantity(), `repeat ${n}`).toBe(1);
+      expect(await focused(), `repeat ${n}`).toBe("button Increase quantity of Mint Cap");
+    }
+    // The release never comes (a lost keyup): the next fresh press is still a press, and its own repeats count, up to
+    // the stock, where focus moves on again.
+    await down(ENTER);
+    expect(await quantity()).toBe(2);
+    await down(ENTER, true);
+    expect(await quantity()).toBe(3);
+    expect(await focused()).toBe("button Decrease quantity of Mint Cap");
+    await down(ENTER, true);
+    expect(await quantity()).toBe(3);
+    await up(ENTER);
+    // Tab and Escape still work as before.
+    await tab();
+    expect(await focused()).toBe("button Remove Mint Cap");
+    await pressEscape(page);
+    await page.until("document.documentElement.dataset.closed !== undefined");
+    expect(await closes()).toBe("1");
+  }, 30_000);
+
+  it.each([
+    ["one copy", 1],
+    ["one below the stock", 3],
+  ])("raises from %s under a held Enter on Increase, stops at the stock, and the repeats past it change nothing", async (_name, from) => {
+    await visit("drawer", `lines=mint&qty=${from}&cap=4`);
+    // At one copy Decrease is disabled, and Tab passes it.
+    for (let n = 0; n < 3 && (await focused()) !== "button Increase quantity of Mint Cap"; n++) await tab();
+    expect(await focused()).toBe("button Increase quantity of Mint Cap");
+    await down(ENTER);
+    // The stepper it started on repeats as a held key does, up to the stock.
+    for (let n = 1; n < 4 - from; n++) await down(ENTER, true);
+    expect(await quantity()).toBe(4);
+    expect(await focused()).toBe("button Decrease quantity of Mint Cap");
+    for (let n = 1; n <= 4; n++) {
+      await down(ENTER, true);
+      expect(await quantity(), `repeat ${n}`).toBe(4);
+      expect(await focused(), `repeat ${n}`).toBe("button Decrease quantity of Mint Cap");
+    }
+    await up(ENTER);
+    await down(ENTER);
+    await up(ENTER);
+    expect(await quantity()).toBe(3);
+  }, 30_000);
+
+  it("never presses Remove under a held Enter when both steppers reach their limits; a fresh press does", async () => {
+    // Two copies against a stock of one: Increase starts disabled, and Decrease reaches one.
+    await visit("drawer", "lines=mint&cap=1");
+    await tab();
+    expect(await focused()).toBe("button Decrease quantity of Mint Cap");
+    await down(ENTER);
+    expect(await focused()).toBe("button Remove Mint Cap");
+    for (let n = 1; n <= 4; n++) {
+      await down(ENTER, true);
+      expect(await present("Mint Cap"), `repeat ${n}`).toBe(true);
+    }
+    expect(await quantity()).toBe(1);
+    await up(ENTER);
+    await down(ENTER);
+    await up(ENTER);
+    expect(await present("Mint Cap")).toBe(false);
+    expect(await focused()).toBe("button Close");
+  }, 30_000);
+
+  it("removes one line per held Enter: the repeats never press the next line's Remove, nor Close after the last", async () => {
+    await visit("drawer", "lines=2");
+    await tab();
+    expect(await focused()).toBe("button Remove Shoe");
+    await down(ENTER);
+    expect(await present("Shoe")).toBe(false);
+    expect(await focused()).toBe("button Remove Rainbow Hat");
+    for (let n = 1; n <= 4; n++) {
+      await down(ENTER, true);
+      expect(await present("Rainbow Hat"), `repeat ${n}`).toBe(true);
+    }
+    await up(ENTER);
+    await down(ENTER);
+    expect(await present("Rainbow Hat")).toBe(false);
+    expect(await focused()).toBe("button Close");
+    for (let n = 1; n <= 4; n++) await down(ENTER, true);
+    expect(await isOpen("[data-testid=cart-drawer][open]")).toBe(true);
+    expect(await closes()).toBe(null);
+    await up(ENTER);
+  }, 30_000);
+
+  it("acts once for a held Space, on its release, as a button does", async () => {
+    await visit("drawer", "lines=mint");
+    await tab();
+    await down(SPACE);
+    for (let n = 1; n <= 4; n++) await down(SPACE, true);
+    expect(await quantity()).toBe(2);
+    await up(SPACE);
+    expect(await quantity()).toBe(1);
+    expect(await focused()).toBe("button Increase quantity of Mint Cap");
+    await down(SPACE);
+    await up(SPACE);
+    expect(await quantity()).toBe(2);
+  }, 30_000);
+});
+
 describe("the sale form's tips with its calendar open", () => {
   const range = "[data-testid=creator-sale-range-picker]";
   const form = "[data-testid=creator-sale-modal]";
