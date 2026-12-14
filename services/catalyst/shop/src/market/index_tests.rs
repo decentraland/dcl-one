@@ -13886,14 +13886,14 @@ mod supervisor {
             "Pirates",
         )
         .await;
-        let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+        let chain = FakeChain::new(s + 500, vec![], 500, 100);
         chain.finalized_lag.store(2, Ordering::SeqCst);
         let url = serve(chain.clone()).await;
         let settings = index_settings(100, 1_000_000);
         let st = state_over(db.pool.clone(), &url, settings.clone(), false);
         let shared: Vec<(Arc<dyn ChainIndex>, Arc<chain_walk::Holdings>)> = vec![
-            (Arc::new(NftIndex::new(ChainNet::Matic)), Arc::default()),
             (Arc::new(POLYGON_SALES), Arc::default()),
+            (Arc::new(NftIndex::new(ChainNet::Matic)), Arc::default()),
         ];
         assert!(
             publish(&st, &url, &NftIndex::new(ChainNet::Matic))
@@ -13960,16 +13960,19 @@ mod supervisor {
         for (slot, end) in ends {
             match end {
                 chain_group::MemberEnd::Failed { error, tainted } => {
-                    assert_eq!(slot, 1, "the sales member: {error:#}");
+                    assert_eq!(slot, 0, "the sales member: {error:#}");
                     assert!(!tainted, "{error:#}");
                     assert!(chain_walk::admission_fence_held(&error), "{error:#}");
                     failed += 1;
                 }
-                chain_group::MemberEnd::Walked { .. } => assert_eq!(slot, 0),
+                chain_group::MemberEnd::Walked { .. } => assert_eq!(slot, 1),
                 _ => panic!("member {slot} neither walked nor met the fence"),
             }
         }
         assert_eq!(failed, 1);
+        // The provider caps the 1,000-block request at 500. After the first
+        // member fails, NFT must lead the second window from its own commit.
+        assert_eq!(last_block(&db.pool, INDEXER_NFT).await, (s + 1_498) as i64);
         assert_eq!(lines().await, 0, "the failed window rolled back");
         held.commit().await.unwrap();
         // Out of step with the NFT walk now, the sales projection walks
