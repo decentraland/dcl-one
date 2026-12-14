@@ -118,7 +118,16 @@ function useOwnLists(account: string | null, enabled: boolean) {
   return { query, own };
 }
 
+/** The page's reads run below its query client: a host may mount it without one. */
 export default function MyFavorites() {
+  return (
+    <EnsureQueryClient>
+      <MyFavoritesPage />
+    </EnsureQueryClient>
+  );
+}
+
+function MyFavoritesPage() {
   const { account } = useShopWallet();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -143,7 +152,7 @@ export default function MyFavorites() {
         ? undefined
         : savedItemsCount(savedCount);
   return (
-    <EnsureQueryClient>
+    <>
       <ShopFavoritesView
         tab={tab}
         count={count}
@@ -159,6 +168,6 @@ export default function MyFavorites() {
         {tab === "lists" && account ? <ListsOverview lists={lists} onCreate={() => setCreating(true)} /> : <SavedItems lists={hasTabs} />}
       </ShopFavoritesView>
       {creating && <ListEditor onCancel={() => setCreating(false)} onSaved={(list) => navigate(shopPath("favoriteList", { listId: list.id }))} />}
-    </EnsureQueryClient>
+    </>
   );
 }

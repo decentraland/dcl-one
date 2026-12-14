@@ -58,9 +58,27 @@ describe("My favorites", () => {
     expect(within(rows[0]!).getByText("Private")).toBeInTheDocument();
     expect(within(rows[1]!).getByText("Shared")).toBeInTheDocument();
     expect(m.shop.requests.find((r) => r.url.pathname === "/shop-api/v1/lists")?.signed).toBe(true);
+    // A host's own query client holds the page's reads.
+    expect(m.client.getQueryCache().findAll({ queryKey: ["favorite-lists"] })).not.toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Create a list" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create list" }));
     expect(await screen.findByText("Give the list a name.")).toBeInTheDocument();
+  });
+
+  it("a host without a query client: the Saved tab, then the Lists tab, each read through the page's own client", async () => {
+    const { shopFavorites } = await import("@/features/shop/market/store/favorites");
+    shopFavorites.reloadFor(null);
+    const m = mountShop({
+      path: "/shop/my-favorites",
+      who: "web3",
+      hostQueryClient: false,
+      routes: [picks([`${BOOK.collection}-7`]), catalog, { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: LISTS, total: 3 } } }) }],
+    });
+    expect(await screen.findAllByTestId("shop-item-card")).toHaveLength(1);
+    await act(() => m.router.navigate("/shop/my-favorites?tab=lists"));
+    const rows = await screen.findAllByTestId("shop-list-row");
+    expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(["Winter fits", "Party pack"]);
+    expect(m.client.getQueryCache().getAll()).toHaveLength(0);
   });
 
   it("saves an item into several lists with one bulk pick of the difference", async () => {
