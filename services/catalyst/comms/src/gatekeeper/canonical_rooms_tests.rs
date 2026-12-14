@@ -478,6 +478,17 @@ async fn a_complete_provider_read_redeems_a_world_grant_before_a_scene_change() 
     players.lock()[0]["state"] = serde_json::json!("ACTIVE");
     state.presence.recover_complete(&state).await.unwrap();
     assert!(redeemed().await.unwrap());
+    // A redeemed seat still charges while the sample the admission reads might
+    // predate its redemption. The admission dates that sample from the
+    // database clock minus its age, a bound that trails by one query's round
+    // trip, and the empty read below comes milliseconds after the redemption.
+    // Move the redemption a minute back, so that read follows it on any runner.
+    let moved = sqlx::query("UPDATE social.world_admission_reservations SET redeemed_at = redeemed_at - interval '1 minute' WHERE grant_id=$1 AND redeemed_at IS NOT NULL")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(moved.rows_affected(), 1);
 
     players.lock().clear();
     state.presence.recover_complete(&state).await.unwrap();
@@ -931,6 +942,76 @@ async fn canonical_webhook_projects_world_scene_lobby_and_shared_identity_once()
     }
 }
 
+/// A verified join and leave in a Genesis scene room and in a world scene room
+/// reach `comms.room_events.v1` once each, with the scene the scheduler starts.
+#[tokio::test]
+async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
+    use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, RoomType, SUBJECT};
+    let bus = Arc::new(super::super::bus::InProcessBus::new());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut state = canonical_state().with_bus(bus.clone());
+    state.pool = pool;
+    state.livekit.configured = true;
+    state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(false)));
+    let (key, secret) = (
+        state.livekit.api_key.clone(),
+        state.livekit.api_secret.clone(),
+    );
+    let app = super::super::router(Arc::new(state));
+    let rooms = [
+        ("scene:main:GenesisA", RoomType::Scene, "main", "GenesisA"),
+        (
+            "w1:d:mixed.dcl.ethSceneA",
+            RoomType::World,
+            "mixed.dcl.eth",
+            "SceneA",
+        ),
+    ];
+    let mut at = 1718900000u64;
+    let mut posted = Vec::new();
+    for (room, ..) in rooms {
+        for kind in ["participant_joined", "participant_left"] {
+            at += 1;
+            let id = format!("{room}-{kind}");
+            let raw = serde_json::to_vec(&serde_json::json!({"id":id,"createdAt":at,"event":kind,"room":{"name":room},"participant":{"identity":"0xAaAa","sid":format!("PA_{room}")}})).unwrap();
+            posted.push((id, at));
+            let jwt = super::super::webhook::test_support::webhook_jwt(&raw, &key, &secret);
+            assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
+            // A redelivery is not published again.
+            assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
+        }
+    }
+    let published: Vec<_> = bus
+        .published()
+        .into_iter()
+        .filter(|(subject, _)| subject == SUBJECT)
+        .map(|(_, payload)| RoomEvent::decode(&payload).unwrap())
+        .collect();
+    assert_eq!(published.len(), 4);
+    assert_eq!(posted.len(), 4);
+    for ((pair, posts), (room, room_type, realm, scene)) in
+        published.chunks(2).zip(posted.chunks(2)).zip(rooms)
+    {
+        for ((event, (id, at)), kind) in pair
+            .iter()
+            .zip(posts)
+            .zip([RoomEventKind::Joined, RoomEventKind::Left])
+        {
+            assert_eq!(event.kind(), kind);
+            assert_eq!(event.room, room);
+            assert_eq!(event.room_type(), room_type);
+            assert_eq!(event.realm_name, realm);
+            assert_eq!(event.scene_id, scene);
+            assert_eq!(event.identity, "0xAaAa");
+            assert_eq!(event.participant_sid, format!("PA_{room}"));
+            assert_eq!(event.event_id, *id);
+            assert_eq!(event.event_time_ms, at * 1000);
+        }
+    }
+}
+
 struct RetryCatalogue(std::sync::atomic::AtomicBool);
 #[async_trait::async_trait]
 impl SceneIdentity for RetryCatalogue {
@@ -1244,6 +1325,51 @@ async fn canonical_adapter_rejects_malformed_signed_keys_and_cross_world_deploym
         .await
         .unwrap_err();
         assert_eq!(err.code, status, "{realm:?}/{scene:?}: {}", err.message);
+    }
+}
+
+/// The host's minted room is the room the strict roster reads, for Genesis City on a node whose
+/// REALM_NAME is not `main` and for a world scene; a drift would read a full room as missing.
+#[tokio::test]
+async fn the_minted_host_room_is_the_strict_roster_room() {
+    use super::super::admission::scene_rooms::{canonical_scene_room, scene_room};
+    let mut settings = with_authoritative(AUTHORITATIVE_KEY);
+    settings.realm_name = "dcl-one-node".into();
+    let mut state = comms_state(lazy_pool(), settings);
+    state.scenes = Arc::new(Catalogue);
+    let state = Arc::new(state);
+    for (signed_realm, route_realm, scene) in [
+        ("dcl-one-node", "main", "bafkreigenesis"),
+        ("mixed.dcl.eth", "mixed.dcl.eth", "SceneA"),
+    ] {
+        let metadata = serde_json::json!({ "realmName": signed_realm, "sceneId": scene });
+        let Json(host) = handlers::get_server_scene_adapter(
+            State(state.clone()),
+            at("/get-server-scene-adapter"),
+            signed(
+                AUTHORITATIVE_KEY,
+                "post",
+                "/get-server-scene-adapter",
+                &metadata.to_string(),
+            )
+            .await,
+        )
+        .await
+        .unwrap();
+        let minted = jwt_claims(&host.adapter)["video"]["room"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            scene_room(route_realm, scene, &state.settings.realm_name).as_deref(),
+            Some(minted.as_str()),
+            "{signed_realm}/{scene}"
+        );
+        assert_eq!(
+            canonical_scene_room(&minted, &state.settings.realm_name),
+            Some((route_realm.to_owned(), scene.to_owned())),
+            "{minted}"
+        );
     }
 }
 

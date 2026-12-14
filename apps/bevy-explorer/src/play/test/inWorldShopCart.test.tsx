@@ -27,6 +27,7 @@ import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { pending } from '@explorer-core/lib/analytics'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { openItemPurchase, type SceneShell } from '@dcl/one-ui/apps/shop/scenePurchase'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
 import { PopupHost, resetPopups, ToastHost } from '@hud/design'
@@ -75,14 +76,18 @@ const listing = (): Record<string, unknown> => ({
   chainId: row.chainId
 })
 
-/** The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. */
-function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row]): void {
+/**
+ * The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. `sale` lays a creator's sale on
+ * the listing, with creator sales on.
+ */
+function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row], sale?: Record<string, unknown>): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/dapps.json') && sale != null) return Response.json({ flags: { 'dapps-shop-creator-sales': true } })
       if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: items, total: items.length })
-      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listing()], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [{ ...listing(), ...sale }], total: 1 })
       if (url.pathname.endsWith('/v1/outfits')) return Response.json({ outfits })
       return new Response('', { status: 404 })
     })
@@ -101,7 +106,7 @@ function answerShell(capabilities: Record<string, unknown> = { v: 1, buyer: BUYE
 
 const LOOK = [{ urn: 'urn:decentraland:off-chain:base-avatars:BaseMale', category: 'body_shape' }] as Wearable[]
 
-function renderShop(): void {
+function renderShop(): InWorldShopProps {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
     profile: fakeProfileState(),
@@ -123,6 +128,7 @@ function renderShop(): void {
       <ToastHost />
     </QueryClientProvider>
   )
+  return props
 }
 
 /** Opens the item's panel and presses ADD TO CART `times` times. */
@@ -193,6 +199,19 @@ describe('the in-world Shop’s cart', () => {
       ['shop_cart_opened', 2, 'explorer'],
       ['Shop Removed From Cart', 0, 'explorer']
     ])
+  })
+
+  it.each([
+    ['has ended, at the price before it', -60, '500'],
+    ['still runs, at the sale\'s price', 3600, '400']
+  ])('adds an item whose creator\'s sale %s', async (_, endsIn, total) => {
+    serveCatalogue([], [row], { priceCredits: 400, compareAtCredits: 500, saleEndsAt: Math.floor(Date.now() / 1000) + endsIn })
+    answerShell()
+    renderShop()
+    await addFromPanel()
+    await userEvent.click(cartButton())
+    const cart = await screen.findByRole('region', { name: 'Your cart' })
+    expect(within(cart).getByText('Total').nextElementSibling).toHaveTextContent(total)
   })
 
   it('keeps a guest’s cart for the account that signs in', async () => {
@@ -445,6 +464,37 @@ describe('the in-world Shop’s cart', () => {
     await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
     // Heard again (GO TO BACKPACK publishes it again): nothing more leaves.
     emit({ operation: OP(2), state: 'succeeded', txHash: '0xabc', cart: true, next: 'backpack' })
+    expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+  })
+
+  it("leaves the Go to backpack of a cart purchase the passport's BUY showed again, still settling, to the passport, and still lets go of what it bought", async () => {
+    serveCatalogue()
+    answerShell()
+    const props = renderShop()
+    await addFromPanel(3)
+    await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 3 items'))
+    // The passport's BUY on the item: the shell answers with the cart's purchase holding it, still settling, shown again.
+    const passport = new Set<(message: Record<string, unknown>) => void>()
+    const own: SceneShell = {
+      request: (async () => ({ v: 1, operation: OP(5), buyer: BUYER, state: 'pending', items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], cart: true })) as unknown as SceneShell['request'],
+      listen: (_type, handler) => {
+        passport.add(handler)
+        return () => passport.delete(handler)
+      }
+    }
+    const onBackpack = vi.fn()
+    expect(await openItemPurchase({ contract: CONTRACT, itemId: '1' }, 'pointer', onBackpack, undefined, own)).toBe('busy')
+    // Each event reaches the Shop's page and the passport, as the shell's posts reach every listener.
+    const post = (event: Record<string, unknown>): void => {
+      emit(event)
+      act(() => passport.forEach((heard) => heard({ type: SHOP_EVENT, v: 1, buyer: BUYER, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], ...event })))
+    }
+    post({ operation: OP(5), state: 'succeeded', txHash: '0xabc', cart: true })
+    await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+    post({ operation: OP(5), state: 'succeeded', txHash: '0xabc', cart: true, next: 'backpack' })
+    post({ operation: OP(5), state: 'succeeded', txHash: '0xabc', cart: true, next: 'backpack' })
+    expect(onBackpack).toHaveBeenCalledTimes(1)
+    expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
     expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
   })
 

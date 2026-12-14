@@ -6,21 +6,21 @@ use common::{
     structs::{MicState, PermissionType, PermissionUsed, PermissionValue},
 };
 use dcl_component::proto_components::common::Vector2;
-use dcl_js::system_api::{JsBindingsData, PermissionTypeDetail};
+use dcl_js::system_api::{JsBindingsData, JsBindingsTable, PermissionTypeDetail};
 use deno_core::{op2, OpDecl, OpState};
 use std::{cell::RefCell, rc::Rc};
 use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
     BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
-    SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal, ShopRequest,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
+    ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
+    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -56,6 +56,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_set_lobby_stage(),
             op_get_service_urls(),
             op_get_official_wallets(),
+            op_get_feature_flags(),
             op_get_welcome(),
             op_accept_terms(),
             op_get_satellite_view(),
@@ -297,7 +298,7 @@ pub async fn op_native_input(state: Rc<RefCell<OpState>>) -> Result<String, OpEr
 #[op2]
 pub async fn op_get_bindings(
     state: Rc<RefCell<OpState>>,
-) -> Result<JsPlain<JsBindingsData>, OpError> {
+) -> Result<JsPlain<JsBindingsTable>, OpError> {
     Ok(JsPlain(dcl_js::system_api::op_get_bindings(state).await?))
 }
 
@@ -360,6 +361,16 @@ pub async fn op_get_service_urls(
 #[serde]
 pub async fn op_get_official_wallets(state: Rc<RefCell<OpState>>) -> Result<Vec<String>, OpError> {
     Ok(dcl_js::system_api::op_get_official_wallets(state).await?)
+}
+
+#[op2]
+pub async fn op_get_feature_flags(
+    state: Rc<RefCell<OpState>>,
+    #[serde] names: Vec<String>,
+) -> Result<JsPlain<Vec<FeatureFlag>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_feature_flags(state, names).await?,
+    ))
 }
 
 #[op2]

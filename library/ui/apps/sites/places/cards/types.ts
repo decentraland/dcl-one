@@ -25,7 +25,6 @@ type PlaceCardData = {
   /** The parcel ("-3,-2") or, for a World, its name. */
   coords?: string
   rating?: number
-  world?: boolean
   /** Curated by the team (places-api `highlighted`). */
   featured?: boolean
   /** An event is running there now; `liveEventName` titles the LIVE badge. */
@@ -48,7 +47,13 @@ type PlaceCardHandlers = {
 type PlaceCardSlotProps = { listItemClassName?: string } & (
   | ({ skeleton?: false; card: PlaceCardData; labels: PlaceCardLabels } & PlaceCardHandlers)
   /** A loading placeholder with the card's footprint. */
-  | { skeleton: true; card?: never; labels?: never; onOpen?: never; onJumpIn?: never }
+  | {
+      skeleton: true | 'with-actions'
+      card?: never
+      labels?: never
+      onOpen?: never
+      onJumpIn?: never
+    }
 )
 
 export type {

@@ -38,7 +38,26 @@ pub fn embedded_document() -> Value {
 /// The mirrored row for `app` (the embedded asset when there is none yet)
 /// with every local override applied to `flags`, into `snapshot`.
 pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Result<()> {
-    let _reload = snapshot.lock_reload().await;
+    reload_observed(snapshot, pool, app).await.map(drop)
+}
+
+/// Follow changes and return the latest upstream publication time for freshness metrics.
+pub async fn reload_observed(
+    snapshot: &Snapshot,
+    pool: &PgPool,
+    app: &str,
+) -> sqlx::Result<Option<f64>> {
+    let mut installed = snapshot.lock_reload().await;
+    let (revision, published): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='flags'),0),
+                (SELECT EXTRACT(EPOCH FROM fetched_at)::float8 FROM explore_api.feature_flags WHERE app=$1)",
+    ).bind(app).fetch_one(pool).await?;
+    if installed
+        .as_ref()
+        .is_some_and(|(held_app, seen)| held_app == app && *seen == revision)
+    {
+        return Ok(published);
+    }
     let (row, overrides): (Option<Value>, Value) = sqlx::query_as(
         "SELECT (SELECT document FROM explore_api.feature_flags WHERE app = $1),
                 COALESCE((SELECT jsonb_object_agg(name, value)
@@ -66,7 +85,8 @@ pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Resu
         );
     }
     snapshot.replace_sourced(doc, sourced);
-    Ok(())
+    *installed = Some((app.to_owned(), revision));
+    Ok(published)
 }
 
 pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) -> sqlx::Result<()> {

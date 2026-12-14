@@ -140,7 +140,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 132,
+          "line": 133,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -149,7 +149,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 237,
+          "line": 238,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -181,7 +181,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 144,
+          "line": 145,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -273,14 +273,14 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 126,
+          "line": 127,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 241,
+          "line": 242,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -303,7 +303,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 228,
+          "line": 229,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -411,7 +411,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 139,
+          "line": 140,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -525,7 +525,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 141,
+          "line": 142,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -934,7 +934,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 323,
+          "line": 324,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -957,7 +957,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 325,
+          "line": 326,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []

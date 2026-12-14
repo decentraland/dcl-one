@@ -35,6 +35,7 @@
 // Its host passes in storage, the storage events of other tabs, the lock and ids (`InWorldCartHost`).
 
 import type { CartStorage } from "./storage";
+import { creditsAt } from "../discovery/lib/sale";
 import { cardPrice } from "../discovery/cardPrice";
 import type { CatalogItem } from "../discovery/lib/catalogItem";
 import { isPolygon } from "../model/chain";
@@ -969,9 +970,10 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
 /**
  * What ADD TO CART keeps of a listing: a primary sale in Credits only (anything else is bought on the web). Credits settle
  * on Polygon, so every line is a Polygon item: its line names it by contract and item ID, and the purchase reads it back
- * on Polygon only (an Ethereum item at the same address is another item, never this line's).
+ * on Polygon only (an Ethereum item at the same address is another item, never this line's). Its Credits are what the
+ * item costs at `now`: a creator's sale that has ended prices it at its price before the sale again (`creditsAt`).
  */
-export function inWorldCartInputFor(item: CatalogItem): InWorldCartInput | null {
+export function inWorldCartInputFor(item: CatalogItem, now: number = Date.now()): InWorldCartInput | null {
   const price = cardPrice(item, SIGNED_OUT);
   if (price.kind !== "credits" || !isPolygon(item.chainId) || item.itemId == null || !isAddress(item.contractAddress.toLowerCase())) return null;
   return {
@@ -982,7 +984,7 @@ export function inWorldCartInputFor(item: CatalogItem): InWorldCartInput | null 
     rarity: item.rarity || "base",
     category: item.category === "emote" ? "emote" : (item.wearableCategory ?? item.category),
     creator: item.creator,
-    credits: price.credits,
+    credits: price.compareAt == null ? price.credits : creditsAt({ priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt }, now),
     available: item.available ?? null,
   };
 }

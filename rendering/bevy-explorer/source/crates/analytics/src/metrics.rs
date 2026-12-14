@@ -6,7 +6,10 @@ use crate::{
 };
 use bevy::prelude::*;
 use common::runtime_analytics::{AvatarLoadReport, LoadingEvent};
-use common::structs::{PlayerEmoteTriggered, PlayerParcelChanged, PlayerReacted, PlayerTeleported};
+use common::structs::{
+    EngineMovementControl, PlayerEmoteTriggered, PlayerParcelChanged, PlayerReacted,
+    PlayerTeleported,
+};
 pub struct MetricsPlugin;
 
 impl Plugin for MetricsPlugin {
@@ -19,6 +22,8 @@ impl Plugin for MetricsPlugin {
         app.add_event::<PlayerReacted>();
         app.add_event::<PlayerTeleported>();
         app.add_event::<PlayerParcelChanged>();
+        // read by `report_in_world`; the input crate initialises it too
+        app.init_resource::<EngineMovementControl>();
         crate::runtime::add_runtime_reader(app);
         app.add_event::<AvatarLoadReport>();
         app.add_systems(Startup, report_startup);

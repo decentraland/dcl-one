@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 use bevy::{log::debug, math::Vec4};
 use common::{
-    inputs::{Action, BindingsData, HudPanel, InputIdentifier, SystemActionEvent},
+    inputs::{Action, BindingsData, HudPanel, InputIdentifier, InputMap, SystemActionEvent},
     profile::{CompactProfile, SerializedProfile},
     rpc::{RpcCall, RpcResultReceiver, RpcResultSender, RpcStreamReceiver, RpcStreamSender},
     structs::{
@@ -17,15 +17,15 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
     BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
-    SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState, SetPermanentPermission,
-    SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest, SystemApi,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
+    SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
+    ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
+    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -305,9 +305,17 @@ pub struct JsBindingsData {
     bindings: Vec<(Action, Vec<InputIdentifier>)>,
 }
 
+/// The binding table, and the engine's default one beside it: the HUD tells the inputs the
+/// defaults give two actions on purpose from ones the player put together.
+#[derive(Serialize)]
+pub struct JsBindingsTable {
+    bindings: Vec<(Action, Vec<InputIdentifier>)>,
+    defaults: Vec<(Action, Vec<InputIdentifier>)>,
+}
+
 pub async fn op_get_bindings(
     state: Rc<RefCell<impl State>>,
-) -> Result<JsBindingsData, anyhow::Error> {
+) -> Result<JsBindingsTable, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
 
     state
@@ -316,11 +324,19 @@ pub async fn op_get_bindings(
         .send(SystemApi::GetBindings(sx))
         .unwrap();
 
-    rx.await.map_err(|e| anyhow::anyhow!(e)).map(|bd| {
-        let mut bindings: Vec<_> = bd.bindings.into_iter().collect();
-        bindings.sort_by_key(|k| k.0);
-        JsBindingsData { bindings }
-    })
+    fn sorted(
+        table: impl IntoIterator<Item = (Action, Vec<InputIdentifier>)>,
+    ) -> Vec<(Action, Vec<InputIdentifier>)> {
+        let mut table: Vec<_> = table.into_iter().collect();
+        table.sort_by_key(|k| k.0);
+        table
+    }
+    rx.await
+        .map_err(|e| anyhow::anyhow!(e))
+        .map(|bd| JsBindingsTable {
+            bindings: sorted(bd.bindings),
+            defaults: sorted(InputMap::default().inputs),
+        })
 }
 
 pub async fn op_set_bindings(
@@ -430,6 +446,21 @@ pub async fn op_get_official_wallets(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetOfficialWallets(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_feature_flags(
+    state: Rc<RefCell<impl State>>,
+    names: Vec<String>,
+) -> Result<Vec<FeatureFlag>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetFeatureFlags(names, sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))

@@ -11,7 +11,8 @@ import {
 import { ago } from '../../features/notifications/summary'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 import { NOTIFICATIONS_KEPT, type NotificationsState } from '../../features/session/useEngineSession'
-import { fakeSession, renderSession, enterAsGuest } from '../harness'
+import { SessionProvider } from '../../features/session/SessionContext'
+import { fakeSession, renderSession, enterAsGuest, soundsPlayed } from '../harness'
 
 const notif = (id: string, over: Partial<AppNotification> = {}): AppNotification => ({
   id,
@@ -38,6 +39,38 @@ afterEach(() => {
 })
 
 describe('new-notification toasts', () => {
+  it('a toast with a sound plays it once as it shows, each in its turn; the others are silent', () => {
+    const session = fakeSession()
+    const played = (): string[] => soundsPlayed(session)
+    const view = render(
+      <SessionProvider value={session}>
+        <NotificationToastHost notifications={session.notifications} />
+      </SessionProvider>
+    )
+    act(() =>
+      queueNotificationToasts([
+        notif('request', { type: 'social_service_friendship_request' }),
+        notif('accepted', { type: 'social_service_friendship_accepted' }),
+        notif('badge', { type: 'badge_granted' }),
+        notif('goal', { type: 'credits_goal_completed' }),
+        notif('sold'),
+        notif('odd', { type: 'toString' })
+      ])
+    )
+    expect(played()).toEqual(['toastFriendRequest'])
+    // another render of the same toast is not the toast showing again
+    view.rerender(
+      <SessionProvider value={{ ...session }}>
+        <NotificationToastHost notifications={session.notifications} />
+      </SessionProvider>
+    )
+    expect(played()).toEqual([])
+    for (const next of [['toastFriendAccepted'], ['toastReward'], ['toastReward'], [], []]) {
+      act(() => vi.advanceTimersByTime(TOAST_MS))
+      expect(played()).toEqual(next)
+    }
+  })
+
   it('shows one toast at a time, in the order queued, each for TOAST_MS', () => {
     host()
     act(() => queueNotificationToasts([notif('a'), notif('b')]))
@@ -192,3 +225,31 @@ describe('a stream-started toast', () => {
     expect(s.notifications.toggle).not.toHaveBeenCalled()
   })
 })
+
+describe('event notification toasts', () => {
+  const event = (id: string) => notif(id, { type: 'events_started', metadata: { title: `Event ${id}`, description: 'The community event has started.' } })
+
+  it('draws an event as the floating EventEntry', () => {
+    host()
+    act(() => queueNotificationToasts([event('a')]))
+    expect(screen.getByText('Event a').closest('[data-event-entry]')).toHaveAttribute('data-event-entry', 'floating')
+  })
+
+  it('opens the notifications panel from the toast and shows the next one', () => {
+    const n = host()
+    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => screen.getByRole('button', { name: /^Event a/ }).click())
+    expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Event b')).toBeTruthy()
+  })
+
+  it('dismisses the toast without opening the panel and shows the next one', () => {
+    const n = host()
+    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => screen.getByRole('button', { name: 'Dismiss notification' }).click())
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+    expect(screen.queryByText('Event a')).toBeNull()
+    expect(screen.getByText('Event b')).toBeTruthy()
+  })
+})
+

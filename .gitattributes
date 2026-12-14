@@ -10,7 +10,7 @@ library/explorer-core/** -text
 library/ui/apps/hud/** -text
 library/vendor/rusty_enet/** -text -whitespace
 rendering/bevy-explorer/patches/** -text -whitespace
-rendering/bevy-explorer/source/vendor/basisu/** -text -whitespace
+library/vendor/basisu/** -text -whitespace
 rendering/bevy-explorer/vendor/bevy_dui/** -text -whitespace
 rendering/bevy-explorer/vendor/rpc-rust/** -text -whitespace
 
@@ -90,3 +90,4 @@ library/ui/assets/**/*.webp filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[gG][lL][bB] filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[pP][nN][gG] filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[wW][aA][vV] filter=lfs diff=lfs merge=lfs -text
+rendering/bevy-explorer/source/movement-scene/**/*.[mM][pP]3 filter=lfs diff=lfs merge=lfs -text
