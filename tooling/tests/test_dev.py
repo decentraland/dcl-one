@@ -1233,6 +1233,24 @@ class DevTest(unittest.TestCase):
         for name in relayer:
             self.assertNotIn(name, mirror, name)
 
+    def test_testnet_only_configures_forwarding_without_a_local_relayer_key(self):
+        config = {**self.config, 'profile': 'testnet'}
+        key = self.state / 'relayer.key'
+        upstream = 'TRANSACTIONS_UPSTREAM_URL'
+        with patch.dict(os.environ, {upstream: 'https://ignored.example.test'}):
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
+            key.write_text('  \n')
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
+            key.write_text('fixture key')
+            with contextlib.redirect_stderr(io.StringIO()):
+                signed = dev.runtime_env(config)
+            self.assertNotIn(upstream, signed.keys())
+            self.assertEqual(signed['RELAYER_PRIVATE_KEY_FILE'], str(key))
+            key.unlink()
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
+            for profile in ('mirror', 'offline'):
+                self.assertNotIn(upstream, dev.runtime_env({**config, 'profile': profile}))
+
     def test_a_testnet_stack_behind_a_public_origin_never_starts_with_a_relayer_key(self):
         exposed = {**self.config, 'profile': 'testnet', 'public_origin': 'https://dev.example.test'}
         published = 'https://contracts.decentraland.org/addresses.json'

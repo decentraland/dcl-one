@@ -767,7 +767,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # COLLECTIONS_CHAIN_ID also keys the chain the relay verifies signatures and collections on.
         'COLLECTIONS_CHAIN_ID': '80002',
         'CONTRACT_ADDRESSES_CHAIN_KEY': 'amoy',
-        'TRANSACTIONS_UPSTREAM_URL': 'https://transactions-api.decentraland.zone',
         # Cancels and executions on chain close local trades: the trade-events index on the testnets,
         # through TRADE_RPC_URLS' 80002 and 11155111 entries (it checks each endpoint's eth_chainId).
         'MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED': 'true',
@@ -854,7 +853,10 @@ def relayer_env(config, refuse_exposed_relayer=True):
     it (refuse_an_exposed_relayer), unless the caller only reads the environment."""
     key = relayer_key()
     if key is None:
-        return {'CONTRACT_ADDRESSES_URL': PUBLISHED_CONTRACT_ADDRESSES_URL}
+        return {
+            'CONTRACT_ADDRESSES_URL': PUBLISHED_CONTRACT_ADDRESSES_URL,
+            'TRANSACTIONS_UPSTREAM_URL': 'https://transactions-api.decentraland.zone',
+        }
     if refuse_exposed_relayer:
         refuse_an_exposed_relayer(config, lambda: key)
     if key.stat().st_mode & 0o077:
