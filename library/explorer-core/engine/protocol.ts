@@ -280,6 +280,7 @@ export type PageToScene =
   | ManageCommunityRequestRequest
   | UnbanCommunityMemberRequest
   | GetCommunityPostsRequest
+  | GetCommunityEventsRequest
   | CreateCommunityPostRequest
   | DeleteCommunityPostRequest
   | LikeCommunityPostRequest
@@ -2012,12 +2013,26 @@ export interface CommunityPostLikedMessage {
   ok: boolean
 }
 
-/** An upcoming event (right-hand sidebar). */
-export interface CommunityEvent {
+/** Read a page of the events a community holds that have not finished, live ones included (page →
+ *  scene → signed GET {events}/api/events?community_id=…, COMMUNITY_EVENTS_PAGE a page). */
+export interface GetCommunityEventsRequest {
+  kind: 'getCommunityEvents'
   id: string
-  name: string
-  thumbnail?: string
-  startsAt: number
+  /** 1-based. */
+  page: number
+}
+
+/** A page of a community's events (scene → page), each as the Events page holds it: with the
+ *  signed-in user's reminder and who is there now. */
+export interface CommunityEventsMessage {
+  kind: 'communityEvents'
+  id: string
+  page: number
+  events: EventData[]
+  /** Every event the list has. */
+  total: number
+  /** The read failed; `events` is empty. */
+  failed?: boolean
 }
 
 /** A page of the public photos taken at a community's places, newest first (page → scene → signed
@@ -2050,7 +2065,6 @@ export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
   places: CommunityPlace[]
-  events: CommunityEvent[]
 }
 
 /** The failures of the card's Notifications toggle, each with its own text: the read of whether the
@@ -3100,6 +3114,7 @@ export type SceneToPage =
   | NearbyMutesMessage
   | CommunityActionFailedMessage
   | CommunityPostsMessage
+  | CommunityEventsMessage
   | CommunityPostCreatedMessage
   | CommunityPostLikedMessage
   | CommunitySaveResultMessage
