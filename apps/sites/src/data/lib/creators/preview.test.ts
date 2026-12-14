@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import './test/setup'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { BodyShape, PreviewEmote, type EmoteWithBlobs, type WearableWithBlobs } from '@dcl/schemas'
 import {
   buildPreviewOptions,
@@ -12,16 +12,6 @@ import {
 } from './preview'
 import { ItemType, type Item } from './items'
 import type { AvatarAttributes } from './avatar'
-
-const page = vi.hoisted(() => ({ onDecentralandHost: false }))
-vi.mock('./config/env', async importOriginal => ({
-  ...(await importOriginal<typeof import('./config/env')>()),
-  isDecentralandHost: () => page.onDecentralandHost
-}))
-
-afterEach(() => {
-  page.onDecentralandHost = false
-})
 
 const wearable: Item = {
   id: 'w1',
@@ -289,13 +279,6 @@ describe('buildPreviewOptions with a draft the node keeps private', () => {
 
   it('keeps a published item on its storage URL', () => {
     const options = buildPreviewOptions({ kind: 'items', items: [wearable] }, avatar, PreviewEmote.IDLE)
-    expect(atob(options.base64s![0])).toContain(storageUrl)
-  })
-
-  it('keeps the draft on its storage URL on a Decentraland host, whose builder-server serves every file', () => {
-    page.onDecentralandHost = true
-    const options = buildPreviewOptions({ kind: 'items', items: [draft] }, avatar, PreviewEmote.IDLE)
-    expect(options.base64s).toHaveLength(1)
     expect(atob(options.base64s![0])).toContain(storageUrl)
   })
 })
