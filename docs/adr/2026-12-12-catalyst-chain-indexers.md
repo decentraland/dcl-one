@@ -123,20 +123,28 @@ a decision when the publication is unavailable.
 
 ### Scheduling and publication
 
-If a Shop projection needs a gate, keep the check asynchronous and safe
-to cancel. The same member deadline applies on a solo attempt, a shared
-walk and a solo retry after a shared read fails. The gate can perform its
-own work, such as saving collection hints. Preserve any committed progress
-and make a fresh invocation safe after cancellation. A timed-out gate
-cannot start the walk. A solo walk that already passed its gate has no
-additional time limit from this check. Revalidate mutable prerequisites
-at the write boundary when correctness depends on them.
+If a Shop projection needs a gate, keep it asynchronous and safe to
+cancel. A shared walk waits for all its gates, so each gets a fixed
+60 seconds. A timed-out member forgets its checkpoint and retries alone
+after backoff. A solo gate gets 60 seconds without progress and at most
+five minutes total, including a solo retry after a shared read fails.
+A gate that never reports progress still times out after 60 seconds.
 
-Before rollout, measure elapsed time across all collection gate phases
-against the 60-second deadline. Watch for repeated gate timeouts on
-`collections-index-matic` and increasing publication age. If a healthy
-gate routinely exceeds the deadline, hold rollout and investigate which
-RPC or database step consumes the time.
+Only Collections reports progress. It marks completed prerequisites,
+successful RPC results and committed hint chunks through
+`chain_jobs::gate::completed` inside the solo gate future. A send,
+a refused batch or a retry cannot extend the deadline. The timestamp
+belongs to one invocation. Background tasks cannot refresh it. A gate
+timeout prevents the walk from starting. Neither timer limits the walk
+after admission. Preserve committed progress and revalidate mutable
+prerequisites at the write boundary when required for correctness.
+
+Before rollout, measure gaps between completed steps and total gate time
+on `collections-index-matic`. Check the last completed step in timeout
+logs, publication age and the number of finalized factory hints saved
+across retries. Each completed chunk saves up to 200 entries. Repeated
+timeouts without new hints or cursor progress warrant pausing rollout
+and checking RPC latency, batch support and database timing.
 
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
