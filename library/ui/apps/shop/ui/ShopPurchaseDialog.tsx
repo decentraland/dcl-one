@@ -149,7 +149,8 @@ export type ShopPurchaseStep =
   /**
    * Authorize MANA. `venue`: what the allowance is for, named ("the Marketplace"); `network`: its chain, named;
    * `required`: the MANA this purchase needs, in wei. `waiting`: the wallet or the chain is confirming it; `failed`:
-   * it didn't go through (`message` says why), and AUTHORIZE tries again.
+   * it didn't go through (`message` says why), and AUTHORIZE tries again, unless `retry` is false: what it needs to go out
+   * (the relay) is off, so pressing again can't send it either, and the step offers only CLOSE.
    */
   | {
       step: 'authorize'
@@ -158,6 +159,7 @@ export type ShopPurchaseStep =
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
+      retry?: false
       progress?: ShopPaymentProgress
       /**
        * `exact`: the allowance asked is exactly `required` (Credits and MANA together). Nothing revokes what a purchase that
@@ -246,6 +248,8 @@ export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: bo
       return 'Continue shopping'
     case 'namePending':
       return 'Close'
+    case 'authorize':
+      return view.retry === false ? 'Close' : 'Cancel'
     case 'failed':
       return view.retry || view.switchTo != null ? 'Cancel' : 'Close'
     default:
@@ -488,18 +492,27 @@ export function ShopPurchaseDialog({
       return <MethodStep view={view} cancel={cancel} onPay={onPay} onClose={onClose} avatar={avatar} />
     case 'authorize': {
       const waiting = view.state === 'waiting'
+      // Nothing it could send: CLOSE alone, the step's own way out (as `shopStepLeave` names it). The flow sends
+      // `retry: false` only with a failed authorization, and never asks again once it has.
+      const closeOnly = view.retry === false
       return (
         <ShopModal
           label="Authorize MANA"
           busy={waiting}
           actions={
-            <>
-              {cancel}
-              {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
-              <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
-                {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
-              </ArmedButton>
-            </>
+            closeOnly ? (
+              <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
+                Close
+              </Button>
+            ) : (
+              <>
+                {cancel}
+                {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
+                <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
+                  {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
+                </ArmedButton>
+              </>
+            )
           }
         >
           <ShopModalHeader>

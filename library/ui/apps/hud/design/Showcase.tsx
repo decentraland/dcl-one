@@ -53,7 +53,7 @@ import {
   type Rarity
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../lib/pressedWith'
+import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
 import reelShareIcon from '../assets/camera-reel/share-x.png'
 import reelLinkIcon from '../assets/camera-reel/copy-link.png'
 import reelDownloadIcon from '../assets/camera-reel/download.png'
@@ -679,17 +679,20 @@ export function Showcase(): React.JSX.Element {
 }
 
 function AnchoredMenuDemo(): React.JSX.Element {
-  const [anchor, setAnchor] = useState<{ x: number; y: number; opener: Element; openedWith: PressedWith } | null>(null)
+  const menu = useMenuOpener<{ x: number; y: number; opener: Element }>()
+  const anchor = menu.target
   const [pub, setPub] = useState(true)
   return (
     <>
       <Button appearance="hud"
         variant="secondary"
         onClick={(e) => {
+          if (anchor != null) {
+            releasePointerFocus(e)
+            return menu.close()
+          }
           const box = e.currentTarget.getBoundingClientRect()
-          const opener = e.currentTarget
-          releasePointerFocus(e)
-          setAnchor(anchor == null ? { x: box.left + box.width / 2, y: box.top + box.height / 2, opener, openedWith: pressedWith(e) } : null)
+          menu.press(e, { x: box.left + box.width / 2, y: box.top + box.height / 2, opener: e.currentTarget })
         }}
       >
         Open the photo options
@@ -698,8 +701,8 @@ function AnchoredMenuDemo(): React.JSX.Element {
         <AnchoredMenu
           anchor={anchor}
           ignore={anchor.opener}
-          openedWith={anchor.openedWith}
-          onClose={() => setAnchor(null)}
+          openedWith={menu.openedWith ?? 'pointer'}
+          onClose={menu.close}
           width={186}
           aria-label="Photo options"
           items={[

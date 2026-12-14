@@ -15,6 +15,9 @@ import {
   GeneralExternalLink,
   GeneralLink,
   MaskIcon,
+  MenusBlock,
+  MenusGift,
+  MenusReport,
   ProgressBar,
   ScrollThumb,
   ShopCard,
@@ -24,8 +27,8 @@ import {
   type FriendCTALabels
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Avatar, BlockUserIcon, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, ReportFlag, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
-import giftIcon from '../../assets/gifting/gift.png'
+import { Avatar, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
+import { USER_MENU_ICON } from '../profileCard/userMenu'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import callIcon from '../../assets/voice/call.png'
 import chatIcon from '../../assets/passport/chat.png'
@@ -40,8 +43,9 @@ import { nativeProfileImage } from '@hud-host'
 import { useRetriedPicture } from '../../design/Avatar'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import { catalystThumbUrl, shortWallet, splitName, userColor } from '@explorer-core/lib/identity'
-import type { Badge, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
+import type { Badge, BadgeTextures3d, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
 import { PROFILE_FIELDS, fieldText } from '@explorer-core/features/profile/profileFields'
+import { BadgeModel } from './BadgeModel'
 import { ProfileInfoEditor, ProfileLinksEditor } from './ProfileEditForm'
 import { FIELD_ICONS } from './profileFieldIcons'
 import type { Relationship } from '../chat/ProfileCardPresentation'
@@ -156,11 +160,20 @@ function groupBadges(badges: Badge[]): BadgeGroup[] {
   return [...groups.values(), other].filter((g) => g.badges.length > 0)
 }
 
-// The badge picture in a circle: the 56px tile by default, `className` for the other sizes.
-function BadgeIcon({ image, alt, className = '' }: { image?: string; alt: string; className?: string }): React.JSX.Element {
+// The badge picture in a circle: the 56px tile by default, `className` for the other sizes. With
+// `model` (the detail's hero) it draws the lit, floating 3D badge, with a spinner while it loads and the
+// picture only where the model cannot be drawn.
+function BadgeIcon({ image, alt, className = '', model }: { image?: string; alt: string; className?: string; model?: { textures: BadgeTextures3d | undefined; still: boolean } }): React.JSX.Element {
+  const picture = image ? <img src={image} alt={alt} /> : <span className={styles.badgePlaceholder} />
   return (
     <div className={`${styles.badge} ${className}`}>
-      {image ? <img src={image} alt={alt} /> : <span className={styles.badgePlaceholder} />}
+      {model != null ? (
+        <BadgeModel textures={model.textures} still={model.still} alt={alt}>
+          {picture}
+        </BadgeModel>
+      ) : (
+        picture
+      )}
     </div>
   )
 }
@@ -240,13 +253,21 @@ function BadgeDetail({ badge, tierId, isSelf, onSelectTier }: { badge: Badge; ti
   const tier = tiers?.find((t) => t.id === tierId)
   const name = tier != null ? `${badge.name} ${tier.name}` : badge.name
   const image = tier?.image ?? badge.image
+  const textures = tier != null ? tier.textures3d : badge.textures3d
+  // A tiered badge's textures are its tiers', which come a moment later: the spinner waits for them.
+  const pending = tier == null && badge.tiersPending === true
   const unlockedAt = tier != null ? tier.unlockedAt : badge.unlockedAt
   const locked = tier != null ? tier.unlockedAt == null : badge.locked === true
   const description = tier?.description ?? badge.description
   const nextTier = badge.tiers?.find((t) => t.unlockedAt == null)
   return (
     <div className={styles.badgeDetail}>
-      <BadgeIcon image={image} alt={name} className={`${styles.badgeHero} ${locked ? styles.badgeLocked : ''}`} />
+      <BadgeIcon
+        image={image}
+        alt={name}
+        className={`${styles.badgeHero} ${locked ? styles.badgeLocked : ''}`}
+        model={textures != null || pending ? { textures, still: locked } : undefined}
+      />
       <h2 className={styles.badgeDetailName}>{name}</h2>
       <div className={styles.badgeDetailDate}>{unlockedAt != null ? `Unlocked: ${monthYear(unlockedAt)}` : 'Locked'}</div>
       {description && <p className={styles.badgeDetailDesc}>{description}</p>}
@@ -706,27 +727,36 @@ export function ProfilePassport({
     fn(profile.address)
   }
   if (!isSelf && onJump != null) {
-    options.push({ label: 'Jump to Location', icon: <img src={jumpInIcon} alt="" width={16} height={16} />, onClick: pick(onJump) })
+    options.push({ label: 'Jump to Location', icon: <img src={jumpInIcon} alt="" width={USER_MENU_ICON} height={USER_MENU_ICON} />, onClick: pick(onJump) })
   }
-  if (!isSelf && onGift != null) options.push({ label: 'Gift', icon: <MaskIcon src={giftIcon} size={16} />, onClick: pick(onGift) })
+  if (!isSelf && onGift != null) options.push({ label: 'Gift', icon: <MenusGift size={USER_MENU_ICON} />, onClick: pick(onGift) })
   const inviteEntry = isSelf ? null : inviteSubmenuItem(inviteItems, () => setMenuOpen(false))
   if (inviteEntry != null) options.push(inviteEntry)
   // Block and Report together at the end, past a separator, as unity-explorer's passport menu
   const destructive: ContextMenuItem[] = []
   if (!isSelf && relationship !== 'blocked' && onBlock != null) {
-    destructive.push({ label: 'Block', icon: <BlockUserIcon />, danger: true, onClick: pick(onBlock) })
+    destructive.push({ label: 'Block', icon: <MenusBlock size={USER_MENU_ICON} />, danger: true, onClick: pick(onBlock) })
   }
-  if (!isSelf && onReport != null) destructive.push({ label: 'Report', icon: <ReportFlag />, danger: true, onClick: pick(onReport) })
+  if (!isSelf && onReport != null) destructive.push({ label: 'Report', icon: <MenusReport size={USER_MENU_ICON} />, danger: true, onClick: pick(onReport) })
   if (options.length > 0 && destructive.length > 0) options.push({ kind: 'separator' })
   options.push(...destructive)
+  // the head every menu on another player has, here with no friendship button: the header's own covers it
   if (options.length > 0) {
-    options.unshift({
-      kind: 'header',
-      name: base,
-      tag: claimed ? undefined : tag || undefined,
-      address: profile.address,
-      avatar: <Avatar src={profile.picture} name={base} color={nameColor} size={40} />
-    })
+    options.unshift(
+      {
+        kind: 'header',
+        type: 'profile',
+        name: base,
+        tag: claimed ? undefined : tag || undefined,
+        verified: claimed,
+        nameColor,
+        address: profile.address,
+        copyName: profile.name,
+        addressLook: 'line',
+        avatar: <Avatar src={profile.picture} name={base} color={nameColor} size={60} framed />
+      },
+      { kind: 'separator' }
+    )
   }
   const menuRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -960,7 +990,7 @@ export function ProfilePassport({
                 </Tooltip>
                 {menuOpen && (
                   <div className={styles.menu}>
-                    <ContextMenu items={options} />
+                    <ContextMenu surface="user" items={options} aria-label={`Options for ${base}`} />
                   </div>
                 )}
               </div>
