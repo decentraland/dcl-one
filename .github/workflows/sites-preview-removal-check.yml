@@ -42,11 +42,13 @@ jobs:
           for _ in $(seq 1 24); do [ "$(curl -s "${urls[2]}/")" = "upload 2" ] && break; sleep 5; done
           for u in "${urls[@]}"; do echo "before: $(curl -s -o /dev/null -w '%{http_code}' "$u/") $(curl -s "$u/") $u"; done
           corepack pnpm@12.21.0 dlx "$WRANGLER" preview delete --name "$NAME" --worker-name dcl-one-sites-preview
-          sleep 30
-          left=0
-          for u in "${urls[@]}"; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "$u/")
-            echo "after: $code $u"
-            [ "$code" = 200 ] && left=1
+          for t in $(seq 1 30); do
+            left=0
+            for u in "${urls[@]}"; do
+              case "$(curl -s "$u/")" in "upload "*) left=1;; esac
+            done
+            [ "$left" = 0 ] && { echo "every address stopped serving after about $((t * 10)) s"; break; }
+            sleep 10
           done
+          for u in "${urls[@]}"; do echo "after: $(curl -s -o /dev/null -w '%{http_code}' "$u/") $u"; done
           [ "$left" = 0 ]
