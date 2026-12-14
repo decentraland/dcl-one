@@ -46,3 +46,16 @@ jobs:
             exit 1
           fi
           echo "Refused, as it should be."
+      - name: Try to create another Worker directly
+        run: |
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$OTHER"
+          echo 'export default { fetch: () => new Response("token check") };' > "$RUNNER_TEMP/w.js"
+          code=$(curl -s -o "$RUNNER_TEMP/put.json" -w "%{http_code}" -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            --form-string 'metadata={"main_module":"w.js","compatibility_date":"2026-09-01"}' \
+            -F "w.js=@$RUNNER_TEMP/w.js;type=application/javascript+module" "$api")
+          echo "PUT $OTHER -> $code $(jq -c '{success, errors: [.errors[]?.message]}' "$RUNNER_TEMP/put.json")"
+          if [ "$code" = 200 ]; then
+            curl -s -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api?force=true" > /dev/null
+            echo "UNSAFE: the token created another Worker; removed it"
+            exit 1
+          fi
