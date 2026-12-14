@@ -6,6 +6,8 @@ use sqlx::PgPool;
 use std::time::Duration;
 use uuid::Uuid;
 
+const MAX_SHARED_PAUSE: i64 = 30 * 60;
+
 pub(super) enum Outcome {
     Sent(String),
     Refused(i64),
@@ -101,12 +103,15 @@ async fn reserve_snapshot(
         tx.commit().await?;
         return Ok(vec![]);
     }
-    let next:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source='send' FOR UPDATE NOWAIT")
-        .bind(s.live).fetch_one(&mut *tx).await?;
-    if next > now {
-        tx.rollback().await?;
-        return Ok(vec![]);
-    }
+    let next: i64 = sqlx::query_scalar(
+        "SELECT greatest(s.position,provider.position)
+        FROM credits.shop_activity_progress s LEFT JOIN credits.shop_activity_progress provider
+        ON provider.live=s.live AND provider.source='chat.postMessage'
+        WHERE s.live=$1 AND s.source='send' FOR UPDATE OF s NOWAIT",
+    )
+    .bind(s.live)
+    .fetch_one(&mut *tx)
+    .await?;
     // A refused batch can be retried only while every member is eligible.
     if verified.is_none() {
         sqlx::query(
@@ -120,6 +125,10 @@ async fn reserve_snapshot(
         .bind(now - FRESH)
         .execute(&mut *tx)
         .await?;
+    }
+    if next > now {
+        tx.commit().await?;
+        return Ok(vec![]);
     }
     let rows=sqlx::query_as::<_,Event>(
         "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2 ORDER BY due,identity LIMIT 1)
@@ -199,9 +208,26 @@ pub(super) async fn finish(
             "sent"
         }
         Outcome::Refused(delay) => {
-            let until = now.saturating_add(delay);
+            let until = now.saturating_add(delay.min(MAX_SHARED_PAUSE));
             sqlx::query("UPDATE credits.shop_activity_progress SET position=greatest(position,$2) WHERE live=$1 AND source='send'")
                 .bind(live).bind(until).execute(&mut *tx).await?;
+            if delay > MAX_SHARED_PAUSE {
+                // Both channels use the same method in one workspace. The
+                // independent legacy webhook can take over during this hold.
+                tracing::error!(
+                    delay,
+                    "Slack chat.postMessage restricted beyond 30 minutes. Review financial handback immediately"
+                );
+                sqlx::query(
+                    "INSERT INTO credits.shop_activity_progress AS p(live,source,position)
+                    VALUES($1,'chat.postMessage',$2) ON CONFLICT(live,source) DO UPDATE
+                    SET position=greatest(p.position,excluded.position)",
+                )
+                .bind(live)
+                .bind(now.saturating_add(delay))
+                .execute(&mut *tx)
+                .await?;
+            }
             "pending"
         }
         Outcome::Rejected => "rejected",

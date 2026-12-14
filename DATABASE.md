@@ -6409,6 +6409,51 @@ its alerts. After activation a stale replica skips migrated kinds and
 cannot hold the current epoch's job leases. Missing event evidence at
 24 hours leaves a failed alert for manual reconciliation. A private
 financial post can expire after 15 minutes like any other Shop notice.
+
+### Return Shop financial delivery to the Credits webhook
+
+Changing mode alone leaves migrated alerts with the current live owner.
+After explicit approval, check the existing webhook and drain all live
+writers, including in-flight posts. Inspect live reservations in
+`credits.shop_activity`. Reconcile a lost reply as uncertain, never as
+pending. Keep all source rows, payment keys and dispatch evidence.
+Run the following from the repository root in an operator psql session
+with `expected_epoch` set to the exact positive activation being retired.
+
+```sql
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SELECT set_config('shop.expected_epoch', :'expected_epoch', true);
+\i services/catalyst/shop/src/credits/activity/handback.sql
+COMMIT;
+```
+
+The transaction takes the activation and epoch locks. It refuses a
+changed owner, unresolved reservation or partially posted receipt.
+One transaction can cover several purchases. Drain pending siblings
+and outstanding receipt proofs for transactions already posted,
+or reconcile individual settlement salts manually before retrying.
+Never infer the outcome of one purchase from a different card.
+The transaction returns fresh unposted
+financial work, including source alerts skipped for this owner, and
+expires the remaining pending activity. The negative epoch records
+the retired activation. Repeating the same return is safe. Only a
+strictly newer activation can take over again. Start the webhook
+writer with Shop off or in shadow and check that the financial queue
+drains once. Check late payments against prior decisions, private
+reports by identity and settlements by the indexed network and
+transaction hash. No sender may infer a safe retry from a missing reply.
+
+A definitive HTTP 429 keeps the refused batch together. The shared
+send clock waits at most 30 minutes. The worker continues expiring
+stale rows throughout. A longer [Slack method restriction](https://docs.slack.dev/apis/web-api/rate-limits/)
+logs an error and persists separately across activations. It covers both
+channels on the same workspace until the full interval passes. Review
+financial handback immediately to use the independent incoming webhook.
+
+### Shop activity scan and repair
+
 Each network starts at the last finalized block strictly before
 activation. A private search row records the first finalized header
 before any numbered probe. The initial scan follows every parent hash

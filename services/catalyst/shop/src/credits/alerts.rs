@@ -470,7 +470,7 @@ impl Delivery {
                 .execute(&mut *check).await?;
             let epoch:i64 = sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE NOWAIT")
                 .fetch_optional(&mut *check).await?.unwrap_or(0);
-            Ok((epoch==0 || self.activity.as_ref().is_some_and(|s| s.owns(epoch))).then_some(epoch))
+            Ok((epoch==0 || (epoch<0 && self.webhook.is_some()) || self.activity.as_ref().is_some_and(|s| s.owns(epoch))).then_some(epoch))
         }.await;
         match result {
             Ok(epoch) => {
@@ -512,7 +512,7 @@ impl Delivery {
         // which started before the first handoff or with delivery off.
         let mut tx = credits.pool.begin().await?;
         let epoch = self.claim_epoch(&mut tx).await?;
-        let cutover = epoch.filter(|start| *start > 0);
+        let cutover = epoch.filter(|start| *start != 0);
         let lease_until = now + LEASE;
         let mut claimed: Vec<Claimed> = sqlx::query(
             "UPDATE credits.alerts a SET attempts = a.attempts + 1, next_attempt_at = $2 \
@@ -563,10 +563,12 @@ impl Delivery {
             match owned {
                 Some(true) => {
                     sqlx::query(
-                        "UPDATE credits.alerts SET status='skipped',finished_at=$2 WHERE id=$1",
+                        "UPDATE credits.alerts SET status='skipped',finished_at=$2,
+                         last_error=CASE WHEN $3::bigint>0 THEN 'Shop owner '||$3::bigint ELSE last_error END WHERE id=$1",
                     )
                     .bind(alert.id)
                     .bind(now)
+                    .bind(cutover)
                     .execute(&mut *tx)
                     .await?;
                     outcome.skipped += 1;

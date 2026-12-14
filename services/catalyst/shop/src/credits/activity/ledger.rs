@@ -40,7 +40,11 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
             .fetch_one(&mut *tx).await?;
         // The next legacy claim can run on a different connection and
         // tries the fence without waiting. Release it before returning.
-        if activation < epoch || activation > at || activation <= 0 {
+        if activation < epoch
+            || activation > at
+            || activation <= 0
+            || (epoch < 0 && activation <= -epoch)
+        {
             tx.rollback().await?;
             anyhow::bail!("invalid activity activation");
         }
@@ -69,7 +73,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
             }
             sqlx::query("UPDATE credits.shop_activity_progress SET position=$1 WHERE live AND source IN ('start','epoch')")
                 .bind(activation).execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source NOT IN ('start','epoch','send')").execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source NOT IN ('start','epoch','send','chat.postMessage')").execute(&mut *tx).await?;
             sqlx::query(
                 "UPDATE credits.shop_activity SET state=CASE WHEN state='reserved' THEN 'uncertain' ELSE 'expired' END WHERE live AND state IN ('pending','reserved')",
             )
@@ -229,6 +233,30 @@ pub(in super::super) async fn activity_owns(
     ) {
         return Ok(Some(false));
     }
+    // The private report is admitted before the recap decision. A
+    // settlement may likewise arrive after its receipt has been posted.
+    // Check frozen identities even across a subsequent reactivation.
+    if kind == alerts::PURCHASE_SETTLED && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM credits.shop_activity WHERE live AND kind='sale'
+         AND data->>'network'=$1 AND data->>'hash'=$2 AND state IN ('sent','uncertain','reserved'))")
+        .bind(match data["chainId"].as_i64() {
+            Some(137) => "matic",
+            Some(1) => "ethereum",
+            _ => "",
+        }).bind(data["txHash"].as_str()).fetch_one(&mut *pool).await? {
+        return Ok(Some(true));
+    }
+    if start < 0 && kind == super::super::daily_summary::DAILY_SUMMARY {
+        return sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM credits.alerts a
+            JOIN credits.shop_activity p ON p.live AND p.identity='daily_financial:'||a.dedupe_key
+            WHERE a.id=$1 AND p.state IN ('sent','uncertain','reserved'))",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map(Some);
+    }
     if let Some(owned) = sqlx::query_scalar(
         "SELECT activity_owned OR delivered FROM credits.shop_activity_input WHERE live AND alert_id=$1",
     )
@@ -250,6 +278,45 @@ pub(in super::super) async fn activity_owns(
         return Ok(Some(false));
     }
     let mut key = payment_key(id, kind, data);
+    if start < 0 {
+        // A late sibling can arrive before either reader saw the payment.
+        // Elect one legacy owner even when different leases race for it.
+        let delivered = match kind {
+            alerts::REPEATED_EXPIRY => {
+                let Some((first, _, _, sent)) = episode(pool, data).await? else {
+                    return Ok(Some(true));
+                };
+                key = format!(
+                    "repeated_expiry:{}:{}:{first}",
+                    data["address"], data["item"]
+                );
+                sent
+            }
+            alerts::PACK_CREDITED | alerts::PACK_REVERSED => {
+                sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM credits.alerts WHERE status='sent'
+                 AND kind IN ('pack_credited','pack_reversed','repeated_expiry') AND kind=$1
+                 AND coalesce(payload->>'activityKey',payload->>'newest')=$2)",
+                )
+                .bind(kind)
+                .bind(data["activityKey"].as_str())
+                .fetch_one(&mut *pool)
+                .await?
+            }
+            _ => return Ok(Some(false)),
+        };
+        let elected = sqlx::query(
+            "INSERT INTO credits.shop_activity_input
+            (live,alert_id,logical_key,epoch,transition,activity_owned,processed,delivered)
+            VALUES(true,$1,$2,0,0,false,true,$3) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(key)
+        .bind(delivered)
+        .execute(pool)
+        .await?;
+        return Ok(Some(delivered || elected.rows_affected() == 0));
+    }
     let mut delivered = false;
     let occurred = match kind {
         alerts::PACK_CREDITED | alerts::PACK_REVERSED => {
@@ -364,8 +431,28 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
             super::super::daily_summary::DAILY_SUMMARY => {
                 // Retain the original operator report and its accounting basis
                 // separately from the activity channel's purchase counts.
-                if s.live && fact.delivered {
-                    data["legacyDelivered"] = json!(true);
+                // A report for the day before activation still needs an
+                // owner even though the public recap below is ineligible.
+                if s.live {
+                    let mut tx = pool.begin().await?;
+                    fence(&mut tx, s).await?;
+                    let d = decision(
+                        &mut tx,
+                        &payment_key(fact.id, &fact.kind, &data),
+                        fact.id,
+                        fact.created,
+                        start,
+                        fact.created,
+                        delivered,
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    if d.epoch != start || (!d.activity_owned && !d.delivered) {
+                        continue;
+                    }
+                    if d.delivered {
+                        data["legacyDelivered"] = json!(true);
+                    }
                 }
                 admit(
                     pool,
