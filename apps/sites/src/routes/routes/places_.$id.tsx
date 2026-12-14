@@ -7,7 +7,6 @@ import SitesLayout from "@/features/components/chrome/SitesLayout";
 
 import UpstreamUnavailable from "@/features/components/UpstreamUnavailable";
 import { useAuth } from "@/data/lib/auth/context";
-import { usePlacesHydrated } from "@/features/places/hooks";
 import { usePlaceDetailViewer } from "@/features/places/usePlaceViewer";
 import { loadPlace } from "@/data/lib/catalyst/places/index.server";
 import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
@@ -63,7 +62,6 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const navigate = useNavigate();
   const navigation = useNavigation();
   const location = useLocation();
-  const hydrated = usePlacesHydrated();
   const retry = useFetcher<Route.ComponentProps["loaderData"]>({ key: `place-travel:${location.key}` });
   const travel = retry.data?.place && retry.data.place.id === place?.id
     ? retry.data.travel
@@ -71,10 +69,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   // A picked scene of a world is where Jump in lands; until one is picked it is the world's own entry.
   const picked = sceneId === null ? undefined : scenes.find((s) => s.entityId === sceneId);
   const jumpHref = picked && place?.world_name ? sceneTravelHref(place.world_name, picked.base, travel?.playBase) : travel?.jumpHref;
-  // The destinations feed carries running events; a direct detail may have no event information.
-  const listedEvent = location.state?.liveEvent;
-  const listingHasEvent = Boolean(hydrated && place && listedEvent?.placeId === place.id);
-  const live = place?.live ?? listingHasEvent;
+  const live = place?.live === true;
   // It reads as a guest: the visitor's signer is for the like and favorite writes only. A world place never joins:
   // the node counts each participant of a world's scene rooms against the world's player limit.
   const chat = useSceneChat(place && !place.world && place.base_position && showsLiveScene(mobile, livePlayers ?? 0, live) ? { location: place.base_position } : null);
@@ -130,7 +125,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
                   approval: place.like_rate == null ? null : Math.round(place.like_rate * 100),
                   favorites: place.favorites ?? 0,
                   live,
-                  liveName: place.live_event_name ?? (listingHasEvent ? listedEvent.name : undefined),
+                  liveName: place.live_event_name,
                   visits: place.user_visits,
                   categories: place.categories,
                   parcels: place.positions.length,
