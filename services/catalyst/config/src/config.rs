@@ -118,13 +118,15 @@ pub struct Config {
 
 impl Config {
     fn artwork_base(&self, configured: &str, suffix: &str) -> String {
-        match configured.trim().trim_end_matches('/') {
-            "" => format!(
-                "{}{}{suffix}",
-                self.node.own_url(),
-                catalyst_shared::notifications::DEFAULT_CDN_URL
-            ),
-            base => base.to_string(),
+        let base = configured.trim().trim_end_matches('/');
+        let mount = format!(
+            "{}{suffix}",
+            catalyst_shared::notifications::DEFAULT_CDN_URL
+        );
+        if base.is_empty() || base == mount {
+            format!("{}{mount}", self.node.own_url())
+        } else {
+            base.to_string()
         }
     }
 
@@ -1504,12 +1506,23 @@ mod tests {
             c.shop_email_assets_url(),
             "https://node.example.org/notifications/assets/email"
         );
+        c.social.notifications_cdn_url = "/notifications/assets/".into();
+        assert_eq!(c.stored_notification_icon_base(), "/notifications/assets");
+        assert_eq!(
+            c.notifications_cdn_url(),
+            "https://node.example.org/notifications/assets"
+        );
         c.social.notifications_cdn_url = " https://cdn.example.org/icons/ ".into();
         assert_eq!(
             c.stored_notification_icon_base(),
             "https://cdn.example.org/icons"
         );
         assert_eq!(c.notifications_cdn_url(), "https://cdn.example.org/icons");
+        assert_eq!(
+            c.shop_email_assets_url(),
+            "https://node.example.org/notifications/assets/email"
+        );
+        c.shop.shop_email_assets_url = "/notifications/assets/email/".into();
         assert_eq!(
             c.shop_email_assets_url(),
             "https://node.example.org/notifications/assets/email"

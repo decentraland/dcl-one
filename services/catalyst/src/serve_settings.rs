@@ -322,6 +322,24 @@ mod tests {
     use crate::config::Config;
 
     #[test]
+    fn notification_writers_keep_local_icons_relative() {
+        use crate::shared::notifications::DEFAULT_CDN_URL;
+
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example.org"),
+        ])
+        .unwrap();
+        assert_eq!(
+            super::credits_settings(&config)
+                .unwrap()
+                .notifications_cdn_url,
+            DEFAULT_CDN_URL
+        );
+        assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
+    }
+
+    #[test]
     fn strict_generators_protect_independent_storage_bindings() {
         let config = Config::parse_env_for_tests([
             ("DATABASE_URL", "postgres:///catalyst"),
