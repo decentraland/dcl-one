@@ -23,6 +23,9 @@ their proof evidence, use
 For an issue-based review of service availability or recovery across replicas, use
 [service-reliability-reviewer](.claude/skills/service-reliability-reviewer/SKILL.md).
 
+To remove an upstream dependency or independently review a proposed removal, use
+[upstream-removal-specialist](services/catalyst/.claude/agents/upstream-removal-specialist.md).
+
 To prove or reject a claim about multiplayer behaviour against a running stack
 (a pull request that fixes a connection problem, a decision record, a bug report), use
 [validate-multiplayer-claim](.claude/skills/validate-multiplayer-claim/SKILL.md).
