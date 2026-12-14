@@ -131,37 +131,37 @@
 /tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
 
 # explorer-client
-/rendering/bevy-explorer/ @decentraland/client
-/library/ui/apps/hud/ @decentraland/client
-/library/explorer-core/ @decentraland/client
-/apps/bevy-explorer/ @decentraland/client
-/.github/workflows/bevy-explorer-*.yml @decentraland/client
-/.github/actions/bevy-explorer-*/ @decentraland/client
-/tooling/bevy-*.py @decentraland/client
-/tooling/benchmark-dispatch.py @decentraland/client
-/tooling/patched-sources.py @decentraland/client
-/tooling/vendor-provenance.py @decentraland/client
-/tooling/tests/test_bevy_*.py @decentraland/client
-/tooling/tests/test_benchmark_dispatch.py @decentraland/client
-/infra/dev/explorer-shell-hook.sh @decentraland/client
-/infra/packages/bevy-explorer-native.nix @decentraland/client
-/infra/packages/bevy-explorer.nix @decentraland/client
+/rendering/bevy-explorer/ @decentraland/client @decentraland/client-reviewers
+/library/ui/apps/hud/ @decentraland/client @decentraland/client-reviewers
+/library/explorer-core/ @decentraland/client @decentraland/client-reviewers
+/apps/bevy-explorer/ @decentraland/client @decentraland/client-reviewers
+/.github/workflows/bevy-explorer-*.yml @decentraland/client @decentraland/client-reviewers
+/.github/actions/bevy-explorer-*/ @decentraland/client @decentraland/client-reviewers
+/tooling/bevy-*.py @decentraland/client @decentraland/client-reviewers
+/tooling/benchmark-dispatch.py @decentraland/client @decentraland/client-reviewers
+/tooling/patched-sources.py @decentraland/client @decentraland/client-reviewers
+/tooling/vendor-provenance.py @decentraland/client @decentraland/client-reviewers
+/tooling/tests/test_bevy_*.py @decentraland/client @decentraland/client-reviewers
+/tooling/tests/test_benchmark_dispatch.py @decentraland/client @decentraland/client-reviewers
+/infra/dev/explorer-shell-hook.sh @decentraland/client @decentraland/client-reviewers
+/infra/packages/bevy-explorer-native.nix @decentraland/client @decentraland/client-reviewers
+/infra/packages/bevy-explorer.nix @decentraland/client @decentraland/client-reviewers
 
 # play-host
 /apps/bevy-explorer/src/play/ @decentraland/web-applications
 
 # explorer-rust
-/rendering/bevy-explorer/source/crates/ @robtfm
-/rendering/bevy-explorer/source/src/ @robtfm
-/rendering/bevy-explorer/source/Cargo.toml @robtfm
-/rendering/bevy-explorer/source/Cargo.lock @robtfm
-/rendering/bevy-explorer/source/build.rs @robtfm
-/rendering/bevy-explorer/source/.cargo/config.toml @robtfm
-/rendering/bevy-explorer/source/local-harness/benchmark/ @robtfm
-/rendering/bevy-explorer/source/local-harness/presence/harness-util/ @robtfm
-/library/vendor/basisu/ @robtfm
-/rendering/bevy-explorer/vendor/ @robtfm
-/rendering/bevy-explorer/patches/ @robtfm
+/rendering/bevy-explorer/source/crates/ @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/src/ @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/Cargo.toml @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/Cargo.lock @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/build.rs @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/.cargo/config.toml @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/local-harness/benchmark/ @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/source/local-harness/presence/harness-util/ @robtfm @decentraland/client-reviewers
+/library/vendor/basisu/ @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/vendor/ @robtfm @decentraland/client-reviewers
+/rendering/bevy-explorer/patches/ @robtfm @decentraland/client-reviewers
 
 # uuav-native
 /library/uuav/ @decentraland/client

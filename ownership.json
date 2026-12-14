@@ -294,7 +294,8 @@
       "id": "explorer-client",
       "description": "Explorer source, its HUD UI and page core, local app builds, component workflows, the tools that rebuild and prove its sources and select its CI, and its Nix package",
       "owners": [
-        "@decentraland/client"
+        "@decentraland/client",
+        "@decentraland/client-reviewers"
       ],
       "paths": [
         "/rendering/bevy-explorer/",
@@ -328,7 +329,8 @@
       "id": "explorer-rust",
       "description": "Explorer Rust source, its workspace manifest, build script and Cargo configuration, the Rust harness crates, the vendored Rust crates, and the upstream references and patch series of Bevy and the forked crates",
       "owners": [
-        "@robtfm"
+        "@robtfm",
+        "@decentraland/client-reviewers"
       ],
       "paths": [
         "/rendering/bevy-explorer/source/crates/",
