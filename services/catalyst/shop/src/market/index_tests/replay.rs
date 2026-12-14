@@ -319,6 +319,43 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     let replay = Replay::new(&db.pool, &POLYGON, block, vec![], index_settings(100, 100)).await;
     assert!(replay.run().await.unwrap().published);
     replay.assert_published(block).await;
+    let version = || async {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM shop.chain_cursor WHERE indexer = 'committee' AND network = 'matic'")
+            .fetch_one(&db.pool).await.unwrap()
+    };
+    assert!(replay.run().await.unwrap().published);
+    let first = version().await;
+    let idle = replay.run().await.unwrap();
+    assert!(idle.published && idle.blocks() == 0);
+    assert_eq!(first, version().await);
+
+    // Renew well before the reader window expires, even at a stable tip.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '61 seconds' WHERE indexer = 'committee'")
+        .execute(&db.pool).await.unwrap();
+    let due = replay.cursor().await;
+    assert!(replay.run().await.unwrap().published);
+    assert!(replay.cursor().await.folded_at > due.folded_at);
+    let renewed = version().await;
+
+    // Even a same-height repair must run the acknowledgement trigger.
+    sqlx::query(
+        "INSERT INTO shop.projection_write VALUES ('committee', 'matic', 'repair', true, $1)",
+    )
+    .bind(block as i64)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(replay.run().await.unwrap().published);
+    assert_ne!(renewed, version().await);
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT pending FROM shop.projection_write WHERE projection = 'repair'"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    );
+
     sqlx::raw_sql(
         "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '1 day'
          WHERE indexer = 'committee' AND network = 'matic';
@@ -330,6 +367,7 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     .execute(&db.pool)
     .await
     .unwrap();
+    let aged = version().await;
     let stale = replay.cursor().await;
     assert_eq!(members(&db.pool, POLYGON.chain_id()).await.unwrap(), None);
     let idle = replay.run().await.unwrap();
@@ -338,6 +376,7 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     assert_eq!(fresh.owner_generation, stale.owner_generation);
     assert_eq!(fresh.fold_through, stale.fold_through);
     assert!(fresh.folded_at > stale.folded_at);
+    assert_ne!(aged, version().await);
     assert_eq!(
         members(&db.pool, POLYGON.chain_id()).await.unwrap(),
         Some(vec![])
@@ -422,6 +461,13 @@ async fn cursor_only_publication_fences_stale_owners_and_rejects_ineligible_rows
             .unwrap()
     );
     replay.assert_published(POLYGON.start_block()).await;
+    for owner in [&old, &wrong] {
+        assert!(fenced(
+            &chain_walk::mark_folded(&db.pool, &POLYGON, owner, block)
+                .await
+                .unwrap_err()
+        ));
+    }
 
     chain_walk::unpublish(&db.pool, &current, block)
         .await
