@@ -439,7 +439,7 @@ struct BlockedRunOn {
     /// The colliders the capsule starts in, by scene: they are not in its way.
     started_in: EntityHashMap<HashSet<ColliderId>>,
     /// How far the run-on had run when it was last swept, and how far off its path the capsule
-    /// ended.
+    /// had got by then. The next sweep goes on from there.
     last: Option<(Vec3, Vec3)>,
 }
 
@@ -596,7 +596,14 @@ impl RemoteTimeline {
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
+        let revision = self.buffer.revision();
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
+        // The points dropped are behind the playhead: the sweep of a run-on past the newest stands.
+        if let Some(swept) = &mut self.swept {
+            if swept.revision == revision {
+                swept.revision = self.buffer.revision();
+            }
+        }
     }
 }
 
@@ -904,9 +911,10 @@ fn advance_remote_playheads(
 /// Moves each remote avatar's run-on past its newest state through the scenes' colliders, by
 /// the rules the local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule
 /// gets to. A run-on is first swept whole. One that meets nothing is not swept again, so an
-/// avatar costs one sweep for each state it runs past; one that meets something is swept as far
-/// as it has run, once in each frame it has run [`RESWEEP_DISTANCE`] further, so not once it has
-/// halted. A collider the capsule starts in is not in its way: a position off the wire can be
+/// avatar costs one sweep for each state it runs past. One that meets something is moved frame
+/// by frame as the local player is: from where its capsule got to, by what the run-on has run
+/// since, once in each frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted.
+/// What it meets turns that frame's move and not the rest of the run-on. A collider the capsule starts in is not in its way: a position off the wire can be
 /// inside the floor its sender stands on.
 fn slide_remote_run_ons(
     mut timelines: Query<&mut RemoteTimeline>,
@@ -954,13 +962,12 @@ fn slide_remote_run_ons(
         let Some(blocked) = &mut swept.blocked else {
             continue;
         };
-        if blocked
-            .last
-            .is_none_or(|(so_far, _)| so_far.distance(run_on.so_far) >= RESWEEP_DISTANCE)
-        {
-            let off =
-                slide(&mut scenes, from, run_on.so_far, &blocked.started_in).unwrap_or_default();
-            blocked.last = Some((run_on.so_far, off));
+        let (swept_to, off) = blocked.last.unwrap_or_default();
+        let further = run_on.so_far - swept_to;
+        if blocked.last.is_none() || further.length() >= RESWEEP_DISTANCE {
+            let at = from + (swept_to + off).as_dvec3();
+            let turned = slide(&mut scenes, at, further, &blocked.started_in).unwrap_or_default();
+            blocked.last = Some((run_on.so_far, off + turned));
         }
         timeline.blocked = blocked.last.map_or(Vec3::ZERO, |(_, off)| off);
     }
@@ -1570,15 +1577,20 @@ mod tests {
             .collect()
     }
 
-    /// Where [`walker`] is drawn a second past its last state, among `boxes`.
+    /// How far along x [`walker`] is drawn a second past its last state, among `boxes`.
     fn walker_ends_at(boxes: &[(Vec3, Vec3)]) -> f32 {
+        walker_drawn_at(boxes).x
+    }
+
+    /// Where [`walker`] is drawn a second past its last state, among `boxes`.
+    fn walker_drawn_at(boxes: &[(Vec3, Vec3)]) -> Vec3 {
         let (mut app, avatar) = app_among(boxes);
         let mut feed = feed(walker(&app, avatar));
         until_first_state(&mut app, avatar, &mut feed);
         while real_now(&app) < 2.9 {
             frame(&mut app, &mut feed);
         }
-        rendered_x(&app, avatar)
+        app.world().get::<Transform>(avatar).unwrap().translation
     }
 
     /// A wall across the walker's way, its near face at x 4.5.
@@ -1597,6 +1609,28 @@ mod tests {
             (stopped - reach).abs() < 0.01,
             "{stopped} m against {reach}"
         );
+    }
+
+    /// A kerb lower than the capsule's round end does not stop a run-on, as it does not stop the
+    /// local player: each frame's move is turned up it, and the avatar runs on along its top. Its
+    /// near face is 0.6 m past the walker's last state.
+    #[test]
+    fn a_run_on_climbs_a_kerb_in_its_way() {
+        let free = walker_ends_at(&[]);
+        for top in [0.02, 0.05, 0.1] {
+            let kerb = (Vec3::new(4.7, top - 0.5, 0.0), Vec3::new(0.5, 0.5, 3.0));
+            let drawn = walker_drawn_at(&[kerb]);
+            assert!(
+                (drawn.y - top).abs() < 2e-3,
+                "kerb {top} m: drawn {} m up",
+                drawn.y
+            );
+            assert!(
+                free - drawn.x < 0.1,
+                "kerb {top} m: {} m of {free} m",
+                drawn.x
+            );
+        }
     }
 
     /// A position off the wire can be inside the floor its sender stands on. The floor is then
