@@ -47,6 +47,7 @@ jobs:
           compatibility_date = "2026-09-01"
           compatibility_flags = ["nodejs_compat"]
           preview_urls = true
+          [previews]
           [assets]
           directory = "public"
           binding = "ASSETS"
