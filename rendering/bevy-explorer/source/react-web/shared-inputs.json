@@ -2232,6 +2232,10 @@
           "kind": "regular"
         },
         {
+          "name": "empty.png",
+          "kind": "regular"
+        },
+        {
           "name": "hide-show.png",
           "kind": "regular"
         },
@@ -13517,7 +13521,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "4fcc950ecf0a42b413857234a52ecc10e470b0f06ba010f0c891516a9c9fd860"
+      "sha256": "f5317d9fc99f4e475d729215e7e848cdddf2b78e3f525215ff37dd97272b3188"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -15463,6 +15467,10 @@
     {
       "path": "library/ui/apps/hud/assets/camera-reel/download.png",
       "sha256": "473c78dd4e392b061c4c0996d9f3ad2b6f05bf3c954ebf024aa5df7b65ce44c8"
+    },
+    {
+      "path": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "sha256": "5e6ae6f9edc10a030d4fa335dbb60b4068c61ac866d274ab1d97934e7470bd71"
     },
     {
       "path": "library/ui/apps/hud/assets/camera-reel/hide-show.png",
@@ -17514,11 +17522,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.module.css",
-      "sha256": "10f08ecdf517246c6de08eeb24c4ba7f099e081cab805f457fc9e36c42bbb42a"
+      "sha256": "c4d94e202227b5b3e558a2c0fba7c0856f2ffb1c8d7ab30d1aee8d87546676fc"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "sha256": "41b353e6f8c073096e46f4b78a0a6d05b13420503d871b63a9c89fe3e72cfa3a"
+      "sha256": "3e804b2e1c61184c5c05a340b1f2e2a4028639f67583a3cc35acb6009d61aeb7"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PassportPhotos.module.css",
@@ -18882,7 +18890,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "ba5be474af27067eb59adb6e57a5626385f460fc164d7a06ec13948fe69e1219"
+      "sha256": "78e71ce39a822c6f63cc47e380e6b45acd24d2628488cbcd2e52eb94e1e90dd6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
@@ -21986,7 +21994,7 @@
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
-      "sha256": "da81061b0e5a5cb543724d84eb9f3362ce04ec1401efaeed4ad31bc5056c7feb"
+      "sha256": "8a32a66fa00300bf95ed358ca6a19a67eadb6aecf4bd27a159c23385b6e61e67"
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",
@@ -37380,6 +37388,36 @@
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
       "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/startup/warning.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/startup/warning.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/startup/warning.png",
       "kind": "test:runtime"
     },
     {
@@ -97115,6 +97153,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/camera-reel/download.png",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
       "kind": "test:asset"
     },
     {

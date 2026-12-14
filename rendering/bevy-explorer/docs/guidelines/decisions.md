@@ -1022,6 +1022,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   unity-explorer disables. Jump In treats a photo as taken in a World when the HUD's `worldOfRealm`
   accepts its realm, so hyphenated ENS names and Worlds-server realm URLs count, where
   unity-explorer's test is `^[a-zA-Z0-9.]+\.eth$` and sends those photos to a Genesis City parcel.
+- **The Gallery's header and empty state.** The band, the storage meter, the storage-full mark and
+  the empty state follow unity-explorer's layout, with four differences. The storage-full text
+  names the account's own limit (`500/500` for an account limited to 500), where unity-explorer
+  always writes `500/500`. Its tip has no pointer towards the mark. The
+  word "camera" in the empty state is emphasised text and no control: unity-explorer lays a button
+  over it that does nothing. The bar's fill is the design system's ruby-to-yellow gradient, a
+  shade apart from unity-explorer's.
 - **The third-person and drone cameras collide with scene geometry.** Each is pulled in front of
   the scene colliders on both `CL_PHYSICS` and `CL_POINTER` and of the terrain, with unity-explorer's
   camera radius, distances and easing times. The layer rule is unity-explorer's, kept so a scene

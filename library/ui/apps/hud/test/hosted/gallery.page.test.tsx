@@ -84,8 +84,48 @@ describe('GalleryPage', () => {
   })
 
   it('shows the empty state when the reel is empty', async () => {
-    renderPage(gallery([]))
+    const { container } = renderPage(gallery([]))
     expect(await screen.findByText('There are no photos yet')).toBeInTheDocument()
+    expect(screen.getByText('camera')).toBeInTheDocument()
+    // The picture is decoration: the title says it.
+    expect(container.querySelector('img[alt=""][width="100"]')).not.toBeNull()
+  })
+
+  it('shows the storage meter from the first frame, reading -/- over an empty bar until the reel answers', async () => {
+    let answer: (page: ReelPage) => void = () => {}
+    const g = gallery(photos, { fetchPage: vi.fn(() => new Promise<ReelPage>((resolve) => (answer = resolve))) })
+    renderPage(g)
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    const bar = screen.getByRole('progressbar', { name: 'Storage' })
+    expect(bar).toHaveAttribute('aria-valuenow', '0')
+    expect(bar).toHaveAttribute('aria-valuetext', 'Loading')
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    await act(async () => answer({ ok: true, photos, total: 2, max: 500 }))
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(bar).toHaveAttribute('aria-valuenow', '2')
+    expect(bar).toHaveAttribute('aria-valuemax', '500')
+    expect(bar).toHaveAttribute('aria-valuetext', '2 of 500 photos')
+  })
+
+  it('keeps reading -/- when the service gives no limit', async () => {
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 0 })) }))
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+  })
+
+  it("warns that the storage is full only at the account's limit, with that limit in the text", async () => {
+    const full = 'Your Gallery is full: 2/2. Please download/delete some photos to restore Camera access.'
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 2 })) }))
+    expect(await screen.findByRole('img', { name: full })).toBeInTheDocument()
+    expect(screen.getByRole('tooltip')).toHaveTextContent(full)
+  })
+
+  it('has no storage warning under the limit', async () => {
+    renderPage(gallery(photos))
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('reads the first page from offset 0, groups by month and shows storage usage', async () => {
