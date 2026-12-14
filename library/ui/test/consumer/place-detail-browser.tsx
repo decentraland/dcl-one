@@ -13,6 +13,12 @@ createRoot(document.getElementById('root')!).render(
       title: 'Genesis Plaza',
       approval: null,
       visits: 0,
+      ...(query.has('long') && {
+        favorites: 12,
+        updatedAt: '2026-12-03T12:00:00Z',
+        categories: ['music'],
+        parcels: 3
+      }),
       coords: '0,0',
       description: query.has('long') ? 'Welcome '.repeat(260) : 'Welcome'
     }}
