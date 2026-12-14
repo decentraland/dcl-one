@@ -14,17 +14,24 @@ pub type SlotFor<D> = Slot<
     <D as NetworkDriver>::Budget,
 >;
 
+/// The lease reports loss independently of the driver's state.
+pub trait Lease {
+    fn lost(&self) -> &CancellationToken;
+}
+
 /// The driver binds a fixed, ordered list of projections to one network.
 /// A task may own several slots. The driver records their IDs at dispatch
 /// so it can recover them even if the task panics.
 pub trait NetworkDriver: Sized + Send {
-    type Acquisition: Send;
+    type Acquisition: Lease + Send;
     type Checkpoint: Send;
     type Budget: Send;
     type Done: Send + 'static;
 
     fn projection_count(&self) -> usize;
-    fn lost(acquisition: &Self::Acquisition) -> &CancellationToken;
+    /// The loop observes this same token as every task started by dispatch
+    /// or settle. Return a stable token for the lifetime of the driver.
+    fn shutdown(&self) -> &CancellationToken;
     /// Remove the cancelled acquisition before returning.
     fn expire(&mut self, index: usize, slot: &mut SlotFor<Self>, now: Instant);
 
@@ -55,7 +62,8 @@ pub trait NetworkDriver: Sized + Send {
 
 /// Start all slots together. Each driver applies its own jitter after
 /// acquiring a lease. Running tasks must observe the same shutdown token.
-pub async fn run<D: NetworkDriver>(mut driver: D, stop: CancellationToken) {
+pub async fn run<D: NetworkDriver>(mut driver: D) {
+    let stop = driver.shutdown().clone();
     let start = Instant::now();
     let mut slots: Vec<SlotFor<D>> = (0..driver.projection_count())
         .map(|_| Slot::new(start))
@@ -74,7 +82,7 @@ pub async fn run<D: NetworkDriver>(mut driver: D, stop: CancellationToken) {
             if slot
                 .acquisition
                 .as_ref()
-                .is_some_and(|a| D::lost(a).is_cancelled())
+                .is_some_and(|a| a.lost().is_cancelled())
             {
                 driver.expire(i, slot, now);
                 debug_assert!(slot.acquisition.is_none(), "expired acquisition retained");
@@ -100,7 +108,7 @@ pub async fn run<D: NetworkDriver>(mut driver: D, stop: CancellationToken) {
         let next = idle.clone().map(|s| s.due).min();
         let leases: Vec<_> = idle
             .filter_map(|s| s.acquisition.as_ref())
-            .map(|a| D::lost(a).clone())
+            .map(|a| a.lost().clone())
             .collect();
         tokio::select! {
             biased;
@@ -149,10 +157,17 @@ mod tests {
     // whose cancellation must interrupt its hour-long polling interval.
     struct Driver {
         events: mpsc::UnboundedSender<&'static str>,
+        stop: CancellationToken,
         idle: CancellationToken,
         finish: CancellationToken,
         panic_once: bool,
         crashing: Option<Id>,
+    }
+
+    impl Lease for CancellationToken {
+        fn lost(&self) -> &CancellationToken {
+            self
+        }
     }
 
     impl NetworkDriver for Driver {
@@ -165,8 +180,8 @@ mod tests {
             3
         }
 
-        fn lost(a: &CancellationToken) -> &CancellationToken {
-            a
+        fn shutdown(&self) -> &CancellationToken {
+            &self.stop
         }
 
         fn expire(&mut self, i: usize, slot: &mut SlotFor<Self>, now: Instant) {
@@ -245,24 +260,28 @@ mod tests {
         let idle = CancellationToken::new();
         let finish = CancellationToken::new();
         let start = Instant::now();
-        let handle = tokio::spawn(run(
-            Driver {
-                events,
-                panic_once: false,
-                crashing: None,
-                idle: idle.clone(),
-                finish: finish.clone(),
-            },
-            stop.clone(),
-        ));
+        let mut handle = std::pin::pin!(run(Driver {
+            stop: stop.clone(),
+            events,
+            panic_once: false,
+            crashing: None,
+            idle: idle.clone(),
+            finish: finish.clone(),
+        },));
+        assert!(futures::poll!(&mut handle).is_pending());
         assert_eq!(rx.recv().await, Some("running"));
         assert_eq!(rx.recv().await, Some("ready"));
         idle.cancel();
+        assert!(futures::poll!(&mut handle).is_pending());
         assert_eq!(rx.recv().await, Some("expired"));
         assert_eq!(Instant::now(), start);
         stop.cancel();
+        // Poll past the biased shutdown branch while the task is still held.
+        // Without the drain loop this poll would release leases and return.
+        assert!(futures::poll!(&mut handle).is_pending());
+        assert!(rx.is_empty());
         finish.cancel();
-        handle.await.unwrap();
+        handle.await;
         assert_eq!(rx.recv().await, Some("drained"));
         assert_eq!(rx.recv().await, Some("released"));
         assert_eq!(rx.recv().await, Some("released"));
@@ -274,16 +293,14 @@ mod tests {
         let (events, mut rx) = mpsc::unbounded_channel();
         let stop = CancellationToken::new();
         let finish = CancellationToken::new();
-        let handle = tokio::spawn(run(
-            Driver {
-                events,
-                idle: CancellationToken::new(),
-                finish: finish.clone(),
-                panic_once: true,
-                crashing: None,
-            },
-            stop.clone(),
-        ));
+        let handle = tokio::spawn(run(Driver {
+            stop: stop.clone(),
+            events,
+            idle: CancellationToken::new(),
+            finish: finish.clone(),
+            panic_once: true,
+            crashing: None,
+        }));
         for event in ["ready", "recovered", "running"] {
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(1), rx.recv())
