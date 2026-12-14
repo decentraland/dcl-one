@@ -670,6 +670,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "a CreditsManager credit digest",
     ),
     ("credits.revocations.tx_hash", "a transaction hash"),
+    (
+        "credits.shop_activity_progress.seek_hash",
+        "the expected block hash in the Shop activation ancestry walk",
+    ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (
         "credits.studio_budget_entries.request_hash",
