@@ -173,7 +173,7 @@ npx sdk-commands scene-insights metrics pod.cpu_percent --from 2h --step 60 --js
 npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --json
 ```
 
-`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
+`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. The `pod.*` metrics appear only where server monitoring is enabled. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
 
 | Metric | What it tells you |
 | --- | --- |
@@ -189,9 +189,9 @@ npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --j
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
 | `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |
 
-The `cpu.*` and `mem.*` metrics describe scene execution and JavaScript memory. Use `pod.*` for the whole scene server, including the engine and its host process. None of these metrics reports the container memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
+The `cpu.*` and `mem.*` metrics describe scene execution and JavaScript memory. Use `pod.*` for the whole scene server, including the engine and the process that runs it. None of these metrics reports the container memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
-Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. The `pod.*` gauges are sampled about every 30 seconds. The first CPU point needs two samples and may take a minute or more to appear. Short executions can end before any server measurements arrive. A `null` point means no sample was stored. Idle scenes, delays, and collection failures can also cause gaps.
+Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. The `pod.*` gauges are sampled about every 30 seconds. The first CPU point needs two samples and may take a minute or more to appear. Short executions can end before any `pod.*` sample arrives. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can also cause gaps.
 
 ## Retention and Limits
 
