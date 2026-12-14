@@ -329,8 +329,7 @@
       "id": "explorer-rust",
       "description": "Explorer Rust source, its workspace manifest, build script and Cargo configuration, the Rust harness crates, the vendored Rust crates, and the upstream references and patch series of Bevy and the forked crates",
       "owners": [
-        "@robtfm",
-        "@decentraland/client-reviewers"
+        "@robtfm"
       ],
       "paths": [
         "/rendering/bevy-explorer/source/crates/",
