@@ -140,6 +140,11 @@ export type FakeChain = ChainReader & {
   calls: { chainId: number; to: string; data: Hex }[];
   /** The finalized block's time (unix seconds) `finalizedTime` answers; this moment's, unless a test sets it. */
   chainTime: number | null;
+  /**
+   * The network fee reads (`balanceAt`, `estimateGasAt`, `gasPrice`): every account's native balance (1 ETH), the gas any
+   * call is estimated at (50,000) and the gas price (1 gwei), so an approval's fee checks out unless a test changes them.
+   */
+  fees: { balance: bigint; gas: bigint; price: bigint };
 };
 
 /** A chain that answers the reads the rails make: getNonce, allowance, balanceOf, the MANA oracle. */
@@ -161,6 +166,7 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
     manaBalances,
     calls,
     chainTime: null,
+    fees: { balance: 10n ** 18n, gas: 50_000n, price: 10n ** 9n },
     async finalizedTime() {
       return this.chainTime ?? Math.floor(Date.now() / 1000);
     },
@@ -203,7 +209,18 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
     callAt(chainId, to, data) {
       return this.call(chainId, to, data);
     },
-    balance: async () => 10n ** 18n,
+    async balance() {
+      return this.fees.balance;
+    },
+    async balanceAt() {
+      return this.fees.balance;
+    },
+    async estimateGasAt() {
+      return this.fees.gas;
+    },
+    async gasPrice() {
+      return this.fees.price;
+    },
     code: async () => "0x",
     transaction: async (_chainId, txHash) => transactions.get(txHash.toLowerCase()) ?? null,
   };

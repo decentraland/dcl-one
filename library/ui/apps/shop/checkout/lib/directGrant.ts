@@ -8,6 +8,8 @@ import { directGrantKey, exactGrantLock } from "@shop/checkout/persistenceKeys";
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { newAttemptId, pageLocks, webLock } from "../../../../../web-core/web-lock";
 import { defaultSleep, type ChainReader, type TxReceipt } from "../chain/rpc";
+import { gasTokenSymbol } from "@shop/model/chain";
+import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { assertSender } from "../chain/sender";
 import { isWalletRefusal, RefusedBeforeWallet, sendAndConfirm, TxRevertedError, type SendOptions } from "../chain/wallet";
 import {
@@ -152,6 +154,37 @@ export class DirectGrantUnsettledError extends AuthorizationPendingError {
           : "Your wallet didn't say whether it sent the MANA approval, so nothing was bought. It may still go through: check your wallet before trying again.",
     );
     this.name = "DirectGrantUnsettledError";
+  }
+}
+
+/**
+ * A direct approval the page didn't hand to the wallet, with nothing recorded or sent for it: its network fee, estimated
+ * right before (`feePreflight`), didn't check out. `short`: the account's balance as of a recent block is below the node's
+ * gas estimate for that exact call times the node's gas price. `estimate`: the node couldn't estimate that call (it would
+ * fail as of that block, or no estimate came in time). `unread`: the balance, the price or a recent enough block couldn't
+ * be read. `cleared`: a clearing of the earlier approval mined in this same attempt, before this one was checked. A check
+ * that passes doesn't guarantee the wallet's own fee, which the wallet sets.
+ */
+export class NetworkFeeError extends Error {
+  constructor(
+    readonly reason: "short" | "estimate" | "unread",
+    readonly leg: DirectGrantLeg,
+    readonly cleared: boolean,
+    chainId: number,
+  ) {
+    const gas = gasTokenSymbol(chainId as Parameters<typeof gasTokenSymbol>[0]);
+    const which = cleared ? "the new approval's" : "this approval's";
+    const what = reason === "short"
+      ? `your wallet doesn't hold enough ${gas} for ${which} estimated network fee`
+      : reason === "estimate"
+        ? `the network couldn't estimate ${which} fee`
+        : `we couldn't check ${which} estimated network fee against your ${gas}`;
+    super(
+      cleared
+        ? `Your earlier MANA approval was cleared, but ${what}, so the new one wasn't sent.${reason === "short" ? "" : " Try again."}`
+        : `${capitalized(what)}, so it wasn't sent.${reason === "short" ? "" : " Try again."}`,
+    );
+    this.name = "NetworkFeeError";
   }
 }
 
@@ -530,15 +563,63 @@ export function directAllowanceOnce(auth: ShopAuthorization, account: string, re
 
 /**
  * `wait`: how long it waits for each receipt (`sendAndConfirm`'s default unless set). `onLeg`: told which approval the
- * wallet is about to be asked for, right before each. `lookup`: the nonce lookup's timing (`NONCE_LOOKUP` unless set).
+ * wallet is about to be asked for, right before each, once its fee checked out. `onCleared`: told once a clearing of the
+ * earlier approval mined, whatever follows. `lookup`: the nonce lookup's timing (`NONCE_LOOKUP` unless set).
  */
 export type DirectGrantOptions = AuthorizationContext & {
   auth: ShopAuthorization;
   cap: bigint;
   wait?: SendOptions["wait"];
   onLeg?: (leg: DirectGrantLeg) => void;
+  onCleared?: () => void;
   lookup?: Partial<NonceLookup>;
 };
+
+/**
+ * Whether the account can pay `data`'s estimated network fee (to `auth`'s token, from `account`), checked before the
+ * wallet is asked, as of one block H, the node's newest, never before `floor` (so after a clearing it is the state that
+ * clearing left): the balance as of H is read first (zero is short with no estimate), then the node's gas estimate for
+ * that exact call as of H and its gas price, and the balance must reach estimate × price (equal is enough). A head behind
+ * the floor, or a read that fails or doesn't answer within `readMs`, is tried again with a new H, up to `FRESH_READS`
+ * tries `FRESH_GAP_MS` apart. Short, or with no such read, it throws `NetworkFeeError`, and nothing is recorded or sent.
+ * The wallet still sets its own fee: this only keeps a known shortfall, or a call the node says would fail, from reaching
+ * a wallet that might answer it with an error that proves nothing (and so leave the approval held).
+ */
+async function feePreflight(
+  auth: ShopAuthorization,
+  account: string,
+  data: Hex,
+  reader: ChainReader,
+  floor: bigint,
+  readMs: number,
+  sleep: (ms: number) => Promise<void>,
+  review: ReviewToken,
+  refused: (reason: "short" | "estimate" | "unread") => NetworkFeeError,
+): Promise<void> {
+  const { blockNumber, balanceAt, estimateGasAt, gasPrice } = reader;
+  if (!blockNumber || !balanceAt || !estimateGasAt || !gasPrice) throw refused("unread");
+  let failed: "estimate" | "unread" = "unread";
+  for (let read = 0; read < FRESH_READS; read++) {
+    if (read > 0) await sleep(FRESH_GAP_MS);
+    // Ended meanwhile: no more reads, and it is told as ended, not as a fee that didn't check out.
+    assertReviewLive(review);
+    const head = await bounded((s) => blockNumber.call(reader, auth.chainId, s), readMs);
+    if (head === null || head < floor) continue;
+    const balance = await bounded((s) => balanceAt.call(reader, auth.chainId, account, head, s), readMs);
+    if (balance === null) continue;
+    if (balance === 0n) throw refused("short");
+    const gas = await bounded((s) => estimateGasAt.call(reader, auth.chainId, { from: account, to: auth.contractAddress, data }, head, s), readMs);
+    if (gas === null) {
+      failed = "estimate";
+      continue;
+    }
+    const price = await bounded((s) => gasPrice.call(reader, auth.chainId, s), readMs);
+    if (price === null) continue;
+    if (balance < gas * price) throw refused("short");
+    return;
+  }
+  throw refused(failed);
+}
 
 /**
  * A sale's own approval off the relay's chain (an Ethereum sale's), from the buyer's wallet: exactly `cap`, the most the
@@ -609,23 +690,41 @@ async function grantDirectHeld(opts: DirectGrantOptions): Promise<void> {
   }
   // Each approval's record carries the newest block this attempt proved, kept before the wallet is asked: should that
   // block's own floor have failed to be kept, the record it replaces held the only evidence of it.
+  let cleared = false;
   if (current > 0n) {
-    const cleared = await sendLeg(opts, reader, key, "reset", lookup, proven);
-    if (cleared > proven) proven = cleared;
+    const block = await sendLeg(opts, reader, key, "reset", lookup, proven, sleep, false);
+    if (block > proven) proven = block;
+    cleared = true;
+    opts.onCleared?.();
   }
-  await sendLeg(opts, reader, key, "cap", lookup, proven);
+  await sendLeg(opts, reader, key, "cap", lookup, proven, sleep, cleared);
 }
 
 /**
  * Hands one approval to the wallet (`reset`: zero; `cap`: exactly the cap) and waits for its receipt, recorded before the
- * wallet is asked, with `floor` (the newest block its attempt proved) unless the one kept is newer. It resolves, with its
+ * wallet is asked, with `floor` (the newest block its attempt proved) unless the one kept is newer. Its network fee is
+ * checked first (`feePreflight`, as of a block no older than `floor`, for the exact call the wallet gets): refused there,
+ * nothing is recorded, announced (`onLeg`) or sent, and the floor and any earlier evidence stay as they are. It resolves, with its
  * receipt's block, only on a successful receipt, its record then giving way to that block as the floor
  * (`settleDirectGrant`). Turned down in the wallet, its record
  * goes and the refusal is thrown; a revert is thrown as it is. Anything else may still land and stays held
  * (`DirectGrantUnsettledError`), its nonce looked for from the moment its hash is kept (`watchNonce`) and once more after.
  */
-async function sendLeg(opts: DirectGrantOptions, reader: ChainReader, key: string, leg: DirectGrantLeg, lookup: NonceLookup, floor: bigint): Promise<bigint> {
+async function sendLeg(
+  opts: DirectGrantOptions,
+  reader: ChainReader,
+  key: string,
+  leg: DirectGrantLeg,
+  lookup: NonceLookup,
+  floor: bigint,
+  sleep: (ms: number) => Promise<void>,
+  cleared: boolean,
+): Promise<bigint> {
   const { auth, cap, provider, account } = opts;
+  const data = leg === "reset" ? encodeAuthorizationCall(auth, false) : encodeAuthorizationCall(auth, true, cap);
+  await feePreflight(auth, account, data, reader, floor, lookup.readMs, sleep, opts.review, (reason) => new NetworkFeeError(reason, leg, cleared, auth.chainId));
+  // Ended while the fee was checked: nothing is announced or sent (`sendAndConfirm` reads it again right before handoff).
+  assertReviewLive(opts.review);
   const attempt = newAttemptId();
   let handedOver = false;
   let hash: Hex | null = null;
@@ -639,7 +738,7 @@ async function sendLeg(opts: DirectGrantOptions, reader: ChainReader, key: strin
       chainId: auth.chainId,
       from: account,
       to: auth.contractAddress,
-      data: leg === "reset" ? encodeAuthorizationCall(auth, false) : encodeAuthorizationCall(auth, true, cap),
+      data,
       what: "The authorization",
       review: opts.review,
       wait: opts.wait,
@@ -671,8 +770,10 @@ async function sendLeg(opts: DirectGrantOptions, reader: ChainReader, key: strin
       clearDirectGrant(key, attempt);
       throw e;
     }
-    // A revert stays held until its receipt is read on the next attempt. Anything else may still land: its nonce is read
-    // once more, in case the lookup missed it while the chain still shows it.
+    // A revert stays held until its receipt is read on the next attempt. Anything else may still land, an error the wallet
+    // returned with no hash as much as a reply that was lost (no generic wallet error proves nothing was broadcast), and
+    // with no hash it stays held for good: the fee check above keeps the common shortfall from getting here, never more.
+    // A hash's nonce is read once more, in case the lookup missed it while the chain still shows it.
     if (e instanceof TxRevertedError) throw e;
     if (hash !== null) await sentNonce(key, { attempt, hash }, auth, account, reader, lookup.readMs);
     throw new DirectGrantUnsettledError(hash !== null, leg);

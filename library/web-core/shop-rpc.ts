@@ -19,6 +19,18 @@ export type ChainReader<Chain extends number = number> = {
   call(chainId: Chain, to: string, data: Hex, signal?: AbortSignal): Promise<Hex>;
   receipt(chainId: Chain, txHash: string, signal?: AbortSignal): Promise<TxReceipt | null>;
   balance(chainId: Chain, address: string, signal?: AbortSignal): Promise<bigint>;
+  /**
+   * The native balance of `address` as of block `block` (`eth_getBalance` pinned to that number, never "latest"): a node
+   * that doesn't have it yet fails the read. Optional: a reader without it proves no balance as of a block.
+   */
+  balanceAt?(chainId: Chain, address: string, block: bigint, signal?: AbortSignal): Promise<bigint>;
+  /**
+   * The gas `tx` would use as of block `block` (`eth_estimateGas` pinned to that number): the read fails when the call would
+   * fail there, or the node doesn't have that block yet. Optional: a reader without it estimates nothing.
+   */
+  estimateGasAt?(chainId: Chain, tx: { from: string; to: string; data: Hex }, block: bigint, signal?: AbortSignal): Promise<bigint>;
+  /** The node's gas price, in wei (`eth_gasPrice`). Optional: a reader without it prices nothing. */
+  gasPrice?(chainId: Chain, signal?: AbortSignal): Promise<bigint>;
   code(chainId: Chain, address: string, signal?: AbortSignal): Promise<Hex>;
   /**
    * A transaction's sender, target and input (null when the chain doesn't know it): what tells a split's sale apart
@@ -81,6 +93,13 @@ function quantity(value: unknown): bigint | null {
   return typeof value === "string" && QUANTITY.test(value) ? BigInt(value) : null;
 }
 
+/** `value` as a quantity (`quantity`), or a failed read of `method`: never a number made of what isn't one. */
+function amount(value: unknown, method: string): bigint {
+  const n = quantity(value);
+  if (n === null) throw new RpcError(`RPC ${method} answered no quantity`);
+  return n;
+}
+
 export function createRpcReader<Chain extends number>({ url, fetchImpl: transport }: { url(chainId: Chain): string | null; fetchImpl?: typeof fetch }): ChainReader<Chain> {
   const fetchImpl = transport ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
@@ -122,7 +141,18 @@ export function createRpcReader<Chain extends number>({ url, fetchImpl: transpor
       if (!own || blockNumber === null || (status !== 0n && status !== 1n)) throw new RpcError(`RPC eth_getTransactionReceipt answered no receipt of ${txHash}`);
       return { transactionHash: raw.transactionHash as Hex, status: status === 1n ? "success" : "reverted", blockNumber };
     },
-    balance: async (chainId, address, signal) => BigInt(await rpc<Hex>(chainId, "eth_getBalance", [address, "latest"], signal)),
+    async balance(chainId, address, signal) {
+      return amount(await rpc<unknown>(chainId, "eth_getBalance", [address, "latest"], signal), "eth_getBalance");
+    },
+    async balanceAt(chainId, address, block, signal) {
+      return amount(await rpc<unknown>(chainId, "eth_getBalance", [address, `0x${block.toString(16)}`], signal), "eth_getBalance");
+    },
+    async estimateGasAt(chainId, tx, block, signal) {
+      return amount(await rpc<unknown>(chainId, "eth_estimateGas", [{ from: tx.from, to: tx.to, data: tx.data }, `0x${block.toString(16)}`], signal), "eth_estimateGas");
+    },
+    async gasPrice(chainId, signal) {
+      return amount(await rpc<unknown>(chainId, "eth_gasPrice", [], signal), "eth_gasPrice");
+    },
     code: (chainId, address, signal) => rpc<Hex>(chainId, "eth_getCode", [address, "latest"], signal),
     async transaction(chainId, txHash, signal) {
       const raw = await rpc<{ from?: string | null; to?: string | null; input?: Hex } | null>(chainId, "eth_getTransactionByHash", [txHash], signal);

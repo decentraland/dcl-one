@@ -17,7 +17,15 @@ import { createRpcReader, type ChainReader } from "../chain/rpc";
 import { isNoSender } from "../chain/sender";
 import { RefusedBeforeWallet, TxRevertedError } from "../chain/wallet";
 import { createFakeChain, createFakeLocks, createFakeRelay, createFakeWallet } from "../fakes";
-import { AuthorizationKind, ExactGrantUnavailableError, GrantCancelledError, GrantInProgressElsewhereError, GrantNotRecordedError, type ShopAuthorization } from "./authorizations";
+import {
+  AuthorizationKind,
+  encodeAuthorizationCall,
+  ExactGrantUnavailableError,
+  GrantCancelledError,
+  GrantInProgressElsewhereError,
+  GrantNotRecordedError,
+  type ShopAuthorization,
+} from "./authorizations";
 import {
   AllowanceUnreadError,
   DIRECT_GRANT_HOLD_MS,
@@ -25,6 +33,7 @@ import {
   DirectGrantRecordError,
   DirectGrantUnsettledError,
   grantDirect,
+  NetworkFeeError,
   type DirectGrantLeg,
   type NonceLookup,
 } from "./directGrant";
@@ -88,9 +97,11 @@ function setup(
     stale: null as bigint | null,
     at: null as ((block: bigint) => bigint) | null,
     countAt: null as ((block: bigint) => bigint) | null,
+    /** What each network fee read answers in place of the chain (`chain.fees`), given the block it was asked as of. */
+    fee: null as null | { balance?: (block: bigint) => Promise<bigint>; gas?: (block: bigint) => Promise<bigint>; price?: () => Promise<bigint> },
   };
   /** The hashes each receipt and nonce read asked about, in order; the blocks each pinned read and count asked for. */
-  const reads = { receipts: [] as string[], senders: [] as string[], pinned: [] as bigint[], counted: [] as bigint[] };
+  const reads = { receipts: [] as string[], senders: [] as string[], pinned: [] as bigint[], counted: [] as bigint[], fees: [] as string[] };
   let n = 0;
   const wallet = createFakeWallet({
     chainId: CHAIN.ETHEREUM,
@@ -130,6 +141,19 @@ function setup(
       return receipt && { ...receipt, blockNumber: state.block };
     },
     balance: (chainId, address, signal) => chain.balance(chainId, address, signal),
+    // The network fee reads, each logged as `${method} ${block}` (the estimate with the call it was for).
+    balanceAt: (chainId, address, block, signal) => {
+      reads.fees.push(`balance ${address} ${block}`);
+      return state.fee?.balance ? state.fee.balance(block) : chain.balanceAt!(chainId, address, block, signal);
+    },
+    estimateGasAt: (chainId, tx, block, signal) => {
+      reads.fees.push(`estimate ${tx.from} ${tx.to} ${tx.data} ${block}`);
+      return state.fee?.gas ? state.fee.gas(block) : chain.estimateGasAt!(chainId, tx, block, signal);
+    },
+    gasPrice: (chainId, signal) => {
+      reads.fees.push("price");
+      return state.fee?.price ? state.fee.price() : chain.gasPrice!(chainId, signal);
+    },
     code: (chainId, address, signal) => chain.code(chainId, address, signal),
     transactionSender: (_chainId, hash) => {
       reads.senders.push(hash);
@@ -163,7 +187,7 @@ function setup(
         };
   /** The approvals each grant told it was about to ask for, in order. */
   const legs: DirectGrantLeg[] = [];
-  const grant = (review = reviewAttempt(), cap = CAP, extra: { onLeg?: (leg: DirectGrantLeg) => void; lookup?: Partial<NonceLookup> } = {}) =>
+  const grant = (review = reviewAttempt(), cap = CAP, extra: { onLeg?: (leg: DirectGrantLeg) => void; onCleared?: () => void; lookup?: Partial<NonceLookup> } = {}) =>
     grantDirect({
       auth: AUTH,
       cap,
@@ -181,6 +205,7 @@ function setup(
         legs.push(leg);
         extra.onLeg?.(leg);
       },
+      onCleared: extra.onCleared,
     });
   const sends = () => wallet.requests.filter((r) => r.method === "eth_sendTransaction");
   const approvals = () =>
@@ -190,7 +215,16 @@ function setup(
     });
   /** The chain forgets every transaction it showed (as nodes do with a replaced one). */
   const forget = () => shown.clear();
-  return { chain, relay, wallet, grant, sends, approvals, state, shown, forget, reads, legs, now: () => clock, signatures: () => wallet.requests.filter((r) => SIGNATURE_PROMPTS.has(r.method)) };
+  /** From here on, the reader can't read as of a block (as `pins: false`), once an approval went out with one that could. */
+  const unpin = () => {
+    delete fakeReader.blockNumber;
+    delete fakeReader.callAt;
+  };
+  /** The reader has no such fee read (a host's reader that never had it). */
+  const without = (read: "balanceAt" | "estimateGasAt" | "gasPrice") => {
+    delete fakeReader[read];
+  };
+  return { chain, relay, wallet, grant, sends, approvals, state, shown, forget, reads, legs, unpin, without, now: () => clock, signatures: () => wallet.requests.filter((r) => SIGNATURE_PROMPTS.has(r.method)) };
 }
 
 const HASH = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
@@ -235,6 +269,12 @@ async function nodeAnswer(chain: ChainReader, chainId: typeof CHAIN.ETHEREUM, me
     }
     case "eth_getTransactionCount":
       return hex(await chain.minedTransactionCount!(chainId, first as string, BigInt(params[1] as string)));
+    case "eth_getBalance":
+      return hex(params[1] === "latest" ? await chain.balance(chainId, first as string) : await chain.balanceAt!(chainId, first as string, BigInt(params[1] as string)));
+    case "eth_estimateGas":
+      return hex(await chain.estimateGasAt!(chainId, first as { from: string; to: string; data: Hex }, BigInt(params[1] as string)));
+    case "eth_gasPrice":
+      return hex(await chain.gasPrice!(chainId));
     default:
       throw new Error(`unexpected ${method}`);
   }
@@ -1285,8 +1325,9 @@ describe("the allowance read once a held approval is released", () => {
   });
 
   it("holds one only its nonce could release when the reader can't read as of a block", async () => {
-    const s = setup({ mines: false, pins: false });
+    const s = setup({ mines: false });
     await expect(s.grant()).rejects.toBeInstanceOf(DirectGrantUnsettledError);
+    s.unpin();
     s.forget();
     s.state.mined = 1n;
     await expect(s.grant()).rejects.toMatchObject({ name: "DirectGrantInFlightError", state: "sent" });
@@ -1361,8 +1402,9 @@ describe("the allowance read once a held approval is released", () => {
   });
 
   it("holds it, with nothing sent, when the reader can't read as of a block", async () => {
-    const s = setup({ pins: false });
+    const s = setup();
     await heldAfterMinedCap(s);
+    s.unpin();
     s.state.stale = SHORT;
     await expect(s.grant()).rejects.toBeInstanceOf(AllowanceUnreadError);
     expect(amounts(s)).toEqual([0n, CAP]);
@@ -1375,8 +1417,10 @@ describe("the allowance read once a held approval is released", () => {
     ["bare", "0x"],
     ["a number", 10],
   ])("takes no newest block the node answers %s: nothing is read at it, nothing sent, and the record stays", async (_name, answer) => {
-    const s = setup({ rpc: (method) => (method === "eth_blockNumber" ? answer : undefined) });
+    let malformed = false;
+    const s = setup({ rpc: (method) => (malformed && method === "eth_blockNumber" ? answer : undefined) });
     await heldAfterMinedCap(s);
+    malformed = true;
     s.state.stale = SHORT;
     await expect(s.grant()).rejects.toBeInstanceOf(AllowanceUnreadError);
     expect(s.reads.pinned).toEqual([]);
@@ -1464,10 +1508,12 @@ describe("the newest block this browser saw one of them confirmed at (its floor)
     s.chain.allowances.set(ALLOWANCE, CAP - PRICE);
     s.state.stale = CAP;
     s.state.at = (block) => (block >= 14n ? CAP - PRICE : CAP);
-    s.state.head = () => 14n;
+    // The node has block 15 once the clearing mined there: the cap's fee is checked as of it.
+    s.state.head = () => (s.approvals().length > 2 ? 15n : 14n);
     s.state.block = 15n;
     await s.grant();
     expect(s.reads.pinned).toEqual([14n]);
+    expect(s.reads.fees.filter((r) => r.startsWith("balance"))).toEqual([`balance ${BUYER} 12`, `balance ${BUYER} 12`, `balance ${BUYER} 14`, `balance ${BUYER} 15`]);
     expect(amounts(s)).toEqual([0n, CAP, 0n, CAP]);
     expect(record()).toBe(settled(15n));
   });
@@ -1755,5 +1801,216 @@ describe("a clearing held with no hash, before any read", () => {
     expect(s.chain.calls.filter((c) => c.data.startsWith("0xdd62ed3e")).length).toBeGreaterThan(0);
     expect(s.wallet.requests).toHaveLength(0);
     expect(record()).toBe(kept);
+  });
+});
+
+describe("the network fee, checked before the wallet is asked for each approval", () => {
+  /** The fake chain's estimate (50,000 gas) times its price (1 gwei). */
+  const FEE = 50_000n * 10n ** 9n;
+  const CAP_CALL = encodeAuthorizationCall(AUTH, true, CAP);
+  const RESET_CALL = encodeAuthorizationCall(AUTH, false);
+  const amounts = (s: ReturnType<typeof setup>) => s.approvals().map((a) => a.amount);
+  const estimates = (s: ReturnType<typeof setup>) => s.reads.fees.filter((r) => r.startsWith("estimate"));
+  /** Nothing went to the wallet or the relay, and nothing was recorded. */
+  function nothingSent(s: ReturnType<typeof setup>) {
+    expect(s.wallet.requests.filter((r) => r.method === "eth_sendTransaction" || SIGNATURE_PROMPTS.has(r.method))).toEqual([]);
+    expect(s.relay.posts).toHaveLength(0);
+    expect(s.legs).toEqual([]);
+    expect(record()).toBe(null);
+  }
+
+  it("reads the balance, the estimate of the exact approve the wallet gets and the price, as of one block, then sends it", async () => {
+    const s = setup();
+    await s.grant();
+    expect(s.reads.fees).toEqual([`balance ${BUYER} 1`, `estimate ${BUYER} ${ETH_MANA} ${CAP_CALL} 1`, "price"]);
+    expect(s.wallet.sent.map((t) => t.data)).toEqual([CAP_CALL]);
+    expect(s.legs).toEqual(["cap"]);
+    expect(record()).toBe(settled(1n));
+  });
+
+  it.each([
+    ["exactly the fee", FEE],
+    ["more than the fee", FEE + 1n],
+  ])("sends with a balance of %s", async (_name, balance) => {
+    const s = setup();
+    s.chain.fees.balance = balance;
+    await s.grant();
+    expect(amounts(s)).toEqual([CAP]);
+  });
+
+  it("refuses a zero balance as short before any estimate, with nothing announced, recorded or sent", async () => {
+    const s = setup();
+    s.chain.fees.balance = 0n;
+    await expect(s.grant()).rejects.toMatchObject({
+      name: "NetworkFeeError",
+      reason: "short",
+      leg: "cap",
+      cleared: false,
+      message: "Your wallet doesn't hold enough ETH for this approval's estimated network fee, so it wasn't sent.",
+    });
+    expect(s.reads.fees).toEqual([`balance ${BUYER} 1`]);
+    nothingSent(s);
+  });
+
+  it("refuses a balance one wei short of the estimated fee", async () => {
+    const s = setup();
+    s.chain.fees.balance = FEE - 1n;
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason: "short" });
+    expect(s.reads.fees).toEqual([`balance ${BUYER} 1`, `estimate ${BUYER} ${ETH_MANA} ${CAP_CALL} 1`, "price"]);
+    nothingSent(s);
+  });
+
+  it("refuses when the node can't estimate the approval, tried again at a new head each time", async () => {
+    const s = setup();
+    let head = 1n;
+    s.state.head = () => head++;
+    s.state.fee = { gas: () => Promise.reject(new Error("execution reverted")) };
+    const e = await s.grant().catch((err: unknown) => err);
+    expect(e).toBeInstanceOf(NetworkFeeError);
+    expect(e).toMatchObject({ reason: "estimate", message: "The network couldn't estimate this approval's fee, so it wasn't sent. Try again." });
+    expect(estimates(s).map((r) => r.split(" ").at(-1))).toEqual(["1", "2", "3", "4", "5"]);
+    nothingSent(s);
+  });
+
+  it.each(["balanceAt", "estimateGasAt", "gasPrice"] as const)("refuses, with nothing read or sent, a reader that has no %s", async (read) => {
+    const s = setup();
+    s.without(read);
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason: "unread", leg: "cap" });
+    expect(s.reads.fees).toEqual([]);
+    nothingSent(s);
+  });
+
+  it.each([
+    ["balance", "unread"],
+    ["gas", "estimate"],
+    ["price", "unread"],
+  ] as const)("gives up a %s read that never answers, within its time, and sends nothing", async (read, reason) => {
+    const s = setup();
+    s.state.fee = { [read]: () => new Promise<bigint>(() => {}) };
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason });
+    nothingSent(s);
+  });
+
+  it.each([
+    ["eth_getBalance", "0x", "unread"],
+    ["eth_getBalance", true, "unread"],
+    ["eth_estimateGas", "", "estimate"],
+    ["eth_estimateGas", 50_000, "estimate"],
+    ["eth_gasPrice", "1", "unread"],
+    ["eth_gasPrice", null, "unread"],
+  ])("takes no fee from a node whose %s answers %j (the production decoder), and sends nothing", async (method, answer, reason) => {
+    const s = setup({ rpc: (m) => (m === method ? answer : undefined) });
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason });
+    nothingSent(s);
+  });
+
+  it("asks the node, over the production reader, for the balance and estimate as of one block and the price", async () => {
+    const asked: [string, unknown[]][] = [];
+    const s = setup({
+      rpc: (method, params) => {
+        if (method === "eth_getBalance" || method === "eth_estimateGas" || method === "eth_gasPrice") asked.push([method, params]);
+        return undefined;
+      },
+    });
+    await s.grant();
+    expect(asked).toEqual([
+      ["eth_getBalance", [BUYER, "0x1"]],
+      ["eth_estimateGas", [{ from: BUYER, to: ETH_MANA, data: CAP_CALL }, "0x1"]],
+      ["eth_gasPrice", []],
+    ]);
+    expect(amounts(s)).toEqual([CAP]);
+  });
+
+  it("stops once the purchase ends during a read: told as cancelled, with nothing announced, recorded or sent", async () => {
+    const s = setup();
+    const review = reviewAttempt();
+    s.state.fee = {
+      gas: async () => {
+        review.revoke();
+        return 50_000n;
+      },
+    };
+    await expect(s.grant(review)).rejects.toBeInstanceOf(GrantCancelledError);
+    nothingSent(s);
+  });
+
+  it("reads no more once the purchase ended during a read that failed", async () => {
+    const s = setup();
+    const review = reviewAttempt();
+    s.state.fee = {
+      gas: async () => {
+        review.revoke();
+        throw new Error("the RPC is down");
+      },
+    };
+    await expect(s.grant(review)).rejects.toBeInstanceOf(GrantCancelledError);
+    expect(estimates(s)).toHaveLength(1);
+    nothingSent(s);
+  });
+
+  it("refuses the clearing itself, checked for the approve of zero, with nothing announced, recorded or sent", async () => {
+    const s = setup();
+    s.chain.allowances.set(ALLOWANCE, 1n);
+    s.chain.fees.balance = FEE - 1n;
+    const cleared = vi.fn();
+    await expect(s.grant(undefined, CAP, { onCleared: cleared })).rejects.toMatchObject({ name: "NetworkFeeError", reason: "short", leg: "reset", cleared: false });
+    expect(estimates(s)).toEqual([`estimate ${BUYER} ${ETH_MANA} ${RESET_CALL} 1`]);
+    expect(cleared).not.toHaveBeenCalled();
+    expect(s.chain.allowances.get(ALLOWANCE)).toBe(1n);
+    nothingSent(s);
+  });
+
+  it("after a clearing mined, refuses a cap whose fee no longer checks out, keeps the clearing's floor, and a retry sends only the cap", async () => {
+    const s = setup();
+    s.chain.allowances.set(ALLOWANCE, 1n);
+    s.state.block = 7n;
+    let checks = 0;
+    s.state.fee = { balance: async () => (++checks === 1 ? 10n ** 18n : FEE - 1n) };
+    const cleared = vi.fn();
+    await expect(s.grant(undefined, CAP, { onCleared: cleared })).rejects.toMatchObject({
+      name: "NetworkFeeError",
+      reason: "short",
+      leg: "cap",
+      cleared: true,
+      message: "Your earlier MANA approval was cleared, but your wallet doesn't hold enough ETH for the new approval's estimated network fee, so the new one wasn't sent.",
+    });
+    expect(amounts(s)).toEqual([0n]);
+    expect(s.legs).toEqual(["reset"]);
+    expect(cleared).toHaveBeenCalledTimes(1);
+    expect(estimates(s)).toEqual([`estimate ${BUYER} ${ETH_MANA} ${RESET_CALL} 7`, `estimate ${BUYER} ${ETH_MANA} ${CAP_CALL} 7`]);
+    expect(record()).toBe(settled(7n));
+    s.state.fee = null;
+    await s.grant(undefined, CAP, { onCleared: cleared });
+    expect(amounts(s)).toEqual([0n, CAP]);
+    expect(s.legs).toEqual(["reset", "cap"]);
+    expect(cleared).toHaveBeenCalledTimes(1);
+    expect(record()).toBe(settled(7n));
+  });
+
+  it("never checks the cap's fee as of a block before the clearing: a node behind it sends nothing more", async () => {
+    const s = setup();
+    s.chain.allowances.set(ALLOWANCE, 1n);
+    s.state.block = 7n;
+    // Block 7 for the clearing's own check; a node one block behind it once the clearing mined there.
+    s.state.head = () => (s.approvals().length > 0 ? 6n : 7n);
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason: "unread", leg: "cap", cleared: true });
+    expect(amounts(s)).toEqual([0n]);
+    expect(s.reads.fees.filter((r) => r.startsWith("balance"))).toEqual([`balance ${BUYER} 7`]);
+    expect(record()).toBe(settled(7n));
+  });
+
+  it("keeps an error the wallet returns after a fee that checked out held, as before: the check proves nothing the wallet says", async () => {
+    const s = setup();
+    const request = s.wallet.request;
+    s.wallet.request = async (args) => {
+      if (args.method !== "eth_sendTransaction") return request(args);
+      s.wallet.request = request;
+      s.wallet.requests.push(args);
+      throw Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 });
+    };
+    await expect(s.grant()).rejects.toMatchObject({ name: "DirectGrantUnsettledError", sent: false, leg: "cap" });
+    expect(JSON.parse(record()!)).toMatchObject({ leg: "cap" });
+    await expect(s.grant()).rejects.toMatchObject({ name: "DirectGrantInFlightError", state: "prompt" });
+    expect(s.reads.fees).toHaveLength(3);
   });
 });

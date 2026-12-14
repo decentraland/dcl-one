@@ -600,6 +600,29 @@ describe("the RPC reader", () => {
     }
   });
 
+  it("reads a balance and a gas estimate as of a block, and the gas price; an answer that isn't a quantity is an error, never an amount", async () => {
+    const answers: Record<string, unknown> = { eth_getBalance: "0x0de0b6b3a7640000", eth_estimateGas: "0xc350", eth_gasPrice: "0x3b9aca00" };
+    const asked: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+      asked.push([method, ...params]);
+      return new Response(JSON.stringify({ result: answers[method] }));
+    }) as unknown as typeof fetch;
+    const reader = createRpcReader({ url: () => "https://rpc.example", fetchImpl });
+    const tx = { from: "0xab", to: "0xcd", data: "0x095ea7b3" as const };
+    expect(await reader.balanceAt!(1, "0xab", 48n)).toBe(10n ** 18n);
+    expect(await reader.estimateGasAt!(1, tx, 48n)).toBe(50_000n);
+    expect(await reader.gasPrice!(1)).toBe(10n ** 9n);
+    expect(asked).toEqual([["eth_getBalance", "0xab", "0x30"], ["eth_estimateGas", tx, "0x30"], ["eth_gasPrice"]]);
+    for (const answer of [true, "", "0x", "12", "0xzz", 48, null]) {
+      for (const method of ["eth_getBalance", "eth_estimateGas", "eth_gasPrice"]) answers[method] = answer;
+      await expect(reader.balance(1, "0xab")).rejects.toThrow("no quantity");
+      await expect(reader.balanceAt!(1, "0xab", 48n)).rejects.toThrow("no quantity");
+      await expect(reader.estimateGasAt!(1, tx, 48n)).rejects.toThrow("no quantity");
+      await expect(reader.gasPrice!(1)).rejects.toThrow("no quantity");
+    }
+  });
+
   it("reads the finalized block's time, in seconds; a finalized block it can't read is an error, never a time", async () => {
     const answers: unknown[] = [{ number: "0x10", timestamp: "0x6553f100" }, null, { number: "0x11" }];
     const fetchImpl = (async (_url: string, init?: RequestInit) => {
