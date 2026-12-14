@@ -1,9 +1,13 @@
-/* The shell dialogs' cards (Send a Tip, Send Gift) are the design system's Explorer modal (ModalCard look="explorer"): the title, the content and the
-   buttons 32px apart (layout/section-gap), the two buttons equal and 24px apart. */
+/* The cards drawn as the design system's Explorer modal (ModalCard look="explorer"): the shell dialogs (Send a Tip,
+   Send Gift) and the HUD's error popup (Connection Lost, Connection Error, Session Ended). The title, the content and
+   the buttons 32px apart (layout/section-gap), the two buttons equal and 24px apart; at least 346px tall (the Explorer
+   modal's min height), a shorter content centred in it. */
 .card {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: var(--dcl-space-32);
+  min-height: 346px;
   /* The desktop size at every window width: the shell draws its dialogs on the HUD's scaled 1920 by 1080 stage, where
      the card's narrow-viewport size (358px) would only squeeze it further. */
   width: 600px;
@@ -13,8 +17,10 @@
 .noActions {
   padding-block: var(--dcl-space-32);
 }
+/* The buttons' row sits 10px lower than the gap (its space/10 top padding in the design). */
 .actions {
   gap: var(--dcl-space-24);
+  padding-top: 10px;
 }
 /* The Explorer modal's title (heading/3): Inter SemiBold 22px, centred, clear of the close-button at its side. */
 .heading {

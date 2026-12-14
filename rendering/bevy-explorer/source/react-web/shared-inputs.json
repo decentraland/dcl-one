@@ -3981,6 +3981,10 @@
           "kind": "regular"
         },
         {
+          "name": "ExplorerDialog.module.css",
+          "kind": "regular"
+        },
+        {
           "name": "Glyphs.tsx",
           "kind": "regular"
         },
@@ -4718,11 +4722,7 @@
           "kind": "regular"
         },
         {
-          "name": "connection-lost.png",
-          "kind": "regular"
-        },
-        {
-          "name": "modal-light.png",
+          "name": "connection-error.png",
           "kind": "regular"
         }
       ]
@@ -17043,6 +17043,10 @@
       "sha256": "29068b4d1444369e159b99c8510ce4714ff04df342d8c40db9b8491c48ef7390"
     },
     {
+      "path": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "sha256": "d4b44799d2deb9df4cfa12b1e396d0fb58fb708bfe5eb50f46991e4ed916e2c8"
+    },
+    {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
       "sha256": "660b6887371f8f48904ea2c2f19dd907b12130ee8d4441dd00a1672e0bd59d24"
     },
@@ -17520,11 +17524,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/ErrorPopup.module.css",
-      "sha256": "f72174fc72630aaf54a16c3db094b2b8fffbde996b4e39a62fb91b4a44138e02"
+      "sha256": "5fc7f485fe79cfd340fbfaa1d0fa00f67e233e280a7d44e02206a679de8ead55"
     },
     {
       "path": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "sha256": "3563fad926b55e8571f2a185b2faf1f4bcba22760f5b08f18dc284624703ab93"
+      "sha256": "21a37846e6c5bc9481482889b556731badeec2b71ced3ba16f4ea4b67b67d9e6"
     },
     {
       "path": "library/ui/apps/hud/features/error/LoadingFailure.tsx",
@@ -17543,12 +17547,8 @@
       "sha256": "fd0940948c5070cb6c989f00605f54296d516bd6b108dffc923f6b4249921c76"
     },
     {
-      "path": "library/ui/apps/hud/features/error/connection-lost.png",
-      "sha256": "c9d8204ae8cc41d39a060b61b28442dbe7d2ca617fdda2782a5ff4f4944b7d2a"
-    },
-    {
-      "path": "library/ui/apps/hud/features/error/modal-light.png",
-      "sha256": "5833efc69f395cd94af5ffdf5edd29388e4d43d16d5d3a959567b0f629bbdd67"
+      "path": "library/ui/apps/hud/features/error/connection-error.png",
+      "sha256": "fb4553624a3238c66ebb7377efc9d3395f4099b4dfd460a900942fd7264f5fd6"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventCard.module.css",
@@ -35305,6 +35305,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/donate/DonatePanel.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/donate/DonatePanel.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/donate/DonatePanel.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/donate/DonatePanel.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -36010,6 +36025,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -36040,32 +36070,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "to": "library/ui/apps/hud/features/error/connection-lost.png",
+      "to": "library/ui/apps/hud/features/error/connection-error.png",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "to": "library/ui/apps/hud/features/error/connection-lost.png",
+      "to": "library/ui/apps/hud/features/error/connection-error.png",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "to": "library/ui/apps/hud/features/error/connection-lost.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "to": "library/ui/apps/hud/features/error/modal-light.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "to": "library/ui/apps/hud/features/error/modal-light.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/error/ErrorPopup.tsx",
-      "to": "library/ui/apps/hud/features/error/modal-light.png",
+      "to": "library/ui/apps/hud/features/error/connection-error.png",
       "kind": "test:runtime"
     },
     {
@@ -39861,6 +39876,21 @@
     {
       "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gifting/GiftTransferPanel.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gifting/GiftTransferPanel.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gifting/GiftTransferPanel.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
       "kind": "test:runtime"
     },
     {
@@ -85975,6 +86005,21 @@
     },
     {
       "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
       "to": "library/ui/components/ModalCard/ModalCard.module.css",
       "kind": "native:runtime"
     },
@@ -85986,6 +86031,21 @@
     {
       "from": "library/ui/components/ModalCard/ModalCard.tsx",
       "to": "library/ui/components/ModalCard/ModalCard.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
@@ -103660,32 +103720,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/features/error/connection-lost.png",
+      "to": "library/ui/apps/hud/features/error/connection-error.png",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/features/error/connection-lost.png",
+      "to": "library/ui/apps/hud/features/error/connection-error.png",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/features/error/connection-lost.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/features/error/modal-light.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/features/error/modal-light.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/features/error/modal-light.png",
+      "to": "library/ui/apps/hud/features/error/connection-error.png",
       "kind": "test:asset"
     },
     {
