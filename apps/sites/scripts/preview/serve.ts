@@ -12,7 +12,7 @@ export function previewHandler(table: RouteTable, site: Site, upstream: typeof f
     const url = new URL(request.url);
     switch (target(url.pathname)) {
       case "file": {
-        // Cloudflare Pages serves a page file at its path without ".html" and redirects the full name there.
+        // Cloudflare serves a page file at its path without ".html" and redirects the full name there.
         const stored = new URL(url.pathname.replace(/\.html$/, ""), url);
         const found = await assets.fetch(new Request(stored, request));
         if (!url.pathname.startsWith("/assets/")) return found;

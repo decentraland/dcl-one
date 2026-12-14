@@ -4,17 +4,17 @@ A pull request that changes the website or the services gets a link to its own c
 
 Sign in only with a throwaway wallet. The preview runs the pull request's code, and dcl.dev's data and payments are real.
 
-Only the website is the pull request's: the services and the Explorer are dcl.dev's. Every upload of a pull request answers at one address, a new upload removes the earlier ones, and closing the pull request removes the rest (`sites-preview-cleanup.yml`).
+Only the website is the pull request's: the services and the Explorer are dcl.dev's. Each pull request is one preview of a Cloudflare Worker, named `pr-<number>`: its address always answers with the newest upload, each upload also keeps an address of its own, and closing the pull request removes them all (`sites-preview-cleanup.yml`). Cloudflare marks previews so search engines leave them out.
 
-The workflow runs on `pull_request`, so anyone who can push a branch can change it and read `CLOUDFLARE_API_TOKEN`. Give the token the Cloudflare Pages edit permission alone, in an account that holds nothing but the preview project.
+The workflow runs on `pull_request`, so anyone who can push a branch can change it and read `CLOUDFLARE_API_TOKEN`. Make it an account API token limited to the preview Worker (**Specified Workers**, **Editor**), so it reaches nothing else in the account.
 
 ## Enable it
 
-1. In a Cloudflare account on the Workers Paid plan, create a Pages project by direct upload, named `dcl-one-sites-preview`, with production branch `main`. The free plan stops a page's server after 10 ms of processor time, which the website's pages exceed.
-2. Set the repository secret `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` as a variable or a secret.
+1. In a Cloudflare account on the Workers Paid plan, create a Worker named `dcl-one-sites-preview` (the Hello World starter is enough) and turn on its **Preview URLs** (**Settings**, **Domains & Routes**). The free plan stops a page's server after 10 ms of processor time, which the website's pages exceed.
+2. Create the account API token above and set it as the repository secret `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` as a variable or a secret.
 3. Set the repository variable `SITES_PREVIEW_ENABLED` to `true`.
 
-`SITES_PREVIEW_PAGES_PROJECT` names another project, and `SITES_PREVIEW_BACKEND` another node than `https://dcl.dev`.
+`SITES_PREVIEW_WORKER` names another Worker, and `SITES_PREVIEW_BACKEND` another node than `https://dcl.dev`. The Worker's own address keeps what was deployed there by hand: previews never change it.
 
 ## What a change to the website can break
 
@@ -27,7 +27,7 @@ The preview's server runs on Cloudflare with no disk, no `node_modules` and no c
 | Server code reads another file from disk | That page fails in a preview; the runtime check sees it only on the pages it opens | Carry the file in `scripts/preview/data.mts` and serve it from memory, or send its path to the node in `scripts/node-routes.ts` |
 | A server dependency needs a native module, builds code from text when the page loads, or uses a Node module Cloudflare lacks | The runtime check fails with Cloudflare's error | Leave it out of the worker in `scripts/preview/vite.config.mts`, as `pg-native` is, or replace it |
 | A new path the node answers | The preview answers it with the website's "not found" | Add it to `scripts/node-routes.ts` |
-| A client file over 25 MiB, over 20,000 client files, or a server bundle over 64 MiB | `scripts/preview/assemble.mts` stops with the limit it met | Shrink it, or serve it from the node |
+| A client file over 25 MiB, over 100,000 client files, or a server bundle over 64 MiB | `scripts/preview/assemble.mts` stops with the limit it met | Shrink it, or serve it from the node |
 
 The runtime check (`scripts/preview/smoke.mts`) opens the home page, a docs page, the docs manifest, one client script and `/about`. A page that depends on something new gets a line there.
 
@@ -40,4 +40,4 @@ pnpm exec vite build --config scripts/preview/vite.config.mts
 node scripts/preview/assemble.mts build/preview-output
 ```
 
-`build/preview-output` holds `wrangler.toml` and `dist`, the folder `wrangler pages dev` serves and `wrangler pages deploy` uploads when run there. `node scripts/preview/smoke.mts <address>` checks a running preview.
+`build/preview-output` holds `wrangler.toml`, `worker.js` and `client`: `wrangler dev` runs it there and `wrangler preview --name <name>` uploads it. `node scripts/preview/smoke.mts <address>` checks a running preview.

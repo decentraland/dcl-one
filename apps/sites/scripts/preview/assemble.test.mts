@@ -37,17 +37,20 @@ describe("assemble", () => {
   it("writes the client files, the worker beside them and the Wrangler configuration", () => {
     const { dir } = app();
     const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sites-preview-out-")), "output");
-    assemble(dir, out, "a-project");
-    expect(fs.readFileSync(path.join(out, "dist/assets/app.js"), "utf8")).toBe("x");
-    expect(fs.readFileSync(path.join(out, "dist/_worker.js"), "utf8")).toBe("export default {};");
+    assemble(dir, out, "a-worker");
+    expect(fs.readFileSync(path.join(out, "client/assets/app.js"), "utf8")).toBe("x");
+    expect(fs.existsSync(path.join(out, "client/_worker.js"))).toBe(false);
+    expect(fs.readFileSync(path.join(out, "worker.js"), "utf8")).toBe("export default {};");
     const config = fs.readFileSync(path.join(out, "wrangler.toml"), "utf8");
-    expect(config).toContain('name = "a-project"');
-    expect(config).toContain('pages_build_output_dir = "dist"');
+    expect(config).toContain('name = "a-worker"');
+    expect(config).toContain('main = "worker.js"');
     expect(config).toContain(`compatibility_date = "${COMPATIBILITY_DATE}"`);
     expect(config).toContain('compatibility_flags = ["nodejs_compat"]');
+    expect(config).toContain('directory = "client"');
+    expect(config).toContain("[previews]");
   });
 
-  it("refuses a client file over Cloudflare Pages' size limit", () => {
+  it("refuses a client file over Cloudflare's size limit", () => {
     const { dir, write } = app();
     write("build/client/assets/video.mp4", Buffer.alloc(25 * 1024 * 1024 + 1));
     expect(() => assemble(dir, path.join(os.tmpdir(), `sites-preview-large-${process.pid}`))).toThrow("assets/video.mp4 is over");

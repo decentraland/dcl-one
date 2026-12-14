@@ -1,4 +1,4 @@
-// The Cloudflare Pages worker of a website preview: the built Sites routes, the client files and the node behind them.
+// The Cloudflare worker of a website preview: the built Sites routes, the client files and the node behind them.
 import "./env.mts";
 import { createRequestHandler, type ServerBuild } from "react-router";
 // @ts-ignore The server build exists only after `pnpm run build`.

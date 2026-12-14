@@ -35,23 +35,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
-      PROJECT: ${{ vars.SITES_PREVIEW_PAGES_PROJECT || 'dcl-one-sites-preview' }}
-      BRANCH: pr-${{ github.event.pull_request.number }}
+      WORKER: ${{ vars.SITES_PREVIEW_WORKER || 'dcl-one-sites-preview' }}
+      PREVIEW: pr-${{ github.event.pull_request.number }}
       PR: ${{ github.event.pull_request.number }}
+      WRANGLER: wrangler@4.173.1
+      WRANGLER_SEND_METRICS: 'false'
     steps:
-      # Cloudflare Pages keeps the pull request's uploads under its branch, including one a cancelled run left.
-      - name: Remove the pull request's previews from Cloudflare Pages
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # Removes every upload of the pull request; a pull request that never got a preview has none to remove.
+      - name: Remove the pull request's preview from the Worker
         run: |
-          pages() { curl -fsS --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$@"; }
-          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$PROJECT"
-          for page in $(seq 1 40); do
-            found=$(pages "$api/deployments?env=preview&page=$page")
-            [ "$(jq '.result | length' <<< "$found")" -gt 0 ] || break
-            jq -r --arg branch "$BRANCH" '.result[] | select(.deployment_trigger.metadata.branch == $branch) | .id' <<< "$found"
-          done > "$RUNNER_TEMP/previews"
-          while read -r id; do
-            pages -X DELETE "$api/deployments/$id?force=true" > /dev/null
-          done < "$RUNNER_TEMP/previews"
+          if ! corepack pnpm@12.21.0 dlx "$WRANGLER" preview delete --name "$PREVIEW" --worker-name "$WORKER" 2>&1 | tee "$RUNNER_TEMP/delete.log"; then
+            grep -q "Preview not found" "$RUNNER_TEMP/delete.log"
+          fi
       # Only after every preview is gone, so a failed removal stays visible on the pull request.
       - name: Retire the pull request's GitHub deployments
         run: |
