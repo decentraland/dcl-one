@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def build(tree, dest, debug):
     if not debug:
         cmd.append("--release")
     result = subprocess.run(cmd, cwd=tree / "services/catalyst", check=True,
-                            stdout=subprocess.PIPE, text=True)
+                            stdout=subprocess.PIPE, text=True, env=dict(os.environ, DCL_ONE_ROOT=str(tree)))
     executables = [row["executable"] for row in map(json.loads, result.stdout.splitlines())
                    if row.get("executable") and row["target"]["name"] == "catalyst_shop"]
     if len(executables) != 1:
@@ -67,7 +68,13 @@ def build_pair(ref, output, debug):
                 else:
                     fixture.write_bytes(old_fixture)
         finally:
-            git("worktree", "remove", str(tree))
+            building_failed = sys.exc_info()[0] is not None
+            try:
+                git("worktree", "remove", "--force", str(tree))
+            except subprocess.CalledProcessError as cleanup:
+                if not building_failed:
+                    raise
+                print(f"baseline cleanup also failed: {cleanup}", file=sys.stderr)
     build(ROOT, output / "candidate", debug)
 
 
@@ -77,21 +84,22 @@ def compare(baseline, candidate):
     if baseline.samefile(candidate):
         raise ValueError("supply two different Shop executables")
     env = dict(os.environ, INDEX_BASELINE_TEST_BINARY=str(baseline.resolve()))
-    # The worker verifies the default scratch prefix before touching a database.
-    env.pop("CATALYST_TEST_RUN_ID", None)
-    try:
-        result = subprocess.run([candidate.resolve(), "--ignored", "--exact", DRIVER, "--nocapture"],
-                                env=env, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=600)
-    except subprocess.TimeoutExpired as error:
-        if error.output:
-            output = error.output
-            if isinstance(output, bytes):
-                output = output.decode(errors="replace")
+    command = [candidate.resolve(), "--ignored", "--exact", DRIVER, "--nocapture"]
+    with subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, start_new_session=True) as child:
+        try:
+            output, _ = child.communicate(timeout=600)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Each phase inherits the driver's process group and output pipe.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            output, _ = child.communicate()
             print(output, file=sys.stderr)
-        raise
-    print(result.stdout, end="")
-    if result.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in result.stdout:
+            raise
+    print(output, end="")
+    if child.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in output:
         raise ValueError("version comparison failed or did not run")
 
 

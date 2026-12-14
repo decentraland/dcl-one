@@ -32,8 +32,8 @@ use anyhow::Context;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
-pub use crate::chain_index::runtime::scan::Budget;
-pub(super) use crate::chain_index::runtime::scan::ScanRange;
+pub use crate::chain_index::runtime::Budget;
+pub(super) use crate::chain_index::runtime::ScanRange;
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
@@ -780,6 +780,14 @@ impl<'a> Backfill<'a> {
     }
 }
 
+// Both the read fence and the conditional write bind generation and chain
+// immediately after the cursor key. A NULL chain must never admit an owner.
+macro_rules! owner_fence {
+    () => {
+        "owner_generation = $3 AND chain_id = $4 AND quarantine_reason IS NULL"
+    };
+}
+
 impl Owner {
     /// Locks the cursor row until the caller's commit and refuses unless the
     /// row still carries this generation, is bound to this chain and is not
@@ -789,32 +797,36 @@ impl Owner {
         self.verify(conn, true).await
     }
 
-    // Keep the generation, binding and quarantine checks in sync with record_fold.
     // Only transactions that will write need a row lock.
     async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<()> {
+        macro_rules! select_owner {
+            ($suffix:literal) => {
+                concat!("SELECT (", owner_fence!(), ") IS TRUE, owner_generation, chain_id, quarantine_reason FROM shop.chain_cursor WHERE indexer = $1 AND network = $2", $suffix)
+            };
+        }
         let statement = if lock {
-            "SELECT owner_generation, chain_id, quarantine_reason FROM shop.chain_cursor \
-             WHERE indexer = $1 AND network = $2 FOR UPDATE"
+            select_owner!(" FOR UPDATE")
         } else {
-            "SELECT owner_generation, chain_id, quarantine_reason FROM shop.chain_cursor \
-             WHERE indexer = $1 AND network = $2"
+            select_owner!("")
         };
-        let row: Option<(i64, Option<i64>, Option<String>)> = sqlx::query_as(statement)
+        let row: Option<(bool, i64, Option<i64>, Option<String>)> = sqlx::query_as(statement)
             .bind(self.indexer)
             .bind(self.net.db_name())
+            .bind(self.generation)
+            .bind(self.chain_id)
             .fetch_optional(conn)
             .await?;
         let reason = match row {
             None => "its cursor row is gone".to_string(),
-            Some((generation, _, _)) if generation != self.generation => format!(
+            Some((true, ..)) => return Ok(()),
+            Some((_, generation, _, _)) if generation != self.generation => format!(
                 "another job took it (generation {generation}; this job holds {})",
                 self.generation
             ),
-            Some((_, _, Some(why))) => format!("it is in quarantine ({why})"),
-            Some((_, chain, None)) if chain != Some(self.chain_id) => {
+            Some((_, _, _, Some(why))) => format!("it is in quarantine ({why})"),
+            Some((_, _, chain, None)) => {
                 format!("it is bound to chain {chain:?}, not {}", self.chain_id)
             }
-            Some(_) => return Ok(()),
         };
         Err(self.fenced(reason).into())
     }
@@ -1225,16 +1237,15 @@ pub(crate) async fn standing_publication(
 pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Result<()> {
     // This statement is the entire transaction. Check the same fence as
     // Owner::check on the row PostgreSQL locks for the write.
-    let recorded = sqlx::query(
-        "UPDATE shop.chain_cursor SET fold_through = $3 \
-         WHERE indexer = $1 AND network = $2 AND last_block = $3 \
-           AND owner_generation = $4 AND chain_id = $5 AND quarantine_reason IS NULL",
-    )
+    let recorded = sqlx::query(concat!(
+        "UPDATE shop.chain_cursor SET fold_through = $5 WHERE indexer = $1 AND network = $2 AND last_block = $5 AND ",
+        owner_fence!()
+    ))
     .bind(owner.indexer)
     .bind(owner.net.db_name())
-    .bind(block)
     .bind(owner.generation)
     .bind(owner.chain_id)
+    .bind(block)
     .execute(pool)
     .await?;
     checked_cursor_update(pool, owner, recorded).await?;

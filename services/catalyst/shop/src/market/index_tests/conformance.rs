@@ -9,7 +9,24 @@ use crate::market::{
     committee_index::{AMOY, CommitteeIndex, MEMBER_SET, POLYGON},
     mana_transfers::{self, ManaTransfersIndex},
 };
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+// SplitMix64 with explicit sampling keeps retained histories stable across
+// dependency versions. These tiny fixture ranges need no statistical guarantees.
+struct History(u64);
+
+impl History {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+#[test]
+fn history_stream_is_stable() {
+    assert_eq!(History(0).next(), 0xe220_a839_7b1d_cdaf);
+}
 
 /// Implement one adapter per event family. Each generated log must produce
 /// one row, use a single ABI data word and support same-block writes. Read
@@ -30,7 +47,7 @@ impl Fixture for CommitteeIndex {
         word[31] = value & 1;
         let member = [ALICE, BOB, CARL][usize::from(value / 2) % 3];
         log_at(
-            self.contracts[usize::from(value) % self.contracts.len()],
+            self.contracts[usize::from(value / 6) % self.contracts.len()],
             vec![MEMBER_SET.into(), topic_addr(member)],
             word,
             block,
@@ -100,11 +117,11 @@ impl Fixture for ManaTransfersIndex {
     }
 }
 
-fn suffix(ix: &impl Fixture, rng: &mut StdRng, from: u64, tip: u64) -> Vec<RpcLog> {
+fn suffix(ix: &impl Fixture, rng: &mut History, from: u64, tip: u64) -> Vec<RpcLog> {
     let mut logs = Vec::new();
     for block in from..=tip {
-        for index in 0..rng.random_range(0..=3_u64) {
-            logs.push(ix.event(block, index, rng.random()));
+        for index in 0..(rng.next() % 4) {
+            logs.push(ix.event(block, index, rng.next() as u8));
         }
     }
     logs
@@ -128,24 +145,29 @@ async fn catch_up(job: &Replay<'_>, tip: u64) {
 )]
 async fn exercise(ix: &impl Fixture, seed: u64) {
     let Some(db) = ScratchDb::create().await else {
+        assert!(
+            std::env::var_os("INDEX_CONFORMANCE_REQUIRED").is_none()
+                && std::env::var_os("CI").is_none(),
+            "conformance requires CATALYST_TEST_DATABASE_URL"
+        );
         return;
     };
     eprintln!("{} chain {} seed {seed}", ix.indexer(), ix.chain_id());
-    let mut rng = StdRng::seed_from_u64(seed);
+    let mut rng = History(seed);
     let start = ix.start_block();
-    let width = rng.random_range(2..=5_u64);
+    let width = 2 + rng.next() % 4;
     let second = start + width;
-    let fork = second + rng.random_range(width..=2 * width);
-    let tip = fork + rng.random_range(2..=8_u64);
+    let fork = second + width + rng.next() % (width + 1);
+    let tip = fork + 2 + rng.next() % 7;
     let mut logs = vec![
         ix.event(start, 0, 1),
-        ix.event(second, 0, 0),
+        ix.event(second, 0, 6),
         ix.event(second, 1, 1),
     ];
     logs.extend(suffix(ix, &mut rng, second + 1, tip - 1));
-    logs.push(ix.event(tip, 0, 0));
+    logs.push(ix.event(tip, 0, 6));
     let mut replacement = suffix(ix, &mut rng, fork, tip - 1);
-    replacement.push(ix.event(tip, 0, 1));
+    replacement.push(ix.event(tip, 0, 7));
     let settings = |budget, window| fixture_settings(ix.chain_id(), budget, window);
     let mut job = Replay::new(&db.pool, ix, tip, logs.clone(), settings(1, width)).await;
     assert!(job.run().await.unwrap().paused);

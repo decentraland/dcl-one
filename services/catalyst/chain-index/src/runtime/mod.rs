@@ -2,7 +2,8 @@
 //! transactional cursor, reorg rules and freshness requirements.
 
 pub mod routing;
-pub mod scan;
+mod scan;
+pub use scan::{Budget, ScanRange};
 pub mod schedule;
 pub mod supervisor;
 pub mod walker;
