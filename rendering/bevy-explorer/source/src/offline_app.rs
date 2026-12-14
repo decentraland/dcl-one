@@ -9,6 +9,7 @@ use bevy::{
     app::{ScheduleRunnerPlugin, TaskPoolThreadAssignmentPolicy},
     log::LogPlugin,
     prelude::*,
+    render::{render_resource::PipelineCompilationMode, RenderPlugin},
     window::ExitCondition,
     winit::WinitPlugin,
 };
@@ -74,6 +75,12 @@ pub fn offline_app_with_comms(
                     .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
                     .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
             )
+            // with async compilation a draw whose pipeline is still compiling is skipped, so the
+            // first frames a new camera type renders, and their readbacks, come back incomplete
+            .set(RenderPlugin {
+                pipeline_compilation_mode: PipelineCompilationMode::Sync,
+                ..default()
+            })
             .disable::<WinitPlugin>()
             .set(LogPlugin {
                 filter: "wgpu=error,naga=error,bevy_animation=error,avatar=info,ipfs=warn"
