@@ -6425,7 +6425,13 @@ Credits debits must match the current location and funding proof, which
 the update compares again before accepting the settlement. A location
 or funding change clears any earlier Credits attribution before the first
 reservation. Batched messages retain their saved presentation. Order and bid moves
-require matching execution IDs from the source event and receipt. Store
+require matching execution IDs from the source event and receipt on
+initial proof and repair. Only a pending move additionally needs a unique
+payload match in the receipt. If dispatch sees a header change before
+the next publication, an unreserved purchase waits for a new check under
+its original age limit. The recap omits it and flags coverage as incomplete
+while its header check is pending. A repaired proof wakes the pending row.
+Each Traded log must also match the published caller. Repeated rejection leaves a cleared row unchanged. Store
 matching uses the original Bought ordinals, item, recipient and price of
 each verified Shop line, independent of later settlement fields. Historical
 overlap flags never establish payment. An unchanged

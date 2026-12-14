@@ -198,19 +198,21 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     let stale = age >= FRESH;
     let lane = e.field("sourceKind");
     if e.sale() && e.data["eventDigest"].is_string() {
-        let displaced = sqlx::query(
-            "UPDATE credits.shop_activity SET canonical=NULL
-            WHERE live=$1 AND epoch=$2 AND identity=$3 AND data?'eventDigest' AND
-              (data->>'eventDigest'<>$4 OR (data->>'executionId') IS DISTINCT FROM $5)",
+        let mismatch: Option<bool> = sqlx::query_scalar(
+            "SELECT data?'eventDigest' AND
+              (data->>'eventDigest'<>$4 OR (data->>'executionId') IS DISTINCT FROM $5)
+              FROM credits.shop_activity WHERE live=$1 AND epoch=$2 AND identity=$3 FOR UPDATE",
         )
         .bind(s.live)
         .bind(s.activation)
         .bind(&e.identity)
         .bind(e.field("eventDigest"))
         .bind(e.data["executionId"].as_str())
-        .execute(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?;
-        if displaced.rows_affected() != 0 {
+        if mismatch == Some(true) {
+            sqlx::query("UPDATE credits.shop_activity SET canonical=NULL WHERE live=$1 AND epoch=$2 AND identity=$3 AND canonical IS NOT NULL")
+                .bind(s.live).bind(s.activation).bind(&e.identity).execute(&mut *conn).await?;
             clear_displaced(conn, s, e).await?;
             return Ok(false);
         }
@@ -223,6 +225,8 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
             CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
           canonical=excluded.canonical, canonical_time=excluded.canonical_time,
+          due=CASE WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL AND (a.canonical IS NULL OR a.canonical?'pendingHeader')
+                    AND excluded.canonical IS NOT NULL THEN least(a.due,$8) ELSE a.due END,
           saw_sale=a.saw_sale OR excluded.saw_sale, saw_raw=a.saw_raw OR excluded.saw_raw,
           data=CASE WHEN a.state='pending' AND a.batch IS NULL AND a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both')
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')

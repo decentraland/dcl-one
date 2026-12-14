@@ -118,7 +118,7 @@ pub(super) async fn reserve(
     }
     let batch = rows[0].batch.unwrap_or_else(Uuid::new_v4);
     let keys = rows.iter().map(|r| r.identity.as_str()).collect::<Vec<_>>();
-    let n=sqlx::query("UPDATE credits.shop_activity SET state='reserved',batch=$1 WHERE live=$2 AND identity=ANY($3) AND state='pending'")
+    let n=sqlx::query("UPDATE credits.shop_activity SET state='reserved',batch=$1,canonical=canonical-'pendingHeader' WHERE live=$2 AND identity=ANY($3) AND state='pending'")
         .bind(batch).bind(s.live).bind(keys).execute(&mut *tx).await?;
     ensure!(
         n.rows_affected() == rows.len() as u64,
@@ -191,6 +191,18 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
             super::chain::current(pool, s, http, &row),
         )
         .await;
+        if row.sale() && row.batch.is_none() && !matches!(valid, Ok(Ok(Some(true)))) {
+            // Preserve a previously verified anchor for an independent
+            // retry if the header read was transient. Neither a flagged
+            // proof nor the held sale is eligible for a complete recap.
+            sqlx::query("UPDATE credits.shop_activity SET
+                canonical=canonical||jsonb_build_object('pendingHeader',true),due=least($5,occurred+$6)
+                WHERE live=$1 AND epoch=$2 AND identity=$3 AND coalesce(canonical,'null'::jsonb)=$4
+                  AND state='pending' AND batch IS NULL")
+                .bind(s.live).bind(s.activation).bind(&row.identity).bind(&row.data["validation"])
+                .bind(now+60).bind(FRESH-15).execute(pool).await?;
+            return Ok(0);
+        }
         if matches!(valid, Ok(Ok(Some(false)))) {
             sqlx::query("UPDATE credits.shop_activity SET state='expired',canonical=CASE WHEN identity=$2 THEN NULL ELSE canonical END,data=CASE WHEN identity=$2 THEN data||'{\"orphan\":true}'::jsonb ELSE data END WHERE live=$1 AND state='pending' AND epoch=$4 AND (identity=$2 OR batch=$3)
                 AND EXISTS(SELECT FROM credits.shop_activity target WHERE target.live=$1 AND target.identity=$2
@@ -204,8 +216,10 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
                 venue = row.field("venue"),
                 "Shop batch awaiting canonical publication"
             );
-            sqlx::query("UPDATE credits.shop_activity SET due=$3 WHERE live=$1 AND state='pending' AND epoch=$5 AND (identity=$2 OR batch=$4)")
-              .bind(s.live).bind(&row.identity).bind(now+60).bind(row.batch).bind(s.activation).execute(pool).await?;
+            sqlx::query("UPDATE credits.shop_activity SET due=$3 WHERE live=$1 AND state='pending' AND epoch=$5 AND (identity=$2 OR batch=$4)
+                AND EXISTS(SELECT FROM credits.shop_activity target WHERE target.live=$1 AND target.identity=$2
+                   AND coalesce(target.canonical,'null'::jsonb)=$6 FOR UPDATE)")
+              .bind(s.live).bind(&row.identity).bind(now+60).bind(row.batch).bind(s.activation).bind(&row.data["validation"]).execute(pool).await?;
             return Ok(0);
         }
         verified.push(row);

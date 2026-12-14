@@ -963,8 +963,13 @@ async fn put_order(pool: &PgPool, hash: &str, block: i64, index: i32, at: i64, p
        .bind(block).bind(index).bind(at).bind(ADDRESS).bind(hash).bind(format!("0x{:064x}",9)).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('matic',$1,$2,$3,$4,'order',$5)")
         .bind(block).bind(index).bind(hash).bind(ADDRESS).bind(at).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,settled) VALUES('matic',$1,$2,0,$3,$4::bigint,$3,true)")
-        .bind(block).bind(index).bind(ADDRESS).bind(price).execute(pool).await.unwrap();
+    let buyer = format!("0x{:040x}", 2);
+    let seller = format!("0x{:040x}", 1);
+    sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,beneficiary,settled) VALUES('matic',$1,$2,0,$3,$4::bigint,$5,$6,true)")
+        .bind(block).bind(index).bind(ADDRESS).bind(price).bind(&buyer).bind(&seller).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,token_id,seller,buyer)
+        VALUES('matic',$1,$2,0,$3,$4,'order',$4,42,$5,$4)")
+        .bind(block).bind(index).bind(format!("{block}-{index}")).bind(&buyer).bind(&seller).execute(pool).await.unwrap();
 }
 
 fn proven_order(hash: &str, ordinal: usize, fact: &Value) -> Event {
@@ -1333,7 +1338,7 @@ async fn sibling_rpc_reads_in_one_pass() {
         .unwrap();
     let block = format!("0x{:064x}", 1);
     let logs:Vec<_>=[1,2].into_iter().map(|i|json!({"address":venue,
-        "topics":[crate::market::nft_index::TOPIC_ORDER_SUCCESSFUL],"data":"0x","blockNumber":"0x29",
+        "topics":[crate::market::nft_index::TOPIC_ORDER_SUCCESSFUL,format!("0x{:064x}",42),format!("0x{:064x}",1),format!("0x{:064x}",2)],"data":format!("0x{:064x}{:064x}{:064x}",9,2,100),"blockNumber":"0x29",
         "blockHash":block,"transactionHash":hash,"logIndex":format!("0x{i:x}")})).collect();
     let success = json!({"status":"0x1","blockNumber":"0x29","transactionHash":hash,"blockHash":block,"logs":logs});
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1681,10 +1686,23 @@ async fn rewind_shared_trade(late: &str) {
 
 #[tokio::test]
 async fn fresh_admitted_repaired_purchase_dispatches_once() {
-    replay_order(false).await;
-    replay_order(true).await;
+    for case in [
+        "repaired",
+        "header_first",
+        "publication_first",
+        "transient",
+        "replaced",
+        "bad_order",
+        "bad_bid",
+        "bid",
+    ] {
+        replay_order(case).await;
+    }
 }
-async fn replay_order(replaced: bool) {
+async fn replay_order(case: &'static str) {
+    let replaced = case == "replaced";
+    let bid = matches!(case, "bad_bid" | "bid");
+    let wrong = matches!(case, "bad_order" | "bad_bid");
     use std::sync::atomic::{AtomicU64, Ordering};
     let Some(db) = OwnDatabase::create("activity_repaired_send").await else {
         return;
@@ -1695,6 +1713,11 @@ async fn replay_order(replaced: bool) {
     let net = ChainNet::Matic;
     let h = format!("0x{:064x}", 7);
     let venue = crate::market::nft_index::deployments::Deployments::mainnet(net).markets[0].0;
+    let venue = if bid {
+        crate::market::sales_index::BID_V2_MATIC
+    } else {
+        venue
+    };
     let height = Arc::new(AtomicU64::new(41));
     let choice = height.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1708,11 +1731,16 @@ async fn replay_order(replaced: bool) {
     let txhash = h.clone();
     let app=axum::Router::new().route("/", axum::routing::post(move |axum::Json(q):axum::Json<Value>| {
         let n=choice.load(Ordering::SeqCst); let hash=txhash.clone(); async move {
-            let id=if replaced && n==42 {10} else {9};
+            let id=if wrong || (replaced && n==42) {10_u8} else {9_u8};
             let b=format!("0x{n:x}"); let bh=format!("0x{n:064x}"); let block_time=format!("0x{at:x}");
             let result=match q["method"].as_str().unwrap() {
                 "eth_chainId"=>json!("0x89"),
-                "eth_getBlockByNumber"=>json!({"number":if q["params"][0]=="finalized"{"0x2d"}else{b.as_str()},"timestamp":block_time,"hash":bh}),
+                "eth_getBlockByNumber"=>json!({"number":if q["params"][0]=="finalized"{"0x2d"}else{q["params"][0].as_str().unwrap()},"timestamp":block_time,"hash":bh}),
+                _ if bid=>{
+                    let addr=format!("0x{:040x}",2);
+                    let log=crate::market::sales_index::tests::bid_accepted_log(&addr,alloy_primitives::U256::from(42),&addr,&format!("0x{:040x}",1),id,100,n,5);
+                    json!({"transactionHash":hash,"blockNumber":b,"blockHash":bh,"status":"0x1","logs":[{"address":venue,"blockNumber":b,"blockHash":bh,"transactionHash":hash,"logIndex":"0x5","topics":log.topics,"data":log.data}]})
+                }
                 _=>json!({"transactionHash":hash,"blockNumber":b,"blockHash":bh,"status":"0x1","logs":[{"address":venue,"blockNumber":b,"blockHash":bh,"transactionHash":hash,"logIndex":"0x5","topics":[crate::market::nft_index::TOPIC_ORDER_SUCCESSFUL,format!("0x{:064x}",42),format!("0x{:064x}",1),format!("0x{:064x}",2)],"data":format!("0x{id:064x}{:064x}{:064x}",2,100)}]})
             };
             axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":result}))
@@ -1746,6 +1774,16 @@ async fn replay_order(replaced: bool) {
             .execute(pool)
             .await
             .unwrap();
+        if bid {
+            sqlx::query("UPDATE shop.sale_execution SET kind='bid'")
+                .execute(pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO shop.sale_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,bid_id,buyer,seller,price,tx_hash)
+              VALUES('matic',$1,5,$2,'bid_accepted',$3,$4,42,$5,$4,$6,100,$7)")
+              .bind(i64::try_from(n).unwrap()).bind(at).bind(venue).bind(&buyer)
+              .bind(format!("0x{}","09".repeat(32))).bind(&seller).bind(&h).execute(pool).await.unwrap();
+        }
         if n == 42 {
             if replaced {
                 sqlx::query("UPDATE shop.nft_event SET detail=$1 WHERE block_number=42")
@@ -1757,6 +1795,14 @@ async fn replay_order(replaced: bool) {
             test_support::publish(pool, net, 45).await;
         }
         chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
+        if wrong {
+            assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+            let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM credits.shop_activity),(SELECT count(*) FROM credits.shop_activity_proof)").fetch_one(pool).await.unwrap();
+            assert_eq!(counts, (0, 1));
+            server.abort();
+            db.drop().await;
+            return;
+        }
         if replaced && n == 42 {
             assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
             let unchanged:(bool,String)=sqlx::query_as("SELECT canonical IS NULL,data->>'executionId' FROM credits.shop_activity WHERE kind='sale'").fetch_one(pool).await.unwrap();
@@ -1775,6 +1821,30 @@ async fn replay_order(replaced: bool) {
                 .unwrap();
             stale = delivery::reserve(pool, &s, at, None).await.unwrap();
             assert_eq!(stale.len(), 1);
+            if matches!(case, "header_first" | "transient" | "publication_first") {
+                if case == "publication_first" {
+                    test_support::publish(pool, net, 45).await;
+                } else {
+                    height.store(42, Ordering::SeqCst);
+                }
+                assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+                let awaiting:bool=sqlx::query_scalar("SELECT canonical?'pendingHeader' AND batch IS NULL AND state='pending' FROM credits.shop_activity")
+                    .fetch_one(pool).await.unwrap();
+                assert!(awaiting);
+                if case == "transient" {
+                    height.store(41, Ordering::SeqCst);
+                    sqlx::query("UPDATE credits.shop_activity SET due=$1")
+                        .bind(at)
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                    assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 1);
+                    assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+                    server.abort();
+                    db.drop().await;
+                    return;
+                }
+            }
         } else {
             assert!(
                 delivery::reserve(pool, &s, at, Some(&stale))
@@ -1784,11 +1854,6 @@ async fn replay_order(replaced: bool) {
             );
         }
     }
-    sqlx::query("UPDATE credits.shop_activity SET due=$1")
-        .bind(at)
-        .execute(pool)
-        .await
-        .unwrap();
     let dispatched = delivery::dispatch(pool, &s, &http).await.unwrap();
     assert_eq!(dispatched, 1);
     let before: (String, Value, uuid::Uuid) =
@@ -1858,5 +1923,45 @@ async fn historical_overlap_survives_a_single_current_source_and_does_not_reopen
         admit(pool, &s, &e).await.unwrap();
         assert!(reserve(pool, &s, at + 20).await.unwrap().is_empty());
     }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn repeated_rejection_only_clears_the_current_occupant() {
+    let Some(db) = OwnDatabase::create("activity_repeat_orphan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let s = config();
+    let hash = format!("0x{:064x}", 7);
+    let loc = json!({"block_number":41,"log_index":1,"block_time":at});
+    let mut original = proven_order(&hash, 0, &loc);
+    original.data["eventDigest"] = json!("first");
+    admit(pool, &s, &original).await.unwrap();
+    let mut replacement = original.clone();
+    replacement.data["eventDigest"] = json!("replacement");
+    admit(pool, &s, &replacement).await.unwrap();
+    let version = || {
+        sqlx::query_scalar::<_,String>("SELECT xmin::text FROM credits.shop_activity WHERE identity=$1 AND canonical IS NULL AND data->>'eventDigest'='first'").bind(&original.identity).fetch_one(pool)
+    };
+    let cleared = version().await.unwrap();
+    admit(pool, &s, &replacement).await.unwrap();
+    assert_eq!(version().await.unwrap(), cleared);
+    let mut sibling = proven_order(&hash, 1, &loc);
+    sibling.data["eventDigest"] = json!("sibling");
+    admit(pool, &s, &sibling).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM credits.shop_activity WHERE canonical IS NOT NULL"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        1
+    );
+    admit(pool, &s, &replacement).await.unwrap();
+    assert_eq!(version().await.unwrap(), cleared);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM credits.shop_activity WHERE canonical IS NOT NULL OR data->>'eventDigest'='replacement'").fetch_one(pool).await.unwrap(),0);
     db.drop().await;
 }

@@ -4,7 +4,7 @@
 SELECT e.block_number,e.log_index,e.tx_hash,e.block_time,e.kind,e.venue,
     jsonb_build_object('lines',l.lines,'payer',p.payer,'currency',p.currency,'gross',p.gross,
         'executionId',coalesce(o.detail,bid.bid_id),'consideration',p.legs,'settled',p.settled,'primary',l.mint,'payment',p.paid,'broker',b.broker,
-        'caller',n.caller,'beneficiary',n.beneficiary,'name',n.name,'raw',t.assets,'signature',t.hashed_signature,'signer',t.signer,'marketplace',t.marketplace_address) facts
+        'caller',coalesce(n.caller,t.caller),'beneficiary',n.beneficiary,'name',n.name,'raw',t.assets,'signature',t.hashed_signature,'signer',t.signer,'marketplace',t.marketplace_address) facts
 FROM shop.sale_execution e
 LEFT JOIN shop.nft_event o ON e.kind='order' AND o.kind='order_successful'
     AND (o.network,o.block_number,o.log_index,o.tx_hash)=(e.network,e.block_number,e.log_index,e.tx_hash)
