@@ -6443,7 +6443,11 @@ strictly newer activation can take over again. Start the webhook
 writer with Shop off or in shadow and check that the financial queue
 drains once. Check late payments against prior decisions, private
 reports by identity and settlements by the indexed network and
-transaction hash. No sender may infer a safe retry from a missing reply.
+transaction hash plus the authorization salt frozen at reservation.
+Each distinct salt outside a fully identified prior dispatch retains
+its own alarm. An older receipt with no frozen evidence holds an
+ambiguous alert for manual reconciliation under the 24-hour limit.
+No sender may infer a safe retry from a missing reply.
 
 A definitive HTTP 429 keeps the refused batch together. The shared
 send clock waits at most 30 minutes. The worker continues expiring

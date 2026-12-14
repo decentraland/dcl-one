@@ -2698,6 +2698,108 @@ async fn handback(pool: &PgPool, expected: i64) -> Result<()> {
 }
 
 #[tokio::test]
+async fn late_settlements_follow_frozen_salts_through_handback_and_reactivation() {
+    let Some(db) = OwnDatabase::create("shop_salts").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let credits = super::super::Credits::new(pool.clone());
+    let at = Utc::now().timestamp();
+    let epoch = at - 100;
+    let live = simulated_live(epoch);
+    handoff(pool, &live, at).await.unwrap();
+    let hash = format!("0x{}", "ae".repeat(32));
+    let unknown = format!("0x{}", "be".repeat(32));
+    let salt = |n: u32| format!("0x{n:064x}");
+    let mut resolved = event("known", at - 10);
+    resolved.data["hash"] = json!(hash);
+    admit(pool, &live, &resolved).await.unwrap();
+    // The resolver already replaced raw funding with the display amount.
+    sqlx::query("UPDATE credits.shop_activity SET canonical=$1 WHERE identity='known'")
+        .bind(json!({"funding":{"salts":[salt(1),salt(3)]}}))
+        .execute(pool)
+        .await
+        .unwrap();
+    let batch = reserve(pool, &live, at).await.unwrap()[0].batch.unwrap();
+    delivery::finish(
+        pool,
+        &live,
+        batch,
+        at,
+        delivery::Outcome::Sent("123".into()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE credits.shop_activity SET canonical=NULL WHERE identity='known'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut old = event("unknown", at - 10);
+    old.data["hash"] = json!(unknown);
+    admit(pool, &live, &old).await.unwrap();
+    let batch = reserve(pool, &live, at + 3).await.unwrap()[0]
+        .batch
+        .unwrap();
+    delivery::finish(pool, &live, batch, at + 3, delivery::Outcome::Uncertain)
+        .await
+        .unwrap();
+    handback(pool, epoch).await.unwrap();
+    let (url, calls, task) = delivery_probe(false).await;
+    let mut sender = alerts::Delivery::new(Some(url), "", Outbound::for_tests());
+    let now = chrono::DateTime::from_timestamp(at + 15, 0)
+        .unwrap()
+        .naive_utc();
+    for n in 1..=5 {
+        if n == 3 {
+            let newer = simulated_live(at + 10);
+            handoff(pool, &newer, at + 10).await.unwrap();
+            sender = sender.with_activity(Some(newer));
+        }
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at)
+            VALUES($1,$2,500,40,'consumed',now())",
+        )
+        .bind(salt(n))
+        .bind(ADDRESS)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        alerts::record_purchase_settled(
+            &mut tx,
+            &salt(n),
+            137,
+            if n == 5 { &unknown } else { &hash },
+            "0",
+            false,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let outcome = sender.run_pass(&credits, now).await.unwrap();
+        assert_eq!(
+            (outcome.sent, outcome.skipped, outcome.retried),
+            match n {
+                1 | 3 => (0, 1, 0),
+                2 | 4 => (1, 0, 0),
+                _ => (0, 0, 1),
+            }
+        );
+    }
+    assert_eq!(
+        sender
+            .run_pass(&credits, now + alerts::MAX_AGE)
+            .await
+            .unwrap()
+            .failed,
+        1
+    );
+    assert_eq!(*calls.lock().unwrap(), [0, 2]);
+    task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn financial_handback_requires_the_right_epoch_and_drained_reservations() {
     for shadow in [false, true] {
         let Some(db) = OwnDatabase::create("shop_return").await else {

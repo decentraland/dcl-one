@@ -233,18 +233,40 @@ pub(in super::super) async fn activity_owns(
     ) {
         return Ok(Some(false));
     }
-    // The private report is admitted before the recap decision. A
-    // settlement may likewise arrive after its receipt has been posted.
-    // Check frozen identities even across a subsequent reactivation.
-    if kind == alerts::PURCHASE_SETTLED && sqlx::query_scalar::<_,bool>(
-        "SELECT EXISTS(SELECT FROM credits.shop_activity WHERE live AND kind='sale'
-         AND data->>'network'=$1 AND data->>'hash'=$2 AND state IN ('sent','uncertain','reserved'))")
+    // A prior dispatch can predate the settlement writer. The receipt
+    // locates candidate cards. Only a frozen salt identifies a debit.
+    if kind == alerts::PURCHASE_SETTLED {
+        let coverage: Option<Option<bool>> = sqlx::query_scalar(
+            "WITH prior AS (
+                SELECT coalesce(data->'settlementSalts',data#>'{funding,salts}') salts
+                FROM credits.shop_activity WHERE live AND kind='sale'
+                AND data->>'network'=$1 AND data->>'hash'=$2 AND epoch<>$4
+                AND state IN ('sent','uncertain','reserved')
+             )
+             SELECT CASE WHEN bool_or(salts ? $3) THEN true
+                         WHEN $3 IS NOT NULL AND bool_and(CASE WHEN jsonb_typeof(salts)='array'
+                             THEN jsonb_array_length(salts)>0 ELSE false END) THEN false
+                    END FROM prior HAVING count(*)>0",
+        )
         .bind(match data["chainId"].as_i64() {
             Some(137) => "matic",
             Some(1) => "ethereum",
             _ => "",
-        }).bind(data["txHash"].as_str()).fetch_one(&mut *pool).await? {
-        return Ok(Some(true));
+        })
+        .bind(data["txHash"].as_str())
+        .bind(data["salt"].as_str())
+        .bind(start)
+        .fetch_optional(&mut *pool)
+        .await?;
+        if let Some(covered) = coverage {
+            if covered.is_none() {
+                tracing::warn!(
+                    id,
+                    "Reconcile earlier Shop receipt without frozen settlement evidence"
+                );
+            }
+            return Ok(covered);
+        }
     }
     if start < 0 && kind == super::super::daily_summary::DAILY_SUMMARY {
         return sqlx::query_scalar(

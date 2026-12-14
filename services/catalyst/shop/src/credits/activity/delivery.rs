@@ -167,7 +167,13 @@ async fn reserve_snapshot(
     }
     let batch = rows[0].batch.unwrap_or_else(Uuid::new_v4);
     let keys = rows.iter().map(|r| r.identity.as_str()).collect::<Vec<_>>();
-    let n=sqlx::query("UPDATE credits.shop_activity SET state='reserved',batch=$1,canonical=canonical-'pendingHeader' WHERE live=$2 AND identity=ANY($3) AND state='pending'")
+    // Resolution can remove funding from the display data. Preserve
+    // debit identities before a later repair moves the canonical proof.
+    // A refused batch keeps its first frozen evidence.
+    let n=sqlx::query("UPDATE credits.shop_activity SET state='reserved',batch=$1,
+        data=CASE WHEN kind='sale' AND batch IS NULL AND jsonb_typeof(canonical#>'{funding,salts}')='array'
+              THEN data||jsonb_build_object('settlementSalts',canonical#>'{funding,salts}') ELSE data END,
+        canonical=canonical-'pendingHeader' WHERE live=$2 AND identity=ANY($3) AND state='pending'")
         .bind(batch).bind(s.live).bind(keys).execute(&mut *tx).await?;
     ensure!(
         n.rows_affected() == rows.len() as u64,
