@@ -178,6 +178,11 @@
       outline: 2px solid Highlight;
       outline-offset: 0;
     }
+
+    /* The dark box keeps no outline of its own: a keyboard Clear's focus on it shows only here. */
+    :where(.hud)[data-variant='dark']:focus-visible {
+      outline: 2px solid Highlight;
+    }
   }
 
   :where(.hud)[data-variant='light'] .hudLeading {
