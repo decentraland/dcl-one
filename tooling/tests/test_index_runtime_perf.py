@@ -46,6 +46,8 @@ fn state_over() {
 mod supervisor {
     async fn published(pool: &Pool) {
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore]
     async fn benchmark_shared_idle_heads() {
     }
     async fn unrelated() {
@@ -71,6 +73,9 @@ async fn measure_committee() {
         for old_index, old_replay, problem in [
                 (index.replace("benchmark_shared_idle_heads", "other"), replay, "lacks"),
                 (index.replace("count_requests", "ignore_requests"), replay, "loopback RPC"),
+                (index.replace("worker_threads = 2", "worker_threads = 4"), replay, "supervisor"),
+                (index.replace("multi_thread", "current_thread"), replay, "supervisor"),
+                (index.replace("#[tokio::test", "#[test"), replay, "lacks"),
                 (index.replace("start_timer", "ignore_timer"), replay, "supervisor"),
                 (index, replay.replace("count_calls", "ignore_calls"), "SQL and replay")]:
             with (self.subTest(problem=problem),

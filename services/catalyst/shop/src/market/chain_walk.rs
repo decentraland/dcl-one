@@ -685,7 +685,7 @@ impl Spent {
         let after = source.header(block).await?;
         self.read(after.requests);
         anyhow::ensure!(before == after.value, "chain changed {operation}");
-        if after.value.hash != stored {
+        if !after.value.hash.eq_ignore_ascii_case(stored) {
             return Err(Diverged {
                 block,
                 stored: stored.to_string(),
@@ -1268,6 +1268,14 @@ async fn checked_cursor_update(
     Ok(false)
 }
 
+// Both publication paths must fence the same cursor and completed fold.
+macro_rules! publication_eligible {
+    () => {
+        "indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
+         AND fold_through = $3 AND quarantine_reason IS NULL AND owner_generation = $4 AND chain_id = $5"
+    };
+}
+
 /// Sets `folded_block` to the block a completed fold covered, only on the
 /// row still at that block, with its whole history walked and not in
 /// quarantine; and, in the same transaction, writes what `ix` derives from
@@ -1280,19 +1288,50 @@ pub async fn mark_folded(
     owner: &Owner,
     block: i64,
 ) -> anyhow::Result<bool> {
-    let update = sqlx::query(
-        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) \
-         WHERE indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
-           AND fold_through = $3 AND quarantine_reason IS NULL AND owner_generation = $4 AND chain_id = $5",
-    )
+    if ix.cursor_only_publication() {
+        // Reuse only a standing publication visible to this owner in this
+        // statement's snapshot. Pending repairs and missing NFT order proof
+        // need the publication triggers even at the same height. Recheck the
+        // fence on the UPDATE itself after any concurrent row lock wait.
+        let published: bool = sqlx::query_scalar(concat!(
+            "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
+            publication_eligible!(),
+            " AND folded_block = $3
+              AND folded_at > timezone('UTC', now()) - interval '1 minute'
+              AND folded_at <= timezone('UTC', now())
+              AND NOT EXISTS (SELECT FROM shop.projection_write
+                              WHERE indexer = $1 AND network = $2 AND pending)
+              AND ($1 <> 'nft' OR EXISTS (SELECT FROM shop.projection_write
+                    WHERE indexer = $1 AND network = $2 AND projection = 'nft_order'))),
+             renewed AS (
+                UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now())
+                WHERE NOT EXISTS (SELECT FROM standing) AND ",
+            publication_eligible!(),
+            " RETURNING 1)
+             SELECT EXISTS (SELECT FROM standing) OR EXISTS (SELECT FROM renewed)"
+        ))
+        .bind(owner.indexer)
+        .bind(owner.net.db_name())
+        .bind(block)
+        .bind(owner.generation)
+        .bind(owner.chain_id)
+        .fetch_one(pool)
+        .await?;
+        if !published {
+            let mut conn = pool.acquire().await?;
+            owner.check(&mut conn).await?;
+        }
+        return Ok(published);
+    }
+    let update = sqlx::query(concat!(
+        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) WHERE ",
+        publication_eligible!()
+    ))
     .bind(owner.indexer)
     .bind(owner.net.db_name())
     .bind(block)
     .bind(owner.generation)
     .bind(owner.chain_id);
-    if ix.cursor_only_publication() {
-        return checked_cursor_update(pool, owner, update.execute(pool).await?).await;
-    }
     let mut tx = pool.begin().await?;
     let published = update.execute(&mut *tx).await?.rows_affected() == 1;
     if published
@@ -1939,7 +1978,7 @@ async fn bind(
             .await
             .context("the cursor block's header, to prove its history")?;
         out.requests += header.requests;
-        if header.value.hash == stored {
+        if header.value.hash.eq_ignore_ascii_case(stored) {
             Ok(())
         } else {
             Err(format!(
@@ -2106,7 +2145,7 @@ async fn rebuild(
                     .await
                     .context("the cursor block's header, to prove the history a rebuild clears")?;
                 out.requests += header.requests;
-                (header.value.hash != stored).then(|| {
+                (!header.value.hash.eq_ignore_ascii_case(stored)).then(|| {
                     format!(
                         "block {} is {} on chain {}, but its history stored {stored}",
                         cur.last_block, header.value.hash, owner.chain_id
@@ -2502,7 +2541,7 @@ pub(crate) async fn open(
         // One read on another hash may be an endpoint answering from
         // another node: the cursor is taken as diverged only when a fresh
         // read of its block agrees.
-        let header = if header.hash == stored {
+        let header = if header.hash.eq_ignore_ascii_case(stored) {
             header
         } else {
             let again = source
@@ -2510,7 +2549,7 @@ pub(crate) async fn open(
                 .await
                 .context("eth_getBlockByNumber at the cursor, read again")?;
             out.requests += again.requests;
-            if again.value.hash == stored {
+            if again.value.hash.eq_ignore_ascii_case(stored) {
                 tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
                 if shared {
                     // The shared walk read that header once for every member
@@ -2522,7 +2561,7 @@ pub(crate) async fn open(
             }
             again.value
         };
-        if header.hash != stored {
+        if !header.hash.eq_ignore_ascii_case(stored) {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
                 pool,
@@ -2595,7 +2634,7 @@ pub(crate) async fn recover(
             .await
             .with_context(|| format!("the header at recovery point {block}"))?;
         out.requests += header.requests;
-        if header.value.hash == hash {
+        if header.value.hash.eq_ignore_ascii_case(&hash) {
             found = Some((block, hash, time));
             break;
         }

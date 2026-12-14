@@ -88,7 +88,9 @@ def compare(baseline, candidate):
     with subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, start_new_session=True) as child:
         try:
-            output, _ = child.communicate(timeout=600)
+            # Two chains, three exercises, three 60-second phases each,
+            # plus two minutes for scratch setup and cleanup.
+            output, _ = child.communicate(timeout=1200)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             # Each phase inherits the driver's process group and output pipe.
             try:

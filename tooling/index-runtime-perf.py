@@ -50,6 +50,31 @@ def harness(ref):
             raise ValueError(f"{ref} lacks the expected harness from {first} through {last}")
         return text[start:close]
 
+    # The shared-head benchmark's Tokio attributes affect scheduling. Start
+    # at its own attribute and fail closed if the test annotation is absent.
+    heads = "async fn benchmark_shared_idle_heads("
+    start = index.rfind("    #[tokio::test", 0, index.index(heads))
+    if start < 0 or "fn " in index[start:index.index(heads)]:
+        raise ValueError(f"{ref} lacks the expected harness attributes for {heads}")
+
+    heads_section = section(index[start:], "#[tokio::test", heads, "    ")
+
+    # Normalize the known helper rename and the post-measurement assertion:
+    # older writers required a new timestamp even on a valid idle pass.
+    index = index.replace("""fn network_config(
+        st: &SharedState,
+        net: ChainNet,
+        projections: Vec<Projection>,
+    )""", "fn supervisor(st: &SharedState, net: ChainNet, projections: Vec<Projection>)")
+    index = index.replace("network_config(&st,", "supervisor(&st,")
+    index = index.replace("""c.full_history
+                        && c.folded_at.is_some()
+                        && (if advancing {
+                            c.folded_at > publication
+                        } else {
+                            c.folded_at >= publication
+                        }),""", "c.full_history && c.folded_at > publication,")
+
     return {
         "loopback RPC": section(index, "struct ScratchDb", "fn state_over("),
         # Shop renamed its configuration type during supervisor extraction.
@@ -57,7 +82,7 @@ def harness(ref):
             section(index, "mod supervisor {", "async fn published(pool:", "    ")
             .replace("NetworkConfig, Projection}", "Projection, Supervisor}")
             .replace("NetworkConfig", "Supervisor"),
-            section(index, "async fn benchmark_shared_idle_heads(", "async fn benchmark_shared_idle_heads(", "    "),
+            heads_section,
             section(index, "async fn run_idle_heads(", "async fn measure_committee_supervisor(", "    "),
         ),
         # Conformance tests widened visibility without changing behavior.

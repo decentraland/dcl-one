@@ -68,6 +68,7 @@ class Versions(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 compare(self.old, self.new)
         self.assertTrue(run.call_args.kwargs["start_new_session"])
+        self.assertEqual(child.communicate.call_args_list[0].kwargs["timeout"], 1200)
         kill.assert_called_once_with(child.pid, MODULE["signal"].SIGKILL)
         self.assertIn("partial trace", log.getvalue())
 
