@@ -29,7 +29,7 @@ flowchart LR
   end
   subgraph PostUpdate
     direction LR
-    ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> TP[bevy TransformPropagate]
+    ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> TP[bevy TransformPropagate] --> BC[Broadcast]
   end
   Update --> PostUpdate
 ```
@@ -123,7 +123,14 @@ Each pass of the loop runs four chained sets (`SceneLoopSets`):
    stamped with the scene's origin, and the scene's in-flight slot is freed.
 3. **`Lifecycle`**: `process_scene_entity_lifecycle` spawns bevy entities for the scene's
    newborn entity ids and despawns the dead, recording the dead in `DeletedSceneEntities` for
-   this pass.
+   this pass. In the same set, and in no order against it, `send_scene_messages` queues the
+   scenes' outgoing comms messages and `comms::publish_outgoing_messages` (chained after it)
+   publishes what is queued on the connected LiveKit rooms. They sit in `Lifecycle` so that they
+   read the `RpcCallEvent`s `ReceiveFromScene` wrote in this pass. Natively the messages then
+   leave before the loop's sleep to the frame deadline; on the web the publish tasks still
+   advance in `First`. Websocket and archipelago transports still flush in `Update`. Another
+   crate adds a system to the loop with `SceneLoopSchedule::add_systems`, while building its
+   plugin.
 4. **`UpdateWorld`**: one generated system per registered SDK component converts each delta
    into a bevy component (`C: TryFrom<D>`) on the matching entity. Registration is
    `add_crdt_lww_component` or `add_crdt_go_component` in `update_world`; the registration adds
@@ -163,14 +170,22 @@ a system in this set); see the
 while in flight, broken, or blocked (unless it is the system scene), and is not sent twice in
 one frame. A scene that has not replied for ten seconds is marked broken and its slot freed.
 
+Inbound LiveKit messages can reach the loop the frame they arrive: the room systems (room
+events, then participant payloads into the transport channels) run in `Init`, and the transport
+update that turns them into players and scene messages runs in `Input`. A payload goes straight
+into the channel only when every earlier send into the channels has completed and the channel
+has room; otherwise a task sends it, which can land a frame later (on the web, always).
+Websocket and Pulse transports are not covered by this.
+
 Everything downstream of the loop reads bevy components. A system that needs scene data never
 reads the CRDT store directly; it queries the component the `UpdateWorld` system wrote.
 
 ## PostUpdate
 
-`PostUpdateSets` is one chain, constrained to run after `GltfLinkSet` and bevy's animation
-transitions, and before bevy's `TransformPropagate` and the scene lifecycle. It is the single
-index of every ordering point around the avatar, camera and collider transform pipeline:
+`PostUpdateSets` is the single index of every ordering point around the avatar, camera and
+collider transform pipeline. Its variants up to `PostProcessing` are one chain, constrained to run
+after `GltfLinkSet` and bevy's animation transitions, and before bevy's `TransformPropagate` and
+the scene lifecycle. `Broadcast` runs after `TransformPropagate`:
 
 | Variant | Purpose |
 |---|---|
@@ -185,6 +200,8 @@ index of every ordering point around the avatar, camera and collider transform p
 | `AttachSync` | Avatar-attach and scene-proxy position sync |
 | `Billboard` | Billboard orientation, facing this frame's camera |
 | `CameraFit` | Geometry fitted to a camera's final projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
+| `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
+| `Broadcast` | The local player's frame as it goes out, from the pose `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the frame before's: `broadcast_position`, the player's teleports offered to the Pulse pacer, and the debug self replica's own sender |
 
 A system that needs a position in `PostUpdate` goes `.in_set(PostUpdateSets::X)` as a
 producer or `.after(PostUpdateSets::X)` as a consumer. If an ordering point is genuinely
@@ -194,6 +211,15 @@ in a feature crate.
 Outside the chain, `report_finished_clips` (`update_world/animation.rs`) runs after bevy's
 animation systems (`.after(anim_last_system!())`), where a clip's end is known in the frame it
 happens. It tells the scene, and reads no transform.
+
+The player's frame goes out at the end of `PostUpdate`, so that its pose, velocity and time
+stamp are of one frame. In `Broadcast`, `broadcast_position` (`comms/broadcast_position.rs`)
+queues the movement on the Pulse outbox, and the Pulse plugin offers the player's teleports to
+its pacer. The Pulse outbox is drained a second time after `Broadcast`, so the movement goes to
+the server in the frame it was taken in. That drain lets out what the pacer allows first, then
+the movement: a teleport made anywhere in `Update` goes ahead of the first movement from its new
+position, and peers snap to it instead of gliding. The debug self replica (`avatar/self_replica`)
+runs a sender of its own in `Broadcast` and reads nothing from the transports.
 
 One known gap: bevy's `UiSystem::Layout` also runs in `PostUpdate` before `TransformPropagate`
 and is unordered against this chain. A system that writes UI `Node` fields from world-space data

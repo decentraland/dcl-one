@@ -736,6 +736,18 @@ impl Config {
 
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        if self.node.fleet_jobs_standby {
+            anyhow::ensure!(
+                !self.node.fleet_jobs_enabled,
+                "FLEET_JOBS_STANDBY is for an API replica: set FLEET_JOBS_ENABLED=false, or unset it on the primary"
+            );
+            // Without leases an eligible job runs unconditionally: every job
+            // would run here and on the primary at once.
+            anyhow::ensure!(
+                self.node.job_leases_enabled,
+                "FLEET_JOBS_STANDBY requires JOB_LEASES_ENABLED=true"
+            );
+        }
         if Self::non_empty(&self.worlds.nats_url).is_none() {
             anyhow::ensure!(
                 Self::non_empty(&self.worlds.archipelago_control_v4_audience).is_none(),
@@ -744,6 +756,10 @@ impl Config {
             anyhow::ensure!(
                 !self.node.comms_cleanup_standby,
                 "COMMS_CLEANUP_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                !self.node.fleet_jobs_standby,
+                "FLEET_JOBS_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
                 self.worlds.serve_standalone,

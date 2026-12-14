@@ -193,27 +193,39 @@ describe("the collectibles grid", () => {
     expect(screen.queryByRole("combobox", { name: "Collection" })).toBeNull();
   });
 
-  it("lists the categories under Shop All, and the browsed category pressed again shows every category", async () => {
+  it("lists the categories under Shop All, closes the browsed one pressed, keeping it, and Shop All pressed shows every category", async () => {
     items("/shop/items?category=wearable");
     await screen.findAllByTestId("card");
-    expect(screen.getByRole("button", { name: /^Shop All/ })).toHaveAttribute("aria-expanded", "true");
+    // The design's Shop All: always open, with no chevron.
+    const shopAll = screen.getByRole("button", { name: "Shop All" });
+    expect(shopAll).not.toHaveAttribute("aria-expanded");
+    expect(shopAll).toHaveAttribute("aria-pressed", "false");
     // Without the Marketplace the LAND page sends the visitor to the Overview: no Lands row leads there.
     expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
     const wearables = screen.getByRole("button", { name: "Wearables" });
     expect(wearables).toHaveAttribute("aria-pressed", "true");
     expect(wearables).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(wearables);
+    expect(wearables).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("where").textContent).toContain("category=wearable");
+    fireEvent.click(shopAll);
     await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("category=wearable"));
-    expect(screen.getByRole("button", { name: "Wearables" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "Shop All" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("the browsed category pressed with a sub-category picked drops only the sub-category", async () => {
+  it("the browsed category pressed with a sub-category picked closes and opens again, keeping both", async () => {
     items("/shop/items?category=wearable&subCategory=Hat");
     await screen.findAllByTestId("card");
-    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("subCategory"));
+    const wearables = screen.getByRole("button", { name: "Wearables" });
+    // The picked row's groups open as the page loads: Hat sits in Accessories.
+    expect(screen.getByRole("button", { name: "Accessories" })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(wearables);
+    expect(wearables).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(wearables);
+    expect(wearables).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("where").textContent).toContain("category=wearable");
-    expect(screen.getByRole("button", { name: "Wearables" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("where").textContent).toContain("subCategory=Hat");
+    expect(screen.getByRole("button", { name: "Hat" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("offers the Lands row with the Marketplace, and not in the app's web view, as the Shop's LAND tab", async () => {

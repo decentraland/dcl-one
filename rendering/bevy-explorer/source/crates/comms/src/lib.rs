@@ -13,6 +13,11 @@ mod gait;
 pub mod global_crdt;
 #[cfg(feature = "livekit")]
 pub mod livekit;
+/// Publishes the messages queued on the LiveKit rooms; without LiveKit there is none to publish.
+#[cfg(feature = "livekit")]
+pub use livekit::room::plugin::process_network_message as publish_outgoing_messages;
+#[cfg(not(feature = "livekit"))]
+pub fn publish_outgoing_messages() {}
 pub mod moderation;
 mod movement_animation;
 pub mod nearby_mutes;
@@ -68,7 +73,7 @@ use self::{
     global_crdt::GlobalCrdtPlugin,
     profile::UserProfilePlugin,
     pulse::{
-        from_movement, scene_animation_input,
+        input_state,
         transport::{FrameKind, PulseFrame, PulseReliability},
         LocalEmote, PulseCtx,
     },
@@ -314,37 +319,10 @@ impl Broadcast for rfc4::Movement {
     }
 
     fn to_pulse(&self, ctx: &mut PulseCtx) -> Option<PulseFrame> {
-        // Outside the grid the stale state is dropped too, so no emote or handshake carries it.
-        let Some(mut state) = from_movement(self, ctx.grid) else {
-            *ctx.last_state = None;
-            return None;
-        };
-        state.scene_animation = self
-            .scene_driven_animation
-            .as_ref()
-            .and_then(|anim| scene_animation_input(anim, ctx.scene_content, ctx.now));
-        // A clip that cannot be named yet (its registration has to wait) must not lend its speed,
-        // loop or seek to the clip the server holds: this input restates the last one sent, and
-        // a later input names the new clip.
-        if state
-            .scene_animation
-            .as_ref()
-            .is_some_and(|anim| anim.clip.is_none())
-        {
-            state.scene_animation = ctx
-                .last_state
-                .as_ref()
-                .and_then(|sent| sent.scene_animation.clone());
-        }
-        // Cache the full state so a following emote can attach it — the Pulse server rejects an
-        // `EmoteStart` with a null `player_state` — and the next handshake can carry it. Without
-        // this send's seek and sounds: those belong to this send alone.
-        let mut cached = state.clone();
-        if let Some(anim) = &mut cached.scene_animation {
-            anim.playback_time = None;
-            anim.sounds.clear();
-        }
-        *ctx.last_state = Some(cached);
+        // The full state is cached in `last_state`, so a following emote can attach it — the Pulse
+        // server rejects an `EmoteStart` with a null `player_state` — and the next handshake can
+        // carry it.
+        let state = input_state(self, ctx.grid, ctx.scene_content, ctx.last_state, ctx.now)?;
         Some(PulseFrame {
             bytes: pulse_proto::ClientMessage {
                 message: Some(pulse_proto::client_message::Message::Input(

@@ -64,8 +64,11 @@ message PlayerState {
 //
 // A clip or a sound is a file of a scene, named by a key in place of its two hashes. In
 // PlayerStateInput the key is an index the sender registered (SceneContentRegistration); an index
-// the server does not hold, or no `clip`, keeps the clip it holds. From the server the key is an id the server
-// has told the observer (SceneContentKey).
+// the server does not hold, or no `clip`, keeps the clip it holds. An index above every one
+// registered, for the clip or a sound, waits for its registration: the input changes nothing of
+// the animation, and when the registration of the highest index it names arrives while the
+// sender's inputs still name its clip, the server takes it in as a change made when it arrived. From the server the key is an id the server has told the
+// observer (SceneContentKey).
 //
 // A state the server sends carries it only to an observer that set the scene-animation bit of
 // `protocol_features` (1 << 5).

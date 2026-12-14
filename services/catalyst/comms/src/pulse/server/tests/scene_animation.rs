@@ -290,39 +290,189 @@ fn a_seek_and_sounds_are_sent_once_with_their_counts() {
     assert_eq!(sent_animation(&srv.simulate(1450)), None);
 }
 
-/// an input can outrun the registration of the file it names: it keeps the clip the server holds,
-/// and the same input after the registration takes effect
+/// The content hash of the clip subject 1 plays.
+fn held_clip(srv: &PulseServer) -> Option<String> {
+    let held = srv.board.try_read(1)?.scene_animation.clone();
+    held.clip
+        .as_ref()
+        .map(|clip| clip.content.content_hash.to_string())
+}
+
+/// An input, which is not sent reliably, can outrun the registration of the file it names. It
+/// keeps the clip the server holds, whole; when the registration arrives the subject plays the
+/// new clip, and an observer is sent it as a change made when and where that input asked for it.
 #[test]
-fn an_index_the_server_does_not_hold_keeps_the_held_clip() {
+fn a_clip_named_before_its_registration_plays_from_when_it_was_named() {
     let mut srv = observed_pair();
     let unknown = CLIPS.len() as u32 + 1;
-    let seq = srv.board.last_seq(1);
-
-    // nothing held: no clip, and a sound of an unknown index is dropped
-    let early = SceneAnimation {
-        playback_time: Some(0.5),
-        sounds: vec![unknown],
-        ..clip(unknown)
+    let moved = |position_x: u32| {
+        client_msg(client_message::Message::Input(PlayerStateInput {
+            state: Some(PlayerState {
+                scene_animation: Some(SceneAnimation {
+                    speed: Some(spec::SCENE_ANIMATION_SPEED.encode(1.5)),
+                    ..clip(unknown)
+                }),
+                position_x,
+                ..valid_state(0)
+            }),
+        }))
     };
-    srv.dispatch(1, 0, &input(Some(early)), 0, 1200);
+    let start = valid_state(0).position_x;
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    srv.simulate(1250);
+    let walking = srv.board.try_read(1).unwrap().scene_animation.clone();
+
+    // the new clip lends the held one nothing while it waits
+    srv.dispatch(1, 0, &moved(start + 1), 0, 1300);
+    srv.dispatch(1, 0, &moved(start + 2), 0, 1320);
+    assert!(Arc::ptr_eq(
+        &srv.board.try_read(1).unwrap().scene_animation,
+        &walking
+    ));
+    assert_eq!(sent_changes(&srv.simulate(1350)), Some(Vec::new()));
+
+    let seq = srv.board.last_seq(1);
+    srv.dispatch(1, 0, &registration(unknown, "run"), 0, 1360);
+    assert_eq!(srv.board.last_seq(1), seq + 1, "the registration plays it");
+    assert_eq!(held_clip(&srv).as_deref(), Some("run"));
+
+    let out = srv.simulate(1400);
+    assert_eq!(sent_keys(&out), [(id(&srv, unknown), "run".to_string())]);
+    let changes = sent_changes(&out).expect("a delta");
+    let [change] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    // made at 1300, where the subject was then, though the delta's own state is the newest
+    assert_eq!(change.age_ms, 60);
+    assert_eq!(change.position_x, Some(start + 1));
+    let animation = change.animation.as_ref().unwrap();
+    assert_eq!(animation.clip, Some(id(&srv, unknown)));
     assert_eq!(
-        srv.board.last_seq(1),
-        seq,
-        "nothing plays, so nothing changed"
+        animation.speed,
+        Some(spec::SCENE_ANIMATION_SPEED.encode(1.5))
     );
 
-    // a clip held: it stays
+    // the inputs that follow name a clip the server now plays
+    srv.dispatch(1, 0, &moved(start + 2), 0, 1420);
+    assert_eq!(srv.board.last_seq(1), seq + 1);
+}
+
+/// A sender that plays something else before the registration arrives no longer waits for it: the
+/// late registration changes nothing by itself.
+#[test]
+fn a_clip_no_longer_named_is_not_played_by_its_registration() {
+    let mut srv = observed_pair();
+    let unknown = CLIPS.len() as u32 + 1;
+
+    // nothing held: no clip, and nothing changed
+    let seq = srv.board.last_seq(1);
+    srv.dispatch(1, 0, &input(Some(clip(unknown))), 0, 1200);
+    assert_eq!(srv.board.last_seq(1), seq);
+
     srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1210);
-    srv.dispatch(1, 0, &input(Some(clip(unknown))), 0, 1220);
+    assert_eq!(srv.board.last_seq(1), seq + 1);
+    srv.dispatch(1, 0, &registration(unknown, "run"), 0, 1230);
+    assert_eq!(srv.board.last_seq(1), seq + 1);
+    assert_eq!(held_clip(&srv).as_deref(), Some("walk"));
+
+    // an input that names it once registered plays it as any clip
+    srv.dispatch(1, 0, &input(Some(clip(unknown))), 0, 1240);
+    assert_eq!(held_clip(&srv).as_deref(), Some("run"));
+    let changes = sent_changes(&srv.simulate(1250)).expect("a delta");
+    let last = changes.last().expect("the clip changed");
+    assert_eq!(last.age_ms, 0, "made when the input named it, registered");
+    assert_eq!(
+        last.animation.as_ref().and_then(|animation| animation.clip),
+        Some(id(&srv, unknown))
+    );
+}
+
+/// A new clip's own new sounds are named by indices registered after the clip's. The input waits
+/// for the last of them, through the inputs that name the clip without the sounds, and the clip
+/// then plays with its sounds as a change made when that input arrived.
+#[test]
+fn a_clip_and_its_sounds_wait_for_the_last_of_their_registrations() {
+    let mut srv = observed_pair();
+    let run = CLIPS.len() as u32 + 1;
+    let splash = run + 1;
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    srv.simulate(1250);
+
+    let seq = srv.board.last_seq(1);
+    let with_sound = SceneAnimation {
+        sounds: vec![splash],
+        ..clip(run)
+    };
+    srv.dispatch(1, 0, &input(Some(with_sound)), 0, 1300);
+    srv.dispatch(1, 0, &input(Some(clip(run))), 0, 1310);
+    srv.dispatch(1, 0, &registration(run, "run"), 0, 1320);
+    assert_eq!(srv.board.last_seq(1), seq, "the sound is not registered");
+    assert_eq!(held_clip(&srv).as_deref(), Some("walk"));
+    srv.dispatch(1, 0, &registration(splash, "splash"), 0, 1321);
     assert_eq!(srv.board.last_seq(1), seq + 1);
 
-    srv.dispatch(1, 0, &registration(unknown, "run"), 0, 1230);
-    srv.dispatch(1, 0, &input(Some(clip(unknown))), 0, 1240);
-    let held = srv.board.try_read(1).unwrap().scene_animation.clone();
+    let changes = sent_changes(&srv.simulate(1350)).expect("a delta");
+    let [change] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(change.age_ms, 21);
+    let animation = change.animation.as_ref().unwrap();
+    assert_eq!(animation.clip, Some(id(&srv, run)));
+    assert_eq!(animation.sounds, [id(&srv, splash)]);
+    assert_eq!(animation.sound_count, Some(1));
+}
+
+/// A sound named before its registration waits for it, though its clip plays already.
+#[test]
+fn a_sound_named_before_its_registration_plays_when_it_arrives() {
+    let mut srv = observed_pair();
+    let splash = CLIPS.len() as u32 + 1;
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    srv.simulate(1250);
+
+    let seq = srv.board.last_seq(1);
+    let with_sound = SceneAnimation {
+        sounds: vec![splash],
+        ..clip(WALK)
+    };
+    srv.dispatch(1, 0, &input(Some(with_sound)), 0, 1300);
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1310);
+    assert_eq!(srv.board.last_seq(1), seq);
+    srv.dispatch(1, 0, &registration(splash, "splash"), 0, 1320);
+    assert_eq!(srv.board.last_seq(1), seq + 1);
+
+    let changes = sent_changes(&srv.simulate(1350)).expect("a delta");
+    let [change] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(change.age_ms, 20);
     assert_eq!(
-        held.clip.as_ref().map(|c| &*c.content.content_hash),
-        Some("run")
+        change.animation,
+        Some(SceneAnimation {
+            sounds: vec![id(&srv, splash)],
+            sound_count: Some(1),
+            ..Default::default()
+        })
     );
+}
+
+/// An index below one already registered can never be registered: an input that names it does
+/// not wait, and plays the file of the held clip with its own codes.
+#[test]
+fn an_index_that_can_no_longer_be_registered_keeps_the_held_file() {
+    let mut srv = observed_pair();
+    let skipped = CLIPS.len() as u32 + 1;
+    srv.dispatch(1, 0, &registration(skipped + 1, "run"), 0, 1190);
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    let faster = spec::SCENE_ANIMATION_SPEED.encode(2.0);
+    let named = SceneAnimation {
+        speed: Some(faster),
+        ..clip(skipped)
+    };
+    srv.dispatch(1, 0, &input(Some(named)), 0, 1210);
+    assert_eq!(held_clip(&srv).as_deref(), Some("walk"));
+    let held = srv.board.try_read(1).unwrap().scene_animation.clone();
+    assert_eq!(held.clip.as_ref().map(|clip| clip.speed), Some(faster));
 }
 
 /// an index names one file for the whole connection, and only the latest 256 are held

@@ -206,6 +206,8 @@ const messages = {
     '캘린더에 추가',
     'カレンダーに追加'
   ],
+  Share: ['Compartir', 'Partager', '分享', '공유', '共有'],
+  'Share on X': ['Compartir en X', 'Partager sur X', '分享到 X', 'X에 공유', 'Xで共有'],
   'Copy link': ['Copiar enlace', 'Copier le lien', '复制链接', '링크 복사', 'リンクをコピー'],
   Copied: ['Copiado', 'Copié', '已复制', '복사됨', 'コピーしました'],
   'Copied!': ['¡Copiado!', 'Copié !', '已复制！', '복사했어요!', 'コピーしました！'],

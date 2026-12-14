@@ -585,6 +585,7 @@ mod tests {
                     }),
                     teleport: true,
                     timestamp,
+                    receipt: None,
                 },
             );
         };
@@ -748,6 +749,7 @@ mod tests {
             }),
             teleport: true,
             timestamp: 1.0,
+            receipt: None,
         };
         for message in [PlayerMessage::Joined, arrival] {
             sender

@@ -69,10 +69,117 @@ impl SceneContentTable {
 #[derive(Debug, Clone, Default)]
 pub struct SceneContentRegistry {
     entries: std::collections::VecDeque<(u32, Arc<SceneContent>)>,
+    /// The animation of an input that names a file by an index the connection has not registered
+    /// yet.
+    awaited: Option<AwaitedClip>,
+}
+
+/// When and where a subject made an animation change that the server took in only later, once the
+/// files it names were registered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChangeMoment {
+    pub server_tick: u32,
+    pub parcel: i32,
+    pub position_x: u32,
+    pub position_y: u32,
+    pub position_z: u32,
+    pub velocity_x: u32,
+    pub velocity_y: u32,
+    pub velocity_z: u32,
+    pub rotation_y: u32,
+}
+
+impl ChangeMoment {
+    /// A snapshot's own tick and pose.
+    pub fn of_snapshot(snapshot: &PeerSnapshot) -> Self {
+        Self {
+            server_tick: snapshot.server_tick,
+            parcel: snapshot.parcel,
+            position_x: snapshot.position_x,
+            position_y: snapshot.position_y,
+            position_z: snapshot.position_z,
+            velocity_x: snapshot.velocity_x,
+            velocity_y: snapshot.velocity_y,
+            velocity_z: snapshot.velocity_z,
+            rotation_y: snapshot.rotation_y,
+        }
+    }
+
+    /// An input that arrived at `server_tick`.
+    pub fn of(server_tick: u32, state: &PlayerState) -> Self {
+        Self {
+            server_tick,
+            parcel: state.parcel_index,
+            position_x: state.position_x,
+            position_y: state.position_y,
+            position_z: state.position_z,
+            velocity_x: state.velocity_x,
+            velocity_y: state.velocity_y,
+            velocity_z: state.velocity_z,
+            rotation_y: state.rotation_y,
+        }
+    }
+}
+
+/// The animation of an input that named a file, its clip or a sound, by an index its connection
+/// had not registered: what the input asked to play, and when and where.
+#[derive(Debug, Clone)]
+struct AwaitedClip {
+    /// The highest of those indices: registrations come in rising order, so its registration is
+    /// the last the input waits for.
+    index: u32,
+    animation: SceneAnimation,
+    moment: ChangeMoment,
 }
 
 impl SceneContentRegistry {
     pub const CAPACITY: u32 = 256;
+
+    /// Whether a registration may still bring `index`: it is above every index registered. The
+    /// registration goes reliably and the input that names it does not, so the input can come
+    /// first.
+    fn may_register(&self, index: u32) -> bool {
+        index > self.entries.back().map_or(0, |(last, _)| *last)
+    }
+
+    /// The highest index `animation` names, as its clip or a sound, that a registration may still
+    /// bring.
+    fn awaited_index(&self, animation: &SceneAnimation) -> Option<u32> {
+        let named = animation.clip.iter().chain(&animation.sounds).copied();
+        named.filter(|index| self.may_register(*index)).max()
+    }
+
+    /// Take in the animation of an input that arrived at `moment`. One that names a file by an
+    /// index a registration may still bring waits for the highest such index, with its seek and
+    /// sounds. The wait lasts while the inputs name the same clip, as the ones after it do,
+    /// without its seek and sounds. Any other input ends the wait: the sender plays something
+    /// else by now.
+    pub fn note_input(
+        &mut self,
+        animation: Option<&SceneAnimation>,
+        moment: impl FnOnce() -> ChangeMoment,
+    ) {
+        let Some(animation) = animation else {
+            self.awaited = None;
+            return;
+        };
+        let waits = self.awaited.as_ref();
+        if waits.is_some_and(|waits| waits.animation.clip == animation.clip) {
+            return;
+        }
+        self.awaited = self.awaited_index(animation).map(|index| AwaitedClip {
+            index,
+            animation: animation.clone(),
+            moment: moment(),
+        });
+    }
+
+    /// The animation that waited for `index`, now registered, with when and where its input
+    /// asked for it.
+    pub fn take_awaited(&mut self, index: u32) -> Option<(SceneAnimation, ChangeMoment)> {
+        let awaited = self.awaited.take_if(|awaited| awaited.index == index)?;
+        Some((awaited.animation, awaited.moment))
+    }
 
     /// Hold `content` under `index`, retiring the indices [`Self::CAPACITY`] or more below it.
     /// `false` for an index that is 0 or not above every one registered before: an index names
@@ -82,6 +189,8 @@ impl SceneContentRegistry {
             return false;
         }
         self.entries.push_back((index, content));
+        // a lower index can no longer be registered
+        self.awaited.take_if(|awaited| awaited.index < index);
         while self
             .entries
             .front()
@@ -128,13 +237,18 @@ pub struct SceneAnimationState {
 impl SceneAnimationState {
     /// What the subject plays after an input that carries `input`: no clip when it carries none,
     /// the held clip's file when it names an index `registered` does not hold (none if no clip is
-    /// held), and a seek or sounds only while a clip plays. Returns `held` itself when nothing
-    /// changes.
+    /// held), and a seek or sounds only while a clip plays. An input that names a file, its clip
+    /// or a sound, by an index a registration may still bring changes nothing of the animation: it
+    /// is taken in when the last of those registrations arrives
+    /// ([`SceneContentRegistry::take_awaited`]). Returns `held` itself when nothing changes.
     pub fn after_input(
         held: &Arc<Self>,
         input: Option<&SceneAnimation>,
         registered: &SceneContentRegistry,
     ) -> Arc<Self> {
+        if input.is_some_and(|input| registered.awaited_index(input).is_some()) {
+            return held.clone();
+        }
         let clip = input.and_then(|input| {
             let content = input
                 .clip
@@ -217,6 +331,9 @@ pub struct PeerSnapshot {
     pub emote: Option<EmoteState>,
 
     pub scene_animation: Arc<SceneAnimationState>,
+    /// When and where the subject made the animation change this snapshot brings, when that is
+    /// not this snapshot's own tick and pose: the change waited for a registration.
+    pub animation_moment: Option<ChangeMoment>,
 
     pub realm: Option<Arc<str>>,
 
@@ -530,6 +647,7 @@ impl PeerSnapshotPublisher<'_> {
             is_teleport: false,
             emote: emote_state,
             scene_animation,
+            animation_moment: None,
             realm: realm.map(Arc::from),
             last_teleport_seq: 0,
         };
@@ -598,6 +716,7 @@ impl PeerSnapshotPublisher<'_> {
             is_teleport: true,
             emote: None,
             scene_animation,
+            animation_moment: None,
             realm: Some(Arc::from(realm.as_str())),
             last_teleport_seq: 0,
         };

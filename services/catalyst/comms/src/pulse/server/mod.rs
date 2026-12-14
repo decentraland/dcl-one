@@ -7,9 +7,9 @@ use prost::Message as _;
 use sha2::{Digest, Sha256};
 
 use crate::protocol::pulse::decentraland::pulse::{
-    ClientMessage, EmoteStopReason, HandshakeResponse, PlayerInitialState, SceneListenerAoi,
-    SceneListenerHandshakeRequest, SceneListenerUpdate, ServerMessage, client_message,
-    server_message,
+    ClientMessage, EmoteStopReason, HandshakeResponse, PlayerInitialState, SceneAnimation,
+    SceneListenerAoi, SceneListenerHandshakeRequest, SceneListenerUpdate, ServerMessage,
+    client_message, server_message,
 };
 use crate::pulse::handshake::{VerifiedHandshake, verify_handshake_bytes};
 use crate::pulse::hardening::{
@@ -30,8 +30,8 @@ use crate::pulse::simulation::{
     HandshakeProtocol, OutgoingMessage, PacketMode, PeerConnectionState, PeerSimulation, PeerState,
 };
 use crate::pulse::snapshot::{
-    EmoteInput, IdentityBoard, PeerSnapshotPublisher, ProfileBoard, SceneContentTable,
-    SnapshotBoard, TickBoards,
+    ChangeMoment, EmoteInput, IdentityBoard, PeerSnapshotPublisher, ProfileBoard,
+    SceneAnimationState, SceneContentTable, SnapshotBoard, TickBoards,
 };
 use crate::pulse::transport::webtransport::{WtConfig, WtHost};
 use crate::pulse::transport::{Event, Host, HostConfig, Packet, Transports};
@@ -1110,6 +1110,11 @@ impl PulseServer {
                 if !validate::player_state(&state, &self.encoder) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
                 }
+                self.board
+                    .scene_content_mut(peer)
+                    .note_input(state.scene_animation.as_ref(), || {
+                        ChangeMoment::of(now, &state)
+                    });
                 if self.board.try_read(peer).is_some_and(|current| {
                     current.matches_player_state(&state, self.board.scene_content(peer))
                 }) {
@@ -1180,6 +1185,13 @@ impl PulseServer {
                 {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
                 }
+                let awaited = self
+                    .board
+                    .scene_content_mut(peer)
+                    .take_awaited(registration.index);
+                if let Some((animation, moment)) = awaited {
+                    self.publish_awaited_clip(peer, now, &animation, moment);
+                }
                 Action::Applied
             }
             client_message::Message::ProfileAnnouncement(p) => {
@@ -1201,6 +1213,40 @@ impl PulseServer {
             | client_message::Message::ApplicationLeave(_)
             | client_message::Message::ApplicationSend(_) => Action::Ignore,
         }
+    }
+
+    /// The last registration an input's animation waited for has arrived while the subject's
+    /// inputs still name its clip: the subject plays it from now, as a change it made when that
+    /// input asked for it. A teleport is left to its first input, which brings the clip.
+    fn publish_awaited_clip(
+        &mut self,
+        peer: u32,
+        now: u32,
+        animation: &SceneAnimation,
+        moment: ChangeMoment,
+    ) {
+        let Some(current) = self.board.try_read(peer).cloned() else {
+            return;
+        };
+        if current.is_teleport {
+            return;
+        }
+        let scene_animation = SceneAnimationState::after_input(
+            &current.scene_animation,
+            Some(animation),
+            self.board.scene_content(peer),
+        );
+        if Arc::ptr_eq(&scene_animation, &current.scene_animation) {
+            return;
+        }
+        let played = crate::pulse::snapshot::PeerSnapshot {
+            seq: self.board.last_seq(peer).wrapping_add(1),
+            server_tick: now,
+            scene_animation,
+            animation_moment: Some(moment),
+            ..current
+        };
+        self.board.publish(peer, played);
     }
 
     fn publish_emote_stop(&mut self, peer: u32, now: u32, reason: EmoteStopReason) {

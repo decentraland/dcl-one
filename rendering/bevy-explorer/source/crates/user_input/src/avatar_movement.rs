@@ -11,18 +11,18 @@ use common::{
     inputs::MOVE_SET,
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, LocomotionSpeeds,
-        PlayerModifiers, PrimaryPlayerRes, PrimaryUser, SceneDrivenAnim,
-        SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest, EMOTE_TRANSITION_SECONDS,
+        avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, GroundCarry,
+        LocomotionSpeeds, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes, PrimaryUser,
+        SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest,
+        EMOTE_TRANSITION_SECONDS,
     },
 };
 use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
-            AvatarAnimationState, ColliderLayer, MovementAnimation, PbAvatarLocomotionSettings,
-            PbAvatarMovement, PbAvatarMovementInfo, PbPhysicsCombinedForce,
-            PbPhysicsCombinedImpulse,
+            AvatarAnimationState, MovementAnimation, PbAvatarLocomotionSettings, PbAvatarMovement,
+            PbAvatarMovementInfo, PbPhysicsCombinedForce, PbPhysicsCombinedImpulse,
         },
     },
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
@@ -39,12 +39,10 @@ use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::{
         avatar_modifier_area::InputModifier,
-        mesh_collider::{
-            ColliderId, PreviousColliderTransform, SceneColliderData, GROUND_COLLISION_MASK,
-        },
+        mesh_collider::{slide_avatar, ColliderId, PreviousColliderTransform, SceneColliderData},
         AddCrdtInterfaceExt,
     },
-    ContainingScene, SceneEntity, SceneUpdates,
+    ContainerEntity, ContainingScene, SceneEntity, SceneUpdates,
 };
 
 pub struct AvatarMovementPlugin;
@@ -69,6 +67,8 @@ impl Plugin for AvatarMovementPlugin {
         );
 
         app.init_resource::<AvatarMovementInfo>();
+        app.init_resource::<GroundCarry>();
+        app.add_event::<PlayerTeleported>();
         app.init_resource::<LastMovementStep>();
         app.register_required_components::<PrimaryUser, LocomotionSpeeds>();
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
@@ -736,10 +736,9 @@ pub(crate) fn apply_movement(
         warn!("move disabling {} colliders", disabled.len());
     }
 
-    let mut position = transform.translation.as_dvec3();
-    let mut time = time_res.delta_secs_f64();
+    let position = transform.translation.as_dvec3();
+    let time = time_res.delta_secs_f64();
     let mut velocity = requested.as_dvec3();
-    let mut steps = 0;
 
     // deliberately penetrating (placed here by movePlayerTo, or a collider appeared around
     // us): don't move deeper into whatever we're inside, but otherwise let the scene walk us out
@@ -756,37 +755,18 @@ pub(crate) fn apply_movement(
         .map(|(e, collider_data)| (e, collider_data.avatar_inside().clone()))
         .collect();
 
-    while steps < 60 && time > 1e-10 {
-        steps += 1;
-        let mut step_time = time;
-        let mut contact_normal = DVec3::ZERO;
-        if movement_control.suppress_clipping.is_empty() {
-            for (e, mut collider_data) in scenes.iter_mut() {
-                if let Some(hit) = collider_data.cast_avatar_nearest_in_scene(
-                    position,
-                    velocity,
-                    step_time,
-                    ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
-                    false,
-                    false,
-                    disabled
-                        .get(&e)
-                        .into_iter()
-                        .chain(inside.get(&e))
-                        .flatten()
-                        .collect(),
-                    -PLAYER_COLLIDER_OVERLAP,
-                ) {
-                    step_time = hit.toi as f64;
-                    contact_normal = hit.normal.as_dvec3();
-                }
-            }
-        }
-
-        position += velocity * step_time + contact_normal * PLAYER_COLLIDER_OVERLAP as f64;
-        velocity = velocity - (velocity.dot(contact_normal).min(0.0) * contact_normal);
-        time -= step_time;
-    }
+    let (position, velocity, steps) = if movement_control.suppress_clipping.is_empty() {
+        slide_avatar(&mut scenes, position, velocity, time, |scene| {
+            disabled
+                .get(&scene)
+                .into_iter()
+                .chain(inside.get(&scene))
+                .flatten()
+                .collect()
+        })
+    } else {
+        (position + velocity * time, velocity, 1)
+    };
 
     debug!(
         "move {:.7} + {:.7} = {:.7} ({steps} iterations)",
@@ -943,19 +923,39 @@ fn is_startup_portable(scene: &RendererSceneContext, portables: &PortableScenes)
 pub struct GroundCollider(pub Option<(Entity, ColliderId, GlobalTransform)>);
 
 fn apply_ground_collider_movement(
-    ground_transforms: Query<(&GlobalTransform, &PreviousColliderTransform)>,
+    ground_transforms: Query<(
+        &GlobalTransform,
+        &PreviousColliderTransform,
+        &ContainerEntity,
+    )>,
+    scenes: Query<&RendererSceneContext>,
     mut player: Query<(&mut Transform, &GroundCollider), With<PrimaryUser>>,
     frame: Res<FrameCount>,
     // mut info: ResMut<AvatarMovementInfo>,
     // time: Res<Time>,
     movement_control: Res<EngineMovementControl>,
+    mut carry: ResMut<GroundCarry>,
+    // How far the ground has moved the player since the last tick of the ground's scene.
+    mut moved_since_tick: Local<Vec3>,
+    mut teleports: EventReader<PlayerTeleported>,
 ) {
+    // A teleport leaves the ground the player stood on: what that ground carried it at is not
+    // sent from the new place.
+    if teleports.read().last().is_some() {
+        carry.velocity = Vec3::ZERO;
+        *moved_since_tick = Vec3::ZERO;
+    }
+
     if movement_control.avatar_physics_suppressed() {
+        carry.velocity = Vec3::ZERO;
+        *moved_since_tick = Vec3::ZERO;
         return;
     }
 
     let Ok((mut transform, GroundCollider(Some((ground_entity, _, _))))) = player.single_mut()
     else {
+        carry.velocity = Vec3::ZERO;
+        *moved_since_tick = Vec3::ZERO;
         return;
     };
 
@@ -965,8 +965,11 @@ fn apply_ground_collider_movement(
             prev_transform,
             updated,
         },
+        container,
     )) = ground_transforms.get(*ground_entity)
     else {
+        carry.velocity = Vec3::ZERO;
+        *moved_since_tick = Vec3::ZERO;
         return;
     };
 
@@ -990,11 +993,22 @@ fn apply_ground_collider_movement(
             transform.translation, new_translation
         );
 
-        if (new_translation - transform.translation).length() < 5.0 {
+        let moved = new_translation - transform.translation;
+        if moved.length() < 5.0 {
             // don't add ground collider movement to external_velocity, else we bounce/slide off everything
             transform.translation = new_translation;
+            *moved_since_tick += moved;
         } else {
             debug!("skipped");
+        }
+    }
+
+    // On a frame the ground's scene ticked, the carry becomes the ground's move over that tick,
+    // over the tick's length; on any other frame it stays as it was.
+    if let Ok(scene) = scenes.get(container.root) {
+        if scene.last_update_frame == frame.0 && scene.last_update_dt > 0.0 {
+            carry.velocity = *moved_since_tick / scene.last_update_dt as f32;
+            *moved_since_tick = Vec3::ZERO;
         }
     }
 }
@@ -1564,6 +1578,50 @@ mod tests {
         hold_physics(&mut app, false);
         run_for(&mut app, player, Vec3::ZERO, 1);
         assert_eq!(velocity_of(&app, player), Vec3::ZERO);
+    }
+
+    /// The ground's carry stays as it was between ticks of the ground's scene, and a teleport
+    /// clears it.
+    #[test]
+    fn a_teleport_clears_what_the_ground_carried_the_player_at() {
+        let mut app = App::new();
+        app.init_resource::<FrameCount>()
+            .init_resource::<EngineMovementControl>()
+            .add_event::<PlayerTeleported>()
+            .insert_resource(GroundCarry { velocity: Vec3::X })
+            .add_systems(PostUpdate, apply_ground_collider_movement);
+        let root = app.world_mut().spawn_empty().id();
+        let ground = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                PreviousColliderTransform {
+                    prev_transform: GlobalTransform::IDENTITY,
+                    updated: u32::MAX,
+                },
+                ContainerEntity {
+                    container: root,
+                    root,
+                    container_id: SceneEntityId::ROOT,
+                },
+            ))
+            .id();
+        let id = ColliderId::new(SceneEntityId::ROOT, None, 0);
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            Transform::default(),
+            GroundCollider(Some((ground, id, GlobalTransform::IDENTITY))),
+        ));
+        let carry = |app: &App| app.world().resource::<GroundCarry>().velocity;
+
+        app.update();
+        assert_eq!(carry(&app), Vec3::X);
+
+        app.world_mut().send_event(PlayerTeleported {
+            position: Vec3::ZERO,
+        });
+        app.update();
+        assert_eq!(carry(&app), Vec3::ZERO);
     }
 
     #[test]

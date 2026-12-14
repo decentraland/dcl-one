@@ -15,8 +15,8 @@ use crate::pulse::interest::{
 };
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::snapshot::{
-    EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState, SceneClip,
-    SceneContent, SnapshotBoard, TickBoards,
+    ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
+    SceneClip, SceneContent, SnapshotBoard, TickBoards,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,7 +322,8 @@ fn animation_content(state: &SceneAnimationState) -> impl Iterator<Item = &Arc<S
 }
 
 /// `moments` as changes, each stating what differs from the one before it (from `from`, for the
-/// first). A moment that is `to` itself carries no pose: the delta states it.
+/// first). A moment that is `to` itself carries no pose: the delta states it. A change that waited
+/// for a registration carries the time and pose its input asked for it at.
 fn chain_animation_changes(
     from: &PeerSnapshot,
     moments: &[&PeerSnapshot],
@@ -336,20 +337,25 @@ fn chain_animation_changes(
         let Some(animation) = animation else {
             continue;
         };
+        let made = moment
+            .animation_moment
+            .or_else(|| (moment.seq != to.seq).then(|| ChangeMoment::of_snapshot(moment)));
         let mut change = SceneAnimationChange {
-            age_ms: to.server_tick.wrapping_sub(moment.server_tick),
+            age_ms: to
+                .server_tick
+                .wrapping_sub(made.map_or(to.server_tick, |made| made.server_tick)),
             animation: Some(animation),
             ..Default::default()
         };
-        if moment.seq != to.seq {
-            change.parcel_index = Some(moment.parcel);
-            change.position_x = Some(moment.position_x);
-            change.position_y = Some(moment.position_y);
-            change.position_z = Some(moment.position_z);
-            change.velocity_x = Some(moment.velocity_x);
-            change.velocity_y = Some(moment.velocity_y);
-            change.velocity_z = Some(moment.velocity_z);
-            change.rotation_y = Some(moment.rotation_y);
+        if let Some(made) = made {
+            change.parcel_index = Some(made.parcel);
+            change.position_x = Some(made.position_x);
+            change.position_y = Some(made.position_y);
+            change.position_z = Some(made.position_z);
+            change.velocity_x = Some(made.velocity_x);
+            change.velocity_y = Some(made.velocity_y);
+            change.velocity_z = Some(made.velocity_z);
+            change.rotation_y = Some(made.rotation_y);
         }
         changes.push(change);
     }

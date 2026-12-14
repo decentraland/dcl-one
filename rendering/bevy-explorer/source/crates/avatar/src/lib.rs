@@ -72,6 +72,8 @@ mod hover_glow;
 mod ik_debug;
 #[cfg(feature = "explorer")]
 pub mod jump_marker;
+#[cfg(feature = "explorer")]
+pub(crate) mod link_sim;
 pub mod mask_material;
 pub mod material_cache;
 #[cfg(feature = "explorer")]
@@ -85,11 +87,17 @@ pub mod point_at_marker;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
+#[cfg(feature = "explorer")]
+pub(crate) mod remote_timeline;
 pub mod spring_bones;
 mod two_bone_ik;
 
 #[cfg(test)]
 mod outline_emission;
+#[cfg(all(test, feature = "explorer"))]
+mod replication_sim;
+#[cfg(feature = "explorer")]
+mod self_replica;
 #[cfg(test)]
 mod tests;
 
@@ -246,6 +254,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_systems(
             Update,
             (
@@ -2284,10 +2293,14 @@ fn process_avatar(
 
         // color the components of wearables
         // wearable_instances is built from the wearables with models, in order
-        let wearable_models = def.wearables.iter().filter_map(|(_, w)| w.model.as_ref());
+        let wearable_models = def
+            .wearables
+            .iter()
+            .filter_map(|(urn, w)| w.model.as_ref().map(|model| (urn, model)));
         let mut spring_chains = Vec::new();
         let mut moved_branches = HashSet::new();
-        for (instance, model) in loaded_avatar.wearable_instances.iter().zip(wearable_models) {
+        for (instance, (urn, model)) in loaded_avatar.wearable_instances.iter().zip(wearable_models)
+        {
             let Some(instance) = instance else {
                 warn!("failed to load instance for wearable");
                 continue;
@@ -2402,6 +2415,7 @@ fn process_avatar(
                 .filter(|joint| seen.insert(*joint))
                 .collect();
             spring_chains.extend(spring_bones::wearable_chains(
+                Some(urn.clone()),
                 &skin_joints,
                 &name_and_parent,
                 |joint| armature_map.get(&joint).map(|target| **target),
