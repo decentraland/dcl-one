@@ -8500,10 +8500,6 @@
           "kind": "regular"
         },
         {
-          "name": "ellipse_gradient.webp",
-          "kind": "regular"
-        },
-        {
           "name": "errors",
           "kind": "directory"
         },
@@ -20479,14 +20475,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/ellipse_gradient.webp",
-      "sha256": "d2d50da712c6c842902750fa8f8592d81a91785e098f497b9728b0c6ea029173",
-      "lfs": {
-        "oid": "d2d50da712c6c842902750fa8f8592d81a91785e098f497b9728b0c6ea029173",
-        "size": 462728
-      }
-    },
-    {
       "path": "library/ui/apps/sites/assets/errors/crew.webp",
       "sha256": "1f15cce39cb3794f5abba0abaa1b6854fac414125cb93a5d5306e613b33d682d",
       "lfs": {
@@ -21408,11 +21396,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.module.css",
-      "sha256": "2fc407956b3847581152d23829f35bd44fe5314bd591ce2ced6b419c7bd6f764"
+      "sha256": "85838ac213e1fe2dbce5c569bda464a2802b6418b3e7a0559c3409f4e8e09b59"
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "291edb7a6f69cd0462c60ee982b91929387d0cad1c13d6f602adae8082627d0f"
+      "sha256": "a7a6561c4c98fdf5d8b8c260ee52a7b5ed7e1001251aa0821c042d2842157618"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -21432,11 +21420,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.module.css",
-      "sha256": "fc3d41fdc99c900d6ffe1ac277fe62ce9412855f0780b7c7086bbc5f3c135c25"
+      "sha256": "c8bce77dcf82411e47365ad9efaf0549edafec04bde2eddcf47a2ae7aba5341a"
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.tsx",
-      "sha256": "2ae4955b35aca8e059f2345e7cc560e93e0c8878fcc2960e9a59026c6001e18b"
+      "sha256": "37b092b2e89b1eecb1f5ac12c453ebfaacee03c7fe83380c620455dc2cde7958"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.module.css",
@@ -21696,7 +21684,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "58cca90bbcb883a29fec9381ce39459520fd61286a8e12d41a7bb7aad54ea583"
+      "sha256": "6556bb38580737ba8c730bc78a65f6cd1f7737ca05afadf4e3a9da065b9dc47b"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
@@ -22208,7 +22196,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "fb86d1cb2080f7292e7d7cfe64457955763545c303acc09f19748ec59bd73245"
+      "sha256": "f9c178fb1b5655558ab77d7cc0ca7866084b51e98f61933ffccc38a2fcaaa6dd"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
@@ -78364,21 +78352,6 @@
     },
     {
       "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "to": "library/ui/apps/sites/assets/ellipse_gradient.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "to": "library/ui/apps/sites/assets/ellipse_gradient.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "to": "library/ui/apps/sites/assets/ellipse_gradient.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/CatchTheVibe.tsx",
       "to": "library/ui/apps/sites/home/CatchTheVibe.module.css",
       "kind": "native:runtime"
     },
@@ -104565,11 +104538,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/download_background.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/ellipse_gradient.webp",
       "kind": "test:asset"
     },
     {
