@@ -1805,7 +1805,7 @@ async fn replay_order(case: &'static str) {
         };
         // A saved branch that changed cannot expose its candidate cursor.
         sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_low,seek_high)
-                VALUES(true,'seed:matic',43,'orphan',38,39)").execute(pool).await.unwrap();
+                VALUES(true,'seed:matic',43,'orphan',41,42)").execute(pool).await.unwrap();
         assert!(chain::scan(pool, &s, net, &rpc, at).await.is_err());
         assert!(positions().await.unwrap().is_empty());
         // Restore the refused-header control for a clean search.
@@ -2685,7 +2685,8 @@ async fn sent_grant_has_one_acknowledgement_across_both_senders_but_still_counts
             500
         );
     }
-    let legacy = alerts::Delivery::new(s.test_endpoint.clone(), "", http).with_activity(Some(s));
+    let legacy =
+        alerts::Delivery::new(s.test_endpoint.clone(), "", http).with_activity(Some(s.clone()));
     assert_eq!(
         legacy
             .run_pass(
@@ -2726,6 +2727,62 @@ async fn sent_grant_has_one_acknowledgement_across_both_senders_but_still_counts
         1
     );
     assert_eq!(posts.load(Ordering::SeqCst), 1);
+    // Different alert IDs can refer to one pre-activation transition.
+    // Exercise both claim orders and a single old source.
+    for (name, offsets) in [
+        ("early", vec![-2, 1]),
+        ("late", vec![1, -2]),
+        ("solo", vec![-2]),
+    ] {
+        for offset in &offsets {
+            sqlx::query(
+                "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at)
+                VALUES('pack_credited',$1,$2,to_timestamp($3::bigint) AT TIME ZONE 'UTC')",
+            )
+            .bind(format!("{name}{offset}"))
+            .bind(json!({"activityKey":name,"stripeEvent":"prior"}))
+            .bind(start + offset)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let pass = legacy
+            .run_pass(
+                &credits,
+                chrono::DateTime::from_timestamp(now + 20, 0)
+                    .unwrap()
+                    .naive_utc(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((pass.sent, pass.skipped), (1, offsets.len() - 1));
+        ledger::intake(pool, &s, start, now + 20).await.unwrap();
+    }
+    assert_eq!(posts.load(Ordering::SeqCst), 4);
+    // The provider clock is a second ahead. The sole source is older
+    // than the bot's intake and must remain with the webhook.
+    sqlx::query("INSERT INTO credits.stripe_events(event_id,type,payload,processed_at) VALUES('skew','payment_intent.succeeded',$1,now())")
+        .bind(json!({"created":start,"livemode":true})).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at)
+          VALUES('pack_credited','skew',$1,to_timestamp($2::bigint) AT TIME ZONE 'UTC')",
+    )
+    .bind(json!({"activityKey":"skew","stripeEvent":"skew"}))
+    .bind(start - 1)
+    .execute(pool)
+    .await
+    .unwrap();
+    let pass = legacy
+        .run_pass(
+            &credits,
+            chrono::DateTime::from_timestamp(now + 25, 0)
+                .unwrap()
+                .naive_utc(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pass.sent, 1);
+    assert_eq!(posts.load(Ordering::SeqCst), 5);
     task.abort();
     db.drop().await;
 }
@@ -2839,8 +2896,12 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
             let result=if q["method"]=="eth_chainId"{json!("0x89")}else{
                 let tag=q["params"][0].as_str().unwrap();
                 let n=if tag=="finalized"{tip}else{u64::from_str_radix(&tag[2..],16).unwrap()};
-                tokio::time::sleep(Duration::from_millis(1250)).await;
-                let time=start+(i64::try_from(n).unwrap()-600)*2;
+                if tip==1005 && tag=="0x3e8" {
+                    return axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":null}));
+                }
+                if tip!=1005 {tokio::time::sleep(Duration::from_millis(10250)).await;}
+                let first=if tip==1005 {999}else{600};
+                let time=start+(i64::try_from(n).unwrap()-first)*2;
                 json!({"number":format!("0x{n:x}"),"hash":format!("0x{n:064x}"),"timestamp":format!("0x{time:x}")})
             };
             axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":result}))
@@ -2865,7 +2926,18 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
     .await
     .unwrap();
     assert_eq!(pending.0, 1000);
-    assert!(pending.1 < 1000);
+    assert_eq!(pending.1, 1000);
+    // Branch B supplies a different cutoff but refuses the anchor. It
+    // must not be possible to use B's answers after switching back to A.
+    height.store(1005, Ordering::SeqCst);
+    assert!(scan().await.unwrap().is_err());
+    let saved: (i64, i64) = sqlx::query_as(
+        "SELECT seek_low,seek_high FROM credits.shop_activity_progress WHERE source='seed:matic'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, (-1, 1000));
     height.store(1010, Ordering::SeqCst);
     test_support::publish(pool, ChainNet::Matic, 610).await;
     scan().await.unwrap().unwrap();

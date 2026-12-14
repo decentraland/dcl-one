@@ -6401,9 +6401,11 @@ For each handoff use a new timestamp within the past 15 minutes. Keep it
 unchanged across ordinary restarts. The writer commits the epoch before
 starting either job. A stale new, future or regressing activation fails
 startup. Each network starts at the last finalized block strictly before
-activation. A private search row records the finalized anchor and
-remaining interval across timeouts. A changed anchor invalidates the search
-before any lane advances. Drain all old senders before activation. In
+activation. A private search row records the first finalized header
+before any numbered probe. The block cadence gives a first guess only.
+Each probe checks the anchor, finality and neighboring timestamps together
+before narrowing the saved interval or installing the lane cursors. A
+failed validation never advances a bound. Drain all old senders before activation. In
 the overlap window, reconcile failed or possibly attempted pending posts,
 sent grouped settlements, sent expiry episodes and old-format grants or reversals first. These
 conditions block a new handoff. A confirmed legacy pack remains part of

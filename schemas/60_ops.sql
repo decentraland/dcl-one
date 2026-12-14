@@ -1576,6 +1576,7 @@ CREATE UNIQUE INDEX shop_activity_input_owner_idx ON credits.shop_activity_input
 CREATE TABLE credits.shop_activity_progress (
     seek_low bigint,
     seek_high bigint,
+    seek_hint bigint,
     revision text,
     live boolean NOT NULL,
     source text NOT NULL,

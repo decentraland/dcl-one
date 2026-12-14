@@ -614,17 +614,19 @@ pub(super) async fn rows(
         .await?)
 }
 
-// A lane cursor is exclusive. Find the last strictly earlier finalized
-// header, including every tie at activation in the first interval. A tip
-// still behind the boundary is itself safe. Bracket from finality before bisecting,
-// outside any database transaction and under the scan's RPC deadline.
-async fn seed_live(
-    pool: &PgPool,
-    s: &Settings,
-    net: ChainNet,
-    rpc: &Rpc<'_>,
-    tip: &crate::chain_index::rpc::BlockHeader,
-) -> Result<()> {
+// The cursor is exclusive. A saved interval only guides the next probe.
+// Publish only after proving consecutive timestamps straddle activation
+// on the same finalized branch, including ties at the boundary.
+#[derive(FromRow)]
+struct Search {
+    anchor: i64,
+    hash: String,
+    low: i64,
+    high: i64,
+    hint: Option<i64>,
+}
+
+async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> Result<i64> {
     let keys = ["sale", "raw", "collection"].map(|lane| format!("{}:{lane}", net.db_name()));
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM credits.shop_activity_progress WHERE live AND source=ANY($1)",
@@ -633,68 +635,116 @@ async fn seed_live(
     .fetch_one(pool)
     .await?;
     if count == 3 {
-        return Ok(());
+        return Ok(i64::try_from(rpc.finalized_header().await?.number)?);
     }
-    // A slow but healthy provider can take several ticks. The search row
-    // is never a coverage cursor. It is cleared on every new live epoch.
     let key = format!("seed:{}", net.db_name());
-    let saved=sqlx::query_as::<_,(i64,String,i64,i64)>(
-        "SELECT position,revision,seek_low,seek_high FROM credits.shop_activity_progress
-         WHERE live AND source=$1 AND EXISTS(SELECT FROM credits.shop_activity_progress WHERE live AND source='epoch' AND position=$2)")
+    let saved=sqlx::query_as::<_,Search>(
+        "SELECT position AS anchor,revision AS hash,seek_low AS low,seek_high AS high,seek_hint AS hint
+         FROM credits.shop_activity_progress WHERE live AND source=$1
+           AND EXISTS(SELECT FROM credits.shop_activity_progress WHERE live AND source='epoch' AND position=$2)")
         .bind(&key).bind(s.activation).fetch_optional(pool).await?;
-    let height = i64::try_from(tip.number)?;
-    let (anchor, hash, mut before, mut through) = saved.unwrap_or_else(|| {
-        (
-            height,
-            tip.hash.clone(),
-            if tip.timestamp < s.activation {
-                height
-            } else {
-                -1
-            },
-            height,
-        )
-    });
-    ensure!(height >= anchor, "finality behind Shop search");
-    while through.abs_diff(before) > 1 {
-        // Bracket backwards from finality then bisect to the first tie.
-        let probe = if before < 0 {
-            (anchor - (anchor - through).saturating_mul(2).max(1)).max(0)
+    let mut search = if let Some(row) = saved {
+        row
+    } else {
+        let tip = rpc.finalized_header().await?;
+        let anchor = i64::try_from(tip.number)?;
+        // Cadence affects the first guess only. Even a single successful
+        // header per tick advances the search. No guessed block is served.
+        let seconds = if net == ChainNet::Matic { 2 } else { 12 };
+        let lag = tip.timestamp.saturating_sub(s.activation);
+        let hint = if lag < 0 {
+            anchor
         } else {
-            before.midpoint(through)
+            (anchor - lag / seconds - 1).max(-1)
         };
-        if rpc.block_header(u64::try_from(probe)?).await?.timestamp < s.activation {
-            before = probe;
-        } else {
-            through = probe;
-        }
         let mut tx = pool.begin().await?;
         super::ledger::fence(&mut tx, s).await?;
-        let advanced=sqlx::query("INSERT INTO credits.shop_activity_progress AS p(live,source,position,revision,seek_low,seek_high)
-            VALUES(true,$1,$2,$3,$4,$5) ON CONFLICT(live,source) DO UPDATE SET seek_low=$4,seek_high=$5
-            WHERE p.position=$2 AND p.revision=$3 AND p.seek_low<=$4 AND p.seek_high>=$5")
-            .bind(&key).bind(anchor).bind(&hash).bind(before).bind(through).execute(&mut *tx).await?;
+        let inserted=sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_low,seek_high,seek_hint)
+            VALUES(true,$1,$2,$3,-1,$2,$4) ON CONFLICT DO NOTHING")
+            .bind(&key).bind(anchor).bind(&tip.hash).bind(hint).execute(&mut *tx).await?;
+        ensure!(inserted.rows_affected() == 1, "concurrent Shop search");
+        tx.commit().await?;
+        Search {
+            anchor,
+            hash: tip.hash,
+            low: -1,
+            high: anchor,
+            hint: Some(hint),
+        }
+    };
+    loop {
+        let probe = search.hint.take().unwrap_or_else(|| {
+            if search.high == 0 {
+                -1
+            } else {
+                search.low.midpoint(search.high)
+            }
+        });
+        let next = (probe.saturating_add(1)).min(search.anchor);
+        // Keep all prerequisites within one header round trip. A failed
+        // read cannot persist any narrower interval, including on resume.
+        let (tip, anchor, left, right) = tokio::try_join!(
+            rpc.finalized_header(),
+            rpc.block_header(u64::try_from(search.anchor)?),
+            rpc.block_header(u64::try_from(probe.max(0))?),
+            rpc.block_header(u64::try_from(next)?)
+        )?;
+        let height = i64::try_from(tip.number)?;
+        let same = anchor.hash == search.hash
+            && height >= search.anchor
+            && (height != search.anchor || tip == anchor)
+            && (probe != search.anchor || left == anchor)
+            && (next != search.anchor || right == anchor);
+        let earlier = probe < 0 || left.timestamp < s.activation;
+        let found = earlier && (right.timestamp >= s.activation || probe == search.anchor);
+        let valid = same
+            && (probe < 0 || left.timestamp <= right.timestamp)
+            && (found
+                || (earlier && next < search.high)
+                || (!earlier && probe > search.low && probe < search.high));
+        let mut tx = pool.begin().await?;
+        super::ledger::fence(&mut tx, s).await?;
+        if !valid || found {
+            let removed = sqlx::query(
+                "DELETE FROM credits.shop_activity_progress WHERE live AND source=$1
+                    AND position=$2 AND revision=$3 AND seek_low=$4 AND seek_high=$5",
+            )
+            .bind(&key)
+            .bind(search.anchor)
+            .bind(&search.hash)
+            .bind(search.low)
+            .bind(search.high)
+            .execute(&mut *tx)
+            .await?;
+            ensure!(removed.rows_affected() == 1, "concurrent Shop search");
+            if valid {
+                sqlx::query(
+                    "INSERT INTO credits.shop_activity_progress(live,source,position)
+                     SELECT true,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
+                )
+                .bind(&keys[..])
+                .bind(probe)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            ensure!(valid, "finalized branch changed during Shop handoff");
+            return Ok(height);
+        }
+        let (low, high) = if earlier {
+            (next, search.high)
+        } else {
+            (search.low, probe)
+        };
+        let advanced=sqlx::query("UPDATE credits.shop_activity_progress SET seek_low=$6,seek_high=$7,seek_hint=NULL
+            WHERE live AND source=$1 AND position=$2 AND revision=$3 AND seek_low=$4 AND seek_high=$5")
+            .bind(&key).bind(search.anchor).bind(&search.hash).bind(search.low).bind(search.high)
+            .bind(low).bind(high).execute(&mut *tx).await?;
         ensure!(advanced.rows_affected() == 1, "concurrent Shop search");
         tx.commit().await?;
+        search.low = low;
+        search.high = high;
     }
-    let same_branch = rpc.block_header(u64::try_from(anchor)?).await?.hash == hash;
-    let mut tx = pool.begin().await?;
-    super::ledger::fence(&mut tx, s).await?;
-    sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source=$1 AND position=$2 AND revision=$3")
-        .bind(&key).bind(anchor).bind(hash).execute(&mut *tx).await?;
-    if same_branch {
-        sqlx::query(
-            "INSERT INTO credits.shop_activity_progress(live,source,position)
-            SELECT true,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
-        )
-        .bind(&keys[..])
-        .bind(before)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    ensure!(same_branch, "finalized branch changed during Shop handoff");
-    Ok(())
 }
 
 pub(super) async fn scan(
@@ -708,12 +758,12 @@ pub(super) async fn scan(
         usage::chain_id(rpc).await? == net.chain_id(),
         "wrong activity chain"
     );
-    let header = rpc.finalized_header().await?;
-    if s.live {
+    let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
-        seed_live(pool, s, net, rpc, &header).await?;
-    }
-    let tip = i64::try_from(header.number)?;
+        live_tip(pool, s, net, rpc).await?
+    } else {
+        i64::try_from(rpc.finalized_header().await?.number)?
+    };
     let now = Utc::now().timestamp();
     observe(pool, s, net, start, tip, now).await?;
     prove(pool, s, net, rpc, now).await

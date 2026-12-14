@@ -143,13 +143,14 @@ async fn decision(
     id: i64,
     at: i64,
     start: i64,
+    created: i64,
     delivered: bool,
 ) -> sqlx::Result<Decision> {
     sqlx::query(
         "INSERT INTO credits.shop_activity_input(live,alert_id,logical_key,epoch,transition,activity_owned,delivered,processed)
         VALUES(true,$1,$2,$3,$4,$5,$6,false) ON CONFLICT DO NOTHING",
     )
-    .bind(id).bind(key).bind(start).bind(at).bind(at>=start && !delivered).bind(delivered)
+    .bind(id).bind(key).bind(start).bind(at).bind(created>=start && at>=start && !delivered).bind(delivered)
     .execute(&mut *conn).await?;
     sqlx::query_as(
         "SELECT alert_id,epoch,transition,activity_owned,delivered
@@ -192,7 +193,7 @@ pub(in super::super) async fn activity_owns(
     // Older writers did not include enough evidence to safely route a
     // grant or reversal. A new overlapping handoff is rejected at startup.
     // The prior owner must still be able to finish those rows.
-    if created < start
+    if (created < start && data.get("activityKey").is_none())
         || (kind == alerts::PACK_CREDITED && data.get("stripeEvent").is_none())
         || (kind == alerts::PACK_REVERSED && data.get("reversalKind").is_none())
     {
@@ -203,7 +204,7 @@ pub(in super::super) async fn activity_owns(
     let occurred = match kind {
         alerts::PACK_CREDITED | alerts::PACK_REVERSED => {
             sqlx::query_as::<_, Fact>(include_str!("ledger.sql"))
-                .bind(start)
+                .bind(start.min(created))
                 .bind(true)
                 .bind(id)
                 .fetch_optional(&mut *pool)
@@ -243,7 +244,9 @@ pub(in super::super) async fn activity_owns(
     if kind == alerts::PURCHASE_SETTLED {
         return Ok(Some(at >= start));
     }
-    let d = decision(pool, &key, id, at, start, delivered).await?;
+    // A provider clock ahead of the writer cannot transfer an alert
+    // created before activation to an intake that cannot see it.
+    let d = decision(pool, &key, id, at, start, created, delivered).await?;
     Ok(Some(d.alert_id != id || d.activity_owned || d.delivered))
 }
 
@@ -393,7 +396,16 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
             } else {
                 payment_key(fact.id, &fact.kind, &data)
             };
-            let d = decision(&mut tx, &key, fact.id, occurred, start, fact.delivered).await?;
+            let d = decision(
+                &mut tx,
+                &key,
+                fact.id,
+                occurred,
+                start,
+                fact.created,
+                fact.delivered,
+            )
+            .await?;
             tx.commit().await?;
             if d.alert_id != fact.id || d.epoch != start || d.transition < start {
                 continue;
