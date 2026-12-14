@@ -164,7 +164,7 @@ export function EditorPage() {
     killBevyRealm,
   } = useEditor();
   const { settings, updateAppSettings } = useSettings();
-  const { updateSdk } = useWorkspace();
+  const { updatePackages } = useWorkspace();
   const { flags: featureFlags } = useFeatureFlags();
   const aiChatEnabled = settings.aiAssistant;
   const { executeDeployment, getDeployment } = useDeploy();
@@ -678,8 +678,8 @@ export function EditorPage() {
   const handleUpdateDependencies = useCallback(() => {
     if (!project) return;
     setLoadError(null);
-    updateSdk(project);
-  }, [project, updateSdk]);
+    updatePackages(project);
+  }, [project, updatePackages]);
 
   const handleOpenPublishModal = useCallback(async () => {
     await handleActionWithWarningCheck(() => openModal('publish'));
