@@ -50,7 +50,8 @@ impl Budget {
     }
 
     /// A hard cap includes earlier work and never grants a free first read.
-    pub fn strict(limit: usize, spent: usize) -> Self {
+    #[cfg(test)]
+    pub(in super::super) fn strict(limit: usize, spent: usize) -> Self {
         Self {
             remaining: limit.saturating_sub(spent),
             first_window_used: true,
@@ -62,13 +63,13 @@ impl Budget {
     }
 
     /// Even empty filters need a remaining slot after the first paid read.
-    pub fn admits(self, estimate: usize) -> bool {
+    pub(in super::super) fn admits(self, estimate: usize) -> bool {
         !self.first_window_used || estimate.max(1) <= self.remaining
     }
 
     /// A solo walk pays the actual charge (possibly zero). A shared walk
     /// reserves each member's estimate before dispatch, even on fallback.
-    pub fn charge(&mut self, amount: usize) {
+    pub(in super::super) fn charge(&mut self, amount: usize) {
         self.remaining = self.remaining.saturating_sub(amount);
         self.first_window_used |= amount > 0;
     }
