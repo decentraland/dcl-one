@@ -472,7 +472,7 @@ impl Cache {
     /// fetching request keeps
     /// ([`crate::shared::cache::TtlMap::get_or_fetch_holding_shared`]); a
     /// failed read's answer reaches every request that waited on it
-    /// ([`super::readers::SharedResponse`]).
+    /// ([`super::readers::shared_response_holding`]).
     async fn page_or_fetch_holding<F>(
         &self,
         key: CatalogPageKey,
@@ -486,12 +486,7 @@ impl Cache {
             let read = held.as_mut().expect("a request holds its read");
             return fetch(read).await.map(Some);
         }
-        self.pages
-            .get_or_fetch_holding_shared(key, held, async |read: &mut CatalogueRead| {
-                super::readers::SharedResponse::of(fetch(read).await).await
-            })
-            .await
-            .map_err(IntoResponse::into_response)
+        super::readers::shared_response_holding(&self.pages, key, held, fetch).await
     }
 
     async fn picks_or_fetch<F, Fut>(
@@ -936,9 +931,9 @@ pub fn unified_trades_cte(now_p: &str, since_p: &str) -> String {
     unified_trades_cte_of(now_p, since_p, None)
 }
 
-/// [`unified_trades_cte`]; with `contracts_p` (a bound `text[]`), only the
-/// trades that sell from those contracts, as a semi-join that stays hashed
-/// whatever the array's length.
+/// [`unified_trades_cte`]; with `contracts_p` (a `text[]` parameter or
+/// expression), only the trades that sell from those contracts, as a
+/// semi-join that stays hashed whatever the array's length.
 pub fn unified_trades_cte_of(now_p: &str, since_p: &str, contracts_p: Option<&str>) -> String {
     unified_trades_cte_for_listing(now_p, since_p, contracts_p, None, None)
 }
@@ -1371,8 +1366,9 @@ pub(super) fn unified_trades_cte_for_offer_keys(
     )
 }
 
-/// What `unified_trades` sells from: the contracts of a bound `text[]`, and
-/// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
+/// What `unified_trades` sells from: the contracts of a `text[]` parameter
+/// or expression, and the item keys of [`ItemKeysSql`]; each, when given, a
+/// restriction.
 #[derive(Clone, Copy, Default)]
 struct TradeScope<'a> {
     contracts: Option<&'a str>,
@@ -1779,9 +1775,11 @@ struct CatalogScope {
     /// of the mainnet catalogue while they serve it
     /// (`account_listing::catalog_mode`).
     projected: bool,
-    /// A `/v1` read of the book the rows would have served: counted when the
-    /// read ends (`catalyst_account_listing_exact_reads_total`).
-    _fallback: Option<super::account_listing::Fallback>,
+    /// A `/v1` read of the book the rows would have served, by the reason
+    /// they don't (`account_listing::catalog_mode`). Each page fetch that
+    /// reads the book counts it (`catalyst_account_listing_exact_reads_total`);
+    /// a page the cache answers reads nothing and counts nothing.
+    fallback: Option<&'static str>,
     v3_mints: Vec<ChainNet>,
     v3_resales: Vec<ChainNet>,
 }
@@ -1793,7 +1791,7 @@ impl CatalogScope {
             nets,
             reads_book: false,
             projected: false,
-            _fallback: None,
+            fallback: None,
             v3_mints: Vec::new(),
             v3_resales: Vec::new(),
         }
@@ -1834,6 +1832,29 @@ fn listing_contracts(f: &CatalogFilters) -> Vec<String> {
         .collect()
 }
 
+/// The contracts that bound the order aggregation, as a `text[]` expression:
+/// [`listing_contracts`] bound as given, else, for a filter that names item
+/// URNs, the contracts of the items holding those URNs in any of their
+/// spellings ([`expand_urn_network_forms`]): an uncorrelated subquery on the
+/// `urn` key, evaluated once where it appears (once per trade leg and per
+/// legacy network branch). `None` leaves the aggregation unbounded. Every
+/// row the page can return is an item of one of these contracts, and an
+/// item's aggregated orders all sell from its own contract, so the bound
+/// changes no row the page returns.
+fn bind_listing_contracts(b: &mut Builder, f: &CatalogFilters) -> Option<String> {
+    let contracts = listing_contracts(f);
+    if !contracts.is_empty() {
+        return Some(b.bind_strings(&contracts));
+    }
+    if f.urns.is_empty() {
+        return None;
+    }
+    let urns = b.bind_strings(&expand_urn_network_forms(&f.urns));
+    Some(format!(
+        "ARRAY(SELECT DISTINCT i.contract_address::text FROM shop.items i WHERE i.urn = ANY({urns}::text[]))"
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegacyRows {
     Book,
@@ -1852,8 +1873,11 @@ fn build_legacy_orders_cte(
     page_first: bool,
     rows: LegacyRows,
 ) {
-    let contracts = listing_contracts(f);
-    let contracts = (!page_first && !contracts.is_empty()).then(|| b.bind_strings(&contracts));
+    let contracts = if page_first {
+        None
+    } else {
+        bind_listing_contracts(b, f)
+    };
     let min = f.min_price.as_ref().map(|v| b.bind_string(v.clone()));
     let max = f.max_price.as_ref().map(|v| b.bind_string(v.clone()));
     // Ranking by resale inputs probes the whole Polygon book. Read the
@@ -2060,15 +2084,9 @@ fn build_projected_orders_cte(
         ProjectedRows::All => {
             let nets: Vec<String> = books.nets.iter().map(|n| n.db_name().to_owned()).collect();
             let nets = b.bind_strings(&nets);
-            let contracts = listing_contracts(f);
-            let contracts = if contracts.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " AND q.contract = ANY({}::text[])",
-                    b.bind_strings(&contracts)
-                )
-            };
+            let contracts = bind_listing_contracts(b, f)
+                .map(|contracts| format!(" AND q.contract = ANY({contracts}::text[])"))
+                .unwrap_or_default();
             format!("{select} WHERE q.network = ANY({nets}::text[]){contracts} AND {live}")
         }
         ProjectedRows::Candidates => books
@@ -2316,7 +2334,9 @@ fn head_or_accessory_list(list: &[&str]) -> String {
         .join(", ")
 }
 
-fn is_canonical_item_id(s: &str) -> bool {
+/// A canonical decimal uint256 (`0` or `[1-9][0-9]{0,77}`): the exact
+/// spellings `shop.items.item_id::text` can produce, safe to cast `::numeric`.
+pub(super) fn is_canonical_item_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 78
         && s.bytes().all(|b| b.is_ascii_digit())
@@ -2948,8 +2968,7 @@ fn build_catalog_page_query(
     if is_v2 {
         let now_p = b.bind_time(now);
         let since_p = b.bind_opt_time(since);
-        let contracts = listing_contracts(f);
-        let contracts_p = (!contracts.is_empty()).then(|| b.bind_strings(&contracts));
+        let contracts_p = bind_listing_contracts(&mut b, f);
         b.push(&unified_trades_cte_of(
             &now_p,
             &since_p,
@@ -3298,6 +3317,11 @@ async fn fetch_page_answering(
     books: Option<&CatalogScope>,
     page_error: fn(sqlx::Error) -> Response,
 ) -> Result<(Vec<CatalogItem>, i64), Response> {
+    // A page the rows would have served reads the book: counted once per
+    // fetch, with the fetch's latency.
+    let _fallback = books.and_then(|scope| scope.fallback).map(|reason| {
+        super::account_listing::Fallback(reason, "catalog", std::time::Instant::now())
+    });
     // The read's clock: the trades check decided on the same instant.
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
@@ -3332,22 +3356,23 @@ async fn fetch_page_answering(
 /// A `/v1` read of the mainnet catalogue's legacy listings takes them from
 /// the Account listing rows while those serve with this binary's shape
 /// (`account_listing::catalog_mode`), on the read's snapshot. Otherwise it
-/// reads the book, counted by the reason when the read ends.
+/// reads the book, and each page fetch counts the reason. `/v2`, a testnet
+/// catalogue and a read without the book never ask.
 async fn project_listings(
     read: &mut CatalogueRead,
     scope: &mut CatalogScope,
+    is_v2: bool,
 ) -> Result<(), Response> {
-    use super::account_listing::{Fallback, Mode, catalog_mode};
-    if !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
+    use super::account_listing::{Mode, catalog_mode};
+    if is_v2 || !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
         return Ok(());
     }
-    let started = std::time::Instant::now();
     match catalog_mode(&mut read.tx, read.now)
         .await
         .map_err(super::readers::index_read_error)?
     {
         Mode::Serving(_) => scope.projected = true,
-        Mode::Exact(reason) => scope._fallback = Some(Fallback(reason, "catalog", started)),
+        Mode::Exact(reason) => scope.fallback = Some(reason),
     }
     Ok(())
 }
@@ -3378,7 +3403,11 @@ async fn catalog_scope(
                     .is_none_or(|network| network.db_name() == net.db_name())
         })
         .collect();
-    if !f.contract_addresses.is_empty() || !f.ids.is_empty() || f.item_id.is_some() {
+    if !f.contract_addresses.is_empty()
+        || !f.ids.is_empty()
+        || f.item_id.is_some()
+        || !f.urns.is_empty()
+    {
         let mut b = Builder::new();
         b.push("SELECT DISTINCT items.network");
         catalog_item_joins(&mut b, false);
@@ -3452,9 +3481,7 @@ async fn catalog_scope(
         }
     }
     scope.reads_book = book && collections.len() == scope.nets.len();
-    if !is_v2 {
-        project_listings(read, &mut scope).await?;
-    }
+    project_listings(read, &mut scope, is_v2).await?;
     if is_v2 {
         scope.v3_mints = collections;
         if !f.only_minting {
@@ -3775,6 +3802,69 @@ pub(super) async fn fixture_catalog_page(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A page that names items by URN bounds both order aggregates, the
+    /// off-chain trades and the legacy book (or its projected rows), to the
+    /// contracts of the URNs' items. A contract filter, when given too, is
+    /// the bound instead.
+    #[test]
+    fn a_page_by_urn_bounds_its_order_aggregates_to_the_urns_contracts() {
+        let build = |is_v2: bool, projected: bool, query: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let f = parse_catalog_filters(&pairs).unwrap();
+            let mut scope = CatalogScope::new(Catalogue::Mainnet, vec![ChainNet::Matic]);
+            scope.reads_book = true;
+            scope.projected = projected;
+            scope.v3_mints = scope.nets.clone();
+            scope.v3_resales = scope.nets.clone();
+            let now = chrono::Utc::now().naive_utc();
+            build_catalog_page_query(&f, is_v2, now, None, false, Some(&scope), None).0
+        };
+        let page = |query: &[(&str, &str)]| build(true, false, query);
+        let contract = "0x0000000000000000000000000000000000000001";
+        let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+        let of_urns =
+            "ARRAY(SELECT DISTINCT i.contract_address::text FROM shop.items i WHERE i.urn = ANY(";
+        let sql = page(&[
+            ("urn", urn.as_str()),
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+            ("first", "1"),
+        ]);
+        let book = sql.split("legacy_orders AS (").nth(1).unwrap();
+        assert!(
+            book.contains(&format!("o.contract_address = ANY({of_urns}")),
+            "{sql}"
+        );
+        // Every trade leg the same page by ID bounds, and only those.
+        let id = format!("{contract}-0");
+        let by_id = page(&[("id", id.as_str()), ("isOnSale", "true"), ("first", "1")]);
+        let legs = by_id.matches("IN (SELECT unnest($").count();
+        assert!(legs > 0, "{by_id}");
+        assert_eq!(
+            sql.matches(&format!("IN (SELECT unnest({of_urns}")).count(),
+            legs,
+            "{sql}"
+        );
+        assert_eq!(sql.matches("IN (SELECT unnest(").count(), legs, "{sql}");
+        let sql = build(false, true, &[("urn", urn.as_str()), ("isOnSale", "true")]);
+        assert!(
+            sql.contains(&format!("q.contract = ANY({of_urns}")),
+            "projected rows: {sql}"
+        );
+        let sql = page(&[
+            ("urn", urn.as_str()),
+            ("contractAddress", contract),
+            ("isOnSale", "true"),
+        ]);
+        assert!(!sql.contains(of_urns), "{sql}");
+        assert!(sql.contains("o.contract_address = ANY($"), "{sql}");
+        let sql = page(&[("network", "MATIC"), ("isOnSale", "true")]);
+        assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
+    }
 
     #[tokio::test]
     async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {

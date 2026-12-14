@@ -40,7 +40,8 @@ const MAX_CONCURRENT_FETCHES: usize = 5;
 const SERVER_DEADLINE: Duration = Duration::from_secs(15);
 
 /// A scene's requests in flight: five at once, each held from when it is sent until its
-/// response is whole, and on the server within a deadline that starts when it is sent.
+/// response is whole, and on the server within a deadline that starts when it is sent. Requests
+/// the engine sends for the scene hold the same slots ([`engine_sent`]).
 pub struct SceneRequestBudget {
     outstanding: Cell<u64>,
     slots: Semaphore,
@@ -69,6 +70,13 @@ impl SceneRequestBudget {
         OutstandingCall(&self.outstanding)
     }
 
+    /// Runs `request`, which the engine sends, in one of the scene's slots, held until it is
+    /// done. Its deadline is the engine's, which starts when the engine gets it: after the slot.
+    async fn hold<F: Future>(&self, request: impl FnOnce() -> F) -> F::Output {
+        let _slot = self.slots.acquire().await.expect("scene budget closed");
+        request().await
+    }
+
     pub async fn run<F: Future>(&self, request: F) -> Result<F::Output, DeadlinePassed> {
         let _slot = self.slots.acquire().await.expect("scene budget closed");
         match self.server_timeout {
@@ -93,6 +101,33 @@ pub fn outstanding_calls(state: &impl State) -> u64 {
     state
         .try_borrow::<Rc<SceneRequestBudget>>()
         .map_or(0, |budget| budget.outstanding())
+}
+
+/// The scene's budget, made on first use.
+fn scene_budget(state: &mut impl State, is_server: bool) -> Rc<SceneRequestBudget> {
+    if state.try_borrow::<Rc<SceneRequestBudget>>().is_none() {
+        state.put(Rc::new(SceneRequestBudget::for_scene(is_server)));
+    }
+    state.borrow::<Rc<SceneRequestBudget>>().clone()
+}
+
+/// A request the engine sends for the scene (a storage request, or a signed fetch the engine may
+/// send): `start` queues it and gives what awaits the engine's answer. It waits for one of the
+/// scene's slots before it is queued and holds it until the answer, counted as outstanding
+/// throughout, so it shares the scene's slots with its own fetches.
+pub async fn engine_sent<S: State, F: Future>(
+    state: &Rc<RefCell<S>>,
+    start: impl FnOnce() -> Result<F, anyhow::Error>,
+) -> Result<F::Output, anyhow::Error> {
+    let budget = {
+        let mut op_state = state.borrow_mut();
+        let is_server = op_state
+            .try_borrow::<CrdtContext>()
+            .is_some_and(|context| context.is_server);
+        scene_budget(&mut *op_state, is_server)
+    };
+    let _call = budget.track_call();
+    budget.hold(|| async move { Ok(start()?.await) }).await
 }
 
 /// URL host is the world-storage service (`storage.decentraland.*`).
@@ -164,11 +199,8 @@ where
         let mut op_state = state.borrow_mut();
         let is_server = op_state.borrow::<CrdtContext>().is_server;
         let allow_private = allow_private_network(&*op_state);
-        if op_state.try_borrow::<Rc<SceneRequestBudget>>().is_none() {
-            op_state.put(Rc::new(SceneRequestBudget::for_scene(is_server)));
-        }
         (
-            op_state.borrow::<Rc<SceneRequestBudget>>().clone(),
+            scene_budget(&mut *op_state, is_server),
             is_server,
             allow_private,
         )

@@ -30,8 +30,8 @@ class SoundingPlayer extends Player {
     const tick = this.parameters.update(this.model(onGround), frames * DT)
     this.pose = this.animator.update(tick.params, frames * DT)
     this.oneShots = this.avatarSounds.update({
-      time: this.s.t, pose: this.pose, locomotion: tick.locomotion, start: undefined, played: undefined, gait: tick.gait,
-      moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump,
+      time: this.s.t, pose: this.pose, locomotion: tick.locomotion, fall: undefined, start: undefined, played: undefined,
+      gait: tick.gait, moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump,
       height: this.s.y, glideProp: this.s.prop,
     }).filter((sound) => sound === GLIDER_OPEN_SOUND || sound === GLIDER_CLOSE_SOUND)
     this.frame = this.sound.update(this.s.prop, this.vx, this.vz, frames * DT)
@@ -100,7 +100,7 @@ test('a landing with the glider open plays the closing sound once, on the tick i
 })
 
 // A landing while the glider opens closes it too: the sound goes with the clip the landing starts, the hard landing's
-// included, and plays once.
+// included, and plays once. A landing that stuns holds the fall for a tick first (src/index.ts).
 for (const stunned of [false, true]) {
   test(`a ${stunned ? 'stunned' : 'plain'} landing while the glider opens plays the closing sound once, on the tick its landing clip starts`, () => {
     const player = pressedToGlide()
@@ -108,7 +108,12 @@ for (const stunned of [false, true]) {
     // past the press's jump buffer, so the landing takes no jump
     player.ticks(12, false)
     // a drop from 10 m above stuns the landing
-    if (stunned) player.s.topY = player.s.y + 10
+    if (stunned) {
+      player.s.topY = player.s.y + 10
+      player.tick(true)
+      assert.equal(player.pose?.state, 'Gliding_Start', 'the fall holds while the stun waits')
+      assert.deepEqual(player.oneShots, [])
+    }
     player.tick(true)
     assert.equal(player.pose?.state, stunned ? 'Hard Landing' : 'Grounded')
     assert.equal(player.pose?.entered, true)
@@ -121,6 +126,8 @@ test('a hard landing from a long fall with the glider never opened plays no clos
   const player = new SoundingPlayer()
   player.ticks(30, true)
   player.ticks(120, false)
+  player.tick(true)
+  assert.equal(player.pose?.state, 'Long Fall', 'the fall holds while the stun waits')
   player.tick(true)
   assert.equal(player.pose?.state, 'Hard Landing')
   assert.equal(player.pose?.entered, true)

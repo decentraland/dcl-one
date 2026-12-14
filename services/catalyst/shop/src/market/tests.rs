@@ -147,7 +147,10 @@ pub(crate) mod support {
 
     /// What this thread logs at WARN and above while it lives, as text
     /// without colours or times. A `#[tokio::test]` polls its future on
-    /// this thread, so what the reads it awaits log lands here too.
+    /// this thread, so what the reads it awaits log lands here too. For
+    /// current-thread runtimes only: what a `multi_thread` test, a
+    /// `spawn_blocking` closure or a task on another worker logs is not
+    /// captured.
     pub struct Logs {
         text: Arc<std::sync::Mutex<Vec<u8>>>,
         _guard: tracing::subscriber::DefaultGuard,

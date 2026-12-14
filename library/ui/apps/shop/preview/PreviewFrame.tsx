@@ -28,8 +28,16 @@ export type PreviewFrameOptions = {
   disableFadeEffect?: boolean;
   /** The camera's distance, as a percentage of the framed view (Babylon). */
   zoom?: number;
+  /** Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon). */
+  disableAutoCenter?: boolean;
+  /** Moves the model up (positive) or down, in scene units (Babylon). */
+  offsetY?: number;
+  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon). */
+  zoomScale?: number;
   wheelZoom?: number;
   wheelStart?: number;
+  /** Hides the renderer's own controls (Unity's and Bevy's view switcher, emote and sound buttons); Babylon draws none. */
+  hideControls?: boolean;
   unity?: boolean;
   /**
    * The Bevy avatar preview (rendering/avatar-preview), from this site's /avatar-preview/ in place of wearable-preview.
@@ -125,8 +133,8 @@ function setKeys(options: PreviewFrameOptions): Set<string> {
 /**
  * The update for these options. Babylon lays an update over the mount URL's options, so a key the URL set and these
  * options leave unset goes as an own property holding undefined (postMessage keeps it): left out, the URL's value would
- * come back. Bevy lays it over the URL's and every update's before it (preview.js: `state.overrides`), so every key it
- * holds goes that way. Unity skips such a key, which needsMount has already ruled out.
+ * come back. Bevy also lays each update whole over the URL's options (preview.js: `state.overrides`); every key it
+ * holds goes that way, a superset of the URL's keys. Unity skips such a key, which needsMount has already ruled out.
  */
 function updateFor(mount: Mount, held: ReadonlySet<string>, options: PreviewFrameOptions): Record<string, unknown> {
   const update: Record<string, unknown> = {};
@@ -148,14 +156,16 @@ export const UNITY_ANSWER_WAIT_MS = 3_000;
 
 /**
  * What one mounted iframe has said and been told. A new mount starts a new one, so the retired iframe's are dropped.
- * `awaiting`: the options of the scene Unity is drawing and has not answered for, sent at `sentAt`.
+ * `awaiting`: the options of the scene Unity is drawing and has not answered for, sent at `sentAt`. `engineUp`: the Bevy
+ * page posted `started` before its first answer, so its engine can render.
  */
-type Live = { n: number; ready: boolean; answered: boolean; delivered: string; held: Set<string>; awaiting: string | null; sentAt: number };
+type Live = { n: number; ready: boolean; answered: boolean; engineUp: boolean; delivered: string; held: Set<string>; awaiting: string | null; sentAt: number };
 
 const liveFor = (n: number, serialized: string, options: PreviewFrameOptions): Live => ({
   n,
   ready: false,
   answered: false,
+  engineUp: false,
   delivered: serialized,
   held: setKeys(options),
   awaiting: serialized,
@@ -174,7 +184,13 @@ type Props = {
    */
   loadTimeoutMs?: number;
   onLoad: (renderer: PreviewRendererName | undefined) => void;
-  onError: (message: string) => void;
+  /**
+   * The mount failed, or a scene it was sent did. `{ contentError: true }`: the Bevy page said its engine was up
+   * (`started`) and this error, not marked `fatal`, is its first answer, so the renderer works and the first scene's
+   * content could not be drawn (a model that fails to load, a profile lookup that fails). No second argument otherwise:
+   * an error with no `started` before it or marked `fatal` (a failed start), an error after a `load`, the load timeout.
+   */
+  onError: (message: string, detail?: { contentError: true }) => void;
   /**
    * The frame put a fresh iframe in place of its own: for a change an update cannot carry, a Unity scene that answered too
    * late, or Unity booting again. Nothing is drawn in it yet, whatever the options.
@@ -185,9 +201,14 @@ type Props = {
    * scene has drawn its sound is off, and its emote plays again each time it ends, through the preview's controller.
    */
   ambient?: boolean;
+  /**
+   * Keeps the iframe invisible (and still drawing: transparent, not hidden, so the browser doesn't throttle it), for a
+   * stage that shows nothing until the scene has drawn. Clearing it fades the scene in.
+   */
+  concealed?: boolean;
 };
 
-export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false }: Props) {
+export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const serialized = JSON.stringify(options);
   // The iframe keeps the URL it mounted with: a new `src` reloads the whole preview, not only its scene. It mounts again
@@ -250,9 +271,13 @@ export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoa
       // Another preview on the page speaks the same protocol: only this iframe's messages count.
       const now = live.current;
       if (now.n !== mount.n || event.source !== frame.current?.contentWindow || event.origin !== origin) return;
-      const { type, payload } = (event.data ?? {}) as { type?: string; payload?: { renderer?: string; message?: string; type?: string } };
+      const { type, payload } = (event.data ?? {}) as { type?: string; payload?: { renderer?: string; message?: string; type?: string; fatal?: boolean } };
       if (type === "emote_event") {
         if (callbacks.current.ambient && payload?.type === "animation_end") control("play");
+      } else if (type === "started") {
+        // The Bevy page's engine can render: an error from here to the first `load` is about the content. It draws
+        // nothing itself, and counts once, before any answer.
+        if (mount.options.bevy === true && !now.answered) now.engineUp = true;
       } else if (type === "ready" && now.ready && answersEveryReload(mount.options)) {
         // Unity booting again has lost its scene, and its answer to the first one belongs to the boot before: a fresh
         // iframe with the current options starts over, with a deadline of its own.
@@ -275,8 +300,10 @@ export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoa
         const answeredFor = now.awaiting;
         now.awaiting = null;
         // Except a failed first scene: a renderer that could not start applies no update after it, whatever options it was
-        // for.
-        const failedToStart = type === "error" && first;
+        // for. A Bevy page that said `started` did start: its first error is about that scene's content, unless the page
+        // marks it `fatal` (its renderer died).
+        const contentError = type === "error" && first && now.engineUp && payload?.fatal !== true;
+        const failedToStart = type === "error" && first && !contentError;
         if (mount.options.bevy === true && type === "error" && !failedToStart && answeredFor !== null && answeredFor !== latest.current) {
           // Bevy's error names no scene, and its renderer dying says so the same way: whatever it was, the options the
           // page has now go to a fresh iframe, with a deadline of its own, rather than to one that may be dead.
@@ -289,7 +316,8 @@ export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoa
             if (callbacks.current.ambient) control("disableSound");
             const renderer = payload?.renderer;
             callbacks.current.onLoad(renderer === "unity" || renderer === "babylon" || renderer === "bevy" ? renderer : undefined);
-          } else callbacks.current.onError(payload?.message ?? "");
+          } else if (contentError) callbacks.current.onError(payload?.message ?? "", { contentError: true });
+          else callbacks.current.onError(payload?.message ?? "");
         }
         if (!(answersEveryReload(mount.options) && failedToStart)) push.current();
       }
@@ -350,5 +378,15 @@ export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoa
     if (live.current.n === mount.n && live.current.ready) control("play");
   }, [replay]);
 
-  return <iframe key={mount.n} ref={frame} className={styles.frame} src={mount.src} allow="autoplay" title="3D preview" />;
+  return (
+    <iframe
+      key={mount.n}
+      ref={frame}
+      className={styles.frame}
+      src={mount.src}
+      allow="autoplay"
+      title="3D preview"
+      data-concealed={concealed || undefined}
+    />
+  );
 }

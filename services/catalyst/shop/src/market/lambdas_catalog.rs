@@ -1071,24 +1071,16 @@ async fn catalog(
             };
             drop(source);
             let q = &query;
-            state
-                .lambdas
-                .catalog
-                .get_or_fetch_shared(key, || async move {
-                    let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-                    let definitions = definitions_for(state, pointers, extract).await;
-                    let Ok(definitions) = definitions else {
-                        return Err(
-                            super::readers::SharedResponse::read(lambdas_internal_error()).await,
-                        );
-                    };
-                    let (items, next_last_id) = paginate(definitions, q.limit);
-                    Ok::<Value, super::readers::SharedResponse>(
-                        json!({ "items": items, "next": next_last_id }),
-                    )
-                })
-                .await
-                .map_err(IntoResponse::into_response)
+            super::readers::shared_response(&state.lambdas.catalog, key, || async move {
+                let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
+                let definitions = definitions_for(state, pointers, extract).await;
+                let Ok(definitions) = definitions else {
+                    return Err(lambdas_internal_error());
+                };
+                let (items, next_last_id) = paginate(definitions, q.limit);
+                Ok::<Value, Response>(json!({ "items": items, "next": next_last_id }))
+            })
+            .await
         }
     };
     let page = match page {

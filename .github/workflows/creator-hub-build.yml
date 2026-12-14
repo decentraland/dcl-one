@@ -68,7 +68,6 @@ jobs:
               'library/ui/content.helpers.ts',
               'library/ui/link.helpers.ts',
               'library/ui/package.json',
-              'library/ui/vite-assets.ts',
               'library/shop/**',
               'library/web-core/**',
               'apps/creator-hub/packages/inspector/build.js',
