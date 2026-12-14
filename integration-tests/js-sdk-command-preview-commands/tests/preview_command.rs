@@ -235,6 +235,212 @@ async fn updating_multiple_glb_file() {
     };
 }
 
+/// Updating multiple files of varied extensions (glb not included)
+/// should return a single UpdateScene
+#[tokio::test]
+async fn updating_multiple_files_no_glb() {
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt", "assets/b.png", "assets/c.wav"],
+            &[
+                FileModifications::Update("assets/a.txt"),
+                FileModifications::Update("assets/b.png"),
+                FileModifications::Update("assets/c.wav")
+            ],
+            &[
+                Expectiation::UpdateScene
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Updating multiple files of varied extensions (glb included)
+/// should return a UpdateModel
+#[tokio::test]
+async fn updating_multiple_files_with_glb() {
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt", "assets/b.png", "assets/c.wav", "assets/d.glb"],
+            &[
+                FileModifications::Update("assets/a.txt"),
+                FileModifications::Update("assets/b.png"),
+                FileModifications::Update("assets/c.wav"),
+                FileModifications::Update("assets/d.glb")
+            ],
+            &[
+                Expectiation::UpdateModel("assets/d.glb", UpdateModelType::UmtChange)
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant A] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateScene
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_a() {
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt", "assets/b.png", "assets/c.wav", "assets/d.glb"],
+            &[
+                FileModifications::Update("assets/d.glb"),
+                FileModifications::Update("assets/c.wav"),
+                FileModifications::Update("assets/b.png"),
+                FileModifications::Update("assets/a.txt")
+            ],
+            &[
+                Expectiation::UpdateScene,
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant B] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateModel
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_b() {
+    tokio::select! {
+        _ = runner(
+            &["assets/d.glb", "assets/c.wav", "assets/b.png", "assets/a.txt"],
+            &[
+                FileModifications::Update("assets/a.txt"),
+                FileModifications::Update("assets/b.png"),
+                FileModifications::Update("assets/c.wav"),
+                FileModifications::Update("assets/d.glb")
+            ],
+            &[
+                Expectiation::UpdateModel("assets/d.glb", UpdateModelType::UmtChange)
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant C] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateScene
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_c() {
+    tokio::select! {
+        _ = runner(
+            &["assets/d.glb", "assets/c.wav", "assets/b.png", "assets/a.txt"],
+            &[
+                FileModifications::Update("assets/d.glb"),
+                FileModifications::Update("assets/c.wav"),
+                FileModifications::Update("assets/b.png"),
+                FileModifications::Update("assets/a.txt")
+            ],
+            &[
+                Expectiation::UpdateScene,
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant D] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateScene
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_d() {
+    tokio::select! {
+        _ = runner(
+            &["assets/a.glb", "assets/b.wav", "assets/c.png", "assets/d.txt"],
+            &[
+                FileModifications::Update("assets/a.glb"),
+                FileModifications::Update("assets/b.wav"),
+                FileModifications::Update("assets/c.png"),
+                FileModifications::Update("assets/d.txt")
+            ],
+            &[
+                Expectiation::UpdateScene,
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant E] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateModel
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_e() {
+    tokio::select! {
+        _ = runner(
+            &["assets/a.glb", "assets/b.wav", "assets/c.png", "assets/d.txt"],
+            &[
+                FileModifications::Update("assets/d.txt"),
+                FileModifications::Update("assets/c.png"),
+                FileModifications::Update("assets/b.wav"),
+                FileModifications::Update("assets/a.glb")
+            ],
+            &[
+                Expectiation::UpdateModel("assets/a.glb", UpdateModelType::UmtChange),
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant F] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateScene
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_f() {
+    tokio::select! {
+        _ = runner(
+            &["assets/d.txt", "assets/c.png", "assets/b.wav", "assets/a.glb"],
+            &[
+                FileModifications::Update("assets/a.glb"),
+                FileModifications::Update("assets/b.wav"),
+                FileModifications::Update("assets/c.png"),
+                FileModifications::Update("assets/d.txt")
+            ],
+            &[
+                Expectiation::UpdateScene,
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// [Variant G] Updating multiple files of varied extensions (glb included)
+/// should return a UpdateModel
+#[tokio::test]
+async fn updating_multiple_files_with_glb_variant_g() {
+    tokio::select! {
+        _ = runner(
+            &["assets/d.txt", "assets/c.png", "assets/b.wav", "assets/a.glb"],
+            &[
+                FileModifications::Update("assets/d.txt"),
+                FileModifications::Update("assets/c.png"),
+                FileModifications::Update("assets/b.wav"),
+                FileModifications::Update("assets/a.glb")
+            ],
+            &[
+                Expectiation::UpdateModel("assets/a.glb", UpdateModelType::UmtChange),
+            ]
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
 /// Removing a txt file should send UpdateScene
 #[tokio::test]
 async fn removing_txt_file() {
@@ -652,7 +858,7 @@ async fn test_expectations(
     expectations: &[Expectiation],
 ) -> Result<(), anyhow::Error> {
     for (i, expectation) in expectations.iter().enumerate() {
-        let Some(message) = test_websocket.next_message().await else {
+        let Some(message) = next_message_with_timeout(test_websocket, 5).await else {
             return Err(anyhow::Error::msg("No websocket messages."));
         };
         let message = message?;
