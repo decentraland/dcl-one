@@ -3016,6 +3016,17 @@ async fn envelope_rig() -> (
     rusty_enet::Host<std::net::UdpSocket>,
     u32,
 ) {
+    let (mut server, transports, client, peer) = pending_enet_rig().await;
+    authed(&mut server, peer, "0xabc");
+    (server, transports, client, peer)
+}
+
+async fn pending_enet_rig() -> (
+    PulseServer,
+    Transports,
+    rusty_enet::Host<std::net::UdpSocket>,
+    u32,
+) {
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 2,
@@ -3045,7 +3056,6 @@ async fn envelope_rig() -> (
             server
                 .connect_pending(id as u32, "127.0.0.1".into(), 0)
                 .unwrap();
-            authed(&mut server, id as u32, "0xabc");
             peer = Some(id as u32);
         }
         if let Some(rusty_enet::Event::Connect { .. }) = client.service().unwrap() {

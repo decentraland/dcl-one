@@ -866,6 +866,30 @@ async fn promote_listener(
     assert_eq!(srv.identity.session_by_peer(peer), Some(f.session.as_str()));
 }
 
+async fn assert_listener_cap(
+    srv: &mut PulseServer,
+    transports: &mut Transports,
+    ip: &str,
+    peer: u32,
+    wallet: u32,
+) {
+    srv.connect_pending(peer, ip.into(), 0).unwrap();
+    let f = signed_listener(peer, wallet).await;
+    let action = dispatch_listener(srv, peer, &f).await;
+    assert!(
+        matches!(
+            action,
+            Action::Reject {
+                reason: DisconnectReason::SceneListenerIpLimitExceeded,
+                ..
+            }
+        ),
+        "peer {peer}: {action:?}"
+    );
+    srv.apply(transports, peer, action, 0).await.unwrap();
+    srv.on_disconnect(transports, peer).await.unwrap();
+}
+
 /// Listeners share a source IP. A wallet can replace its own session only if a
 /// listener slot is available before takeover, even when its old peer is still live.
 #[tokio::test]
@@ -877,7 +901,8 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
     const NEW_AT_CAP: u32 = LISTENER_CAP + 1;
     const RECONNECT_AT_CAP: u32 = NEW_AT_CAP + 1;
     const RECONNECT: u32 = RECONNECT_AT_CAP + 1;
-    const LAST_PEER: u32 = RECONNECT + 1;
+    const BEFORE_DISCONNECT: u32 = RECONNECT + 1;
+    const LAST_PEER: u32 = BEFORE_DISCONNECT + 1;
     const HOST_CAPACITY: u32 = LAST_PEER + 1;
 
     let incumbent = signed_listener(INCUMBENT, INCUMBENT).await;
@@ -912,21 +937,7 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
     }
 
     for (peer, wallet) in [(NEW_AT_CAP, NEW_AT_CAP), (RECONNECT_AT_CAP, INCUMBENT)] {
-        srv.connect_pending(peer, IP.into(), 0).unwrap();
-        let f = signed_listener(peer, wallet).await;
-        let action = dispatch_listener(&mut srv, peer, &f).await;
-        assert!(
-            matches!(
-                action,
-                Action::Reject {
-                    reason: DisconnectReason::SceneListenerIpLimitExceeded,
-                    ..
-                }
-            ),
-            "peer {peer}: {action:?}"
-        );
-        srv.apply(&mut transports, peer, action, 0).await.unwrap();
-        srv.on_disconnect(&mut transports, peer).await.unwrap();
+        assert_listener_cap(&mut srv, &mut transports, IP, peer, wallet).await;
         assert!(srv.peers[&INCUMBENT].is_listener());
         assert_eq!(
             srv.identity.peer_by_wallet(&incumbent.wallet),
@@ -953,6 +964,15 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
     .await;
     assert!(!srv.peers.contains_key(&INCUMBENT));
     assert!(srv.ip_limiter.contains_peer(INCUMBENT));
+    // Eviction alone does not free the old transport's listener slot.
+    assert_listener_cap(
+        &mut srv,
+        &mut transports,
+        IP,
+        BEFORE_DISCONNECT,
+        BEFORE_DISCONNECT,
+    )
+    .await;
     srv.on_disconnect(&mut transports, INCUMBENT).await.unwrap();
     assert!(!srv.ip_limiter.contains_peer(INCUMBENT));
     assert_eq!(
@@ -964,9 +984,9 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
         Some(replacement.session.as_str())
     );
 
-    // A new wallet can use the slot released by the old transport.
+    // The refused wallet can try again once the old transport releases its slot.
     srv.connect_pending(LAST_PEER, IP.into(), 0).unwrap();
-    let f = signed_listener(LAST_PEER, LAST_PEER).await;
+    let f = signed_listener(LAST_PEER, BEFORE_DISCONNECT).await;
     promote_listener(&mut srv, &mut transports, LAST_PEER, &f, None).await;
     assert_eq!(
         srv.peers
@@ -1465,4 +1485,139 @@ async fn a_held_granted_handshake_keeps_its_scope() {
         Action::Applied
     );
     assert_eq!(observed(&srv).len(), 4, "clipped to the 2x2 grant");
+}
+
+/// A departing incumbent must not leave a stale takeover target in a held grant.
+#[tokio::test]
+async fn a_held_grant_forgets_an_incumbent_that_left_before_release() {
+    let f = signed_listener(1, 1).await;
+    let path = JournalPath::new("held-grant-departure");
+    let (mut srv, gate) = journaled_server(&path.0, f.now_ms);
+    f.configure_authority(&mut srv);
+    authed(&mut srv, 2, &f.wallet);
+    let handshake = f.handshake(
+        aoi(REALM, vec![rect(0, 0, 1, 1)]),
+        Some(f.valid_grant().await),
+    );
+    assert!(
+        srv.dispatch_or_hold(1, channel::RELIABLE, &handshake, f.now_ms, 0)
+            .is_none()
+    );
+    assert!(matches!(
+        srv.held_handshakes[0].action,
+        Action::AuthenticatedListener {
+            duplicate_of: Some(2),
+            ..
+        }
+    ));
+    srv.remove_peer_state(2);
+    gate.send(WriterStep::Write).unwrap();
+    let ready = journal_settled(&mut srv).await;
+    let action = srv.recheck_held(1, ready[0].action.clone());
+    assert!(
+        matches!(
+            action,
+            Action::AuthenticatedListener {
+                duplicate_of: None,
+                scope: Some(_),
+                ..
+            }
+        ),
+        "{action:?}"
+    );
+}
+
+/// Two held grants initially see an empty wallet. Releasing the second must
+/// evict the first and send the duplicate-session reason to its ENet client.
+#[tokio::test]
+async fn journal_release_disconnects_the_granted_listener_that_won_the_first_admission() {
+    let path = JournalPath::new("held-grant-takeover");
+    let (mut srv, mut transports, mut client, incumbent) = pending_enet_rig().await;
+    let replacement = incumbent + 1;
+    let first = signed_listener(incumbent, incumbent).await;
+    let next = signed_listener(replacement, incumbent).await;
+    first.configure_authority(&mut srv);
+    let (policy, gate) = HandshakeReplayPolicy::durable_gated(
+        crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS,
+        4,
+        &path.0,
+        first.now_ms,
+    );
+    srv.replay_policy = policy;
+    srv.connect_pending(replacement, "127.0.0.1".into(), 0)
+        .unwrap();
+    for (peer, f) in [(incumbent, &first), (replacement, &next)] {
+        let handshake = f.handshake(
+            aoi(REALM, vec![rect(0, 0, 1, 1)]),
+            Some(f.valid_grant().await),
+        );
+        srv.receive(
+            &mut transports,
+            peer,
+            channel::RELIABLE,
+            &handshake,
+            f.now_ms,
+            0,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            srv.held_handshakes.back().unwrap().action,
+            Action::AuthenticatedListener {
+                duplicate_of: None,
+                ..
+            }
+        ));
+        // Sync one record at a time so the writer cannot batch the two admissions.
+        if peer == replacement {
+            srv.release_journaled(&mut transports).await.unwrap();
+            assert_eq!(srv.identity.peer_by_wallet(&first.wallet), Some(incumbent));
+            assert!(!srv.is_authenticated(replacement));
+        }
+        gate.send(WriterStep::Write).unwrap();
+        tokio::time::timeout(
+            crate::shared::test_wait::HANG_GUARD,
+            srv.replay_policy.journal_progressed(),
+        )
+        .await
+        .unwrap();
+    }
+    srv.release_journaled(&mut transports).await.unwrap();
+    assert!(!srv.peers.contains_key(&incumbent));
+    assert!(srv.ip_limiter.contains_peer(incumbent));
+    assert_eq!(
+        srv.identity.peer_by_wallet(&first.wallet),
+        Some(replacement)
+    );
+    assert_eq!(
+        srv.identity.session_by_peer(replacement),
+        Some(next.session.as_str())
+    );
+
+    let deadline = std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD;
+    let mut reason = None;
+    let mut disconnected = false;
+    while reason.is_none() || !disconnected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing takeover disconnect"
+        );
+        if let Some(rusty_enet::Event::Disconnect { data, .. }) = client.service().unwrap() {
+            reason = Some(data);
+        }
+        if let Some(Event::Disconnect { peer }) = transports.service().await.unwrap() {
+            assert_eq!(peer as u32, incumbent);
+            srv.on_disconnect(&mut transports, incumbent).await.unwrap();
+            disconnected = true;
+        }
+    }
+    assert_eq!(reason, Some(DisconnectReason::DuplicateSession.code()));
+    assert!(!srv.ip_limiter.contains_peer(incumbent));
+    assert_eq!(
+        srv.identity.peer_by_wallet(&first.wallet),
+        Some(replacement)
+    );
+    srv.on_disconnect(&mut transports, replacement)
+        .await
+        .unwrap();
 }
