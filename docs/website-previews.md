@@ -14,6 +14,8 @@ The workflow runs on `pull_request`, so anyone who can push a branch can change 
 2. Create the account API token above and set it as the repository secret `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` as a variable or a secret.
 3. Set the repository variable `SITES_PREVIEW_ENABLED` to `true`.
 
+Turning `SITES_PREVIEW_ENABLED` off stops new previews; closing a pull request still removes its preview, so keep the token until the last one is gone.
+
 `SITES_PREVIEW_WORKER` names another Worker, and `SITES_PREVIEW_BACKEND` another node than `https://dcl.dev`. The Worker's own address keeps what was deployed there by hand: previews never change it.
 
 ## What a change to the website can break

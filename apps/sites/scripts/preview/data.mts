@@ -22,6 +22,7 @@ export function previewData(app: string, backend = DEFAULT_BACKEND): PreviewData
   return {
     backend,
     files: walk(path.join(app, "build/client"), () => true).map((name) => `/${name}`).sort(),
+    copied: walk(path.join(app, "public"), () => true).map((name) => `/${name}`).sort(),
     apiRoutes: sitesApiRoutes(path.join(app, "src/routes/routes")),
     nodePrefixes: [...NODE_PREFIXES],
     playWebEntries: [...PLAY_WEB_ENTRIES],

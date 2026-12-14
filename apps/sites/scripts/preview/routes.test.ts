@@ -5,6 +5,7 @@ import { router, type RouteTable } from "./routes.ts";
 const TABLE: RouteTable = {
   backend: "https://backend.example",
   files: ["/assets/app.js", "/favicon.ico", "/play/assets/logo.png", "/errors/404.html", "/assets/with space.png"],
+  copied: [],
   apiRoutes: ["/api/site-thing"],
   nodePrefixes: [...NODE_PREFIXES],
   playWebEntries: [...PLAY_WEB_ENTRIES],

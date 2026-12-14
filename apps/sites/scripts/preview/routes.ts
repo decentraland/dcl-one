@@ -2,6 +2,8 @@
 export type RouteTable = {
   backend: string;
   files: string[];
+  // Client files copied from public/ under their own names, which can change without a new name.
+  copied: string[];
   apiRoutes: string[];
   nodePrefixes: string[];
   playWebEntries: string[];

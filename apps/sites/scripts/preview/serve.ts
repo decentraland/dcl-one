@@ -8,6 +8,7 @@ const IMMUTABLE = "public, max-age=31536000, immutable";
 
 export function previewHandler(table: RouteTable, site: Site, upstream: typeof fetch = fetch) {
   const target = router(table);
+  const copied = new Set(table.copied);
   return async (request: Request, assets: Assets): Promise<Response> => {
     const url = new URL(request.url);
     switch (target(url.pathname)) {
@@ -15,7 +16,8 @@ export function previewHandler(table: RouteTable, site: Site, upstream: typeof f
         // Cloudflare serves a page file at its path without ".html" and redirects the full name there.
         const stored = new URL(url.pathname.replace(/\.html$/, ""), url);
         const found = await assets.fetch(new Request(stored, request));
-        if (!url.pathname.startsWith("/assets/")) return found;
+        // Only a name the build hashed changes when its bytes do.
+        if (!url.pathname.startsWith("/assets/") || copied.has(url.pathname)) return found;
         const response = new Response(found.body, found);
         response.headers.set("cache-control", IMMUTABLE);
         return response;

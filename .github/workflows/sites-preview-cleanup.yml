@@ -23,9 +23,8 @@ env:
 
 jobs:
   cleanup:
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.SITES_PREVIEW_ENABLED == 'true'
+    # Not gated on SITES_PREVIEW_ENABLED: a preview made before the switch went off is still removed.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -41,12 +40,22 @@ jobs:
       WRANGLER: wrangler@4.173.1
       WRANGLER_SEND_METRICS: 'false'
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # The workflow's comment marks a pull request that got a preview; one that never did has nothing to remove.
+      - name: Find the pull request's preview
+        id: find
+        run: |
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$COMMENT_MARKER\"))) | .id" | head -n 1)
+          echo "comment=$id" >> "$GITHUB_OUTPUT"
+      - if: steps.find.outputs.comment != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      # Removes every upload of the pull request; a pull request that never got a preview has none to remove.
+      # Removes every upload of the pull request.
       - name: Remove the pull request's preview from the Worker
+        if: steps.find.outputs.comment != ''
         run: |
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || { echo "CLOUDFLARE_API_TOKEN is not set, so the preview stays public"; exit 1; }
           if ! corepack pnpm@12.21.0 dlx "$WRANGLER" preview delete --name "$PREVIEW" --worker-name "$WORKER" 2>&1 | tee "$RUNNER_TEMP/delete.log"; then
             grep -q "Preview not found" "$RUNNER_TEMP/delete.log"
           fi

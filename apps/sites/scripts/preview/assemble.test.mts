@@ -21,12 +21,14 @@ describe("previewData", () => {
   it("lists the client files, the site's /api routes and the docs text without its media", () => {
     const { dir, write } = app();
     write("src/routes/routes/api.site-thing.ts");
+    write("public/assets/event-default.webp");
     write("content/docs/manifest.json", "{}");
     write("content/docs/creator/page.md", "# Page");
     write("content/docs/creator/image.png");
     const data = previewData(dir, "https://backend.example");
     expect(data.backend).toBe("https://backend.example");
     expect(data.files).toEqual(["/assets/app.js", "/favicon.ico"]);
+    expect(data.copied).toEqual(["/assets/event-default.webp"]);
     expect(data.apiRoutes).toEqual(["/api/site-thing"]);
     expect(data.docs).toEqual({ "creator/page.md": "# Page", "manifest.json": "{}" });
     expect(data.nodePrefixes).toContain("/api/");

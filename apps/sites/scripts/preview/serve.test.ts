@@ -4,7 +4,8 @@ import type { RouteTable } from "./routes.ts";
 
 const TABLE: RouteTable = {
   backend: "https://backend.example",
-  files: ["/assets/app.js", "/favicon.ico", "/errors/404.html"],
+  files: ["/assets/app.js", "/assets/event-default.webp", "/favicon.ico", "/errors/404.html"],
+  copied: ["/assets/event-default.webp", "/favicon.ico"],
   apiRoutes: [],
   nodePrefixes: ["/api/", "/rpc"],
   playWebEntries: ["engine"],
@@ -44,8 +45,9 @@ describe("previewHandler", () => {
     expect(await hashed.text()).toBe("file");
     expect(hashed.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(hashed.headers.get("content-type")).toBe("text/javascript");
+    expect((await get("/assets/event-default.webp")).headers.get("cache-control")).toBe("public, max-age=0");
     expect((await get("/favicon.ico")).headers.get("cache-control")).toBe("public, max-age=0");
-    expect(stored.map((request) => new URL(request.url).pathname)).toEqual(["/assets/app.js", "/favicon.ico"]);
+    expect(stored.map((request) => new URL(request.url).pathname)).toEqual(["/assets/app.js", "/assets/event-default.webp", "/favicon.ico"]);
   });
 
   it("asks the host for a page file at its path without .html", async () => {
