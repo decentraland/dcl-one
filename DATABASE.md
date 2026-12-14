@@ -6396,7 +6396,15 @@ events and resets the scan positions. Old reservations become uncertain. Writers
 check the activation under a shared lock, and intake and retry work carries
 its original epoch. Each lane can record coverage of a purchase even
 after the card is frozen. The recap checks publication membership on a
-single snapshot and flags unavailable coverage. An older activation cannot reserve
+single snapshot and flags unavailable coverage or pending proof for the
+reported day. The latest verified position and time are separate from the
+frozen dispatch. Proof consumers compare the claimed fact in the same
+transaction as admission so a stronger observation survives a stale worker.
+When the sales generation or trade history changes, the worker checks the
+current and previous UTC days for relocated transactions behind its cursor.
+Only a previously admitted receipt position can be updated by that check.
+The receipt index finds siblings when the new position displaces the
+previous owner of a block-global log index. An older activation cannot reserve
 another post.
 
 ## Credits balance notifications

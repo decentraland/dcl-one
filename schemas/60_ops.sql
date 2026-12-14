@@ -1566,6 +1566,7 @@ CREATE TABLE credits.shop_activity_input (
     PRIMARY KEY (live,alert_id)
 );
 CREATE TABLE credits.shop_activity_progress (
+    revision text,
     live boolean NOT NULL,
     source text NOT NULL,
     position bigint NOT NULL,
@@ -1575,6 +1576,9 @@ CREATE TABLE credits.shop_activity (
     epoch bigint NOT NULL DEFAULT 0,
     saw_sale boolean NOT NULL DEFAULT false,
     saw_raw boolean NOT NULL DEFAULT false,
+    -- The proof can move to another block without changing a frozen post.
+    canonical jsonb,
+    canonical_time bigint,
     live boolean NOT NULL,
     identity text NOT NULL,
     kind text NOT NULL,
@@ -1588,7 +1592,9 @@ CREATE TABLE credits.shop_activity (
     PRIMARY KEY (live,identity)
 );
 CREATE INDEX shop_activity_pending ON credits.shop_activity (live,due,identity) WHERE state='pending';
-CREATE INDEX shop_activity_day ON credits.shop_activity (live,occurred);
+CREATE INDEX shop_activity_day ON credits.shop_activity (live,coalesce(canonical_time,occurred));
+CREATE INDEX shop_activity_receipt ON credits.shop_activity
+    (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
 CREATE INDEX shop_activity_batch ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
 CREATE INDEX alerts_activity_created ON credits.alerts (created_at,id)
     WHERE kind IN ('pack_credited','pack_reversed','dispute_won','repeated_expiry','daily_summary');

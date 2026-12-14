@@ -3,7 +3,7 @@
 //! The sale fold deliberately omits mixed-catalogue swaps. A second reader
 //! examines both sides of each traded log before merging receipt anchors.
 use super::super::usage;
-use super::{Event, Settings, admit, alerts};
+use super::{Event, Settings, alerts};
 use crate::chain_index::rpc::{Rpc, RpcLog, hex_to_i64};
 use crate::market::{
     chain_walk::{self, ChainNet},
@@ -423,7 +423,7 @@ async fn heights(
     ))
 }
 
-const RAW:&str="SELECT block_number,log_index,tx_hash,block_time,'trade'::text kind,marketplace_address::text venue,jsonb_build_object('raw',assets) facts
+const RAW:&str="SELECT block_number,log_index,tx_hash,block_time,'trade'::text kind,marketplace_address::text venue,jsonb_build_object('raw',assets,'signature',hashed_signature,'signer',signer,'marketplace',marketplace_address) facts
  FROM shop.trade_event WHERE network=$1 AND block_number>$2 AND block_number<=$3 AND kind='traded' AND marketplace_address=ANY($4)
  ORDER BY block_number,log_index";
 
@@ -478,7 +478,54 @@ pub(super) async fn scan(
     prove(pool, s, net, rpc, now).await
 }
 
-async fn observe(
+// A finalized receipt may be re-included behind the forward cursor.
+// On a source rewrite, use indexed transaction/signature lookups over
+// already identified purchases in the two days still eligible for recap.
+// RPC must establish the same receipt-local ordinal again before any move.
+async fn relocated(
+    conn: &mut sqlx::PgConnection,
+    s: &Settings,
+    net: ChainNet,
+    lane: &str,
+    through: i64,
+    now: i64,
+) -> Result<Vec<Fact>> {
+    let sql = if lane == "sale" {
+        "SELECT DISTINCT e.block_number,e.log_index FROM credits.shop_activity a
+        JOIN shop.sale_execution e ON e.network=$1 AND e.tx_hash=a.data->>'hash'
+        WHERE a.live=$2 AND a.epoch=$3 AND a.kind='sale' AND a.data->>'network'=$1
+          AND coalesce(a.canonical_time,a.occurred)>=$4 AND e.block_number<=$5
+          AND (e.block_number,e.log_index) IS DISTINCT FROM ((a.canonical->>'block')::bigint,(a.canonical->>'index')::integer)"
+    } else {
+        "SELECT DISTINCT e.block_number,e.log_index FROM credits.shop_activity a
+        JOIN shop.trade_event e ON e.network=$1 AND e.kind='traded' AND e.hashed_signature=a.data->>'signature' AND e.tx_hash=a.data->>'hash'
+        WHERE a.live=$2 AND a.epoch=$3 AND a.kind='sale' AND a.data->>'network'=$1
+          AND coalesce(a.canonical_time,a.occurred)>=$4 AND e.block_number<=$5
+          AND (e.block_number,e.log_index) IS DISTINCT FROM ((a.canonical->>'block')::bigint,(a.canonical->>'index')::integer)"
+    };
+    let positions = sqlx::query_as::<_, (i64, i32)>(sql)
+        .bind(net.db_name())
+        .bind(s.live)
+        .bind(s.activation)
+        .bind(now.div_euclid(86400) * 86400 - 86400)
+        .bind(through)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut out = Vec::new();
+    for (block, index) in positions {
+        if let Some(mut f) = rows(conn, net, block - 1, block, lane)
+            .await?
+            .into_iter()
+            .find(|f| f.log_index == index)
+        {
+            f.facts["relocation"] = json!(true);
+            out.push(f);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) async fn observe(
     pool: &PgPool,
     s: &Settings,
     net: ChainNet,
@@ -492,6 +539,8 @@ async fn observe(
         .await?;
     super::ledger::fence(&mut tx, s).await?;
     let (sales, raw, collection, generation) = heights(&mut tx, net).await?;
+    let trade_revision:Option<String>=sqlx::query_scalar("SELECT sale_input_epoch::text||':'||reorg_rewinds FROM shop.chain_cursor WHERE network=$1 AND indexer='trade_events'")
+        .bind(net.db_name()).fetch_optional(&mut *tx).await?;
     let mut positions = Vec::new();
     let mut events = BTreeMap::new();
     for (lane, until) in [("sale", sales), ("raw", raw), ("collection", collection)] {
@@ -499,18 +548,41 @@ async fn observe(
         sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(s.live).bind(&key).bind(tip).execute(&mut *tx).await?;
         let Some(until) = until else { continue };
-        let from: i64 = sqlx::query_scalar(
-            "SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",
+        let (from,previous):(i64,Option<String>) = sqlx::query_as(
+            "SELECT position,revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",
         )
         .bind(s.live)
         .bind(&key)
         .fetch_one(&mut *tx)
         .await?;
         let to = until.min(tip).min(from + 512);
-        if from >= to {
+        if from > to {
             continue;
         }
-        for mut f in rows(&mut tx, net, from, to, lane).await? {
+        let revision = match lane {
+            "sale" => generation.map(|g| g.to_string()),
+            "raw" => trade_revision.clone(),
+            _ => None,
+        };
+        let mut candidates = Vec::new();
+        if previous != revision {
+            if previous.is_some() {
+                candidates = relocated(&mut tx, s, net, lane, from, now).await?;
+            }
+            sqlx::query(
+                "UPDATE credits.shop_activity_progress SET revision=$3 WHERE live=$1 AND source=$2",
+            )
+            .bind(s.live)
+            .bind(&key)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if from < to {
+            candidates.extend(rows(&mut tx, net, from, to, lane).await?);
+            positions.push((key, from, to));
+        }
+        for mut f in candidates {
             if f.block_time < start {
                 continue;
             }
@@ -536,7 +608,6 @@ async fn observe(
             }
             events.insert(k, f);
         }
-        positions.push((key, from, to));
     }
     for (_, f) in events {
         if f.kind != "collection" && f.kind != "trade" && f.facts["payment"] != true {
@@ -549,15 +620,7 @@ async fn observe(
             age = now - f.block_time,
             "Finalized Shop observation"
         );
-        sqlx::query("INSERT INTO credits.shop_activity_proof AS q(live,network,block_number,log_index,observed,due,fact,epoch)
-                VALUES($1,$2,$3,$4,$5,$5,$6,$7)
-                ON CONFLICT(live,network,block_number,log_index) DO UPDATE SET
-                fact=jsonb_set(CASE WHEN q.fact->'facts'->>'sourceKind'='raw' THEN excluded.fact ELSE q.fact END,
-                              '{facts,sourceKind}',to_jsonb('both'::text))
-                WHERE q.epoch=excluded.epoch AND q.fact->>'tx_hash'=excluded.fact->>'tx_hash'
-                  AND q.fact->'facts'->>'sourceKind'<>excluded.fact->'facts'->>'sourceKind'")
-            .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now)
-            .bind(serde_json::to_value(f)?).bind(s.activation).execute(&mut *tx).await?;
+        queue(&mut tx, s, net, f, now).await?;
     }
     for (key, from, to) in positions {
         let written=sqlx::query("UPDATE credits.shop_activity_progress SET position=$4 WHERE live=$1 AND source=$2 AND position=$3")
@@ -565,6 +628,27 @@ async fn observe(
         ensure!(written.rows_affected() == 1, "concurrent activity scan");
     }
     tx.commit().await?;
+    Ok(())
+}
+
+async fn queue(
+    conn: &mut sqlx::PgConnection,
+    s: &Settings,
+    net: ChainNet,
+    f: Fact,
+    now: i64,
+) -> Result<()> {
+    sqlx::query("INSERT INTO credits.shop_activity_proof AS q(live,network,block_number,log_index,observed,due,fact,epoch)
+                VALUES($1,$2,$3,$4,$5,$5,$6,$7)
+                ON CONFLICT(live,network,block_number,log_index) DO UPDATE SET
+                due=least(q.due,excluded.due),
+                fact=CASE WHEN q.fact->>'tx_hash'<>excluded.fact->>'tx_hash' THEN excluded.fact
+                    ELSE jsonb_set(CASE WHEN q.fact->'facts'->>'sourceKind'='raw' THEN excluded.fact ELSE q.fact END,
+                              '{facts,sourceKind}',to_jsonb('both'::text)) END
+                WHERE q.epoch=excluded.epoch AND (q.fact->>'tx_hash'<>excluded.fact->>'tx_hash'
+                  OR q.fact->'facts'->>'sourceKind'<>excluded.fact->'facts'->>'sourceKind')")
+            .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now)
+            .bind(serde_json::to_value(f)?).bind(s.activation).execute(conn).await?;
     Ok(())
 }
 
@@ -595,9 +679,9 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
     .fetch_all(pool)
     .await?;
     for value in pending {
-        let mut f: Fact = serde_json::from_value(value)?;
-        let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6 AND epoch=$7")
-            .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(now).bind(s.activation).execute(pool).await?;
+        let mut f: Fact = serde_json::from_value(value.clone())?;
+        let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6 AND epoch=$7 AND fact=$8")
+            .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(now).bind(s.activation).bind(&value).execute(pool).await?;
         if claim.rows_affected() == 0 {
             continue;
         }
@@ -632,7 +716,8 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
                     data: f.facts,
                     batch: None,
                 };
-                admit(pool, s, &event).await?;
+                consume(pool, s, net, &value, now + 60, Some(&event)).await?;
+                continue;
             } else {
                 tracing::warn!(
                     network = net.db_name(),
@@ -645,8 +730,52 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
                 }
             }
         }
-        sqlx::query("DELETE FROM credits.shop_activity_proof WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due=$5 AND epoch=$6")
-          .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(s.activation).execute(pool).await?;
+        consume(pool, s, net, &value, now + 60, None).await?;
+    }
+    Ok(())
+}
+
+// The lease identifies the attempt, and the exact fact identifies its
+// inputs. A second lane can add stronger evidence during the RPC call.
+// Consume and admit in one transaction or leave the successor intact.
+pub(super) async fn consume(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    fact: &Value,
+    due: i64,
+    event: Option<&Event>,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    super::ledger::fence(&mut tx, s).await?;
+    let claimed = sqlx::query(
+        "DELETE FROM credits.shop_activity_proof WHERE live=$1 AND network=$2
+      AND block_number=$3 AND log_index=$4 AND due=$5 AND epoch=$6 AND fact=$7",
+    )
+    .bind(s.live)
+    .bind(net.db_name())
+    .bind(fact["block_number"].as_i64())
+    .bind(fact["log_index"].as_i64())
+    .bind(due)
+    .bind(s.activation)
+    .bind(fact)
+    .execute(&mut *tx)
+    .await?;
+    let mut changed = false;
+    if claimed.rows_affected() == 1
+        && let Some(e) = event
+    {
+        // A replay can repair a known identity only. It cannot create
+        // a new dispatch for a previously unseen sibling in the receipt.
+        if fact["facts"]["relocation"]!=true || sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT FROM credits.shop_activity WHERE live=$1 AND epoch=$2 AND identity=$3)")
+            .bind(s.live).bind(s.activation).bind(&e.identity).fetch_one(&mut *tx).await? {
+            changed = super::admit_in(&mut tx, s, e).await?;
+        }
+    }
+    tx.commit().await?;
+    if changed && let Some(e) = event {
+        super::decorate(pool, s, e);
     }
     Ok(())
 }
@@ -660,7 +789,9 @@ pub(super) async fn recap_omissions(
     day: i64,
 ) -> Result<(Vec<String>, bool)> {
     let mut omit = Vec::new();
-    let mut incomplete = false;
+    let mut incomplete:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM credits.shop_activity_proof
+        WHERE live=$1 AND (fact->>'block_time')::bigint >= $2 AND (fact->>'block_time')::bigint < $2 + 86400::bigint)")
+        .bind(live).bind(day).fetch_one(&mut *conn).await?;
     for net in [ChainNet::Ethereum, ChainNet::Matic] {
         let (sales, raw, collection, _) = heights(conn, net).await?;
         // Only Polygon's first completion emits Complete. Ethereum's
@@ -668,9 +799,9 @@ pub(super) async fn recap_omissions(
         incomplete |=
             sales.is_none() || raw.is_none() || (net == ChainNet::Matic && collection.is_none());
         let events = sqlx::query_as::<_, Event>(
-            "SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity
-            WHERE live=$1 AND occurred >= $2 AND occurred < $2 + 86400::bigint AND data?'block'
-            AND data->>'network'=$3 AND kind IN ('sale','collection') AND NOT data?'orphan'",
+            "SELECT identity,kind,occurred,due,data||coalesce(canonical,'{}'::jsonb) AS data,batch FROM credits.shop_activity
+            WHERE live=$1 AND coalesce(canonical_time,occurred) >= $2 AND coalesce(canonical_time,occurred) < $2 + 86400::bigint AND data?'block'
+            AND data->>'network'=$3 AND kind IN ('sale','collection') AND canonical IS NOT NULL",
         )
         .bind(live)
         .bind(day)
@@ -816,6 +947,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::admit;
     use super::*;
     use crate::market::sales_index::{STORE_MATIC, TOPIC_BOUGHT};
     const NET: ChainNet = ChainNet::Matic;
@@ -1035,6 +1167,86 @@ mod tests {
                 .await
                 .unwrap(),
             1
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_proof_consumer_cannot_discard_newer_sale_evidence() {
+        let Some(db) = crate::test_db::OwnDatabase::create("activity_handoff_proof").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let s = super::super::tests::config();
+        let at = Utc::now().timestamp();
+        super::super::ledger::start(pool, false, at - 20, 0)
+            .await
+            .unwrap();
+        let mut f = bought(1);
+        f.kind = "trade".into();
+        f.block_time = at;
+        f.facts = json!({"sourceKind":"raw","method":"unknown"});
+        queue(&mut pool.acquire().await.unwrap(), &s, NET, f.clone(), at)
+            .await
+            .unwrap();
+        let prior: Value =
+            sqlx::query_scalar("UPDATE credits.shop_activity_proof SET due=$1 RETURNING fact")
+                .bind(at + 60)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        f.facts = json!({"sourceKind":"sale","method":"MANA","payment":true});
+        // Make both attempts share the same deadline. Only the exact fact
+        // comparison can distinguish this claim from the stale one.
+        queue(&mut pool.acquire().await.unwrap(), &s, NET, f, at + 60)
+            .await
+            .unwrap();
+        let mut parent = Event {
+            identity: "sale:137:0x11:1".into(),
+            kind: "sale".into(),
+            occurred: at,
+            due: at,
+            data: prior["facts"].clone(),
+            batch: None,
+        };
+        consume(pool, &s, NET, &prior, at + 60, Some(&parent))
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credits.shop_activity")
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            0
+        );
+        let successor: Value = sqlx::query_scalar("SELECT fact FROM credits.shop_activity_proof")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        parent.data = successor["facts"].clone();
+        for _ in 0..2 {
+            consume(pool, &s, NET, &successor, at + 60, Some(&parent))
+                .await
+                .unwrap();
+        }
+        let rows: Vec<(bool, bool, String)> =
+            sqlx::query_as("SELECT saw_raw,saw_sale,data->>'method' FROM credits.shop_activity")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, [(true, true, "MANA".to_owned())]);
+        assert_eq!(
+            super::super::delivery::reserve(pool, &s, at, Some(&[parent.identity]))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            super::super::delivery::reserve(pool, &s, at + 5, None)
+                .await
+                .unwrap()
+                .is_empty()
         );
         db.drop().await;
     }

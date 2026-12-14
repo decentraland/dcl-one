@@ -173,7 +173,7 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
         )
         .await;
         if matches!(valid, Ok(Ok(Some(false)))) {
-            sqlx::query("UPDATE credits.shop_activity SET state='expired',data=CASE WHEN identity=$2 THEN data||'{\"orphan\":true}'::jsonb ELSE data END WHERE live=$1 AND state='pending' AND epoch=$4 AND (identity=$2 OR batch=$3)")
+            sqlx::query("UPDATE credits.shop_activity SET state='expired',canonical=CASE WHEN identity=$2 AND canonical->'blockHash'=data->'blockHash' THEN NULL ELSE canonical END,data=CASE WHEN identity=$2 THEN data||'{\"orphan\":true}'::jsonb ELSE data END WHERE live=$1 AND state='pending' AND epoch=$4 AND (identity=$2 OR batch=$3)")
                .bind(s.live).bind(&row.identity).bind(row.batch).bind(s.activation).execute(pool).await?;
             return Ok(0);
         }

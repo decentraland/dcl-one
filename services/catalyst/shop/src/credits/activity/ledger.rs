@@ -96,7 +96,8 @@ pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> 
         .await?;
     let (omit, incomplete) = super::chain::recap_omissions(&mut tx, live, day).await?;
     let mut result:Value=sqlx::query_scalar("WITH e AS MATERIALIZED (SELECT kind,data FROM credits.shop_activity
-            WHERE live=$1 AND identity<>ALL($3) AND NOT data?'orphan' AND occurred >= $2 AND occurred < $2 + 86400::bigint),
+            WHERE live=$1 AND identity<>ALL($3) AND (canonical IS NOT NULL OR (NOT data?'block' AND NOT data?'orphan'))
+              AND coalesce(canonical_time,occurred) >= $2 AND coalesce(canonical_time,occurred) < $2 + 86400::bigint),
         assets AS (SELECT line->>'label' label,count(*) n FROM e
             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(data->'lines')='array' THEN data->'lines' END) line WHERE kind='sale' GROUP BY 1)
         SELECT jsonb_build_object('sales',count(*) FILTER(WHERE kind='sale'),

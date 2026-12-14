@@ -164,31 +164,60 @@ impl Event {
 }
 
 async fn admit(pool: &PgPool, s: &Settings, e: &Event) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    ledger::fence(&mut tx, s).await?;
+    let changed = admit_in(&mut tx, s, e).await?;
+    tx.commit().await?;
+    if changed {
+        decorate(pool, s, e);
+    }
+    Ok(())
+}
+
+fn decorate(pool: &PgPool, s: &Settings, e: &Event) {
+    if Utc::now().timestamp() - e.occurred < FRESH
+        && let Some(address) = e.wallet()
+    {
+        cards::decorate(pool.clone(), s.live, e.identity.clone(), address);
+    }
+}
+
+async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Result<bool> {
     let now = Utc::now().timestamp();
     let age = now - e.occurred;
     let stale = age >= FRESH;
-    let mut tx = pool.begin().await?;
-    ledger::fence(&mut tx, s).await?;
     let lane = e.field("sourceKind");
     // Observation flags are independent of the frozen presentation. A
     // later lane can close the overlap without reopening a delivery.
     let row=sqlx::query("INSERT INTO credits.shop_activity AS a
-        (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw,canonical,canonical_time)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash') END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
+          canonical=excluded.canonical, canonical_time=excluded.canonical_time,
           saw_sale=a.saw_sale OR excluded.saw_sale, saw_raw=a.saw_raw OR excluded.saw_raw,
           data=CASE WHEN a.state='pending' AND a.batch IS NULL AND NOT a.saw_sale AND excluded.saw_sale
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
              ELSE a.data END
           WHERE a.epoch=excluded.epoch AND
-              ((NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
+              ((excluded.canonical IS NOT NULL AND a.canonical IS DISTINCT FROM excluded.canonical)
+               OR (NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
         .bind(e.due.min(e.occurred+FRESH-30)).bind(&e.data)
         .bind(if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
         .bind(matches!(lane,"sale"|"both")).bind(matches!(lane,"raw"|"both"))
-        .execute(&mut *tx).await?;
-    tx.commit().await?;
+        .execute(&mut *conn).await?;
     if row.rows_affected() == 1 {
+        // A re-included receipt can occupy an old sibling's global log
+        // position. Only the proven receipt ordinal owns that location.
+        if e.sale() && e.data["block"].is_number() {
+            sqlx::query("UPDATE credits.shop_activity SET canonical=NULL
+                WHERE live=$1 AND epoch=$2 AND kind='sale' AND identity<>$3
+                  AND data->>'network'=$4 AND data->>'hash'=$5
+                  AND canonical->'block'=$6::jsonb->'block' AND canonical->'index'=$6::jsonb->'index'")
+                .bind(s.live).bind(s.activation).bind(&e.identity).bind(e.field("network"))
+                .bind(e.field("hash")).bind(&e.data).execute(&mut *conn).await?;
+        }
         tracing::info!(
             live = s.live,
             kind = e.kind,
@@ -199,11 +228,8 @@ async fn admit(pool: &PgPool, s: &Settings, e: &Event) -> Result<()> {
             stale,
             "Shop activity intake"
         );
-        if !stale && let Some(address) = e.wallet() {
-            cards::decorate(pool.clone(), s.live, e.identity.clone(), address);
-        }
     }
-    Ok(())
+    Ok(row.rows_affected() == 1)
 }
 
 pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Settings>) {
