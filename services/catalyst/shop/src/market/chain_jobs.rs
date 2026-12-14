@@ -173,7 +173,7 @@ pub type MakeIndex = registration::Factory;
 pub type Projection = registration::Runnable;
 
 /// The projections of one network and what their attempts read with.
-pub struct Supervisor {
+pub struct NetworkConfig {
     /// `chain-walk-<network>`.
     pub name: String,
     pub pool: PgPool,
@@ -250,7 +250,7 @@ fn standby_wait(leases: &Option<Arc<dyn TakeLease>>, name: &str) -> Duration {
 }
 
 /// Spawns the supervisor as a job of `jobs`, taking `jobs`' leases.
-pub fn spawn(jobs: &Jobs, supervisor: Supervisor) {
+pub fn spawn(jobs: &Jobs, supervisor: NetworkConfig) {
     let leases = jobs
         .leases()
         .cloned()
@@ -260,7 +260,7 @@ pub fn spawn(jobs: &Jobs, supervisor: Supervisor) {
 
 /// [`spawn`] taking its leases from `leases` (`None`: a process without
 /// leases, which walks every projection and claims on the pool).
-pub fn spawn_with(jobs: &Jobs, supervisor: Supervisor, leases: Option<Arc<dyn TakeLease>>) {
+pub fn spawn_with(jobs: &Jobs, supervisor: NetworkConfig, leases: Option<Arc<dyn TakeLease>>) {
     let fleet = jobs.fleet_jobs();
     let cfgs: Vec<PeriodicCfg> = supervisor
         .projections
@@ -367,7 +367,7 @@ fn restart(slot: &mut Slot, projection: &Projection) {
 
 async fn run(
     ctx: JobContext,
-    supervisor: Supervisor,
+    supervisor: NetworkConfig,
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     fleet: bool,
@@ -378,7 +378,6 @@ async fn run(
         ctx.cancel.cancelled().await;
         return Ok(());
     }
-    let stop = ctx.cancel.clone();
     let driver = ShopDriver {
         ctx,
         supervisor: Arc::new(supervisor),
@@ -386,7 +385,7 @@ async fn run(
         leases,
         running: HashMap::new(),
     };
-    supervisor::run(driver, stop).await;
+    supervisor::run(driver).await;
     Ok(())
 }
 
@@ -394,10 +393,16 @@ async fn run(
 /// cooldowns, pass factories and publication lifecycle.
 struct ShopDriver {
     ctx: JobContext,
-    supervisor: Arc<Supervisor>,
+    supervisor: Arc<NetworkConfig>,
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     running: HashMap<tokio::task::Id, Running>,
+}
+
+impl supervisor::Lease for Acquisition {
+    fn lost(&self) -> &CancellationToken {
+        &self.lost
+    }
 }
 
 impl NetworkDriver for ShopDriver {
@@ -410,8 +415,8 @@ impl NetworkDriver for ShopDriver {
         self.supervisor.projections.len()
     }
 
-    fn lost(acquisition: &Acquisition) -> &CancellationToken {
-        &acquisition.lost
+    fn shutdown(&self) -> &CancellationToken {
+        &self.ctx.cancel
     }
 
     fn expire(&mut self, i: usize, slot: &mut Slot, now: Instant) {
@@ -502,7 +507,7 @@ impl NetworkDriver for ShopDriver {
     }
 }
 
-fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
+fn defer_for_rpc(supervisor: &NetworkConfig, i: usize, slot: &mut Slot) -> bool {
     let Some(until) = supervisor.cooldowns.until(&supervisor.projections[i].url) else {
         return false;
     };
@@ -517,7 +522,7 @@ fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
 /// lease, out of backoff, reading the same endpoint and standing at the same
 /// checkpoint, and either due as well or ahead of their turn after an attempt
 /// that reached the target. None when `i` walks alone this time.
-fn companions(supervisor: &Supervisor, slots: &[Slot], i: usize, now: Instant) -> Vec<usize> {
+fn companions(supervisor: &NetworkConfig, slots: &[Slot], i: usize, now: Instant) -> Vec<usize> {
     let Some(at) = slots[i].shared_checkpoint() else {
         return Vec::new();
     };
@@ -533,7 +538,7 @@ fn companions(supervisor: &Supervisor, slots: &[Slot], i: usize, now: Instant) -
 
 fn dispatch_attempt(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    supervisor: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     tasks: &mut JoinSet<Done>,
@@ -564,7 +569,7 @@ fn dispatch_attempt(
 /// short when the stop comes or any member's lease is lost.
 fn dispatch_group(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    supervisor: &Arc<NetworkConfig>,
     members: Vec<usize>,
     slots: &mut [Slot],
     tasks: &mut JoinSet<Done>,
@@ -646,7 +651,7 @@ fn dispatch_group(
 )]
 fn dispatch_close(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    supervisor: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     out: PassOutcome,
@@ -727,7 +732,7 @@ fn dispatch_close(
 /// Whether `index` walks alone next, read in its slot's own task, raced
 /// against its lease and the stop (either says no; the walk itself stands).
 async fn hint(
-    supervisor: &Supervisor,
+    supervisor: &NetworkConfig,
     index: &dyn ChainIndex,
     lost: &CancellationToken,
     stop: &CancellationToken,
@@ -749,7 +754,7 @@ async fn hint(
 )]
 fn dispatch_hint(
     stop: &CancellationToken,
-    supervisor: &Arc<Supervisor>,
+    supervisor: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     out: PassOutcome,
@@ -781,7 +786,7 @@ fn lost_lease(projection: &Projection, slot: &mut Slot, now: Instant, standby: D
     slot.line = "lease lost; standing by".into();
 }
 
-fn progress_line(supervisor: &Supervisor, slots: &[Slot]) -> String {
+fn progress_line(supervisor: &NetworkConfig, slots: &[Slot]) -> String {
     supervisor
         .projections
         .iter()
@@ -801,7 +806,7 @@ fn progress_line(supervisor: &Supervisor, slots: &[Slot]) -> String {
 )]
 async fn settle(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    supervisor: &Arc<NetworkConfig>,
     cfgs: &[PeriodicCfg],
     slots: &mut [Slot],
     tasks: &mut JoinSet<Done>,
@@ -944,7 +949,7 @@ async fn settle(
     }
 }
 
-fn names<'s>(supervisor: &'s Supervisor, members: &[usize]) -> Vec<&'s str> {
+fn names<'s>(supervisor: &'s NetworkConfig, members: &[usize]) -> Vec<&'s str> {
     members
         .iter()
         .map(|&j| supervisor.projections[j].lease.as_str())
@@ -954,7 +959,7 @@ fn names<'s>(supervisor: &'s Supervisor, members: &[usize]) -> Vec<&'s str> {
 /// One summary of a shared walk: its members, the requests it attempted and
 /// how each member's part ended.
 fn summarize(
-    supervisor: &Supervisor,
+    supervisor: &NetworkConfig,
     members: &[usize],
     ends: &[(usize, MemberEnd)],
     requests: usize,
@@ -1005,7 +1010,7 @@ fn idle_publication(o: &PassOutcome) -> bool {
 )]
 async fn settle_one(
     ctx: &JobContext,
-    supervisor: &Supervisor,
+    supervisor: &NetworkConfig,
     cfgs: &[PeriodicCfg],
     slot: &mut Slot,
     i: usize,
@@ -1144,7 +1149,7 @@ async fn settle_one(
 )]
 fn settle_member(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    supervisor: &Arc<NetworkConfig>,
     cfgs: &[PeriodicCfg],
     slots: &mut [Slot],
     j: usize,
@@ -1302,7 +1307,7 @@ fn fall_back(slot: &mut Slot, budget: Budget, now: Instant) {
     reason = "the acquisition's parts, the budget, the tokens and the job's trace"
 )]
 async fn attempt(
-    supervisor: Arc<Supervisor>,
+    supervisor: Arc<NetworkConfig>,
     i: usize,
     index: Arc<dyn ChainIndex>,
     holdings: Arc<Holdings>,
@@ -1721,7 +1726,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         });
         spawn(
             jobs,
-            Supervisor {
+            NetworkConfig {
                 name: job_name(net),
                 pool: state.pool.clone(),
                 http: state.http.clone(),
@@ -2168,8 +2173,8 @@ mod tests {
         slot
     }
 
-    fn supervisor(projections: Vec<Projection>) -> Supervisor {
-        Supervisor {
+    fn supervisor(projections: Vec<Projection>) -> NetworkConfig {
+        NetworkConfig {
             name: "chain-walk-matic".into(),
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/unused")
