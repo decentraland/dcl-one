@@ -2714,11 +2714,12 @@ async fn writes_ask_the_contract_and_optional_reads_fail_closed() {
         StatusCode::UNAUTHORIZED,
         "a write asks the contract: {body}"
     );
+    let stats = format!("/v1/picks/{item}/stats");
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
