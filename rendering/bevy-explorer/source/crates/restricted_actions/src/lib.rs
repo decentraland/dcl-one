@@ -524,7 +524,7 @@ fn apply_player_move(
             // The facing the request asks for: applied at once by a teleport, on arrival by a
             // timed move.
             let requested_rotation =
-                looking_at.map(|looking_at| common::rpc::avatar_facing(target, looking_at));
+                looking_at.map(|looking_at| common::rpc::avatar_facing_toward(target, looking_at));
 
             if let Some(d) = duration {
                 let d = d.max(f32::EPSILON);

@@ -6,7 +6,7 @@ use bevy::{
 };
 use common::{
     partition::vec3_to_parcel,
-    rpc::{avatar_facing, camera_facing, RpcCall, RpcCallEvent, RpcResultSender},
+    rpc::{avatar_facing_toward, camera_facing_toward, RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{
         AvatarDynamicState, EngineMovementControl, Landing, PermissionType, PlayerBounds,
@@ -14,7 +14,7 @@ use common::{
     },
 };
 use comms::global_crdt::ForeignPlayer;
-use dcl_component::proto_components::common::Vector3;
+use dcl_component::{proto_components::common::Vector3, transform_and_parent::DclTranslation};
 use ipfs::{ChangeRealmEvent, RealmInitialLocation};
 use rand::{seq::SliceRandom, Rng};
 use scene_runner::{
@@ -349,10 +349,9 @@ fn spawn_position(
                 best_distance = distance;
                 best_position = position;
                 took_spawn = true;
-                // scene coordinates to world ones, as the position's: z points the other way
-                best_target = spawn_point
-                    .camera_target()
-                    .map(|target| base_position + Vec3::new(target.x, target.y, -target.z));
+                best_target = spawn_point.camera_target().map(|target| {
+                    DclTranslation(target.to_array()).to_bevy_translation() + base_position
+                });
             }
         }
     }
@@ -551,12 +550,21 @@ pub(crate) fn handle_out_of_world(
             // does (`RpcCall::move_player`): the camera by the engine's `MoveCamera`, and the
             // facing held against the controller scene's ticks sent before now, which would
             // otherwise put the old orientation back.
+            // A target at the landing spot, or straight above or below it for the avatar, has no
+            // direction to face: that turn is skipped, not reset.
             if let Some(target) = facing_target {
-                t.rotation = avatar_facing(position, target);
-                movement_control.accept_movement_after = time.elapsed_secs_f64();
-                commands.send_event(RpcCallEvent::engine(RpcCall::MoveCamera {
-                    facing: camera_facing(position, target),
-                }));
+                let to_target = target - position;
+                let min = super::MIN_FACED_TRAVEL.powi(2);
+                if to_target.length_squared() > min {
+                    commands.send_event(RpcCallEvent::engine(RpcCall::MoveCamera {
+                        facing: camera_facing_toward(position, target),
+                    }));
+                    movement_control.accept_movement_after = time.elapsed_secs_f64();
+                    let level = to_target * Vec3::new(1.0, 0.0, 1.0);
+                    if level.length_squared() > min {
+                        t.rotation = avatar_facing_toward(position, target);
+                    }
+                }
             }
             end_landing(
                 &mut commands,
@@ -854,11 +862,11 @@ mod tests {
         ]));
         assert_eq!(position, Vec3::new(12.0, 0.0, -22.0));
         let target = Vec3::new(12.0, 1.0, -9.0);
-        assert!(rotation.abs_diff_eq(avatar_facing(position, target), 1e-5));
+        assert!(rotation.abs_diff_eq(avatar_facing_toward(position, target), 1e-5));
         // level with the ground, and toward +z in the world
         assert!((rotation * Vec3::NEG_Z).abs_diff_eq(Vec3::Z, 1e-5));
         assert_eq!(moves.len(), 1);
-        assert!(moves[0].abs_diff_eq(camera_facing(position, target), 1e-5));
+        assert!(moves[0].abs_diff_eq(camera_facing_toward(position, target), 1e-5));
     }
 
     #[test]
@@ -890,6 +898,29 @@ mod tests {
             assert_eq!(rotation, Quat::IDENTITY, "{target}");
             assert!(moves.is_empty(), "{target}");
         }
+    }
+
+    #[test]
+    fn a_camera_target_with_no_direction_skips_the_turn() {
+        // at the landing spot: nothing to face; straight above it: only the camera turns
+        let (_, rotation, moves) = land_on(serde_json::json!([
+            {
+                "default": true,
+                "position": { "x": 12, "y": 0, "z": 22 },
+                "cameraTarget": { "x": 12, "y": 0, "z": 22 }
+            },
+        ]));
+        assert_eq!(rotation, Quat::IDENTITY);
+        assert!(moves.is_empty());
+        let (_, rotation, moves) = land_on(serde_json::json!([
+            {
+                "default": true,
+                "position": { "x": 12, "y": 0, "z": 22 },
+                "cameraTarget": { "x": 12, "y": 5, "z": 22 }
+            },
+        ]));
+        assert_eq!(rotation, Quat::IDENTITY);
+        assert_eq!(moves.len(), 1);
     }
 
     #[test]
@@ -1893,6 +1924,7 @@ mod tests {
             .init_resource::<AvatarMovementInfo>()
             .insert_resource(RealmInitialLocation::None)
             .insert_resource(wallet)
+            .init_resource::<Time>()
             .add_systems(Update, landing_systems());
         let scene = app
             .world_mut()
