@@ -20940,7 +20940,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogIndexPage.tsx",
-      "sha256": "fdaab7534654f964c44f3189a926b734c5ebafa5dafeb2a2f5e90ec05db74581"
+      "sha256": "51160d6a6cc124c9d8e8f5525fe709e61b3d2e7b283ae507d3db66dbb6c1482e"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
@@ -20968,7 +20968,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "87cc339f225e4ba11c3cb1f5e5dcbd3116c7b5a05a35585ce24ab639b327ef14"
+      "sha256": "f1f3980ed73af6039614d597ed208da31fba89ca1678bb88bd16c36c2dfaebfd"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
