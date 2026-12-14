@@ -25,7 +25,7 @@ For an issue-based review of service availability or recovery across replicas, u
 
 To remove an upstream dependency or independently review a proposed removal, use
 [upstream-removal-specialist](services/catalyst/.claude/agents/upstream-removal-specialist.md).
-From the repository root, pass the linked instructions to a general-purpose agent.
+From the repository root, give a fresh agent session the linked instructions.
 Sessions started in `services/catalyst/` can use the registered
 `upstream-removal-specialist` role directly. Start an independent review with fresh context.
 

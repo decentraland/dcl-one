@@ -12,7 +12,7 @@ Identify exactly what can be switched off and what would break. Start with the d
 
 ## Trace the dependency
 
-Consult the [Production APIs inventory](../../../../docs/development.md#production-apis-in-use). Search beyond the listed hosts. Trace each affected operation from the caller to its data source. Include constants, generated URLs, environment defaults and explicit overrides. For Catalyst, compare the binary defaults with `NODE_POSTURE` unset, the selected posture in `services/catalyst/config/src/posture.rs` and the development settings in `tooling/dev.py`. Record the observed deployment separately, including any unknowns.
+Consult the [Production APIs inventory](../../../../docs/development.md#production-apis-in-use). Search beyond the listed hosts. Trace each affected operation from the caller to its data source. Include constants, generated URLs, environment defaults and explicit overrides. For Catalyst, compare the binary defaults with `NODE_POSTURE` unset, the selected posture and the development settings in `tooling/dev.py`. Run `catalyst posture show <name>` to see the posture defaults defined in `services/catalyst/config/src/posture.rs`. Record the observed deployment separately, including any unknowns.
 
 | Question | Evidence to collect |
 | --- | --- |
