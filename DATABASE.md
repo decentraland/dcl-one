@@ -379,7 +379,10 @@ a read. The `catalyst-jobs` crate is its only writer.
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
   from the block the range was read on top of, so a range read before a
   replay or a reorg rewound the cursor is refused with or without a second
-  process. A LAND fold takes
+  process. LAND rejects a malformed or out-of-range `blockNumber` even on
+  discarded parcel documents. This is an RPC failure with backoff. Check
+  the provider response against the reported prefix before retrying.
+  A LAND fold takes
   `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
   one fold of a network at a time.
 - Explore's catalogue mirrors make it in every write of a pass.
