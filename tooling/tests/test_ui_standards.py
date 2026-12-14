@@ -387,6 +387,30 @@ class TokensReportTest(unittest.TestCase):
                   'const l = <div contentEditable role="textbox" />\n')
         self.assertEqual(ui_standards.control_count(source), 8)
 
+    def test_control_count_keeps_regex_literals_and_jsx_text_that_look_like_comments(self):
+        # A `//` in a regex literal or a URL in JSX text opens no comment, so the control after it on the line counts.
+        self.assertEqual(ui_standards.control_count('const ok = /^https:\\/\\//.test(u); const b = <button />\n'), 1)
+        self.assertEqual(ui_standards.control_count('const a = <p>See https://decentraland.org</p><button />\n'), 1)
+        # A `/*` in a regex literal opens no comment, so every line after it still counts.
+        self.assertEqual(ui_standards.control_count('const t = s.replace(/\\/*$/, "")\nconst b = <button />\n'
+                                                    'const c = <div role="tab" />\n'), 2)
+        # An apostrophe in JSX text is no string, so a real comment after it is still blanked.
+        self.assertEqual(ui_standards.control_count("const a = <p>Don't</p>{/* <button /> */}<p>It's</p>\n"), 0)
+
+    def test_control_count_blanks_genuine_comments_and_keeps_quoted_literals(self):
+        comments = ('// <button /> on its own line\n'
+                    'const a = buy(); // <input /> after code\n'
+                    'const b = <div>{/* <select /> in JSX */}</div>\n'
+                    'const c = (/* <textarea /> */ 1)\n'
+                    '/*\n  <div role="dialog" />\n*/\n')
+        self.assertEqual(ui_standards.control_count(comments), 0)
+        # A quoted `//` or `/*` opens no comment: the code after it still counts, and a quoted role is a role.
+        literals = ("const u = 'https://example.org'; const b = <button />\n"
+                    'const o = "/*"\nconst c = <input />\n'
+                    'const t = `a // b`; const d = <div role="switch" />\n'
+                    "const e = <div role={'listbox'} />\n")
+        self.assertEqual(ui_standards.control_count(literals), 4)
+
     def test_control_path_skips_tests_fixtures_stories_and_other_files(self):
         root = ui_standards.CONTROL_PATHS[0]
         self.assertEqual(ui_standards.control_path(f'{root}/market/Account.tsx'), root)

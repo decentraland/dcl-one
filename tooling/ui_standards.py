@@ -57,7 +57,12 @@ revision, and when that file records a higher ceiling than the base revision's.
 A failure names the files that gained raw controls. Moving a control between
 files passes. After removing raw controls, `--write-control-ceiling` records the
 current totals; it refuses one above the recorded or the base ceiling. The count
-reads source text with comments removed, so it is a measure, not a parser.
+reads source text with comments removed (CONTROL_TOKEN): a comment opens only at
+a line's start or after whitespace, a bracket, `;`, `,` or `=`, so a `//` or `/*`
+in a regex literal or a URL in JSX text is code, and a single quote right after a
+word (an apostrophe in JSX text) opens no string. It is a measure, not a parser: a
+comment straight after other code (`x// …`) or a quote in JSX text that closes on
+the same line can still be misread.
 """
 import argparse
 import json
@@ -1002,9 +1007,21 @@ WIDGET_ROLE = re.compile(
     r'tooltip)\1')
 
 
+# The control count's comment stripper, apart from TOKEN, which the import checks read. A comment opens only at the start
+# of a line or after whitespace, a bracket, `;`, `,` or `=`, so the `//` or `/*` inside a regex literal (`/^https:\/\//`,
+# `/\/*$/`) or in JSX text (a URL) stays code. A single quote opens a string only where no word ends, so an apostrophe in
+# JSX text (`Don't`) cannot pair with a later one and keep a real comment between them as text.
+CONTROL_TOKEN = re.compile(
+    r"(?P<comment>(?:^|(?<=[\s{}()\[\];,=]))(?://[^\n]*|/\*.*?(?:\*/|\Z)))"
+    r"|(?P<string>(?<![\w$])'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`)"
+    r"|(?P<other>[\w$]+|.)",
+    re.S | re.M,
+)
+
+
 def without_comments(text):
-    """The source with its comments blanked and its string literals kept."""
-    return TOKEN.sub(lambda match: ' ' if match.lastgroup == 'comment' else match.group(), text)
+    """The source with its comments blanked and its string literals kept, as the control count reads it."""
+    return CONTROL_TOKEN.sub(lambda match: ' ' if match.lastgroup == 'comment' else match.group(), text)
 
 
 def control_count(text):
