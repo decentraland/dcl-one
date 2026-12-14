@@ -50,7 +50,6 @@ import { SceneRestrictions } from './SceneRestrictions'
 import type { MapState, MinimapState, SkyboxState } from '../session/useEngineSession'
 import { SkyboxTime } from './SkyboxTime'
 import peopleIcon from '../../assets/minimap/people.png'
-import { useOptionalSession } from '../session/SessionContext'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -377,12 +376,11 @@ export const Minimap = memo(function Minimap({
     teleportToPlace(start.x, start.y)
   }, [home, teleportToPlace])
 
-  const fetchSatelliteTile = useOptionalSession()?.fetchSatelliteTile
   const tiles = useMemo(() => {
-    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} fetchTile={fetchSatelliteTile} />
+    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} />
     if (effectiveStyle === 'parcel') return <ParcelTiles tile={parcelTile} />
     return null
-  }, [effectiveStyle, chunks, parcelTile, fetchSatelliteTile])
+  }, [effectiveStyle, chunks, parcelTile])
 
   const cameraStyle = effectiveStyle === 'imposters'
   const cutout = open && cameraStyle && cameraReady
@@ -408,7 +406,7 @@ export const Minimap = memo(function Minimap({
             <button
               type="button"
               className={`${styles.iconButton} ${styles.favourite}`}
-              onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}
+              onClick={(e) => donate.open(pressedWith(e))}
               aria-label="Tip this scene's creator"
               title="Tip this scene's creator"
             >
@@ -509,6 +507,7 @@ export const Minimap = memo(function Minimap({
             className={cameraStyle ? `${styles.map} ${cameraReady ? styles.cutout : styles.covered}` : styles.map}
             onClick={map.toggle}
             aria-label="Open map"
+            data-ui-sound="map"
           >
             <div className={styles.rotor}>
               <div className={styles.layer}>

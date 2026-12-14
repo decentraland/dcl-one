@@ -15,9 +15,9 @@ import bannerGlowWide from '../assets/names/banner-glow-wide.svg'
 import bannerGlowThin from '../assets/names/banner-glow-thin.svg'
 import bannerGlowTop from '../assets/names/banner-glow-top.svg'
 import bannerArt from '@hud/assets/backpack/outfits-name-banner.webp'
-import { pressedWith, type PressedWith } from './pressedWith'
+import externalIcon from '../assets/external.svg'
 import styles from './ShopNames.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, MaskIcon, pressedWith, type PressedWith } from '@dcl/one-ui'
 
 /** What a World is, which the banner's "World" opens in the browser. */
 const WORLDS_DOCS_URL = 'https://docs.decentraland.org/creator/worlds/about/'
@@ -173,7 +173,7 @@ function Feedback({
       <>
         {count}
         <img src={warningIcon} alt="" width={15} height={15} />
-        Character Limit Reached
+        Character limit reached
       </>
     ) : status === 'taken' ? (
       <>
@@ -181,21 +181,22 @@ function Feedback({
         {onMakeOffer ? (
           <span>
             {/* Broken where the design breaks it. */}
-            This NAME Is Taken. Choose Another NAME Or Make
+            This NAME is taken. Choose another NAME or make
             <br />
-            An Offer To The Owner.{' '}
-            <button type="button" className={styles.makeOffer} onClick={onMakeOffer}>
+            an offer to the owner.{' '}
+            <button type="button" className={styles.makeOffer} data-external onClick={onMakeOffer}>
               MAKE OFFER
+              <MaskIcon src={externalIcon} size={14} />
             </button>
           </span>
         ) : (
-          <span>This NAME Is Taken. Choose Another NAME.</span>
+          <span>This NAME is taken. Choose another NAME.</span>
         )}
       </>
     ) : status === 'banned' ? (
       <>
         <img src={warningIcon} alt="" width={15} height={15} />
-        This NAME Is Not Available.
+        This NAME is not available.
       </>
     ) : status === 'error' ? (
       <>

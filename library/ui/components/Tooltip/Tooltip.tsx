@@ -226,11 +226,15 @@ export function Tooltip({
       closeOnScroll ||
       onOpenChange !== undefined ||
       enterDelay !== undefined)
+  const inline = !floating && !hud && !disabled
+  const [dismissed, setDismissed] = useState(false)
   const [openState, setOpen] = useState(false)
   const [position, setPosition] = useState<TipPosition>(UNPLACED)
   const open = !!portalBody && !disabled && (controlled ? openProp : openState)
 
   const hovered = useRef(false)
+  // Keyboard focus asked for the tip, and it has not been dismissed or left since.
+  const focusHeld = useRef(false)
   const previousDisabled = useRef(disabled)
   const wanted = useRef(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -255,6 +259,7 @@ export function Tooltip({
     (next: boolean) => {
       clearTimeout(closeTimer.current)
       clearTimeout(openTimer.current)
+      if (!next) focusHeld.current = false
       if (wanted.current === next || (next && disabled)) return
       wanted.current = next
       if (!controlled) setOpen(next)
@@ -279,6 +284,11 @@ export function Tooltip({
   }, [disabled, enter])
   const leave = useCallback(() => {
     hovered.current = false
+    // A tip that keyboard focus asked for stays while that focus remains, as `:focus-within` kept it.
+    if (focusHeld.current) {
+      clearTimeout(openTimer.current)
+      return
+    }
     if (!interactive) return request(false)
     clearTimeout(closeTimer.current)
     clearTimeout(openTimer.current)
@@ -290,8 +300,10 @@ export function Tooltip({
         target instanceof Element &&
         target.matches(':focus-visible') &&
         !document.pointerLockElement
-      )
+      ) {
         request(true)
+        focusHeld.current = true
+      }
     },
     [request]
   )
@@ -540,6 +552,7 @@ export function Tooltip({
       id={floating || labelChild ? id : undefined}
       className={tipClass}
       role="tooltip"
+      hidden={inline && dismissed}
       style={style}
       onMouseEnter={interactive ? enter : undefined}
       onMouseLeave={interactive ? leave : undefined}
@@ -562,9 +575,24 @@ export function Tooltip({
         .filter(Boolean)
         .join(' ')}
       aria-describedby={floating && open && !labelChild ? id : undefined}
-      onMouseEnter={floating && !manual ? enter : undefined}
+      onKeyDown={
+        inline
+          ? (event) => {
+              if (event.key !== 'Escape' || event.defaultPrevented || dismissed) return
+              event.preventDefault()
+              setDismissed(true)
+            }
+          : undefined
+      }
+      onMouseEnter={inline ? () => setDismissed(false) : floating && !manual ? enter : undefined}
       onMouseLeave={floating && !manual ? leave : undefined}
-      onFocus={floating && !manual ? (event) => focus(event.target) : undefined}
+      onFocus={
+        inline
+          ? () => setDismissed(false)
+          : floating && !manual
+            ? (event) => focus(event.target)
+            : undefined
+      }
       onBlur={floating && !manual ? (event) => blur(event.relatedTarget) : undefined}
     >
       {children}

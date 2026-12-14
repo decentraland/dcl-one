@@ -152,7 +152,7 @@ cargo build --release --bin headless --no-default-features --features headless,l
 
 `cargo run --release --bin decentra-bevy -- --help` lists every flag with its description.
 
-The launch parameters shared with the web build — realm, spawn parcel, ui scene, portables, preview, editor, content server, pulse server, imposter source, base domain, fps logging, gpu bytes per frame — are declared once, in `crates/system_api_types/src/launch_options.rs`: each field is the native `--flag`, the `engine_run` options key and the entry-url query param, and the react page's parameter table is generated from it. Which of those a link may set without a warning is the page's own policy (`react-web/src/lib/launchGate.ts`). Native-only flags (rendering, imposters, debug, the `--builtin-*` ui pieces) live on `DecentralandArguments` in `src/lib.rs`.
+The launch parameters shared with the web build — realm, spawn parcel, ui scene, portables, preview, editor, content server, pulse server, imposter source, base domain, fps logging, gpu bytes per frame — are declared once, in `crates/system_api_types/src/launch_options.rs`: each field is the native `--flag`, the `engine_run` options key and the entry-url query param, and the react page's parameter table is generated from it. Which of those a link may set without a warning is the page's own policy (`react-web/src/lib/launchGate.ts`), less the exact values the player told the gate to always allow (`library/explorer-core/lib/launchAllowed.ts`). The realm is one of them: a realm that is not Decentraland's or the deployment's own stops on the launch gate, on web before the engine loads and natively with the world held on the home realm (`crates/common/src/trusted_realm.rs`, `library/explorer-core/lib/trustedRealm.ts`; [Running](../docs/guidelines/running.md#native)). Native-only flags (rendering, imposters, debug, the `--builtin-*` ui pieces) live on `DecentralandArguments` in `src/lib.rs`.
 
 ### Bevy variants (prototype)
 
@@ -355,6 +355,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   reserve, the waits' lateness and the scenes whose relays wake) and `/scene_loop_mode
   <both|relay|deadline|legacy>` switches its mode without a reload
   ([scheduling](../docs/guidelines/scheduling.md)).
+- `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, what it lowered: shadows, render
+  scale, bloom, and the messages raised); `/auto_graphics_notice` raises a sample message (shadows off,
+  70%) without changing any setting. The HUD shows each as a toast with a Dismiss and a `Settings` button
+  (named `Open graphics settings`, opening Settings on the Performance tab), closing itself after 15 s, only while
+  the player is in the world with the HUD's chrome up; a message arriving at any other time is dropped.
 - The HUD, by role and accessible name (`library/explorer-core/lib/hudAutomation.ts`): `/hud_list [role]`,
   `/hud_read`, `/hud_click`, `/hud_fill` (`{"name", "text"}`), `/hud_wait` (`"state"`: `visible`,
   `hidden`, `enabled`, `actionable`, `ready`; `"timeout"` ms). A selector is the name or JSON
@@ -385,9 +390,10 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
-- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client]` reads the scene's
-  log lines after a header `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as
-  `--since` to get only newer lines, `--client` adds the engine's warnings and errors as
+- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client] [--all-scenes]`
+  reads the scene's (or every loaded scene's with `--all-scenes`) log lines after a header
+  `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as `--since` to get only newer
+  lines, `--client` adds the engine's warnings and errors (plus info with `--all-scenes`) as
   `[client:<target>]` (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
@@ -410,15 +416,62 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   the finished clips reported to scenes; and up to 32 `clips`, each with its `scene` (the base
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
-- Movement: `/movement_state` reads the locomotion settings, the last movement step and the
-  height over the ground. `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
+- Movement: `/movement_state` reads the locomotion settings, the last movement step, the
+  height over the ground and whether walking is toggled on.
+  `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
   [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
   `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
   replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
-- The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
+- How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays
+  by as one line of JSON, with `changed` (the keys that differ from the defaults) and `avatars`;
+  `/remote_playback <key> <value>` sets one for every remote avatar from the next frame on, the self
+  replica's ghost among them, and replies as `show`; `/remote_playback reset` restores the defaults,
+  the shipped playback. The keys: `measured-delay`, `delay-ms`, `delay-deviations`,
+  `delay-margin-ms`, `dilation`, `rate-min`, `rate-max`, `rate-change`,
+  `landing`, `jump-ahead-ms`, `edges two-piece|shared|old|linear`, `spring`, `extrapolation`,
+  `extrapolation-ms`, `snap-m`, `offscreen-snap`, `closing-share` and `closing-floor`; a value
+  out of its range is refused, changing nothing. The debug panel's
+  "Multiplayer snapshot interpolation" section sets the same keys.
+- What other players see of the player (preview only, as `/noclip`): `/self_replica start
+  [--offset <m>] [--seed <n>]` shows a ghost of the player, drawn `--offset`
+  metres east of where it plays (0 by default: on the player). It plays what this client sends
+  other players, sent back through a model of the network between two clients (the Pulse
+  server's ticks and teleports included) and the receive path of remote avatars, on a clock of
+  its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  `self_replica start` as the holder. It records the player and the ghost frame by frame on one
+  clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
+  most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one
+  `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
+  clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
+  it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
+  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop).
+  `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
+  `/self_replica stop` removes the ghost.
+  `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
+  nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
+  uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
+  [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
+  and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
+  (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
+  non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
+  `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`) or `custom`, with any parameter changed.
+  `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
+  it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
+  keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the
+  sequenced Pulse channel then finds stale: use them to compare with the rig's cells, and the
+  `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
+  under delay and jitter alone. Without arguments it replies the current conditions. The
+  recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
+  `/net_impair` is preview only too, and so is the debug panel's "Self replica" section.
+  `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
+  and tabulates the recordings; its
+  README, "Reproducing the measurements", covers it, the replication rig's table and live
+  sessions by hand.
+- The preview-only commands (`/jump`, `/speed`, `/move_player_to`, `/self_replica`,
+  `/net_impair`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
 server on `127.0.0.1` that runs console commands from outside the process, off unless started with
