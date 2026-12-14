@@ -676,17 +676,17 @@ pub(super) async fn fold(
     } else {
         false
     };
-    let since = if new_generation {
-        -1
-    } else {
-        since.unwrap_or(-1)
-    };
     sqlx::query("SET LOCAL statement_timeout = '600s'")
         .execute(&mut *tx)
         .await?;
-    chain_walk::analyze_if_stale(&mut tx, "shop", "rental_event", since < 0).await?;
-    let written = if since < 0 || has_events_since(&mut tx, chain, venue, since).await? {
-        let verdicts = changed_verdicts(&mut tx, chain, venue, since, None).await?;
+    let range = chain_walk::EventLog::Rentals
+        .prepare(&mut tx, if new_generation { None } else { since })
+        .await?;
+    let plan = range
+        .plan(async |since| has_events_since(&mut tx, chain, venue, since).await)
+        .await?;
+    let written = if plan != chain_walk::FoldPlan::Idle {
+        let verdicts = changed_verdicts(&mut tx, chain, venue, range.since(), None).await?;
         apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
     } else {
         0
@@ -2407,18 +2407,12 @@ pub(crate) mod tests {
         assert_eq!(fold_since(Some(9_299)).await.unwrap(), 1);
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
 
-        let mut locker = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *locker)
-            .await
-            .unwrap();
-        let idle =
-            tokio::time::timeout(std::time::Duration::from_secs(10), fold_since(Some(9_300))).await;
-        locker.rollback().await.unwrap();
-        assert!(
-            matches!(idle, Ok(Ok(0))),
-            "an idle fold read the listings (it waited on their lock): {idle:?}"
-        );
+        chain_walk::assert_idle_without_output(
+            &pool,
+            "LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE",
+            fold_since(Some(9_300)),
+        )
+        .await;
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
 
         // A reorg removes the bump: an incremental fold past it sees nothing

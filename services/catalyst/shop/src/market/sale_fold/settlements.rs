@@ -12,7 +12,7 @@ use futures::stream::FuturesOrdered;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
 
-use super::{ChainNet, Rpc, chain_walk, ethereum_sales, nft_index, sales_index, trade_events};
+use super::{ChainNet, chain_walk, ethereum_sales, nft_index, sales_index, trade_events};
 use crate::chain_index::rpc::{BlockHeader, RpcLog, hex_to_i64};
 use crate::market::casts;
 
@@ -522,11 +522,12 @@ struct ReceiptRead<'a> {
 /// failure leaves every hash unanswered), then the headers of their blocks.
 /// A failed header read fails the read.
 async fn read_receipts<'a>(
-    rpc: &Rpc<'_>,
+    fold: &super::FoldReads<'_>,
     txs: &BTreeMap<&str, &[Execution]>,
     batch: &'a [&'a str],
     individual: bool,
 ) -> anyhow::Result<ReceiptRead<'a>> {
+    let rpc = fold.rpc;
     let mut receipts = Vec::new();
     let mut unanswered = Vec::new();
     if individual {
@@ -567,9 +568,7 @@ async fn read_receipts<'a>(
         .filter(|(_, r)| r["status"] == "0x1")
         .map(|(h, _)| casts::to_u64(txs[h][0].block))
         .collect::<Result<_, _>>()?;
-    let (headers, _) = rpc
-        .block_headers(&heights.into_iter().collect::<Vec<_>>())
-        .await?;
+    let headers = fold.missing_headers(heights).await?;
     Ok(ReceiptRead {
         receipts,
         headers,
@@ -582,7 +581,7 @@ async fn read_receipts<'a>(
 /// `from` changed, and the executions with a newly identified or priced asset.
 pub(super) async fn write(
     conn: &mut PgConnection,
-    rpc: &Rpc<'_>,
+    fold: &super::FoldReads<'_>,
     net: ChainNet,
     from: i64,
     to: i64,
@@ -660,7 +659,15 @@ pub(super) async fn write(
         while reads.len() < super::RPC_READS_IN_FLIGHT
             && let Some((batch, individual)) = pending.pop_front()
         {
-            reads.push_back(read_receipts(rpc, &txs, batch, individual));
+            if individual && std::time::Instant::now() >= fold.retry_until {
+                // Only individual calls remain. Every hash was already tried in
+                // a batch and stays eligible for the usual deferred retry.
+                super::sale_history::DEFERRED_RECEIPTS
+                    .handle([net.db_name()])
+                    .increment(1);
+                continue;
+            }
+            reads.push_back(read_receipts(fold, &txs, batch, individual));
         }
         // Only next() polls the queued reads. Applying this result can wait
         // on SQL locks while the next response's 60 s deadline keeps running.
@@ -686,7 +693,13 @@ pub(super) async fn write(
                     && receipt["blockNumber"].as_str().and_then(hex_to_i64) == Some(first.block),
                 "receipt position mismatch"
             );
-            let hash = &headers[&casts::to_u64(first.block)?].hash;
+            let height = casts::to_u64(first.block)?;
+            let hash = &fold
+                .headers
+                .get(&height)
+                .or_else(|| headers.get(&height))
+                .context("missing sales receipt header")?
+                .hash;
             ensure!(
                 receipt["blockHash"]
                     .as_str()

@@ -6079,7 +6079,28 @@ async fn a_pass_that_admits_a_late_collection_holds_its_fold_and_the_next_publis
         return;
     };
     let (c1_urn, late_urn) = t.urns();
+    // The same instance still holds the catalogue from its first solo pass.
+    // A second pass must discover the new contract without an explicit reset.
+    let at = t.head + 10;
+    let groups =
+        t.ix.groups(&t.db.pool, at, at, (at, time_of(at)))
+            .await
+            .unwrap();
+    assert!(
+        !groups
+            .iter()
+            .any(|g| g.addresses.iter().any(|address| address == t.late))
+    );
     let held = pass(&t.st, &t.url, &t.ix).await;
+    let groups =
+        t.ix.groups(&t.db.pool, at, at, (at, time_of(at)))
+            .await
+            .unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.addresses.iter().any(|address| address == t.late))
+    );
     assert!(!held.folded && !held.published, "{held:?}");
     let c = t.cursor().await;
     assert!(
@@ -6508,9 +6529,10 @@ async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
             .execute(pool)
             .await
             .unwrap();
-            ix.lanes(pool, source, (0, 0), 100, &mut 1, owner, None)
-                .await
-                .unwrap();
+            ix.begin_pass();
+            let mut chunk = 1;
+            let mut reader = chain_walk::Backfill::new(source, 100, &mut chunk, None, None);
+            ix.lanes(pool, owner, &mut reader).await.unwrap();
             let done: Option<i64> = sqlx::query_scalar(
                 "SELECT backfilled_to_block FROM shop.nft_contract WHERE contract_address = $1",
             )
@@ -7715,6 +7737,120 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         "{body}"
     );
     db.drop().await;
+}
+
+#[tokio::test]
+async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
+    let http = crate::http::Outbound::for_tests();
+    let address = "0x00000000000000000000000000000000000000c1";
+    let groups = [chain_walk::LogGroup {
+        addresses: vec![address.into()],
+        topics: json!([]),
+    }];
+    for (strip_hash, strip_time, prior_blocks, expected_batches) in [
+        (false, true, 0, 0),
+        (true, true, 0, 1),
+        (false, false, 0, 0),
+        (false, true, 1, 1),
+        (false, true, 100, 1),
+        (true, true, 100, 2),
+    ] {
+        let mut logs = vec![
+            transfer(address, ZERO, ALICE, v2_token(0, 1), 101, 0),
+            transfer(address, ZERO, BOB, v2_token(0, 2), 101, 1),
+        ];
+        for block in 101 - prior_blocks..101 {
+            logs.push(transfer(address, ZERO, CARL, v2_token(0, 3), block, 0));
+        }
+        let chain = FakeChain::new(110, logs, 1000, 100);
+        chain.strip_block_hash.store(strip_hash, Ordering::SeqCst);
+        chain.strip_timestamps.store(strip_time, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let source = chain_walk::RpcSource::new(Rpc::at(&http, &url));
+        let mut chunk = 100;
+        let read = chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
+            .await
+            .unwrap();
+        assert_eq!(read.times[&101], time_of(101));
+        for block in 101 - prior_blocks..101 {
+            assert_eq!(read.times[&(block as i64)], time_of(block));
+        }
+        if prior_blocks == 1 {
+            assert!(
+                chain
+                    .calls
+                    .lock()
+                    .iter()
+                    .any(|tag| tag == "batch [header 100]")
+            );
+        }
+        assert_eq!(read.window.logs[0].block_timestamp.is_none(), strip_time);
+        assert_eq!(chain.batches.load(Ordering::SeqCst), expected_batches);
+        assert_eq!(read.requests, 3 + expected_batches);
+        assert_eq!(chain.requests.load(Ordering::SeqCst), read.requests);
+
+        if !strip_hash && strip_time && prior_blocks == 0 {
+            // A log from the new fork cannot borrow the opening fork's time.
+            // Fetch its timestamp, then reject the changed closing bracket.
+            chain
+                .first_header_hash
+                .lock()
+                .insert(101, chain.hash_of(100));
+            chain.calls.lock().clear();
+            let result =
+                chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
+                    .await;
+            assert!(result.err().unwrap().to_string().contains("chain changed"));
+            assert!(
+                chain
+                    .calls
+                    .lock()
+                    .iter()
+                    .any(|tag| tag == "batch [header 101]")
+            );
+        }
+        chain.first_header_time.lock().insert(101, time_of(101) + 1);
+        let result =
+            chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
+        assert!(result.err().unwrap().to_string().contains("chain changed"));
+    }
+}
+
+#[tokio::test]
+async fn a_window_timestamp_requires_the_right_block_and_never_overrides_a_supplied_time() {
+    let http = crate::http::Outbound::for_tests();
+    let chain = FakeChain::new(110, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let source = chain_walk::RpcSource::new(Rpc::at(&http, &url));
+    let header = crate::chain_index::rpc::BlockHeader {
+        number: 101,
+        hash: chain.hash_of(101),
+        timestamp: time_of(101),
+    };
+    let mut log = log_at(ALICE, vec![], vec![], 101, 0);
+    log.block_timestamp = None;
+    log.block_hash = Some(chain.hash_of(100));
+    let read = chain_walk::window_times(&source, std::slice::from_ref(&log), &header)
+        .await
+        .unwrap();
+    assert_eq!((read.requests, read.value[&101]), (1, time_of(101)));
+
+    log.block_hash = Some(header.hash.clone());
+    log.block_number = "0x64".into();
+    let shorter = chain_walk::window_times(&source, std::slice::from_ref(&log), &header)
+        .await
+        .unwrap();
+    assert_eq!((shorter.requests, shorter.value[&100]), (1, time_of(100)));
+    assert!(!shorter.value.contains_key(&101));
+
+    log.block_number = "0x65".into();
+    let mut supplied = log.clone();
+    supplied.block_timestamp = Some("0x2a".into());
+    log.log_index = "0x1".into();
+    let mixed = chain_walk::window_times(&source, &[supplied, log], &header)
+        .await
+        .unwrap();
+    assert_eq!((mixed.requests, mixed.value[&101]), (0, 42));
 }
 
 #[tokio::test]
@@ -9563,6 +9699,53 @@ async fn mana_sync_migration_preserves_existing_cursors() {
     db.drop().await;
 }
 
+/// The provider only serves two blocks at a time. A subsequent pass
+/// must start at the first uncovered height and open its own bracket.
+#[tokio::test]
+async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
+    use chain_walk::{Backfill, LogGroup, RpcSource};
+
+    let chain = FakeChain::new(50, vec![], 2, 100);
+    let url = serve(chain.clone()).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = RpcSource::new(Rpc::at(&http, &url));
+    let groups = [LogGroup {
+        addresses: vec![ALICE.into()],
+        topics: json!([]),
+    }];
+    let hash = chain.hash_of(10);
+    let cursor = Some((10, hash.as_str()));
+    let mut chunk = 100;
+    let token = tokio_util::sync::CancellationToken::new();
+    let mut reader = Backfill::new(&source, 100, &mut chunk, cursor, Some(&token));
+    // Validate the entire request before narrowing or spending any budget.
+    assert!(reader.read(8, 7, &groups).await.is_err());
+    assert!(reader.read(5, 11, &groups).await.is_err());
+    assert!(chain.calls.lock().is_empty());
+    let (window, _) = reader.read(5, 8, &groups).await.unwrap().unwrap();
+    assert_eq!(window.reached, 6);
+    token.cancel();
+    let next = window.reached + 1;
+    assert!(reader.read(next, 8, &groups).await.unwrap().is_none());
+    assert_eq!(
+        *chain.calls.lock(),
+        ["header 10", "logs 5..8 x1", "logs 5..6 x1", "header 10"]
+    );
+
+    let mut resumed = Backfill::new(&source, 3, &mut chunk, cursor, None);
+    let (window, _) = resumed.read(next, 8, &groups).await.unwrap().unwrap();
+    assert_eq!(window.reached, 8);
+    assert!(resumed.read(9, 9, &groups).await.unwrap().is_none());
+    assert_eq!(
+        chain.calls.lock()[4..],
+        ["header 10", "logs 7..8 x1", "header 10"]
+    );
+
+    let mut edge = Backfill::new(&source, 3, &mut chunk, cursor, None);
+    let (window, _) = edge.read(9, 10, &groups).await.unwrap().unwrap();
+    assert_eq!(window.reached, 10);
+}
+
 /// A source recording every window the walk accepts.
 struct Recording<'a> {
     inner: chain_walk::RpcSource<'a>,
@@ -10363,6 +10546,17 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     assert_eq!(quiet.rows_written, 0, "{quiet:?}");
     let (is_ready, folded) = ready().await;
     assert!(is_ready, "the same head republishes");
+
+    // A statement trigger catches even an INSERT selecting zero rows.
+    sqlx::raw_sql(
+        "CREATE FUNCTION shop.reject_empty_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'unexpected committee insert'; END $$;
+         CREATE TRIGGER reject_empty_insert BEFORE INSERT ON shop.committee_event
+         FOR EACH STATEMENT EXECUTE FUNCTION shop.reject_empty_insert()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
 
     // New blocks, none with a MemberSet.
     age_out().await;
@@ -11534,6 +11728,8 @@ mod supervisor {
             assert!(!self.abandon_panics, "a hooked index's cleanup panicked");
             self.inner().abandon()
         }
+        // Hooked exercises supervisor scheduling without backfill lanes.
+        // Solo lane tests use the concrete index directly.
         fn begin_pass(&self) {
             self.inner().begin_pass()
         }
@@ -11581,6 +11777,7 @@ mod supervisor {
             name: chain_jobs::job_name(net),
             pool: st.pool.clone(),
             http: st.http.clone(),
+            cooldowns: Default::default(),
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),
@@ -12170,8 +12367,7 @@ mod supervisor {
         let counted = AtomicUsize::new(0);
         let ends = chain_group::walk_together(
             &together.pool,
-            &st_together.http,
-            &url,
+            Rpc::at(&st_together.http, &url),
             &settings,
             members,
             &at,
@@ -12368,8 +12564,7 @@ mod supervisor {
             Duration::from_secs(5),
             chain_group::walk_together(
                 &db.pool,
-                &st.http,
-                &url,
+                Rpc::at(&st.http, &url),
                 &settings,
                 members,
                 &at,
@@ -13121,8 +13316,7 @@ mod supervisor {
                     .collect();
                 let ends = chain_group::walk_together(
                     &pool,
-                    &http,
-                    &url,
+                    Rpc::at(&http, &url),
                     &settings,
                     members,
                     &at,
@@ -13270,8 +13464,7 @@ mod supervisor {
                 .collect();
             chain_group::walk_together(
                 &db.pool,
-                &st.http,
-                &url,
+                Rpc::at(&st.http, &url),
                 &settings,
                 members,
                 &at,
@@ -13422,8 +13615,7 @@ mod supervisor {
                 .collect();
             chain_group::walk_together(
                 &db.pool,
-                &st.http,
-                &url,
+                Rpc::at(&st.http, &url),
                 &settings,
                 members,
                 &at,
@@ -13793,8 +13985,7 @@ mod supervisor {
         let counted = AtomicUsize::new(0);
         let ends = chain_group::walk_together(
             &db.pool,
-            &st.http,
-            &url,
+            Rpc::at(&st.http, &url),
             &settings,
             members,
             &at,
@@ -16983,11 +17174,66 @@ mod compare_sources_tests {
         chain
     }
 
+    #[tokio::test]
+    async fn source_comparison_reuses_the_same_end_header_as_the_walk() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let chain = chain();
+        chain.strip_timestamps.store(true, Ordering::SeqCst);
+        let rpc = serve(chain.clone()).await;
+        let portal = serve_portal(chain.clone(), Quirks::default()).await;
+        let r = compare(&db, &rpc, &portal, 101, 120).await;
+        assert_eq!(r.outcome, "equal", "{r:#?}");
+        assert_eq!(r.totals.rpc_logs, 1);
+        assert_eq!(chain.batches.load(Ordering::SeqCst), 0);
+        let r = compare(&db, &rpc, &portal, 101, 121).await;
+        assert_eq!(r.outcome, "equal", "{r:#?}");
+        assert_eq!(r.totals.rpc_logs, 1);
+        assert_eq!(chain.batches.load(Ordering::SeqCst), 1);
+        db.drop().await;
+    }
+
     #[test]
     fn the_read_only_pool_refuses_verify_ca() {
         let err = compare_sources::read_only_pool("postgres://u@127.0.0.1:1/x?sslmode=verify-ca")
             .unwrap_err();
         assert_eq!(err, "sslmode=verify-ca is not supported");
+    }
+
+    /// Run explicitly with PostgreSQL. The two loopback services expose
+    /// the same 300 blocks and logs. Only the portal page size changes.
+    #[tokio::test]
+    #[ignore = "local source comparison benchmark"]
+    async fn benchmark_source_windows() {
+        let db = ScratchDb::create()
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        let chain = chain();
+        let rpc = serve(chain.clone()).await;
+        for page_blocks in [None, Some(10)] {
+            let portal = serve_portal(
+                chain.clone(),
+                Quirks {
+                    page_blocks,
+                    ..Default::default()
+                },
+            )
+            .await;
+            for run in 0..=5 {
+                let r = compare(&db, &rpc, &portal, 101, 400).await;
+                assert_eq!(r.outcome, "equal", "{r:#?}");
+                assert_eq!((r.totals.rpc_logs, r.totals.portal_logs), (3, 3));
+                eprintln!(
+                    "page_blocks={page_blocks:?} run={run} rpc_requests={} portal_pages={} rpc_us={} portal_us={}",
+                    r.sends.rpc_requests,
+                    r.sends.portal.pages,
+                    r.totals.rpc_reads.elapsed_us,
+                    r.totals.portal_reads.elapsed_us
+                );
+            }
+        }
+        db.drop().await;
     }
 
     #[tokio::test]
@@ -17014,6 +17260,10 @@ mod compare_sources_tests {
                 .collect::<Vec<_>>(),
             [(1, 1), (1, 1), (1, 1)]
         );
+        assert_eq!(
+            (r.totals.rpc_reads.calls, r.totals.portal_reads.calls),
+            (3, 3)
+        );
         assert!(r.sends.rpc_requests > 0 && r.sends.portal.pages >= 3);
         assert_eq!(r.windows[0].filter_fingerprint.len(), 64);
         db.drop().await;
@@ -17031,19 +17281,19 @@ mod compare_sources_tests {
         let portal = serve_portal(
             chain,
             Quirks {
-                page_blocks: Some(30),
+                page_blocks: Some(10),
                 ..Default::default()
             },
         )
         .await;
         let r = compare(&db, &rpc, &portal, 101, 400).await;
         assert_eq!(r.outcome, "equal", "{r:#?}");
-        let mut next = 101;
-        for (a, b) in &r.compared {
-            assert_eq!(*a, next, "contiguous");
-            next = b + 1;
-        }
-        assert_eq!(next, 401, "the whole range");
+        // Nine pages cover only 90 blocks. The first three windows
+        // require a second RPC read to agree with the portal's end.
+        assert_eq!(r.compared, [(101, 190), (191, 280), (281, 370), (371, 400)]);
+        assert_eq!(r.totals.rpc_reads.calls, 7);
+        assert_eq!(r.totals.portal_reads.calls, 4);
+        assert_eq!(r.sends.portal.pages, 30);
         db.drop().await;
     }
 
@@ -17238,6 +17488,10 @@ mod compare_sources_tests {
             last.reason, "read_failed: rpc window [201, 300]: rpc_error",
             "{last:?}"
         );
+        assert_eq!(
+            (r.totals.rpc_reads.calls, r.totals.portal_reads.calls),
+            (2, 1)
+        );
         assert!(r.sends.rpc_requests > 0 && r.sends.portal.pages > 0);
         db.drop().await;
     }
@@ -17274,6 +17528,10 @@ mod compare_sources_tests {
             "database_unavailable: probe: database_error"
         );
         assert_eq!((r.uncovered[0].from, r.uncovered[0].to), (101, 400));
+        assert_eq!(
+            (r.totals.rpc_reads.calls, r.totals.portal_reads.calls),
+            (0, 0)
+        );
         assert_eq!(r.sends.rpc_requests, 0);
         assert_eq!(r.sends.portal, Default::default());
         assert_eq!(chain.requests.load(Ordering::SeqCst), 0);
@@ -17546,12 +17804,17 @@ mod compare_sources_tests {
         assert_eq!(get_logs, 0, "every window and lane read from the portal");
     }
 
-    /// A source whose windows charge `.1` times the requests they send: a
-    /// portal's logical charge, apart from its sends.
-    struct Charging<S>(S, usize);
+    /// Each window charges `.1` times its request count to model portal costs.
+    /// If set, `.2` is the token cancelled by `lane_read` after a window.
+    struct Charging<S>(S, usize, Option<tokio_util::sync::CancellationToken>);
 
     #[async_trait::async_trait]
     impl<S: chain_walk::LogSource> chain_walk::LogSource for Charging<S> {
+        fn lane_read(&self) {
+            if let Some(token) = &self.2 {
+                token.cancel();
+            }
+        }
         async fn chain_id(
             &self,
         ) -> Result<chain_walk::Read<u64>, crate::chain_index::rpc::RpcError> {
@@ -17597,6 +17860,102 @@ mod compare_sources_tests {
         }
     }
 
+    async fn caught_up_with_owed_lane(
+        db: &ScratchDb,
+        budget: usize,
+    ) -> (Arc<FakeChain>, String, SharedState, &'static str, u64) {
+        let s = Deployments::mainnet(ChainNet::Matic).start;
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        let late = "0x00000000000000000000000000000000000000c3";
+        seed_collection(
+            &db.pool,
+            "matic",
+            c1,
+            s + 100,
+            "urn:decentraland:matic:collections-v2:0xc1",
+            "Pirates",
+        )
+        .await;
+        let chain = FakeChain::new(
+            s + 30_000,
+            vec![
+                transfer(c1, ZERO, ALICE, v2_token(0, 1), s + 200, 0),
+                transfer(late, ZERO, ALICE, v2_token(0, 7), s + 1_500, 0),
+            ],
+            10_000,
+            1_000,
+        );
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(budget, 10_000), false);
+        for _ in 0..40 {
+            if pass(&st, &url, &NftIndex::new(ChainNet::Matic))
+                .await
+                .published
+            {
+                break;
+            }
+        }
+        seed_collection(
+            &db.pool,
+            "matic",
+            late,
+            s + 1_000,
+            "urn:decentraland:matic:collections-v2:0xc3",
+            "Late",
+        )
+        .await;
+        // The pass that walks the new blocks learns the late
+        // collection; the next one runs its lane.
+        *chain.head.lock() = s + 30_100;
+        pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
+        (chain, url, st, late, s)
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_lane_at_the_target_pauses_before_folding() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (chain, url, st, late, s) = caught_up_with_owed_lane(&db, 100).await;
+        let ix = NftIndex::new(ChainNet::Matic);
+        let settings = &st.settings.market.indexes;
+        let owner = chain_walk::test_owner(&st.pool, &ix, settings).await;
+        let token = tokio_util::sync::CancellationToken::new();
+        let rpc = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+        let source = Charging(rpc, 1, Some(token.clone()));
+        let before = chain.requests.load(Ordering::SeqCst);
+        let out = chain_walk::run_pass(
+            &st.pool,
+            &source,
+            &ix,
+            settings,
+            &owner,
+            Some(&token),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert!(token.is_cancelled());
+        assert_eq!(out.indexed_to, finalized(&chain) as i64);
+        assert!(out.paused && !out.folded && !out.published, "{out:?}");
+        assert_eq!(out.requests, chain.requests.load(Ordering::SeqCst) - before);
+        let to: i64 = sqlx::query_scalar(
+            "SELECT backfilled_to_block FROM shop.nft_contract WHERE contract_address = $1",
+        )
+        .bind(late)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(to, (s + 9_999) as i64, "only the in-flight window commits");
+        // A pause retains the owner's generation. Resume and fold the rest.
+        let resumed =
+            chain_walk::run_pass(&st.pool, &source.0, &ix, settings, &owner, None, &|_| {})
+                .await
+                .unwrap();
+        assert!(resumed.published, "{resumed:?}");
+        db.drop().await;
+    }
+
     /// A lane pays its windows' charge, never less than their sends, and
     /// reports their sends: with each window charging three, a budget of
     /// four backfills one window a pass where one charging what it sends
@@ -17609,56 +17968,13 @@ mod compare_sources_tests {
             let Some(db) = ScratchDb::create().await else {
                 return;
             };
-            let s = Deployments::mainnet(ChainNet::Matic).start;
-            let c1 = "0x00000000000000000000000000000000000000c1";
-            let late = "0x00000000000000000000000000000000000000c3";
-            seed_collection(
-                &db.pool,
-                "matic",
-                c1,
-                s + 100,
-                "urn:decentraland:matic:collections-v2:0xc1",
-                "Pirates",
-            )
-            .await;
-            let chain = FakeChain::new(
-                s + 30_000,
-                vec![
-                    transfer(c1, ZERO, ALICE, v2_token(0, 1), s + 200, 0),
-                    transfer(late, ZERO, ALICE, v2_token(0, 7), s + 1_500, 0),
-                ],
-                10_000,
-                1_000,
-            );
-            let url = serve(chain.clone()).await;
-            let st = state_over(db.pool.clone(), &url, index_settings(4, 10_000), false);
-            for _ in 0..40 {
-                if pass(&st, &url, &NftIndex::new(ChainNet::Matic))
-                    .await
-                    .published
-                {
-                    break;
-                }
-            }
-            seed_collection(
-                &db.pool,
-                "matic",
-                late,
-                s + 1_000,
-                "urn:decentraland:matic:collections-v2:0xc3",
-                "Late",
-            )
-            .await;
-            // The pass that walks the new blocks learns the late
-            // collection; the next one runs its lane.
-            *chain.head.lock() = s + 30_100;
-            pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
+            let (chain, url, st, late, s) = caught_up_with_owed_lane(&db, 4).await;
             let ix = NftIndex::new(ChainNet::Matic);
             let rpc = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
             let owner = chain_walk::test_owner(&st.pool, &ix, &st.settings.market.indexes).await;
             let before = chain.requests.load(Ordering::SeqCst);
             let out = if let Some(factor) = charging {
-                let source = Charging(rpc, factor);
+                let source = Charging(rpc, factor, None);
                 chain_walk::run_pass(
                     &st.pool,
                     &source,
@@ -17880,6 +18196,7 @@ mod sale_refold;
 
 mod cancelled_trades;
 mod historical_routes;
+mod replay;
 mod royalties;
 mod sale_routes;
 

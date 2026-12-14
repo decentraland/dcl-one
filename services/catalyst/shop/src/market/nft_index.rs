@@ -449,9 +449,13 @@ const LEGACY_BOOK_REBUILD_PER_PASS: std::time::Duration = std::time::Duration::f
 
 /// The keys a fold past `$2` touches, counted before the fold decides its
 /// join strategy (`NESTED_LOOP_TOUCHED_MAX`). The same two arms as the
-/// fold's `touched`.
+/// fold's `touched`. With no ownership keys, check the network's last
+/// primary key instead of estimating the cost of finding a later event
+/// from the two networks' shared block histogram.
 const COUNT_TOUCHED_SQL: &str = "
-SELECT count(*) FROM (
+SELECT count(*), CASE WHEN count(*) > 0 THEN true ELSE COALESCE((
+    SELECT max(block_number) FROM shop.nft_event WHERE network = $1
+) > $2, false) END FROM (
     SELECT contract_address, token_id FROM shop.nft_event
     WHERE network = $1 AND block_number > $2
       AND kind IN ('transfer', 'issue_v1', 'name_registered', 'order_successful')
@@ -643,10 +647,7 @@ pub struct FoldCounts {
 /// holds where the session's own `plan_cache_mode` forces generic plans,
 /// which an unnamed statement would follow.
 async fn fold_settings(conn: &mut PgConnection) -> sqlx::Result<()> {
-    sqlx::query("SET LOCAL statement_timeout = '3600s'")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+    sqlx::query("SELECT set_config('statement_timeout', '3600s', true), set_config('plan_cache_mode', 'force_custom_plan', true)")
         .execute(&mut *conn)
         .await?;
     Ok(())
@@ -666,52 +667,53 @@ pub async fn fold(
     since: Option<i64>,
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<FoldCounts> {
-    let since = since.unwrap_or(-1);
     let mut tx = pool.begin().await?;
     fold_settings(&mut tx).await?;
-    // The statistics the bulk insert of a catch-up has not produced yet
-    // decide the rebuild's plan; a steady-state fold keeps the ones
-    // autovacuum maintains.
-    super::chain_walk::analyze_if_stale(&mut tx, "shop", "nft_event", since < 0).await?;
+    let range = chain_walk::EventLog::Nfts.prepare(&mut tx, since).await?;
     owner.check(&mut tx).await?;
     let contracts: Vec<String> = sqlx::query_scalar("SELECT contract_address FROM shop.nft_contract WHERE network = $1 AND refold_owed FOR UPDATE")
         .bind(net.db_name())
         .fetch_all(&mut *tx)
         .await?;
-    if since >= 0 {
-        let touched: i64 = sqlx::query_scalar(COUNT_TOUCHED_SQL)
+    let plan = range.plan(async |since| {
+        let (touched, events): (i64, bool) = sqlx::query_as(COUNT_TOUCHED_SQL)
             .bind(net.db_name())
             .bind(since)
             .bind(&contracts)
             .fetch_one(&mut *tx)
             .await?;
         if touched <= NESTED_LOOP_TOUCHED_MAX {
-            sqlx::query("SET LOCAL enable_mergejoin = off")
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("SET LOCAL enable_hashjoin = off")
+            sqlx::query("SELECT set_config('enable_mergejoin', 'off', true), set_config('enable_hashjoin', 'off', true)")
                 .execute(&mut *tx)
                 .await?;
         }
-    }
-    let nfts = sqlx::query(FOLD_NFT_SQL)
-        .bind(net.db_name())
-        .bind(since)
-        .bind(&contracts)
-        .bind(ZERO_ADDRESS)
-        .bind(TWO_POW_216)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    let orders = sqlx::query(FOLD_ORDER_SQL)
-        .bind(net.db_name())
-        .bind(since)
-        .bind(ZERO_ADDRESS)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        Ok(events || !contracts.is_empty())
+    }).await?;
+    let since = range.since();
+    let (nfts, orders) = if plan == chain_walk::FoldPlan::Idle {
+        (0, 0)
+    } else {
+        let nfts = sqlx::query(FOLD_NFT_SQL)
+            .bind(net.db_name())
+            .bind(since)
+            .bind(&contracts)
+            .bind(ZERO_ADDRESS)
+            .bind(TWO_POW_216)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let orders = sqlx::query(FOLD_ORDER_SQL)
+            .bind(net.db_name())
+            .bind(since)
+            .bind(ZERO_ADDRESS)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        (nfts, orders)
+    };
+    // The book consumes its own repair queue and can lag the NFT marker.
     let legacy_orders = super::legacy_orders::fold(&mut tx, net, since).await?;
-    let land_data = if net == ChainNet::Ethereum {
+    let land_data = if net == ChainNet::Ethereum && plan != chain_walk::FoldPlan::Idle {
         fold_land_data(&mut tx, since).await?
     } else {
         0
@@ -1380,14 +1382,9 @@ impl ChainIndex for NftIndex {
     async fn lanes(
         &self,
         pool: &PgPool,
-        source: &dyn chain_walk::LogSource,
-        _anchor: (u64, i64),
-        budget: usize,
-        chunk: &mut usize,
         owner: &chain_walk::Owner,
-        cursor: Option<(u64, &str)>,
-    ) -> anyhow::Result<chain_walk::Spent> {
-        self.reset();
+        reader: &mut chain_walk::Backfill<'_>,
+    ) -> anyhow::Result<()> {
         // The private legacy order build spends a bounded share of this
         // pass. A restart resumes at the last committed step.
         let deadline = std::time::Instant::now() + LEGACY_BOOK_REBUILD_PER_PASS;
@@ -1427,10 +1424,6 @@ impl ChainIndex for NftIndex {
                 "nft index: a backfill is owed past the ready window; the publication is withdrawn"
             );
         }
-        let mut used = chain_walk::Spent::default();
-        // The cursor block's header that closed the last lane window opens
-        // the next one: one read a window, the bracket unbroken.
-        let mut opened: Option<crate::chain_index::rpc::BlockHeader> = None;
         for contract in owed {
             let Some((mut next, last)) = contract.owed() else {
                 continue;
@@ -1440,51 +1433,16 @@ impl ChainIndex for NftIndex {
                 topics: collection_topics(self.net),
             }];
             while next <= last {
-                if used.charge >= budget {
-                    return Ok(used);
-                }
                 let to = (next + 10_000 - 1).min(last);
-                // Bracketed by the cursor block's header: rows below the
-                // cursor join its prefix only when read on its branch.
-                let before = match (cursor, opened.take()) {
-                    (Some(_), Some(last)) => Some(last),
-                    (Some((block, _)), None) => {
-                        let h = source.header(block).await?;
-                        used.read(h.requests);
-                        Some(h.value)
-                    }
-                    (None, _) => None,
-                };
-                let w = source
-                    .window(casts::to_u64(next)?, casts::to_u64(to)?, &group, chunk)
+                let Some((w, times)) = reader
+                    .read(casts::to_u64(next)?, casts::to_u64(to)?, &group)
                     .await
                     .with_context(|| {
                         format!("backfill of {} [{next}, {to}]", contract.contract_address)
-                    })?;
-                used.window(&w);
-                source.lane_read();
-                let times = source.block_times(&w.logs).await?;
-                used.read(times.requests);
-                let times = times.value;
-                if let (Some(before), Some((block, stored))) = (before, cursor) {
-                    let after = source.header(block).await?;
-                    used.read(after.requests);
-                    anyhow::ensure!(
-                        before == after.value,
-                        "chain changed while backfilling {}",
-                        contract.contract_address
-                    );
-                    if after.value.hash != stored {
-                        return Err(chain_walk::Diverged {
-                            block,
-                            stored: stored.to_string(),
-                            chain: after.value.hash,
-                            requests: used.requests,
-                        }
-                        .into());
-                    }
-                    opened = Some(after.value);
-                }
+                    })?
+                else {
+                    return Ok(());
+                };
                 let mut rows = Vec::new();
                 for log in &w.logs {
                     if let Ok(Some(row)) = decode_log(
@@ -1530,7 +1488,7 @@ impl ChainIndex for NftIndex {
             }
             tracing::info!(network = self.net.db_name(), contract = %contract.contract_address, "nft index: backfill complete; its tokens are refolded at the next fold");
         }
-        Ok(used)
+        Ok(())
     }
 }
 
@@ -1615,6 +1573,77 @@ pub(crate) mod tests {
             assert_eq!(format!("{:#x}", keccak256(sig)), topic, "{sig}");
         }
         assert_eq!(U256::from(1u8) << 216, U256::from_str(TWO_POW_216).unwrap());
+    }
+
+    #[tokio::test]
+    async fn order_and_land_events_each_wake_a_fold_without_ownership_keys() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let eth = ChainNet::Ethereum;
+        let matic = ChainNet::Matic;
+        let eth_owner =
+            chain_walk::test_owner(&pool, &NftIndex::new(eth), &Default::default()).await;
+        let matic_owner =
+            chain_walk::test_owner(&pool, &NftIndex::new(matic), &Default::default()).await;
+        let ethereum = (eth, &eth_owner);
+        let polygon = (matic, &matic_owner);
+        for ((net, owner), block, kind, detail, expected) in [
+            (ethereum, 1_i64, "order_created", "order-1", (0, 1, 0)),
+            (ethereum, 2, "land_data", "0,Parcel,Description", (0, 0, 1)),
+            (polygon, 3, "order_created", "order-2", (0, 1, 0)),
+        ] {
+            sqlx::query(
+                "INSERT INTO shop.nft_event
+                   (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, detail)
+                 VALUES ($1, $2, 0, 100, $3, $4, $4, 1, $5)",
+            )
+            .bind(net.db_name())
+            .bind(block)
+            .bind(kind)
+            .bind(LAND_REGISTRY_MAINNET)
+            .bind(detail)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let counts = fold(&pool, net, Some(block - 1), owner).await.unwrap();
+            assert_eq!(
+                (counts.nfts, counts.orders, counts.land_data),
+                expected,
+                "{net:?} {kind}"
+            );
+        }
+        // The newer Polygon order must leave the Ethereum fold idle.
+        chain_walk::assert_idle_without_output(
+            &pool,
+            "LOCK TABLE shop.nft, shop.nft_order, shop.land_data IN ACCESS EXCLUSIVE MODE",
+            fold(&pool, eth, Some(2), &eth_owner),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn idle_nft_fold_avoids_output_locks_and_rejects_a_stale_owner() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        for net in [ChainNet::Matic, ChainNet::Ethereum] {
+            let ix = NftIndex::new(net);
+            let settings = chain_walk::IndexSettings::default();
+            let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+            chain_walk::assert_idle_without_output(
+                &pool,
+                "LOCK TABLE shop.nft, shop.nft_order, shop.land_data IN ACCESS EXCLUSIVE MODE",
+                fold(&pool, net, Some(0), &owner),
+            )
+            .await;
+            let successor = chain_walk::test_owner(&pool, &ix, &settings).await;
+            assert!(fold(&pool, net, Some(0), &owner).await.is_err());
+            assert_eq!(
+                fold(&pool, net, None, &successor).await.unwrap(),
+                FoldCounts::default()
+            );
+        }
     }
 
     /// The fold's statements bounded by `block_number > since`, each with the

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { checkScopes } from '../captures/flow'
 import { CAPTURE_VIEWS } from '../captures/views'
 import {
   capturePath,
+  checkOutputFiles,
   checkViewIds,
   imageSize,
   missingTexts,
@@ -61,9 +63,13 @@ describe('when the capture arguments are read', () => {
     [['--out', '--views', 'a'], /--out needs a value/],
     [['--viewports', 'tablet'], /Unknown viewport tablet/],
     [['--viewports', ','], /--viewports names none/],
+    [['--viewports', 'desktop,desktop'], /--viewports names desktop twice/],
+    [['--views', ','], /--views names none/],
     [['--format', 'jpeg'], /--format is png or webp/],
     [['--quality', '101'], /--quality/],
     [['--quality', '8.5'], /--quality/],
+    [['--quality', ''], /--quality/],
+    [['--quality', ' '], /--quality/],
     [['--scale', '4'], /--scale is 1, 2 or 3/],
     [['--wat'], /Unknown argument --wat/]
   ])('should refuse %j', (argv, message) => {
@@ -118,6 +124,10 @@ describe('when the view ids are checked', () => {
     expect(() => checkViewIds([id])).toThrow('is not <area>/<flow>/<state>')
   })
 
+  it('should take an id of more than three segments', () => {
+    expect(() => checkViewIds(['shop/ethereum/review/again'])).not.toThrow()
+  })
+
   it('should refuse an id used twice', () => {
     expect(() => checkViewIds(['shop/ethereum/review', 'shop/ethereum/review'])).toThrow(
       'used twice'
@@ -130,6 +140,44 @@ describe('when a capture is named', () => {
     expect(capturePath(VIEWPORTS[1]!, 'shop/ethereum/review', 'webp')).toBe(
       'mobile/shop/ethereum/review.webp'
     )
+  })
+})
+
+describe('when the images a run writes are checked before any is', () => {
+  const view = { id: 'a/b/c/01-view', view: true, steps: [{ id: 'view' }] }
+  const flow = { id: 'a/b/c', steps: [{ id: 'view' }, { id: 'next' }] }
+
+  it('should refuse a view and a flow step that write one file, naming both', () => {
+    expect(() => checkOutputFiles([view, flow], VIEWPORTS, 'png')).toThrow(
+      "Capture images collide: the view a/b/c/01-view and the flow a/b/c's step 1 (view) both write desktop/a/b/c/01-view.png"
+    )
+  })
+
+  it('should refuse a view and a flow step of one manifest id in different files, naming both', () => {
+    const item = { id: 'shop/buy/x/item', view: true, steps: [{ id: 'view' }] }
+    const buy = { id: 'shop/buy/x', steps: [{ id: 'item' }, { id: 'pay' }] }
+    expect(() => checkOutputFiles([item, buy], VIEWPORTS, 'png')).toThrow(
+      "Capture ids collide: the view shop/buy/x/item and the flow shop/buy/x's step 1 (item) are both shop/buy/x/item on desktop"
+    )
+    expect(() =>
+      checkOutputFiles(
+        [item, { ...buy, steps: [{ id: 'start' }, { id: 'pay' }] }],
+        VIEWPORTS,
+        'png'
+      )
+    ).not.toThrow()
+    expect(() => checkOutputFiles([buy], VIEWPORTS, 'png')).not.toThrow()
+  })
+
+  it('should take them apart when their files differ: another step, or the view alone', () => {
+    expect(() =>
+      checkOutputFiles(
+        [view, { ...flow, steps: [{ id: 'start' }, { id: 'view' }] }],
+        VIEWPORTS,
+        'png'
+      )
+    ).not.toThrow()
+    expect(() => checkOutputFiles([view], VIEWPORTS, 'webp')).not.toThrow()
   })
 })
 
@@ -211,5 +259,37 @@ describe('when an image is measured from its bytes', () => {
     expect(() => imageSize(bytes('GIF89a', new Array(40).fill(0)))).toThrow(
       'Not a PNG or WebP image'
     )
+  })
+})
+
+describe("when a step's checked control names its region by viewport", () => {
+  const flow = (within: Record<string, string>) => ({
+    id: 'shop/buy/x',
+    title: 'Buy',
+    steps: [
+      { id: 'start', title: 'Start', shows: ['Start'] },
+      {
+        id: 'pick',
+        title: 'Pick',
+        act: { click: { role: 'checkbox', name: 'MANA' } },
+        shows: ['MANA'],
+        checked: { role: 'checkbox', name: 'MANA', within }
+      }
+    ]
+  })
+
+  it('should refuse a viewport it names no region for, before any page is walked', () => {
+    expect(() =>
+      checkScopes(flow({ desktop: '[data-region="panel"]' }), ['desktop', 'mobile'])
+    ).toThrow('Capture flow shop/buy/x: step pick names no scope for mobile')
+  })
+
+  it('should take one that names a region for every viewport', () => {
+    expect(() =>
+      checkScopes(flow({ desktop: '[data-region="panel"]', mobile: '[data-region="bar"]' }), [
+        'desktop',
+        'mobile'
+      ])
+    ).not.toThrow()
   })
 })

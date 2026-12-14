@@ -538,7 +538,6 @@ pub async fn fold_in(
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<u64> {
     owner.check(tx).await?;
-    let since = since.unwrap_or(-1);
     // The nft walk's rewinds since the last fold, read before the fold's own
     // statement (whose newer snapshot sees each one's rows); only these are
     // deleted after it, so one recorded meanwhile waits for the next fold.
@@ -551,10 +550,12 @@ pub async fn fold_in(
     sqlx::query("SET LOCAL statement_timeout = '3600s'")
         .execute(&mut *tx)
         .await?;
-    chain_walk::analyze_if_stale(&mut *tx, "shop", "sale_event", since < 0).await?;
+    // The statement also drains this network's seller and acceptance
+    // repairs, even when no sale event follows the lower bound.
+    let range = chain_walk::EventLog::Sales.prepare(tx, since).await?;
     let bids = sqlx::query(FOLD_BIDS_SQL)
         .bind(owner.net.db_name())
-        .bind(since)
+        .bind(range.since())
         .bind(owner.chain_id)
         .bind(chain_walk::INDEXER_NFT)
         .bind(recheck_from)

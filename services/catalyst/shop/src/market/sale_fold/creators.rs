@@ -75,7 +75,7 @@ async fn read<'g>(
 
 pub(super) async fn write(
     c: &mut PgConnection,
-    rpc: &Rpc<'_>,
+    fold: &mut super::FoldReads<'_>,
     net: ChainNet,
     from: i64,
     to: i64,
@@ -103,9 +103,9 @@ pub(super) async fn write(
     .bind(stored.into_iter().collect::<Vec<_>>())
     .execute(&mut *c)
     .await?;
-    let (headers, _) = rpc
-        .block_headers(&heights.into_iter().collect::<Vec<_>>())
-        .await?;
+    let missing = fold.missing_headers(heights).await?;
+    fold.headers.extend(missing);
+    let headers = &fold.headers;
     let selector = format!("0x{}", hex::encode(&keccak256("creator()")[..4]));
     let groups: Vec<_> = mints.chunk_by(|a, b| a.0 == b.0 && a.3 == b.3).collect();
     // Up to `RPC_READS_IN_FLIGHT` batches are read at once; each is applied
@@ -116,7 +116,7 @@ pub(super) async fn write(
         while reads.len() < super::RPC_READS_IN_FLIGHT
             && let Some(batch) = batches.next()
         {
-            reads.push_back(read(rpc, &headers, &selector, batch));
+            reads.push_back(read(fold.rpc, headers, &selector, batch));
         }
         // Only next() polls the queued reads. Applying this result can wait
         // on SQL locks while the next response's 60 s deadline keeps running.

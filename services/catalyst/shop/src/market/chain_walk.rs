@@ -665,6 +665,116 @@ impl Spent {
         self.charge += w.charge.max(w.requests);
         self.requests += w.requests;
     }
+
+    /// Close a read below the durable cursor. If the header moved, discard
+    /// this attempt. Only a stable header on a different branch warrants
+    /// withdrawal and cursor recovery.
+    pub(super) async fn close_bracket(
+        &mut self,
+        source: &dyn LogSource,
+        (block, stored): (u64, &str),
+        before: BlockHeader,
+        operation: &str,
+    ) -> anyhow::Result<BlockHeader> {
+        let after = source.header(block).await?;
+        self.read(after.requests);
+        anyhow::ensure!(before == after.value, "chain changed {operation}");
+        if after.value.hash != stored {
+            return Err(Diverged {
+                block,
+                stored: stored.to_string(),
+                chain: after.value.hash,
+                requests: self.requests,
+            }
+            .into());
+        }
+        Ok(after.value)
+    }
+}
+
+/// Reads historical windows for one pass. The domain chooses the ranges
+/// and commits each verified prefix with its own progress and fence.
+/// All lanes share the pass's chunk size, budget and cursor witness.
+pub struct Backfill<'a> {
+    source: &'a dyn LogSource,
+    budget: usize,
+    chunk: &'a mut usize,
+    cursor: Option<(u64, &'a str)>,
+    opening: Option<BlockHeader>,
+    spent: Spent,
+    cancel: Option<&'a tokio_util::sync::CancellationToken>,
+}
+
+impl<'a> Backfill<'a> {
+    pub(super) fn new(
+        source: &'a dyn LogSource,
+        budget: usize,
+        chunk: &'a mut usize,
+        cursor: Option<(u64, &'a str)>,
+        cancel: Option<&'a tokio_util::sync::CancellationToken>,
+    ) -> Self {
+        Self {
+            source,
+            budget,
+            chunk,
+            cursor,
+            opening: None,
+            spent: Spent::default(),
+            cancel,
+        }
+    }
+
+    /// Stop between windows when cancelled or out of budget. A window can
+    /// finish short of `to`. Resume from the block after `window.reached`.
+    pub(super) async fn read(
+        &mut self,
+        from: u64,
+        to: u64,
+        groups: &[LogGroup],
+    ) -> anyhow::Result<Option<(Window, HashMap<i64, i64>)>> {
+        if self.spent.charge >= self.budget || self.cancel.is_some_and(|c| c.is_cancelled()) {
+            return Ok(None);
+        }
+        anyhow::ensure!(from <= to, "inverted backfill range");
+        // The cursor witness only verifies history through its own block.
+        // NFT lanes end at walked_from_block - 1. Discovery records
+        // walked_from_block with the cursor advance. NftIndex::rewind
+        // removes contracts whose walked_from_block is past the rewind point.
+        anyhow::ensure!(
+            self.cursor.is_none_or(|(height, _)| to <= height),
+            "backfill extends beyond the cursor"
+        );
+        // A closing header is also the next opening, even across contracts.
+        let bracket = if let Some(cursor) = self.cursor {
+            let before = if let Some(header) = self.opening.take() {
+                header
+            } else {
+                let header = self.source.header(cursor.0).await?;
+                self.spent.read(header.requests);
+                header.value
+            };
+            Some((cursor, before))
+        } else {
+            None
+        };
+        let window = self.source.window(from, to, groups, self.chunk).await?;
+        self.spent.window(&window);
+        self.source.lane_read();
+        anyhow::ensure!(
+            (from..=to).contains(&window.reached),
+            "backfill ended outside its requested range"
+        );
+        let times = self.source.block_times(&window.logs).await?;
+        self.spent.read(times.requests);
+        if let Some((cursor, before)) = bracket {
+            self.opening = Some(
+                self.spent
+                    .close_bracket(self.source, cursor, before, "while backfilling")
+                    .await?,
+            );
+        }
+        Ok(Some((window, times.value)))
+    }
 }
 
 impl Owner {
@@ -1422,7 +1532,9 @@ pub struct PassOutcome {
     pub requests: usize,
     pub logs: usize,
     pub rows_written: usize,
-    /// The budget ran out (or shutdown came) before the target.
+    /// The budget ran out before the target or the caller cancelled between
+    /// windows. Only tests supply a token. The production supervisor drops
+    /// the pass on shutdown or lease loss without returning an outcome.
     pub paused: bool,
     pub reorg_rewound_to: Option<i64>,
     pub folded: bool,
@@ -1490,6 +1602,73 @@ fn held_at_stop(last_block: i64, stop: Option<u64>) -> bool {
 /// Clamp the chain's safe head to an optional operator stop block.
 pub fn target_block(safe: u64, stop: Option<u64>) -> u64 {
     stop.map_or(safe, |s| s.min(safe))
+}
+
+/// Event logs whose projections plan their work in a write transaction.
+/// Keep the set of ANALYZE targets independent of runtime inputs.
+pub(crate) enum EventLog {
+    Rentals,
+    Sales,
+    Nfts,
+}
+
+impl EventLog {
+    /// Prepare statistics and the exclusive SQL lower bound together.
+    /// Call after applying the transaction's settings and at the projection's
+    /// usual point in its lock order.
+    pub(crate) async fn prepare(
+        self,
+        conn: &mut PgConnection,
+        since: Option<i64>,
+    ) -> sqlx::Result<FoldRange> {
+        let table = match self {
+            Self::Rentals => "rental_event",
+            Self::Sales => "sale_event",
+            Self::Nfts => "nft_event",
+        };
+        let range = FoldRange(since.unwrap_or(-1));
+        analyze_if_stale(conn, "shop", table, range.rebuild()).await?;
+        Ok(range)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FoldRange(i64);
+
+impl FoldRange {
+    fn rebuild(self) -> bool {
+        self.0 < 0
+    }
+
+    /// The exclusive lower bound for every statement of the fold (-1 for a rebuild).
+    pub(crate) fn since(self) -> i64 {
+        self.0
+    }
+
+    /// Probe only incremental ranges. Rebuilds must visit the complete
+    /// history even when no new event has arrived. Propagate a failed
+    /// probe so the cursor cannot advance on an unknown result.
+    pub(crate) async fn plan(
+        self,
+        due: impl AsyncFnOnce(i64) -> sqlx::Result<bool>,
+    ) -> sqlx::Result<FoldPlan> {
+        if self.rebuild() {
+            Ok(FoldPlan::Rebuild)
+        } else if due(self.0).await? {
+            Ok(FoldPlan::Incremental)
+        } else {
+            Ok(FoldPlan::Idle)
+        }
+    }
+}
+
+/// Only event-driven output can be idle. Fences, independent repairs
+/// and publication checks still run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldPlan {
+    Rebuild,
+    Incremental,
+    Idle,
 }
 
 /// Whether a fold at `indexed` may be published against a head read after it.
@@ -1575,29 +1754,17 @@ pub trait ChainIndex: Send + Sync {
     ) -> anyhow::Result<Option<String>> {
         Ok(None)
     }
-    /// Work walked before the main range under the same budget (the nft
-    /// backfill lane), read from the pass's source: what it charged the
-    /// budget and the requests it sent ([`Spent`]).
-    /// Fence each transaction with `owner.check` after any notification
-    /// cursor locks and before writing the backfill rows. With the
-    /// cursor's block and stored hash (`cursor`), each read is bracketed by
-    /// that block's header, which must stay that hash: a stable bracket on
-    /// another branch fails it with [`Diverged`], writing nothing.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the pass's source, anchor, budget, chunk, owner and cursor"
-    )]
+    /// Walk the backfills before the main range. Use `reader` for each
+    /// window and fence its writes with `owner.check` after locking any
+    /// notification cursors. Propagate errors so a [`Diverged`] read can
+    /// trigger recovery before any of its rows are committed.
     async fn lanes(
         &self,
         _pool: &PgPool,
-        _source: &dyn LogSource,
-        _anchor: (u64, i64),
-        _budget: usize,
-        _chunk: &mut usize,
         _owner: &Owner,
-        _cursor: Option<(u64, &str)>,
-    ) -> anyhow::Result<Spent> {
-        Ok(Spent::default())
+        _reader: &mut Backfill<'_>,
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
     /// After the publication at `upto` committed: what the index reports of
     /// the committed state (a gauge), read on `pool`. It never fails the
@@ -1618,8 +1785,8 @@ pub trait ChainIndex: Send + Sync {
     /// walk's collection set and pending contracts) after a pass failed past
     /// it: the next pass reloads it from the database.
     fn abandon(&self) {}
-    /// The start of a pass that does not run [`ChainIndex::lanes`] (a shared
-    /// walk): what the index keeps in memory is reloaded, as lanes does first.
+    /// Clear per-pass caches before a solo walk runs its backfills or a
+    /// shared walk builds its first filters. Later windows reuse the cache.
     fn begin_pass(&self) {}
     /// After each window's rows and cursor advance committed, in every walk:
     /// a test holds a commit's return here. Test builds only.
@@ -2494,6 +2661,36 @@ pub(super) struct VerifiedWindow {
     pub diverged: bool,
 }
 
+/// Logs at the window end can use the opening header's timestamp when
+/// they name its hash. The closing check still has to confirm that header.
+/// Keep the original logs intact for routing and shadow comparisons.
+pub(super) async fn window_times(
+    source: &dyn LogSource,
+    logs: &[RpcLog],
+    opening: &BlockHeader,
+) -> anyhow::Result<Read<HashMap<i64, i64>>> {
+    let mut pending = logs;
+    let height = casts::to_i64(opening.number)?;
+    while let Some((log, rest)) = pending.split_last() {
+        if log.block_timestamp.is_some()
+            || crate::chain_index::rpc::hex_to_i64(&log.block_number) != Some(height)
+            || !log
+                .block_hash
+                .as_ref()
+                .is_some_and(|hash| hash.eq_ignore_ascii_case(&opening.hash))
+        {
+            break;
+        }
+        pending = rest;
+    }
+    let mut times = source.block_times(pending).await?;
+    if pending.len() < logs.len() {
+        // A different log at this height may have supplied its own time.
+        times.value.entry(height).or_insert(opening.timestamp);
+    }
+    Ok(times)
+}
+
 /// The solo and shared walks require the same chain evidence. An endpoint
 /// must answer from one branch between equal headers at `to`. The finalized
 /// header can open that bracket only at the very same height. A narrowed
@@ -2523,8 +2720,7 @@ pub(super) async fn read_window(
         .await
         .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
     requests += window.requests;
-    let times = source
-        .block_times(&window.logs)
+    let times = window_times(source, &window.logs, &before)
         .await
         .context("block times")?;
     requests += times.requests;
@@ -2671,11 +2867,10 @@ async fn walk(
         .filter(|_| cur.last_block >= cur.start_block)
         .map(|h| casts::to_u64(cur.last_block).map(|b| (b, h)))
         .transpose()?;
-    let spent = match ix
-        .lanes(pool, source, anchor, total, &mut chunk, owner, durable)
-        .await
-    {
-        Ok(spent) => spent,
+    ix.begin_pass();
+    let mut reader = Backfill::new(source, total, &mut chunk, durable, cancel);
+    let spent = match ix.lanes(pool, owner, &mut reader).await {
+        Ok(()) => reader.spent,
         Err(e) if e.downcast_ref::<Diverged>().is_some() => {
             out.requests += e.downcast_ref::<Diverged>().map_or(0, |d| d.requests);
             // Lanes bracket only a cursor with a hash (`durable`).
@@ -2690,9 +2885,14 @@ async fn walk(
     out.requests += spent.requests;
     let mut next = casts::to_u64(cur.last_block + 1)?;
     let mut expected = (cur.last_block, cur.last_block_hash.clone());
-    while next <= target {
+    loop {
+        // A cancelled lane can leave the cursor at the target. Pause before
+        // deciding whether the pass can proceed to repairs and folding.
         if cancel.is_some_and(|c| c.is_cancelled()) {
             out.paused = true;
+            break;
+        }
+        if next > target {
             break;
         }
         let to = (next + settings.window_blocks.max(1) - 1).min(target);
@@ -3048,6 +3248,27 @@ pub(crate) async fn close(
     Ok(())
 }
 
+/// Verify that an idle projection can commit without touching its output
+/// tables. Hold a competing lock until the fold has returned.
+#[cfg(test)]
+pub(crate) async fn assert_idle_without_output<T: std::fmt::Debug + Default + PartialEq>(
+    pool: &PgPool,
+    lock_sql: &'static str,
+    fold: impl std::future::Future<Output = anyhow::Result<T>>,
+) {
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(lock_sql))
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), fold).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(
+        result.expect("idle fold waited on output").unwrap(),
+        T::default()
+    );
+}
+
 /// The owner of `ix`'s projection for a test that walks or folds it outside
 /// a job: claimed on the pool, as a process without leases claims it.
 #[cfg(test)]
@@ -3064,6 +3285,30 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
+        use super::{FoldPlan, FoldRange};
+        let full = FoldRange(-1)
+            .plan(async |_| panic!("rebuild probed for work"))
+            .await
+            .unwrap();
+        assert_eq!(full, FoldPlan::Rebuild);
+        for (due, expected) in [(true, FoldPlan::Incremental), (false, FoldPlan::Idle)] {
+            let actual = FoldRange(0)
+                .plan(async |since| {
+                    assert_eq!(since, 0);
+                    Ok(due)
+                })
+                .await
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+        let failed = FoldRange(42)
+            .plan(async |_| Err(sqlx::Error::RowNotFound))
+            .await;
+        assert!(matches!(failed, Err(sqlx::Error::RowNotFound)));
+    }
+
     #[test]
     fn legacy_topic_decoders_preserve_prefix_width_and_integer_boundaries() {
         let address = format!("0x{}{}", "F".repeat(24), "AB".repeat(20));

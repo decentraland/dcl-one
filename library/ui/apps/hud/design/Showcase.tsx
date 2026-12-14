@@ -53,7 +53,7 @@ import {
   type Rarity
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../lib/pressedWith'
+import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
 import reelShareIcon from '../assets/camera-reel/share-x.png'
 import reelLinkIcon from '../assets/camera-reel/copy-link.png'
 import reelDownloadIcon from '../assets/camera-reel/download.png'
@@ -65,6 +65,7 @@ import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
 import streamBadge from '../assets/voice/stream-badge.png'
+import nameColorIcon from '../assets/passport/color.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
 const MOJITO = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
@@ -497,7 +498,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
   ),
 
   NameColorPicker: () => (
-    <ColorPicker label="Name color" value="#40eaff" presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']} hueOnly swatch onChange={() => undefined} />
+    <ColorPicker
+      label="Name color"
+      value="#40eaff"
+      presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']}
+      hueOnly
+      trigger={(button) => (
+        <ControlButton variant="solid" size="lg" aria-pressed={undefined} {...button}>
+          <MaskIcon src={nameColorIcon} size={20} />
+        </ControlButton>
+      )}
+      onChange={() => undefined}
+    />
   ),
 
   Brand: () => (
@@ -667,17 +679,20 @@ export function Showcase(): React.JSX.Element {
 }
 
 function AnchoredMenuDemo(): React.JSX.Element {
-  const [anchor, setAnchor] = useState<{ x: number; y: number; opener: Element; openedWith: PressedWith } | null>(null)
+  const menu = useMenuOpener<{ x: number; y: number; opener: Element }>()
+  const anchor = menu.target
   const [pub, setPub] = useState(true)
   return (
     <>
       <Button appearance="hud"
         variant="secondary"
         onClick={(e) => {
+          if (anchor != null) {
+            releasePointerFocus(e)
+            return menu.close()
+          }
           const box = e.currentTarget.getBoundingClientRect()
-          const opener = e.currentTarget
-          releasePointerFocus(e)
-          setAnchor(anchor == null ? { x: box.left + box.width / 2, y: box.top + box.height / 2, opener, openedWith: pressedWith(e) } : null)
+          menu.press(e, { x: box.left + box.width / 2, y: box.top + box.height / 2, opener: e.currentTarget })
         }}
       >
         Open the photo options
@@ -686,16 +701,17 @@ function AnchoredMenuDemo(): React.JSX.Element {
         <AnchoredMenu
           anchor={anchor}
           ignore={anchor.opener}
-          openedWith={anchor.openedWith}
-          onClose={() => setAnchor(null)}
+          openedWith={menu.openedWith ?? 'pointer'}
+          onClose={menu.close}
+          width={186}
           aria-label="Photo options"
           items={[
             { kind: 'toggle', label: 'Set as Public', checked: pub, onChange: setPub },
             { kind: 'separator' },
-            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={18} />, onClick: () => {} },
-            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={18} />, onClick: () => {} },
-            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={18} />, onClick: () => {} },
-            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={18} />, onClick: () => {} }
+            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={20} />, onClick: () => {} },
+            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
+            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={20} />, onClick: () => {} },
+            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, onClick: () => {} }
           ]}
         />
       )}
