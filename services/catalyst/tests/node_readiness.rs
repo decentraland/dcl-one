@@ -25,8 +25,7 @@ pub(crate) fn serve_command(db: &OwnedDatabase, root: &Path) -> Command {
         .env("AB_CDN_CACHE_DIR", root.join("cdn"))
         .env("STORAGE_ROOT_FOLDER", root.join("content"))
         .env("BVIMPOSTERS_STORE_ROOT", root.join("imposters"))
-        .env("PROFILE_IMAGES_CACHE_DIR", root.join("profiles"))
-        .kill_on_drop(true);
+        .env("PROFILE_IMAGES_CACHE_DIR", root.join("profiles"));
     // Winsock loads its provider catalogue relative to SystemRoot.
     #[cfg(windows)]
     cmd.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
