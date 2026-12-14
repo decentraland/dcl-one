@@ -471,7 +471,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         tracing::warn!(
             own_url = %config.node.own_url(),
-            "PUBLIC_URL is unset. Place report uploads and default profile, map, LAND and other asset links use the bind address, which remote clients may not reach"
+            "PUBLIC_URL is unset. Place report uploads and default links for profiles, maps, LAND, notification icons and Credits email images use the bind address, which remote clients may not reach"
         );
     } else if configured_public_base.is_none() {
         tracing::warn!(
@@ -1411,7 +1411,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             names: Some(market.clone()),
             links: shop::credits::receipts::Links::new(
                 &config.shop.shop_base_url,
-                Some(&config.shop.shop_email_assets_url),
+                &config.shop_email_assets_url(),
                 &config.social.account_base_url,
             ),
         },
