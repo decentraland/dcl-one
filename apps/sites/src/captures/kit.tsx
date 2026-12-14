@@ -1,6 +1,8 @@
 // The checkout kit's states no buy flow reaches (features/shop/checkout/components/CheckoutDialog.tsx): the head's balance
 // and an item's price, each drawn alone in the kit's own dialog as a static view. The page mounts them with `?kit`, apart
-// from the buy flows. Each view's `shows` are texts only its own state draws, read inside the dialog, as drawn (CSS case).
+// from the buy flows. Each view's `shows` are texts only its own state draws, read inside the dialog. The runner matches
+// them as substrings of its innerText with case and whitespace normalized, screen-reader text included: an amount's
+// currency comes from its unit for screen readers, so a view proves the currency but not visible casing or lettering.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
@@ -51,8 +53,13 @@ const VIEWS: readonly { id: string; title: string; shows: readonly string[]; wit
     within: withMark("ethereum"),
     node: head({ mana: ((125n * 10n ** 18n) / 10n) as ManaWei, network: "ethereum" }),
   },
-  { id: "asset-credits", title: "An item priced in Credits", shows: ["Nacho Hat", "1,250"], node: asset({ priceCredits: 1250 }) },
-  { id: "asset-quantity", title: "Three of an item priced in Credits", shows: ["Nacho Hat", "× 3", "750"], node: asset({ priceCredits: 250, quantity: 3 }) },
+  { id: "asset-credits", title: "An item priced in Credits", shows: ["Nacho Hat", "1,250 Credits"], node: asset({ priceCredits: 1250 }) },
+  {
+    id: "asset-quantity",
+    title: "Three of an item priced in Credits",
+    shows: ["Nacho Hat", "× 3", "750 Credits"],
+    node: asset({ priceCredits: 250, quantity: 3 }),
+  },
   {
     id: "asset-mana-ethereum",
     title: "An item priced in MANA on Ethereum",
