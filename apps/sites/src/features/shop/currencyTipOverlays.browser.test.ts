@@ -254,11 +254,19 @@ describe("a cart drawer under a held key", () => {
   const quantity = () => page.evaluate<number | null>(`(() => { const q = document.querySelector(${JSON.stringify(`${step("Decrease")} + span`)}); return q ? Number(q.textContent) : null })()`);
   const present = (name: string) => page.evaluate<boolean>(`document.querySelector(${JSON.stringify(remove(name))}) !== null`);
   const frames = () => page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => true)");
-  const ENTER = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" };
-  const SPACE = { key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: " ", unmodifiedText: " " };
+  // No native key code: it is the platform's own (on macOS 16 is no Shift, and pressing it opened a Chrome page).
+  const ENTER = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" };
+  const SPACE = { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " ", unmodifiedText: " " };
   /** A key going down: fresh, or one of a held key's repeats (`autoRepeat`, as the keyboard sends them). */
   async function down(key: typeof ENTER, repeat = false) {
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key, autoRepeat: repeat });
+    await frames();
+  }
+  /** Shift pressed and let go, as a modifier is: a raw keydown with no text, then its keyup. */
+  async function shift() {
+    const key = { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 };
+    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key, modifiers: 8 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
     await frames();
   }
   async function up(key: typeof ENTER) {
@@ -346,7 +354,14 @@ describe("a cart drawer under a held key", () => {
     await down(ENTER);
     expect(await present("Shoe")).toBe(false);
     expect(await focused()).toBe("button Remove Rainbow Hat");
-    for (let n = 1; n <= 4; n++) {
+    for (let n = 1; n <= 2; n++) {
+      await down(ENTER, true);
+      expect(await present("Rainbow Hat"), `repeat ${n}`).toBe(true);
+    }
+    // Another key pressed and let go while Enter stays held (a Shift) is no fresh Enter: the repeats still press nothing.
+    await shift();
+    expect(await focused()).toBe("button Remove Rainbow Hat");
+    for (let n = 3; n <= 5; n++) {
       await down(ENTER, true);
       expect(await present("Rainbow Hat"), `repeat ${n}`).toBe(true);
     }
