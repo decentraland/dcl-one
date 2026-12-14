@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -191,6 +191,37 @@ describe("One list: a private list is never rendered to another account", () => 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Winter 2026" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(m.shop.requests.find((r) => r.method === "PUT")?.body).toEqual({ name: "Winter 2026", private: true, description: "Only for me" }));
+  });
+
+  it("removing the last item refreshes My lists too: back on the lists at once, the card counts 0 items and draws no removed artwork", async () => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    let removed = false;
+    const own = () => ({ ...privateList, userAddress: wallet.address, itemsCount: removed ? 0 : 1, previewOfItemIds: removed ? [] : [item] });
+    const m = mountShop({
+      path: "/shop/my-favorites?tab=lists",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: [own()], total: 1 } } }) },
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: own() } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: removed ? [] : [{ itemId: item, createdAt: 1 }], total: removed ? 0 : 1 } } }) },
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => ({ body: { data: url.searchParams.getAll("id").map((id) => catalogRow(id.split("-")[1]!, { thumbnail: "https://example.com/item-7.png" })), total: 1 } }) },
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => { removed = true; return { body: { ok: true, data: { pickedByUser: false } } }; } },
+      ],
+    });
+    // The Shop's own client keeps data fresh for 30 s, so going back reads the cache unless the removal invalidated it.
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } });
+    const row = await screen.findByTestId("shop-list-row");
+    await waitFor(() => expect(row.querySelector("img")).not.toBeNull());
+    expect(row).toHaveTextContent("1 item");
+    expect(within(row).getByRole("link")).toHaveAttribute("href", "/shop/my-favorites/list-private");
+    // In-app navigation, as the card's link does: the same client and cache.
+    await act(() => m.router.navigate("/shop/my-favorites/list-private"));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back to my lists" }));
+    await waitFor(() => expect(screen.getByTestId("shop-list-row")).toHaveTextContent("0 items"));
+    expect(screen.getByTestId("shop-list-row").querySelector("img")).toBeNull();
   });
 
   it("a shared list is readable by any web3 visitor, without edit controls", async () => {

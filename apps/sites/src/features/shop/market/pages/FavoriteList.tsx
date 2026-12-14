@@ -109,7 +109,11 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
               ? {
                   label: "Remove from list",
                   icon: <GeneralDelete size={20} />,
-                  onClick: () => void bulkPick(shopClient(), item.key, [], [list.id]).then(() => qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] })),
+                  // The list's items, and every lists read: My lists' counts and previews, and each item's list memberships.
+                  onClick: () =>
+                    void bulkPick(shopClient(), item.key, [], [list.id]).then(() =>
+                      Promise.all([qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }), qc.invalidateQueries({ queryKey: ["favorite-lists"] })]),
+                    ),
                 }
               : undefined
           }
