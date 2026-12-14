@@ -1583,6 +1583,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
+- **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
+  keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
+  its 3D textures on a plane under one point light, floats and turns in the idle loop while
+  unlocked, rests while locked, and holds a spinner while its textures load. It is a WebGL2
+  canvas in the HUD, not an engine render. Three things differ. unity-explorer's preview takes
+  its ambient light and reflections from the world it renders in; here they are a fixed soft
+  gradient, so a metallic badge can read brighter or darker. A locked badge there is its image at
+  20% alpha; here it keeps the passport's locked style (grayscale, dimmed), so the hero matches the
+  grid's locked cards. The colour is written straight out, with no tonemapping or other
+  post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
+  the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
 - **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
   an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
   its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE

@@ -136,4 +136,32 @@ describe('badge model', () => {
     expect(canvas).not.toHaveAttribute('hidden')
     expect(screen.queryByRole('img', { name: 'Citizen' })).toBe(canvas)
   })
+
+  it('draws a still badge again at its new size once the HUD scale is applied', async () => {
+    const gl = fakeGl()
+    const { BadgeModel } = await freshModel(gl)
+    const { notifyHudScaleSubscribers } = await import('@explorer-core/lib/hudScale')
+    const box = vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 267, height: 267 }))
+    render(
+      <BadgeModel textures={textures} still alt="Citizen">
+        <img src="https://x/citizen.png" alt="Citizen" />
+      </BadgeModel>
+    )
+    await act(async () => images.forEach((img) => img.onload?.()))
+    box.mockReturnValue(DOMRect.fromRect({ width: 400, height: 400 }))
+    notifyHudScaleSubscribers()
+    expect(gl.draws.at(-1)).toEqual({ hidden: false, width: 400 * Math.min(window.devicePixelRatio || 1, 2) })
+  })
+
+  it('shows the picture when the browser takes the context back', async () => {
+    const { BadgeModel } = await freshModel(fakeGl())
+    const { container } = render(
+      <BadgeModel textures={textures} still alt="Citizen">
+        <img src="https://x/citizen.png" alt="Citizen" />
+      </BadgeModel>
+    )
+    await act(async () => images.forEach((img) => img.onload?.()))
+    await act(async () => container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost')))
+    expect(screen.getByRole('img', { name: 'Citizen' })).toHaveAttribute('src', 'https://x/citizen.png')
+  })
 })

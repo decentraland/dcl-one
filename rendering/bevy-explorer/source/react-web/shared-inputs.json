@@ -18172,7 +18172,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
-      "sha256": "9ba4c417cdea6ca92a11a6c2068e540e0e6b176fd31d034cff5bd5cea59d8cd9"
+      "sha256": "6566c00b8ab1cc7532395c1587e5e3d795d75832a3dd97e4c0148f1fb31e9c03"
     },
     {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.module.css",
@@ -18612,7 +18612,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/badgeModel.test.tsx",
-      "sha256": "d029c1df94bbb828fa3dc5fe855b2362630c8b66d67a72cb7a2dc815ae3fdabe"
+      "sha256": "5f2662bf1e3890740ce89285317aa831ff72222e575f575b7916a679173ce0ef"
     },
     {
       "path": "library/ui/apps/hud/test/bindingLabels.bench.ts",
@@ -47887,6 +47887,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -54979,6 +54994,21 @@
       "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:dynamic"
     },
     {
       "from": "library/ui/apps/hud/test/badgeModel.test.tsx",

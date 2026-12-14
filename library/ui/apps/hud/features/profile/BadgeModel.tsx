@@ -10,6 +10,7 @@
 import { Spinner } from '@dcl/one-ui'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { BadgeTextures3d } from '@explorer-core/engine/protocol'
+import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 
 /** The idle loop's length in seconds. */
 export const IDLE_LOOP_S = 3.9833333
@@ -278,6 +279,9 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
     const canvas = canvasRef.current
     if (canvas == null || !canDraw()) return
     let cancelled = false
+    // A context the browser takes back (a GPU reset, too many contexts) draws nothing again: show the picture.
+    const lost = (): void => { if (!cancelled) setState('failed') }
+    canvas.addEventListener('webglcontextlost', lost)
     Promise.all([loadImage(textures.baseColor), loadImage(textures.normal), loadImage(textures.hrm)])
       .then((images) => {
         if (cancelled) return
@@ -291,6 +295,7 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
       })
     return () => {
       cancelled = true
+      canvas.removeEventListener('webglcontextlost', lost)
       rendererRef.current?.dispose()
       rendererRef.current = undefined
     }
@@ -309,7 +314,10 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
     draw()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(draw)
     observer?.observe(canvas)
-    // The HUD's scale follows the window and is a transform, which a ResizeObserver does not see.
+    // The HUD's scale is a transform, which a ResizeObserver does not see, and it is written a frame
+    // after the window's resize, so redraw once it has been applied. A change of the pixel ratio
+    // alone leaves the scale as it is, and comes with a resize.
+    const unsubscribe = subscribeHudScale(draw)
     window.addEventListener('resize', draw)
     if (moving) {
       const start = performance.now()
@@ -323,6 +331,7 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
     return () => {
       cancelAnimationFrame(frame)
       observer?.disconnect()
+      unsubscribe()
       window.removeEventListener('resize', draw)
     }
   }, [state, still])
