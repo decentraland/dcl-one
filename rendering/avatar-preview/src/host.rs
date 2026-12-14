@@ -15,6 +15,7 @@ use bevy::{
 use collectibles::{
     urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
 };
+use common::sets::SceneSets;
 use common::structs::{EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteMask};
 use dcl_component::proto_components::{
     common::Color3,
@@ -717,7 +718,8 @@ impl Plugin for HostPlugin {
                 crate::spring_bones::apply_spring_bone_params,
                 orbit_input,
                 watch_emote,
-                fit_to_bounds,
+                // Queue each pose before the avatar and its props consume the seek in Update.
+                fit_to_bounds.before(SceneSets::PostLoop),
                 fit_item,
                 track_item_scale,
                 prepare_item,
@@ -726,7 +728,8 @@ impl Plugin for HostPlugin {
                 show_subjects,
                 report_load,
                 send_load,
-                report_emotes,
+                // Read playback after the final rewind.
+                report_emotes.after(SceneSets::PostLoop),
                 crate::spring_bones::track_spring_bones_settling,
                 run_captures,
                 crate::spring_bones::answer_spring_bone_poses,
@@ -1572,6 +1575,7 @@ fn fit_to_bounds(
         ),
         With<PreviewAvatar>,
     >,
+    playback: Query<(&AnimationPlayer, &AnimationTransitions)>,
     surfaces: Surfaces,
     windows: Query<&Window, With<PrimaryWindow>>,
     (mut reports, mut emote_events): (
@@ -1668,26 +1672,34 @@ fn fit_to_bounds(
             control.duration,
             now,
         );
-        if !settled && now - state.changed_at < 10.0 {
+        // An emote can arrive after the body settles. Its first poses would then
+        // include the idle clip until the animation player finishes blending.
+        let blending = state.emote_wanted
+            && gate.emote_failed.is_none()
+            && playback
+                .get(root)
+                .is_ok_and(|(player, transitions)| clip_is_blending(player, transitions));
+        if (!settled || blending) && now - state.changed_at < 10.0 {
             return;
         }
         // hold the clip and its sound while the pose is stepped through it
         state.restore = Some((control.paused, sound.held));
         sound.held = true;
         state.samples = Some(0);
-        state.wait = 2;
         control.paused = true;
-        control.seek = Some(0.0);
+        state.pose_time = 0.0;
+        control.seek = Some(state.pose_time);
         return;
     }
 
-    // a seek reaches the skeleton a frame later, and the world transforms the frame after
-    if state.wait > 0 {
-        state.wait -= 1;
+    // Do not measure the old pose while a sound or prop delays playback.
+    if state.wait_for_pose(control, gate.emote_failed.is_some()) {
         return;
     }
-    // the avatar turns about the vertical axis through its root, as the Unity renderer's avatar
-    // does: how far anything reaches from that axis matters whichever way it faces the camera
+
+    // PostUpdate applied the previous seek and propagated the joint transforms. Measure
+    // that pose before asking for the next one, one pose per frame.
+    // The avatar turns around its root. Track the farthest reach in any direction.
     let axis = surfaces.origin(root);
     let fields = &mut *state;
     let (seen, reach) = (&mut fields.seen, &mut fields.reach);
@@ -1704,8 +1716,8 @@ fn fit_to_bounds(
     let sample = state.samples.unwrap_or(0) + 1;
     if sample < SAMPLES && control.duration > 0.0 {
         state.samples = Some(sample);
-        state.wait = 2;
-        control.seek = Some(control.duration * sample as f32 / SAMPLES as f32);
+        state.pose_time = control.duration * sample as f32 / SAMPLES as f32;
+        control.seek = Some(state.pose_time);
         return;
     }
 
@@ -2297,8 +2309,8 @@ struct FitState {
     emote_started: bool,
     /// the pose being measured; `None` before measuring starts
     samples: Option<u32>,
-    /// frames left before the pose a seek asked for is in the world transforms
-    wait: u32,
+    pose_time: f32,
+    pose_retries: u8,
     /// the host's pause and sound hold, given back when measuring ends
     restore: Option<(bool, bool)>,
     seen: Option<(Vec3, Vec3)>,
@@ -2308,6 +2320,19 @@ struct FitState {
 }
 
 impl FitState {
+    fn wait_for_pose(&mut self, control: &mut avatar::animate::EmoteControl, failed: bool) -> bool {
+        // play_current_emote reports zero duration when play_slot defers playback.
+        // It can take the seek before discovering the hold. Reissue the same time
+        // for up to two extra frames, then frame what is visible.
+        if !failed && (control.seek.is_some() || control.duration == 0.0) && self.pose_retries < 2 {
+            control.seek = Some(self.pose_time);
+            self.pose_retries += 1;
+            return true;
+        }
+        self.pose_retries = 0;
+        false
+    }
+
     /// What measuring holds of the host's (the clip's pause, the sound hold) goes back to it.
     fn give_back(&mut self, paused: Option<&mut bool>, held: &mut bool) {
         if let Some((was_paused, was_held)) = self.restore.take() {
@@ -2337,7 +2362,7 @@ impl FitState {
         if self.samples.is_some() {
             self.restore = None;
             self.samples = None;
-            self.wait = 0;
+            self.pose_retries = 0;
             self.seen = None;
             self.reach = 0.0;
             self.changed_at = now;
@@ -2385,6 +2410,13 @@ fn fit_settled(
         || (emote_failed && outfit_already_built(built, gate, shape)))
         && (!state.emote_wanted || state.emote_started || emote_failed)
         && (duration > 0.0 || emote_failed)
+}
+
+fn clip_is_blending(player: &AnimationPlayer, transitions: &AnimationTransitions) -> bool {
+    transitions
+        .get_main_animation()
+        .and_then(|clip| player.animation(clip))
+        .is_some_and(|animation| animation.weight() < 1.0)
 }
 
 /// Whether `shape` is what the avatar already shows: its last build reported, none is under way
@@ -2703,7 +2735,6 @@ mod tests {
             changed_at: 1.0,
             loaded: Some(1.0),
             samples: Some(5),
-            wait: 1,
             restore: Some((false, false)),
             seen: Some((Vec3::ZERO, Vec3::ONE)),
             reach: 0.4,
@@ -2725,6 +2756,42 @@ mod tests {
         again.samples = None;
         again.outfit_changed(3.0, Some(&mut paused), &mut held);
         assert_eq!((paused, held), (true, true));
+    }
+
+    #[test]
+    fn only_a_deferred_seek_spends_the_pose_retry_budget() {
+        let (mut state, _, _) = measuring();
+        let mut control = avatar::animate::EmoteControl {
+            duration: 1.0,
+            ..default()
+        };
+        assert!(!state.wait_for_pose(&mut control, false));
+        state.pose_time = 0.5;
+        control.duration = 0.0;
+        assert!(state.wait_for_pose(&mut control, false));
+        assert_eq!(control.seek.take(), Some(0.5));
+        control.duration = 1.0;
+        control.elapsed = 0.5;
+        assert!(!state.wait_for_pose(&mut control, false));
+        control.seek = Some(0.5);
+        assert!(state.wait_for_pose(&mut control, false));
+        assert!(state.wait_for_pose(&mut control, false));
+        assert!(!state.wait_for_pose(&mut control, false));
+        assert!(!state.wait_for_pose(&mut control, true));
+    }
+
+    #[test]
+    fn framing_waits_for_the_main_clip_to_reach_full_weight() {
+        let mut player = AnimationPlayer::default();
+        let mut transitions = AnimationTransitions::default();
+        assert!(!clip_is_blending(&player, &transitions));
+        let clip = bevy::animation::graph::AnimationNodeIndex::new(1);
+        transitions
+            .play(&mut player, clip, std::time::Duration::from_millis(200))
+            .set_weight(0.5);
+        assert!(clip_is_blending(&player, &transitions));
+        player.animation_mut(clip).unwrap().set_weight(1.0);
+        assert!(!clip_is_blending(&player, &transitions));
     }
 
     #[test]
