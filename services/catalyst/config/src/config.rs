@@ -117,6 +117,25 @@ pub struct Config {
 }
 
 impl Config {
+    fn artwork_base(&self, configured: &str, suffix: &str) -> String {
+        match configured.trim().trim_end_matches('/') {
+            "" => format!(
+                "{}{}{suffix}",
+                self.node.own_url(),
+                catalyst_shared::notifications::DEFAULT_CDN_URL
+            ),
+            base => base.to_string(),
+        }
+    }
+
+    pub fn notifications_cdn_url(&self) -> String {
+        self.artwork_base(&self.social.notifications_cdn_url, "")
+    }
+
+    pub fn shop_email_assets_url(&self) -> String {
+        self.artwork_base(&self.shop.shop_email_assets_url, "/email")
+    }
+
     /// Every secret may arrive as `<NAME>_FILE` instead of `<NAME>`: the file's
     /// trimmed contents replace the value (systemd `LoadCredential`,
     /// agenix). A `_FILE` that cannot be read fails startup naming the
@@ -1447,6 +1466,43 @@ mod tests {
         ])
         .unwrap();
         assert!(c.ops.ops_writes_enabled && c.shop.credits_mock_card && !c.ab_cdn.ab_cdn_enabled);
+    }
+
+    #[test]
+    fn notification_artwork_uses_independent_public_bases() {
+        let mut c = parse(&[
+            "x",
+            "--database-url",
+            "postgres:///catalyst",
+            "--public-url",
+            "https://node.example.org/",
+        ])
+        .unwrap();
+        c.shop.shop_base_url = "https://shop.example.org".into();
+        c.social.notifications_cdn_url = " ".into();
+        c.shop.shop_email_assets_url.clear();
+        assert_eq!(
+            c.notifications_cdn_url(),
+            "https://node.example.org/notifications/assets"
+        );
+        assert_eq!(
+            c.shop_email_assets_url(),
+            "https://node.example.org/notifications/assets/email"
+        );
+        c.social.notifications_cdn_url = " https://cdn.example.org/icons/ ".into();
+        assert_eq!(c.notifications_cdn_url(), "https://cdn.example.org/icons");
+        assert_eq!(
+            c.shop_email_assets_url(),
+            "https://node.example.org/notifications/assets/email"
+        );
+        c.shop.shop_email_assets_url = " https://cdn.example.org/mail/ ".into();
+        assert_eq!(c.shop_email_assets_url(), "https://cdn.example.org/mail");
+        c.node.public_url = None;
+        c.social.notifications_cdn_url.clear();
+        assert_eq!(
+            c.notifications_cdn_url(),
+            format!("http://{}/notifications/assets", c.node.bind_addr())
+        );
     }
 
     /// The map URLs advertise this node's own routes unless one is

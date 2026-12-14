@@ -318,7 +318,7 @@ pub(in crate::gatekeeper) fn notification(
         recipient: recipient.clone(),
         kind,
         occurred_at: at,
-        metadata: json!({"title": title, "description": description, "position": context.base_position, "worldName": context.world_name, "isWorld": context.world, "url": format!("https://decentraland.org/jump/?{query}"), "address": recipient.as_str(), "image": "https://assets-cdn.decentraland.org/streaming/streaming-notification.png"}),
+        metadata: json!({"title": title, "description": description, "position": context.base_position, "worldName": context.world_name, "isWorld": context.world, "url": format!("https://decentraland.org/jump/?{query}"), "address": recipient.as_str(), "image": "/notifications/assets/streaming/streaming-notification.png"}),
     }
 }
 
@@ -725,6 +725,10 @@ mod tests {
                 assert_eq!(event.recipient, recipient);
                 assert_eq!(event.occurred_at, at);
                 assert_eq!(event.metadata["title"], title);
+                assert_eq!(
+                    event.metadata["image"],
+                    "/notifications/assets/streaming/streaming-notification.png"
+                );
                 assert_eq!(event.metadata["address"], recipient.as_str());
                 assert_eq!(event.metadata["position"], "5,6");
                 assert_eq!(event.metadata["worldName"], "scene.dcl.eth");

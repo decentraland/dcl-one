@@ -1407,7 +1407,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             names: Some(market.clone()),
             links: shop::credits::receipts::Links::new(
                 &config.shop.shop_base_url,
-                Some(&config.shop.shop_email_assets_url),
+                &config.shop_email_assets_url(),
                 &config.social.account_base_url,
             ),
         },
