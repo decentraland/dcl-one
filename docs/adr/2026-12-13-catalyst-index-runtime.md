@@ -401,11 +401,12 @@ that currently batches several blocks. Revisit this option if measured
 cross-replica duplication justifies storage, delivery and replay costs.
 Request counts alone cannot establish which reads were interchangeable.
 
-### What could move into the shared runtime
+### Adopting the shared window reader
 
 Shop uses one window reader for solo and grouped passes. Before another
-domain adopts it, replay that domain’s history through both readers and
-compare checkpoints, persisted rows and consumer answers. Shop supplies the supervisor, pass lifecycle, `ChainIndex`
+domain adopts it, replay the same history through its current reader and
+through the shared reader. Compare checkpoints, persisted rows and consumer
+answers. Shop supplies the supervisor, pass lifecycle, `ChainIndex`
 and event adapters. LAND shares range and budget rules and runs its own
 job. A supervisor extraction would need to separate timing and task
 coordination from Shop's lease names, gates and cursor transactions.
