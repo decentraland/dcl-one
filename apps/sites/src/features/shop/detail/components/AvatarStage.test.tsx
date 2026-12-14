@@ -303,6 +303,54 @@ describe("the Bevy avatar preview", () => {
     expect(params().has("unity")).toBe(false);
   });
 
+  test("an error after `started` is these items' content: the stage keeps Bevy, shows its unavailable state for them, and the next items draw with Bevy", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
+    const { change } = stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    expect(cover()).not.toBeNull();
+    fromBevy({ type: "error", payload: { message: "the requested item's model could not be loaded: " + HOODIE } });
+    // No other renderer's frame: nothing is mounted for these items.
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+
+    change({ ...OUTFIT, urns: [HAT] });
+    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
+    expect(params().getAll("urn")).toEqual([HAT]);
+    expect(cover()).not.toBeNull();
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(cover()).toBeNull();
+  });
+
+  test("an error with no `started` before it is a failed start: the stage leaves Bevy for good", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
+    const { change } = stage();
+    fromBevy({ type: "ready" });
+    // `started` from another window is not this frame's.
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "started" }, source: window, origin: window.location.origin }));
+    });
+    fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+    expect(params().get("unity")).toBe("true");
+    change({ ...OUTFIT, urns: [HAT] });
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+  });
+
+  test("an error after a load leaves Bevy as before, `started` or not", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
+    const { change } = stage();
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    change({ ...OUTFIT, urns: [HAT] });
+    fromBevy({ type: "error", payload: { message: "could not load body" } });
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+    expect(params().get("unity")).toBe("true");
+  });
+
   test("a lighter device draws with Babylon whatever the flag says", () => {
     primeRemoteFlags({ "dapps-shop-bevy-avatar-preview": true });
     env.device = "lite";
