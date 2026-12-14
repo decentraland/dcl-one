@@ -48,3 +48,16 @@
 .anchor .friend:focus-visible .friendHover {
   display: inline-flex;
 }
+/* Add Friend and Accept Friend: the brand plate, as the member row's own friendship button. */
+.anchor .friend.friendAdd {
+  background: var(--brand);
+  box-shadow: none;
+}
+.anchor .friend.friendAdd[data-variant]:hover:not(:disabled),
+.anchor .friend.friendAdd[data-variant]:focus-visible {
+  background: color-mix(in srgb, var(--brand) 96%, black);
+  box-shadow: none;
+}
+.anchor .friend.friendAdd[data-variant]:active:not(:disabled) {
+  background: color-mix(in srgb, var(--brand) 78%, black);
+}
