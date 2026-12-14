@@ -200,7 +200,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
              ELSE a.data END
           WHERE a.epoch=excluded.epoch AND
-              ((excluded.canonical IS NOT NULL AND a.canonical IS DISTINCT FROM excluded.canonical)
+              ((excluded.canonical IS NOT NULL AND (a.canonical IS DISTINCT FROM excluded.canonical OR a.canonical_time IS DISTINCT FROM excluded.canonical_time))
                OR (NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
         .bind(e.due.min(e.occurred+FRESH-30)).bind(&e.data)

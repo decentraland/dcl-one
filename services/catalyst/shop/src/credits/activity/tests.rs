@@ -722,7 +722,7 @@ async fn recap_excludes_a_removed_sale_and_counts_a_missed_delivery() {
     let pool = &db.pool;
     let at = Utc::now().timestamp();
     let s = config();
-    inspect_sql(pool, at).await;
+    inspect_sql(pool, at - 1000).await;
     sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,settled)
  SELECT 'matic',120,i,0,$1,100,$1,true FROM generate_series(1,2) i").bind(ADDRESS).execute(pool).await.unwrap();
     for (i, venue) in [(1, "order"), (2, "bid")] {
@@ -761,6 +761,11 @@ async fn an_empty_recap_needs_both_trade_and_sale_publications_and_polygon_compl
     sqlx::query("INSERT INTO shop.collection_projection(network,owned_at,projected_through) VALUES('matic',now(),42)").execute(pool).await.unwrap();
     let incomplete =
         || async { ledger::recap(pool, false, 0).await.unwrap()["incomplete"].clone() };
+    let s = config();
+    assert_eq!(incomplete().await, true);
+    for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        chain::observe(pool, &s, net, 0, 42, 42).await.unwrap();
+    }
     assert_eq!(incomplete().await, false);
     // Proof still in flight at close belongs to its own UTC day.
     sqlx::query("INSERT INTO credits.shop_activity_proof(live,network,block_number,log_index,observed,due,fact,epoch)
@@ -794,6 +799,15 @@ async fn an_empty_recap_needs_both_trade_and_sale_publications_and_polygon_compl
         sqlx::query("UPDATE shop.chain_cursor SET folded_at=NULL WHERE indexer='trade_events' AND network=$1").bind(net.db_name()).execute(pool).await.unwrap();
         assert_eq!(incomplete().await, true);
         test_support::publish(pool, net, 42).await;
+        assert_eq!(incomplete().await, true);
+        chain::observe(pool, &s, net, 0, 42, 42).await.unwrap();
+        assert_eq!(incomplete().await, false);
+        // Isolate the raw lane lag. Mutating the chain cursor itself
+        // invalidates the dependent sale publication as well.
+        sqlx::query("UPDATE credits.shop_activity_progress SET revision='older' WHERE NOT live AND source=$1")
+            .bind(format!("{}:raw",net.db_name())).execute(pool).await.unwrap();
+        assert_eq!(incomplete().await, true);
+        chain::observe(pool, &s, net, 0, 42, 42).await.unwrap();
         assert_eq!(incomplete().await, false);
     }
     db.drop().await;
@@ -918,5 +932,208 @@ async fn receipt_siblings_move_independently_of_their_frozen_cards() {
         1
     );
     assert!(reserve(pool, &s, at + 20).await.unwrap().is_empty());
+    db.drop().await;
+}
+
+async fn put_order(pool: &PgPool, hash: &str, block: i64, index: i32, at: i64, price: i64) {
+    sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('matic',$1,$2,$3,$4,'order',$5)")
+        .bind(block).bind(index).bind(hash).bind(ADDRESS).bind(at).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,settled) VALUES('matic',$1,$2,0,$3,$4::bigint,$3,true)")
+        .bind(block).bind(index).bind(ADDRESS).bind(price).execute(pool).await.unwrap();
+}
+
+fn proven_order(hash: &str, ordinal: usize, fact: &Value) -> Event {
+    let mut e = event(
+        &format!("sale:137:{hash}:{ordinal}"),
+        fact["block_time"].as_i64().unwrap(),
+    );
+    e.data["block"] = fact["block_number"].clone();
+    e.data["index"] = fact["log_index"].clone();
+    e.data["venue"] = json!("order");
+    e.data["sourceKind"] = json!("sale");
+    e.data["hash"] = json!(hash);
+    e
+}
+
+#[tokio::test]
+async fn a_rewrite_before_first_proof_requires_an_unambiguous_purchase() {
+    let Some(db) = OwnDatabase::create("activity_delayed").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    let net = ChainNet::Matic;
+    ledger::start(pool, false, at - 20, 0).await.unwrap();
+    test_support::publish(pool, net, 45).await;
+    chain::observe(pool, &s, net, at - 20, 40, at)
+        .await
+        .unwrap();
+    let hashes = [1, 2, 3].map(|n| format!("0x{n:064x}"));
+    for (i, hash) in (1..).zip(&hashes) {
+        put_order(pool, hash, 41, i, at, 100).await;
+    }
+    // The vanished sibling must not occupy the survivor's new coordinates.
+    put_order(pool, &hashes[0], 42, 5, at, 250).await;
+    chain::observe(pool, &s, net, at - 20, 45, at)
+        .await
+        .unwrap();
+    let old: Value =
+        sqlx::query_scalar("SELECT fact FROM credits.shop_activity_proof WHERE log_index=1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query("DELETE FROM shop.sale_execution")
+        .execute(pool)
+        .await
+        .unwrap();
+    // Only the second transaction has a distinguishable new earlier buy.
+    put_order(pool, &hashes[0], 42, 5, at, 100).await;
+    put_order(pool, &hashes[1], 42, 6, at, 200).await;
+    put_order(pool, &hashes[1], 42, 7, at, 100).await;
+    put_order(pool, &hashes[2], 42, 8, at, 100).await;
+    put_order(pool, &hashes[2], 42, 9, at, 100).await;
+    test_support::publish(pool, net, 45).await;
+    chain::observe(pool, &s, net, at - 20, 45, at + 1)
+        .await
+        .unwrap();
+    chain::consume(
+        pool,
+        &s,
+        net,
+        &old,
+        at,
+        Some(&proven_order(&hashes[0], 0, &old)),
+    )
+    .await
+    .unwrap();
+    let facts: Vec<Value> = sqlx::query_scalar(
+        "SELECT fact FROM credits.shop_activity_proof ORDER BY block_number,log_index",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(facts[0]["facts"]["unresolved"], true);
+    assert_eq!(facts[0]["tx_hash"], hashes[2]);
+    assert_eq!(
+        facts
+            .iter()
+            .filter(|v| v["facts"]["unresolved"] == true)
+            .count(),
+        2
+    );
+    for fact in facts.iter().filter(|v| v["facts"]["unresolved"] != true) {
+        let i = fact["log_index"].as_u64().unwrap();
+        assert_eq!(fact["facts"]["relocation"], !matches!(i, 5 | 7));
+        if matches!(i, 5 | 7) {
+            assert_eq!(fact["facts"]["venueLogs"], if i == 5 { 1 } else { 2 });
+        }
+        let hash = fact["tx_hash"].as_str().unwrap();
+        let ordinal = usize::from(matches!(i, 7 | 9));
+        let e = proven_order(hash, ordinal, fact);
+        chain::consume(pool, &s, net, fact, at + 1, Some(&e))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT identity FROM credits.shop_activity ORDER BY identity")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        ids,
+        [
+            format!("sale:137:{}:0", hashes[0]),
+            format!("sale:137:{}:1", hashes[1])
+        ]
+    );
+    assert_eq!(reserve(pool, &s, at + 2).await.unwrap().len(), 2);
+    assert!(reserve(pool, &s, at + 3).await.unwrap().is_empty());
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn recap_waits_for_scans_and_rechecks_the_day_at_unchanged_coordinates() {
+    let Some(db) = OwnDatabase::create("activity_midnight").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let day = Utc::now().timestamp().div_euclid(86400) * 86400;
+    let old = day - 86400;
+    let net = ChainNet::Matic;
+    let hash = format!("0x{:064x}", 7);
+    for n in [net, ChainNet::Ethereum] {
+        test_support::publish(pool, n, 42).await;
+        chain::observe(pool, &s, n, old, 42, day).await.unwrap();
+    }
+    sqlx::query("INSERT INTO shop.chain_cursor (indexer,network,chain_id,start_block,last_block,last_block_hash,full_history,folded_block,folded_at)
+      VALUES($1,'matic',137,1,42,'0x'||repeat('0',64),true,42,timezone('UTC', now()))")
+      .bind(crate::market::chain_walk::INDEXER_COLLECTIONS).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.collection_projection(network,owned_at,projected_through) VALUES('matic',now(),42)").execute(pool).await.unwrap();
+    put_order(pool, &hash, 42, 5, day - 1, 100).await;
+    let e = proven_order(
+        &hash,
+        1,
+        &json!({"block_number":42,"log_index":5,"block_time":day-1}),
+    );
+    admit(pool, &s, &e).await.unwrap();
+    assert_eq!(
+        ledger::recap(pool, false, old).await.unwrap()["incomplete"],
+        false
+    );
+    for at in [day - 1, day + 1] {
+        sqlx::query("UPDATE shop.sale_execution SET block_time=$1")
+            .bind(at)
+            .execute(pool)
+            .await
+            .unwrap();
+        test_support::publish(pool, net, 42).await;
+        // Publication is visible before a proof target exists.
+        assert_eq!(
+            ledger::recap(pool, false, old).await.unwrap()["incomplete"],
+            true
+        );
+        chain::observe(pool, &s, net, old, 42, day + 2)
+            .await
+            .unwrap();
+        let fact: Value = sqlx::query_scalar("SELECT fact FROM credits.shop_activity_proof")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(fact["block_time"], at);
+        assert_eq!(fact["facts"]["relocation"], true);
+        assert_eq!(
+            ledger::recap(pool, false, day).await.unwrap()["incomplete"],
+            at >= day
+        );
+        assert_eq!(
+            ledger::recap(pool, false, old).await.unwrap()["incomplete"],
+            true
+        );
+        chain::consume(
+            pool,
+            &s,
+            net,
+            &fact,
+            day + 2,
+            Some(&proven_order(&hash, 1, &fact)),
+        )
+        .await
+        .unwrap();
+        let previous = ledger::recap(pool, false, old).await.unwrap();
+        assert_eq!(previous["sales"], i32::from(at < day));
+        assert_eq!(previous["incomplete"], false);
+        assert_eq!(
+            ledger::recap(pool, false, day).await.unwrap()["sales"],
+            i32::from(at >= day)
+        );
+    }
+    let saved: Vec<(i64, i64, Value)> =
+        sqlx::query_as("SELECT occurred,canonical_time,data FROM credits.shop_activity")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, [(day - 1, day + 1, e.data)]);
     db.drop().await;
 }

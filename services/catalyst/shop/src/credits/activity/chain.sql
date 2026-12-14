@@ -3,7 +3,7 @@
 -- can pay for many NFTs, so aggregate each side independently.
 SELECT e.block_number,e.log_index,e.tx_hash,e.block_time,e.kind,e.venue,
     jsonb_build_object('lines',l.lines,'payer',p.payer,'currency',p.currency,'gross',p.gross,
-        'settled',p.settled,'primary',l.mint,'payment',p.paid,'broker',b.broker,
+        'consideration',p.legs,'settled',p.settled,'primary',l.mint,'payment',p.paid,'broker',b.broker,
         'caller',n.caller,'name',n.name,'raw',t.assets,'signature',t.hashed_signature,'signer',t.signer,'marketplace',t.marketplace_address) facts
 FROM shop.sale_execution e
 LEFT JOIN shop.name_purchase n ON e.kind='name_fee' AND (n.block_number,n.log_index,n.tx_hash)=(e.block_number,e.log_index,e.tx_hash)
@@ -34,6 +34,7 @@ CROSS JOIN LATERAL (
 ) l
 CROSS JOIN LATERAL (
     SELECT bool_and(p.settled) settled,
+        jsonb_agg(jsonb_build_array(p.ordinal,p.currency,p.gross::text,p.payer,p.beneficiary) ORDER BY p.ordinal) legs,
         CASE WHEN count(DISTINCT p.payer)=1 AND bool_and(p.payer IS NOT NULL) THEN min(p.payer) END payer,
         CASE WHEN count(DISTINCT p.currency)=1 THEN min(p.currency) END currency,
         sum(p.gross)::text gross, bool_or(p.gross>0) paid

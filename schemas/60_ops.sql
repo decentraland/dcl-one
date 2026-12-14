@@ -1610,8 +1610,10 @@ CREATE TABLE credits.shop_activity_proof (
     observed bigint NOT NULL,
     due bigint NOT NULL,
     fact jsonb NOT NULL,
-    PRIMARY KEY (live,network,block_number,log_index)
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY
 );
+CREATE UNIQUE INDEX shop_activity_proof_target ON credits.shop_activity_proof(live,network,block_number,log_index)
+    WHERE (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true';
 CREATE INDEX shop_activity_proof_due ON credits.shop_activity_proof(live,network,due);
 CREATE INDEX shop_activity_reversal_source ON credits.stripe_events
     ((payload->'data'->'object'->>'payment_intent'), received_at, event_id)
