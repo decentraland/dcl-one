@@ -163,12 +163,16 @@ Full project builds with the updated SDK create or migrate the SDK-generated def
 
 ## Inspect Performance Metrics
 
+Hosted scenes with pod monitoring report usage about every 30 seconds. Short runs can end before a sample arrives. A gap means usage is unknown.
+
 First list metrics that have data, then query a series:
 
 ```bash
 npx sdk-commands scene-insights metrics --json
 npx sdk-commands scene-insights metrics cpu.percent --from 2h --step 60 --json
 npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
+npx sdk-commands scene-insights metrics pod.cpu_percent --from 2h --step 60 --json
+npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --json
 ```
 
 `--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
@@ -176,6 +180,8 @@ npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
 | Metric | What it tells you |
 | --- | --- |
 | `cpu.percent` | Execution-thread CPU as a percentage of one core; sustained values near 100% suggest that thread is busy |
+| `pod.cpu_percent` | Average CPU use across the hosted pod over two minutes, including the engine and supervisor. One fully used core is 100%. |
+| `pod.memory_bytes` | Memory working set of the whole hosted pod in bytes, including memory outside the JavaScript heap |
 | `cpu.run_ms` | CPU time spent in `onStart`/`onUpdate`, not wall-clock latency |
 | `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |
 | `logs.lines`, `logs.bytes` | Console output before rate limits; useful for spotting excessive logging |
