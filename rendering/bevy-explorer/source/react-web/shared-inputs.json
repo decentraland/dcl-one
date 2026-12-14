@@ -6154,6 +6154,10 @@
           "kind": "regular"
         },
         {
+          "name": "menuOpener.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "menuPageBackdrop.test.ts",
           "kind": "regular"
         },
@@ -17056,7 +17060,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "ed43e25d8fe4afcc753f0f352ebf6ea415af4773649f706e577f8458e7bd8486"
+      "sha256": "5ed866a46a023e93e4713f5726fe3f8df3c354e30edfb6ff7356ada55cea3a1f"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -17172,7 +17176,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "2a5cc1f6a4429bfca2b6a08751a9e59b946b17eab6f2b78a74f09bbb40d61b3e"
+      "sha256": "e4c3bd36be7bbfe2b0d3eeff08deec1b98b7cd85e8e402e21f5e0c26ee60c743"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -17660,7 +17664,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.tsx",
-      "sha256": "5238fb6d0bdd31a7b3331d3ad23f8615da245a66eb050d5d2ba218b908bd4255"
+      "sha256": "c1b1db59af173b1e4046c0a8bb9b1f3f5c39164121ca2df2c04a99d5d7308f90"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/publicReels.ts",
@@ -17928,7 +17932,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
-      "sha256": "7e95171d59c0a2bba61c83e026cb7dc62c54ff949a860d5802271fbfcd5ec7c1"
+      "sha256": "4827e4a41b829acc86a3323d30d05ab7b9121dcc0ce289cf8e37aa24012550e7"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
@@ -17936,7 +17940,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "59bb77aa353eed0a2b71e3c7986e6ef6597d2f0f3d249ab15227f66b8fd3cfaf"
+      "sha256": "205db296e290e20948952d94df354f7fea38e73cea41bc8829fed1ba58c49790"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -17952,7 +17956,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
-      "sha256": "1a20e8b6b332bdcaa8f7ff6a71fdac97bc3fbddfd45437e04edf38200909f7a9"
+      "sha256": "0173a2fd2da752ed60c9b353acb962532253dcc48aa9e4467c78f9fb8f8058d1"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/TextWithLinks.tsx",
@@ -18008,7 +18012,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "2aec3e22e4853f7aadbb9adb443dfb9a3bb00067c11a23d2c44a84829b82dc47"
+      "sha256": "806ad4a9f77f28d408cee21fbe870757916c9e2ea0a6988d31975dff24334d5a"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18568,7 +18572,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/pressedWith.ts",
-      "sha256": "a2ee2af49185bad4ea35b34df6cd8bcbe705830a522985e7e06fca7c22189384"
+      "sha256": "c5c917a8ee2f98b9549aca9cd81b60eec383601f4b4c6da7a3be50be65af57bb"
     },
     {
       "path": "library/ui/apps/hud/lib/useFocusTrap.ts",
@@ -19385,6 +19389,10 @@
     {
       "path": "library/ui/apps/hud/test/menu.clicks.test.tsx",
       "sha256": "08d593d3686cd7e9da76821284db320f32e5cfa4632be60a132f126e9840a131"
+    },
+    {
+      "path": "library/ui/apps/hud/test/menuOpener.test.tsx",
+      "sha256": "b2ded417f0c7057dae8b36d9fcfd17001f2e3212636a18e8fcf431437a23c7d3"
     },
     {
       "path": "library/ui/apps/hud/test/menuPageBackdrop.test.ts",
@@ -44175,6 +44183,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -44610,21 +44633,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -65606,6 +65614,21 @@
     {
       "from": "library/ui/apps/hud/test/menu.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/menuOpener.test.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/menuOpener.test.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/menuOpener.test.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "test:runtime"
     },
     {
@@ -95116,6 +95139,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/menu.clicks.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/menuOpener.test.tsx",
       "kind": "type"
     },
     {
