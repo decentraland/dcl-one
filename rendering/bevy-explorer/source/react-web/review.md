@@ -458,6 +458,18 @@ from HUD-side key matching. The rules:
   arrow in the HUD's other arrow-key widgets (`lib/arrowKeys.ts`: the lobby's profile menu, radio
   groups) already does; it still resolves no HUD action twice. Menu code adds no
   other key, and a host with cancel layers never handles Escape in the DOM.
+- **A pointer press keeps no focus; a keyboard press keeps it** (`library/ui/apps/hud/lib/pressedWith.ts`).
+  The HUD sits over the game, so the key after a click is the game's: a tab, a menu button or a
+  switch row the pointer pressed lets the focus go (`releasePointerFocus`), or Chrome would ring it
+  and Space or Enter would press it again. A keyboard press, or a screen reader's (a click with no
+  click count, `detail` 0), keeps the focus and moves it into what it opens: a menu's first row,
+  which gives it back to its button when the menu closes with the focus inside. Tell the two apart
+  with `pressedWith`, never a `detail` check of your own. A new tab, menu or popover follows this
+  rule: the HUD's `Tabs`, `KebabMenu` and `ContextMenu` (with its `Submenu` and switch rows) already
+  do, as do the Gallery's and the passport's photo options (§ Gallery) and the map's Share menu
+  (§ Map), which take the focus only when the keyboard opened them. A focus that falls to the page
+  this way inside a popup is still the popup's: Tab from there enters the top popup
+  (`lib/useFocusTrap.ts`).
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
   `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
   forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
@@ -922,8 +934,22 @@ Expectations:
   deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused) and `mockphotos=<n>` (the reel's
   size, up to 1000).
+- **Notices** (`reelToast`, and the batch's own delete and download notices): each replaced in place.
+  While the full Gallery page is open a notice's centre sits on the middle of the header band (104px
+  down); while a photo is open, 44px under the top of the photo and on the photo's middle, which is
+  240px left of the screen's while the info panel is shown. The surface on top says where
+  (`placeReelToasts`, read against the popup order when the notice shows): the lobby's compact Gallery
+  and the passport's Photos tab name none, and a passport or a dialog over the Gallery or over an
+  opened photo hides the place under it, so those notices join the stack at the top of the screen
+  (`ToastOptions.at`, `design/Toast.tsx`). Notices placed on one row stack under its first, 8px apart,
+  as the stack at the top does. A notice already up stays where it was shown, and one that changes
+  place keeps its element, so it is not announced again.
+- **The opened photo's info panel** opens as it was last left, shown or hidden, until the page
+  reloads (`photoInfoPanel.ts`).
 - Tests: in `library/ui/apps/hud/test/`, `hosted/gallery.test.tsx` (the session calls),
   `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions, selecting),
+  `photoDetail.test.tsx` (the opened photo), `toastHost.test.tsx` (placed notices and their rows),
+  `reelActions.test.ts` (whose place a notice takes),
   `profile.passport.test.tsx` (passport photos), `reelGrid.test.tsx` (rows, virtualization, menu
   placement, selection mode), `reelList.test.tsx` (batch removal and Select all), `reelBatch.test.ts`
   (the batch delete and zip download) and `zipStore.test.ts` (the zip writer);
@@ -1117,6 +1143,12 @@ Expectations:
   `library/ui/apps/hud/test/hosted/map.page.test.tsx`,
   `hosted/home.session.test.tsx`, `hosted/placeDetail.test.tsx`, `mapEventInfo.test.tsx`, `mapPins.test.tsx`; here,
   `src/test/bridgePlaces.test.ts` and `bridgeEvents.test.ts`. Visual baseline: `panel-map`.
+- **Share menu** (`features/map/panel/ShareMenu.tsx`, the place panel, its event rows and the event
+  panel): Share on X and Copy Link. While open it is a cancel layer, so Cancel closes it wherever the
+  focus is, and it handles no DOM key of its own (§7). From the keyboard (Enter or Space on Share,
+  also while it is open) the focus moves to Share on X; closing it with the focus inside, by Cancel
+  or a row, gives the focus back to Share. A pointer click leaves no focus. Tests:
+  `library/ui/apps/hud/test/hosted/map.page.test.tsx`.
 
 ## Donate
 
