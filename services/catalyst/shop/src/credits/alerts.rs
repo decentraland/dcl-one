@@ -388,10 +388,17 @@ pub struct Delivery {
     http: Outbound,
 }
 
+// Both senders disable redirects. A refusal by the outbound guard is
+// therefore from the initial URL check, before sending any bytes.
+pub(super) fn before_send(error: &crate::http::SendError) -> bool {
+    matches!(error, crate::http::SendError::Refused(_))
+        || (error.is_connect() && !error.is_timeout())
+}
+
 /// Why a post was not accepted.
 enum Refusal {
-    /// Retried with backoff; the reason never names the webhook.
-    Failed(String),
+    /// Only a proven connection failure allows another returned financial POST.
+    Failed { error: String, before_send: bool },
     /// Slack's 429, with its `Retry-After` when it sent one.
     RateLimited(Option<chrono::Duration>),
 }
@@ -528,20 +535,11 @@ impl Delivery {
         }
     }
 
-    /// One pass at `now`: claims up to [`BATCH`] due alerts for [`LEASE`],
-    /// then ends each `sent`, `skipped` or `failed`, or schedules its retry.
-    /// Each alert is a message of its own, except the settled purchases, which
-    /// share messages of up to [`SETTLED_PER_MESSAGE`] lines; a message's
-    /// alerts share its outcome.
-    pub async fn run_pass(
-        &self,
-        credits: &Credits,
+    async fn claim_batch(
+        tx: &mut PgConnection,
+        epoch: Option<i64>,
         now: chrono::NaiveDateTime,
-    ) -> Result<PassOutcome, ApiError> {
-        // Check the committed owner at claim time, even on a replica
-        // which started before the first handoff or with delivery off.
-        let mut tx = credits.pool.begin().await?;
-        let epoch = self.claim_epoch(&mut tx).await?;
+    ) -> sqlx::Result<(Vec<Claimed>, PassOutcome)> {
         let cutover = epoch.filter(|start| *start != 0);
         let lease_until = now + LEASE;
         let mut claimed: Vec<Claimed> = sqlx::query(
@@ -581,7 +579,7 @@ impl Delivery {
                 Some(true)
             } else if let Some(start) = cutover {
                 super::activity::activity_owns(
-                    &mut tx,
+                    tx,
                     alert.id,
                     &alert.kind,
                     &alert.payload,
@@ -608,8 +606,7 @@ impl Delivery {
                     outcome.skipped += 1;
                 }
                 None if alert.created_at <= now - MAX_AGE => {
-                    super::activity::terminal(&mut tx, alert.id, &alert.kind, &alert.payload)
-                        .await?;
+                    super::activity::terminal(tx, alert.id, &alert.kind, &alert.payload).await?;
                     tracing::error!(
                         id = alert.id,
                         kind = alert.kind,
@@ -647,6 +644,50 @@ impl Delivery {
                 }
             }
         }
+        Ok((legacy, outcome))
+    }
+
+    /// One pass at `now`: claims up to [`BATCH`] due alerts for [`LEASE`],
+    /// then ends each `sent`, `skipped` or `failed`, or schedules its retry.
+    /// Each alert is a message of its own, except the settled purchases, which
+    /// share messages of up to [`SETTLED_PER_MESSAGE`] lines; a message's
+    /// alerts share its outcome.
+    pub async fn run_pass(
+        &self,
+        credits: &Credits,
+        now: chrono::NaiveDateTime,
+    ) -> Result<PassOutcome, ApiError> {
+        // Check the committed owner at claim time, even on a replica
+        // which started before the first handoff or with delivery off.
+        let mut tx = credits.pool.begin().await?;
+        let epoch = self.claim_epoch(&mut tx).await?;
+        let lease_until = now + LEASE;
+        // Keep the activation fence in the parent transaction. If a
+        // migrated lookup fails, undo its entire claim (including attempts)
+        // and drain unrelated alarms without consulting Shop a second time.
+        let (legacy, mut outcome) = if epoch.is_some_and(|start| start != 0) {
+            let mut check = tx.begin().await?;
+            sqlx::query("SET LOCAL lock_timeout='100ms'")
+                .execute(&mut *check)
+                .await?;
+            match Self::claim_batch(&mut check, epoch, now).await {
+                Ok(batch) => {
+                    check.commit().await?;
+                    batch
+                }
+                Err(error) => {
+                    check.rollback().await?;
+                    let state = error
+                        .as_database_error()
+                        .and_then(|db| db.code())
+                        .unwrap_or_default();
+                    tracing::warn!(sqlstate=%state, "Shop ownership lookup deferred. Retaining migrated claims");
+                    Self::claim_batch(&mut tx, None, now).await?
+                }
+            }
+        } else {
+            Self::claim_batch(&mut tx, epoch, now).await?
+        };
         tx.commit().await?;
         let mut due = Vec::new();
         for alert in legacy {
@@ -768,10 +809,10 @@ impl Delivery {
                     }
                     hold = Some((limited_at, until));
                 }
-                Err(Refusal::Failed(error)) => {
+                Err(Refusal::Failed { error, before_send }) => {
                     let failed_at = clock(now);
                     for alert in &alerts {
-                        if alert.returned_at.is_some() {
+                        if alert.returned_at.is_some() && !before_send {
                             close_returned(
                                 credits,
                                 alert.id,
@@ -788,7 +829,11 @@ impl Delivery {
                             credits,
                             alert.id,
                             lease_until,
-                            failed_at + backoff(alert.attempts),
+                            alert
+                                .returned_at
+                                .map_or(failed_at + backoff(alert.attempts), |at| {
+                                    (failed_at + backoff(alert.attempts)).min(at + MAX_AGE)
+                                }),
                             &error,
                             false,
                         )
@@ -814,13 +859,18 @@ impl Delivery {
             .send()
             .await
             .map_err(|error| {
-                Refusal::Failed(if error.is_timeout() {
-                    "the post timed out".to_string()
-                } else if error.is_connect() {
-                    "the webhook did not accept a connection".to_string()
+                let before_send = before_send(&error);
+                let reason = if before_send {
+                    "the webhook did not accept a connection"
+                } else if error.is_timeout() {
+                    "the post timed out"
                 } else {
-                    "the post failed".to_string()
-                })
+                    "the post failed"
+                };
+                Refusal::Failed {
+                    error: reason.to_owned(),
+                    before_send,
+                }
             })?;
         let status = response.status();
         if status.is_success() {
@@ -836,7 +886,10 @@ impl Delivery {
                 });
             Err(Refusal::RateLimited(wait))
         } else {
-            Err(Refusal::Failed(format!("Slack answered {status}")))
+            Err(Refusal::Failed {
+                error: format!("Slack answered {status}"),
+                before_send: false,
+            })
         }
     }
 }

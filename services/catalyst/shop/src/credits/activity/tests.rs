@@ -3341,13 +3341,195 @@ async fn financial_handback_requires_the_right_epoch_and_drained_reservations() 
     }
 }
 
-async fn delivery_probe(
-    refuse: bool,
-) -> (
+#[tokio::test]
+async fn busy_ownership_leaves_migrated_attempts_intact_and_drains_unrelated_alarms() {
+    let Some(db) = OwnDatabase::create("shop_busy_owner").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let credits = super::super::Credits::new(pool.clone());
+    let at = Utc::now().timestamp();
+    let epoch = at - 90000;
+    let time = |t| chrono::DateTime::from_timestamp(t, 0).unwrap().naive_utc();
+    let live = simulated_live(epoch);
+    handoff(pool, &live, epoch).await.unwrap();
+    let (url, calls, task) = delivery_probe(false).await;
+    let sender =
+        alerts::Delivery::new(Some(url), "", Outbound::for_tests()).with_activity(Some(live));
+    let salt = format!("0x{:064x}", 1);
+    let hash = format!("0x{}", "fa".repeat(32));
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at)
+        VALUES($1,$2,500,40,'consumed',now())",
+    )
+    .bind(&salt)
+    .bind(ADDRESS)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines(authorization_id,position,quoted_cents,
+        charged_cents,sale_kind,asset_kind,asset_chain_id,asset_contract)
+        VALUES($1,0,500,500,'publication_fee','collection',137,$2)",
+    )
+    .bind(&salt)
+    .bind(ADDRESS)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    settled_usage(&mut tx, &hash, &salt, 1, epoch + 1).await;
+    alerts::record_purchase_settled(&mut tx, &salt, 137, &hash, "0", false)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE credits.alerts SET created_at=$1,next_attempt_at=$1 WHERE dedupe_key=$2")
+        .bind(time(epoch + 1))
+        .bind(&salt)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    for (i,statement) in [
+        "LOCK TABLE credits.shop_activity_input IN ACCESS EXCLUSIVE MODE",
+        "SELECT position FROM credits.shop_activity_progress WHERE live AND source='send' FOR UPDATE",
+    ].into_iter().enumerate() {
+        sqlx::query("INSERT INTO credits.alerts(kind,dedupe_key,payload,next_attempt_at)
+            VALUES('unrelated',$1,'{}',$2)").bind(i.to_string()).bind(time(at)).execute(pool).await.unwrap();
+        let mut lock=pool.begin().await.unwrap();
+        sqlx::query(statement).execute(&mut *lock).await.unwrap();
+        let pass=tokio::time::timeout(Duration::from_secs(2),sender.run_pass(&credits,time(at+2)))
+            .await.unwrap().unwrap();
+        assert_eq!((pass.sent,pass.failed),(1,0));
+        assert_eq!(*calls.lock().unwrap(),[0,i+1]);
+        let untouched:bool=sqlx::query_scalar("SELECT attempts=0 AND status='pending' AND next_attempt_at=$2
+            FROM credits.alerts WHERE dedupe_key=$1")
+            .bind(&salt).bind(time(epoch+1)).fetch_one(pool).await.unwrap();
+        assert!(untouched);
+        lock.rollback().await.unwrap();
+    }
+    assert_eq!(
+        sender.run_pass(&credits, time(at + 3)).await.unwrap().sent,
+        1
+    );
+    assert_eq!(
+        sender.run_pass(&credits, time(at + 4)).await.unwrap().sent,
+        0
+    );
+    assert_eq!(*calls.lock().unwrap(), [0, 3]);
+    task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn refused_connection_retries_the_same_financial_notice_once_the_endpoint_listens() {
+    for returned in [false, true] {
+        let Some(db) = OwnDatabase::create("shop_connect").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let credits = super::super::Credits::new(pool.clone());
+        let at = Utc::now().timestamp();
+        let time = |t| chrono::DateTime::from_timestamp(t, 0).unwrap().naive_utc();
+        let epoch = at - 100;
+        // A bound, non-listening socket can time out on macOS. Close
+        // the listener completely to exercise a refused connection.
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        drop(socket);
+        let url = format!("http://{address}/");
+        let mut live = simulated_live(epoch);
+        Arc::get_mut(&mut live).unwrap().test_endpoint = Some(url.clone());
+        handoff(pool, &live, at).await.unwrap();
+        sqlx::query(
+            "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+            VALUES('daily_summary','2024-01-01','{}',$1,$1)",
+        )
+        .bind(time(at - 1))
+        .execute(pool)
+        .await
+        .unwrap();
+        ledger::intake(pool, &live, epoch, at).await.unwrap();
+        let http = Outbound::for_tests();
+        let webhook = alerts::Delivery::new(Some(url), "", http.clone());
+        let mut batch = None;
+        if returned {
+            handback(pool, epoch).await.unwrap();
+            let pass = webhook.run_pass(&credits, time(at + 1)).await.unwrap();
+            assert_eq!((pass.failed, pass.retried), (0, 1));
+            assert_eq!(
+                webhook.run_pass(&credits, time(at + 2)).await.unwrap().sent,
+                0
+            );
+        } else {
+            assert_eq!(delivery::dispatch(pool, &live, &http).await.unwrap(), 1);
+            let retry:(uuid::Uuid,i64)=sqlx::query_as("SELECT batch,due FROM credits.shop_activity
+                WHERE kind='daily_financial' AND state='pending' AND data->>'rejection'='connection_failed'")
+                .fetch_one(pool).await.unwrap();
+            assert!(retry.1 >= at + 60);
+            batch = Some(retry.0);
+            sqlx::query("UPDATE credits.shop_activity SET due=$1 WHERE batch=$2")
+                .bind(at)
+                .bind(retry.0)
+                .execute(pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE credits.shop_activity_progress SET position=0 WHERE live AND source='send'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let (_, calls, server) =
+            listening_probe(tokio::net::TcpListener::bind(address).await.unwrap(), false);
+        if returned {
+            assert_eq!(
+                webhook
+                    .run_pass(&credits, time(at + 3600))
+                    .await
+                    .unwrap()
+                    .sent,
+                1
+            );
+            assert_eq!(
+                webhook
+                    .run_pass(&credits, time(at + 7200))
+                    .await
+                    .unwrap()
+                    .sent,
+                0
+            );
+            assert_eq!(*calls.lock().unwrap(), [0, 1]);
+        } else {
+            assert_eq!(delivery::dispatch(pool, &live, &http).await.unwrap(), 1);
+            assert!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT state='sent' FROM credits.shop_activity WHERE batch=$1"
+                )
+                .bind(batch)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            );
+            assert_eq!(*calls.lock().unwrap(), [1, 0]);
+        }
+        server.abort();
+        db.drop().await;
+    }
+}
+
+type Probe = (
     String,
     Arc<std::sync::Mutex<[usize; 2]>>,
     tokio::task::JoinHandle<()>,
-) {
+);
+
+async fn delivery_probe(refuse: bool) -> Probe {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listening_probe(socket, refuse)
+}
+
+fn listening_probe(socket: tokio::net::TcpListener, refuse: bool) -> Probe {
     let calls = Arc::new(std::sync::Mutex::new([0, 0]));
     let log = calls.clone();
     let app = axum::Router::new().route(
@@ -3369,7 +3551,6 @@ async fn delivery_probe(
             }
         }),
     );
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", socket.local_addr().unwrap());
     (
         url,

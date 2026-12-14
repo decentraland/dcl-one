@@ -263,10 +263,12 @@ async fn settlement_covered(
     start: i64,
     now: i64,
 ) -> sqlx::Result<Option<bool>> {
+    // NOWAIT reports contention to the claim savepoint. SKIP LOCKED
+    // would misclassify it as missing evidence at the 24-hour boundary.
     if start > 0
         && sqlx::query(
             "SELECT position FROM credits.shop_activity_progress
-        WHERE live AND source='send' FOR UPDATE SKIP LOCKED",
+        WHERE live AND source='send' FOR UPDATE NOWAIT",
         )
         .fetch_optional(&mut *conn)
         .await?

@@ -17,7 +17,7 @@ pub(super) enum Outcome {
 }
 
 async fn post(http: &Outbound, endpoint: &str, token: &str, body: serde_json::Value) -> Outcome {
-    let Ok(r) = http
+    let r = match http
         .post(endpoint)
         .max_redirects(0)
         .header("authorization", format!("Bearer {token}"))
@@ -25,8 +25,12 @@ async fn post(http: &Outbound, endpoint: &str, token: &str, body: serde_json::Va
         .json(&body)
         .send()
         .await
-    else {
-        return Outcome::Uncertain;
+    {
+        Ok(response) => response,
+        Err(error) if super::alerts::before_send(&error) => {
+            return Outcome::Rejected("connection_failed", 60);
+        }
+        Err(_) => return Outcome::Uncertain,
     };
     let delay = r
         .headers()
@@ -357,7 +361,7 @@ pub(super) async fn finish(
                     reason,
                     destination,
                     state,
-                    "Slack explicitly refused Shop activity"
+                    "Shop activity could not be posted"
                 );
             }
             return Ok(());

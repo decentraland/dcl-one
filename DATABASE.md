@@ -6426,6 +6426,9 @@ the batch limit. A pre-install writer with delivery off or in shadow
 checks the Credits catalog for absence of the activity tables and source
 indexes under the same activation fence. A partial schema or failed
 ownership read defers migrated claims and leaves unrelated alarms available.
+After activation the batch runs in a savepoint with a 100 ms lock timeout.
+The send row uses NOWAIT. On contention the writer restores attempts
+and due times, then claims unrelated alarms under the original epoch lock.
 Until first activation the legacy webhook still owns
 its alerts. After activation a stale replica skips migrated kinds and
 cannot hold the current epoch's job leases. Missing event evidence at
@@ -6436,7 +6439,9 @@ restorations and repeated checkout expiry notices have 24 hours from
 the original occurrence. After 15 minutes the message shows a Delayed
 label and the original UTC timestamp. A confirmed rate limit or known
 Slack refusal such as missing channel membership can retry the same
-financial batch until its deadline. Refusals back off from one minute
+financial batch until its deadline. A proven connection failure before
+transmission also allows a retry on either sender. Timeouts and lost
+replies remain uncertain. Bot refusals back off from one minute
 to 30 minutes and respect longer provider waits. Unclassified
 failures stay uncertain. At 24 hours the worker warns and
 records `data.terminalReason`. Pending rows expire. A reservation with
