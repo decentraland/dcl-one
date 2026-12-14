@@ -47,10 +47,11 @@ A pass here leaves compatibility between versions unproven.
 From `services/catalyst`, run the following against the disposable cluster.
 
 ```sh
-cargo test --locked -p catalyst-shop --lib market::index_tests::conformance:: -- --nocapture --test-threads=1
+INDEX_CONFORMANCE_REQUIRED=1 cargo test --locked -p catalyst-shop --lib market::index_tests::conformance:: -- --nocapture --test-threads=1
 ```
 
-Expect four passing tests and twelve seed reports. Committee runs on
+Expect five passing tests (one generator check and four projections) and
+twelve seed reports. Committee runs on
 Polygon and Amoy. MANA runs on Ethereum and Polygon. Each case generates
 a reproducible history and compares recovery with a fresh single-window
 replay. Use the printed chain and seed to reproduce failures. The seeds are fixed.

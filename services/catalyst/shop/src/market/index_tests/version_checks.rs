@@ -180,15 +180,19 @@ async fn run_phases(name: &str, chain: i64, builds: [&Path; 3]) -> anyhow::Resul
     use anyhow::Context;
     let mut trace = Vec::new();
     for (phase, binary) in ["prefix", "replace", "resume"].into_iter().zip(builds) {
-        let output = tokio::process::Command::new(binary)
-            .args(["--exact", WORKER, "--ignored", "--nocapture"])
-            .env("INDEX_TEST_PHASE", phase)
-            .env("INDEX_TEST_SCRATCH", name)
-            .env("INDEX_TEST_CHAIN", chain.to_string())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .with_context(|| format!("starting {phase} in {binary:?}"))?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            tokio::process::Command::new(binary)
+                .args(["--exact", WORKER, "--ignored", "--nocapture"])
+                .env("INDEX_TEST_PHASE", phase)
+                .env("INDEX_TEST_SCRATCH", name)
+                .env("INDEX_TEST_CHAIN", chain.to_string())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .with_context(|| format!("timeout in {phase} for {chain}"))?
+        .with_context(|| format!("starting {phase} in {binary:?}"))?;
         let log = String::from_utf8(output.stdout)?;
         if !output.status.success() {
             anyhow::bail!(
