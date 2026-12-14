@@ -542,8 +542,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .trim_end_matches('/')
             .to_string(),
         jump_in_site_url: config
-            .explore
-            .jump_in_site_url
+            .jump_in_site_url()
             .trim()
             .trim_end_matches('/')
             .to_string(),

@@ -430,7 +430,12 @@ pub async fn create_event(
             .map(str::to_owned);
         data.insert(
             "url".to_string(),
-            json!(super::metadata::jump_in_url(server.as_deref(), x, y)),
+            json!(super::metadata::jump_in_url(
+                &state.settings.jump_in_site_url,
+                server.as_deref(),
+                x,
+                y
+            )),
         );
     }
     let mut schema_body = data.clone();
@@ -948,14 +953,11 @@ async fn update_event(
             );
         }
     }
-    // updateEvent.ts:238-243: an empty or generated url follows the location.
-    // The stored custom url is kept as the merged attribute (upstream's pick
-    // left it out of the owner's merge and regenerated it; the documented
-    // rule is "regenerated when empty or under JUMP_IN_SITE_URL").
+    // Retain the stored URL when the editor did not replace it.
     if !updated.contains_key("url") {
         pick(&before, &["url"], &mut updated);
     }
-    super::metadata::refresh_target(&mut updated, &before);
+    super::metadata::refresh_target(&state.settings.jump_in_site_url, &mut updated, &before);
     let body_has = |key: &str| body.contains_key(key);
     // dcl-one's own provenance: an explicit poster stops the generated refresh.
     if body_has("image") && body.get("image") != before.get("image") {
@@ -1122,7 +1124,6 @@ async fn update_event(
         &mut tx,
         &mut raw,
         Some(&before),
-        false,
         &state.settings.events_base_url,
         Some(&state.places),
     )
@@ -3300,16 +3301,13 @@ mod tests {
         let second_place = format!("event-place-{}", uuid::Uuid::new_v4());
         sqlx::query("INSERT INTO explore.place (id,base_position,title,raw) VALUES ($1,'41,42','Known scene','{\"positions\":[\"41,42\"],\"title\":\"Known scene\",\"estate_id\":\"known-estate\",\"estate_name\":\"Known estate\",\"image\":\"https://cdn.example.org/scene.png\"}'),($2,'43,44','Other scene','{\"positions\":[\"43,44\"],\"title\":\"Other scene\"}')")
             .bind(&first_place).bind(&second_place).execute(&pool).await.unwrap();
+        let settings = Settings {
+            user_writes_enabled: true,
+            jump_in_site_url: "https://node.example.org/gateway/jump".into(),
+            ..Settings::for_tests()
+        };
         let app = router(Arc::new(
-            ExploreState::new(
-                pool.clone(),
-                Settings {
-                    user_writes_enabled: true,
-                    ..Settings::for_tests()
-                },
-                None,
-            )
-            .with_storage(storage),
+            ExploreState::new(pool.clone(), settings.clone(), None).with_storage(storage),
         ));
         let (poster, _, _) = upload_native_poster(&pool, &app, false, None).await;
         let mut event = new_event();
@@ -3321,6 +3319,10 @@ mod tests {
         assert_eq!(created["data"]["user_name"], "Known Creator");
         assert_eq!(created["data"]["scene_name"], "Known scene");
         assert_eq!(created["data"]["estate_id"], "known-estate");
+        assert_eq!(
+            created["data"]["url"],
+            "https://node.example.org/gateway/jump/events?position=41%2C42"
+        );
         assert_eq!(
             created["data"]["image"],
             "https://api.decentraland.org/v1/estates/known-estate/map.png",
@@ -3362,8 +3364,20 @@ mod tests {
         );
         assert_eq!(
             moved["data"]["url"],
-            "https://decentraland.org/jump/events?position=43%2C44"
+            "https://node.example.org/gateway/jump/events?position=43%2C44"
         );
+        let restarted = router(Arc::new(ExploreState::new(pool.clone(), settings, None)));
+        for router in [&app, &restarted] {
+            let (status, read) = call(router, "GET", &path, Some("signed"), None).await;
+            assert_eq!(status, StatusCode::OK, "{read}");
+            assert_eq!(read["data"]["url"], moved["data"]["url"]);
+        }
+        let missing = format!("/api/events/{}", uuid::Uuid::new_v4());
+        let (status, _) = call(&restarted, "GET", &missing, Some("signed"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        pool.close().await;
+        let (status, _) = call(&restarted, "GET", &path, None, None).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         let _ = std::fs::remove_dir_all(dir);
     }
 

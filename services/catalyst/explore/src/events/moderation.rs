@@ -886,6 +886,7 @@ pub fn build_create_raw(
     place_id: Option<&str>,
     world: bool,
     now: DateTime<Utc>,
+    jump_in_site_url: &str,
 ) -> Result<Value, ApiError> {
     let span = Duration::try_milliseconds(body.duration.max(0))
         .ok_or_else(|| ApiError::bad_request(max_duration_message()))?;
@@ -899,7 +900,12 @@ pub fn build_create_raw(
         .clone()
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| {
-            super::metadata::jump_in_url(body.server.as_deref(), body.x.into(), body.y.into())
+            super::metadata::jump_in_url(
+                jump_in_site_url,
+                body.server.as_deref(),
+                body.x.into(),
+                body.y.into(),
+            )
         });
     let mut seen = std::collections::HashSet::new();
     let schedules: Vec<String> = body
@@ -1320,7 +1326,15 @@ pub async fn create_as(
     )
     .await?;
     let id = generate_id();
-    let mut doc = build_create_raw(body, creator, start_at, place_id.as_deref(), world, now)?;
+    let mut doc = build_create_raw(
+        body,
+        creator,
+        start_at,
+        place_id.as_deref(),
+        world,
+        now,
+        &settings.jump_in_site_url,
+    )?;
     doc["id"] = json!(id);
     if let Some(raw) = doc.as_object() {
         validate_references(pool, raw).await?;
@@ -1333,15 +1347,7 @@ pub async fn create_as(
     }
     if let Some(raw) = doc.as_object_mut() {
         let mut conn = pool.acquire().await?;
-        super::metadata::enrich(
-            &mut conn,
-            raw,
-            None,
-            true,
-            &settings.events_base_url,
-            places,
-        )
-        .await?;
+        super::metadata::enrich(&mut conn, raw, None, &settings.events_base_url, places).await?;
     }
     let mut tx = pool.begin().await?;
     let created_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
@@ -1993,8 +1999,16 @@ mod tests {
             .is_ok()
         );
         assert!(serde_json::from_value::<CreateEvent>(json!({ "name": "n", "start_at": "x", "duration": 1, "x": 0, "y": 0, "admin": true })).is_err(), "unknown fields are refused");
-        let doc =
-            build_create_raw(&body(start), ADMIN_CREATOR, start, Some("p"), false, now).unwrap();
+        let doc = build_create_raw(
+            &body(start),
+            ADMIN_CREATOR,
+            start,
+            Some("p"),
+            false,
+            now,
+            &crate::Settings::for_tests().jump_in_site_url,
+        )
+        .unwrap();
         assert_eq!(
             (
                 doc["approved"].clone(),

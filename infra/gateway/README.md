@@ -6,7 +6,9 @@ On the apex, a top-level browser navigation to an unclaimed page receives the Si
 
 The exact `/places/place?position=...` and `/places/world?name=...` endpoints, including their trailing-slash forms, stay backend social cards; `/places/place/<position>`, `/places/world/<name>` and their `.data` requests go to Sites, and the JSON catalogue stays under `/places/api`.
 
-The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. The bundled image uses the `/events` mount; `EVENTS_BASE_URL` remains the legacy website origin used by sitemaps, world-event default posters and Slack links. Notification page links use the independent `EVENTS_SITE_URL` Sites origin (default `https://decentraland.org`).
+The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. The bundled image uses the `/events` mount. `EVENTS_BASE_URL` supplies the legacy website origin for sitemaps, world-event posters and Slack links.
+
+On `island` and `journey`, set `PUBLIC_URL` to the gateway that serves Sites. Event notification page links then use `PUBLIC_URL` and travel links use `PUBLIC_URL/jump`. See the [event deployment settings](../../services/catalyst/docs/events.md#public-urls-and-image-paths) for overrides and the published link policy.
 
 ## Event poster conversion
 
