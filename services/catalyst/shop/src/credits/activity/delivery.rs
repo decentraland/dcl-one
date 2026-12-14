@@ -87,7 +87,7 @@ async fn reserve_snapshot(
             .execute(&mut *tx)
             .await?;
     }
-    super::ledger::fence(&mut tx, s).await?;
+    super::ledger::lock_epoch(&mut tx, s, true).await?;
     let due: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM credits.shop_activity
         WHERE live=$1 AND state='pending' AND (due<=$2 OR occurred<=$3))",

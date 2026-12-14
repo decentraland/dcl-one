@@ -2417,6 +2417,87 @@ async fn repeated_rejection_only_clears_the_current_occupant() {
 }
 
 #[tokio::test]
+async fn record_a_known_reply_after_epoch_contention_without_reposting() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for limited in [false, true] {
+        let Some(db) = OwnDatabase::create("activity_finish_lock").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let now = Utc::now().timestamp();
+        let mut s = simulated_live(now - 10);
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Arc::get_mut(&mut s).unwrap().test_endpoint =
+            Some(format!("http://{}/", socket.local_addr().unwrap()));
+        handoff(pool, &s, now).await.unwrap();
+        let mut first = event("a", now);
+        first.kind = "pack_credited".into();
+        admit(pool, &s, &first).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let posted = calls.clone();
+        let p = pool.clone();
+        let app=axum::Router::new().route("/", axum::routing::post(move || {
+            posted.fetch_add(1,Ordering::SeqCst);
+            let p=p.clone();
+            async move {
+                let mut held=p.begin().await.unwrap();
+                sqlx::query("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR UPDATE")
+                  .fetch_one(&mut *held).await.unwrap();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    held.rollback().await.unwrap();
+                });
+                if limited {
+                    (axum::http::StatusCode::TOO_MANY_REQUESTS,[("retry-after","60")],axum::Json(json!({"ok":false})))
+                } else {
+                    (axum::http::StatusCode::OK,[("retry-after","0")],axum::Json(json!({"ok":true,"ts":"123.456"})))
+                }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        assert_eq!(
+            delivery::dispatch(pool, &s, &Outbound::for_tests())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (state, ts, batch): (String, Option<String>, uuid::Uuid) = sqlx::query_as(
+            "SELECT state,slack_ts,batch FROM credits.shop_activity WHERE identity='a'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if limited {
+            assert_eq!(state, "pending");
+            let until: i64 = sqlx::query_scalar(
+                "SELECT position FROM credits.shop_activity_progress WHERE live AND source='send'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert!(until >= now + 60);
+            first.identity = "b".into();
+            admit(pool, &s, &first).await.unwrap();
+            assert!(
+                delivery::reserve(pool, &s, until - 1, None)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let next = delivery::reserve(pool, &s, until, None).await.unwrap();
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].batch, Some(batch));
+        } else {
+            assert_eq!(state, "sent");
+            assert_eq!(ts.as_deref(), Some("123.456"));
+        }
+        server.abort();
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn transient_startup_error_keeps_the_committed_sender_and_alarm_claims() {
     let Some(db) = OwnDatabase::create("activity_start_retry").await else {
         return;
