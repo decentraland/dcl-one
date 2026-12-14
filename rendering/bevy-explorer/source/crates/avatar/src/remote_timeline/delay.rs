@@ -246,7 +246,8 @@ impl DelayController {
     }
 
     /// Takes in one of this avatar's samples; `theta` is the offset of the [`ClockFloor`] of that
-    /// sample's clock after it, and `frame_dt_real` the real length of the frame that decoded it.
+    /// sample's clock after it, `None` while that clock has none, and `frame_dt_real` the real
+    /// length of the frame that decoded it.
     ///
     /// A regular delta that follows a state sent with a velocity measures a need: the position
     /// was due to change once the body had crossed one step of its grid at that velocity, and the
@@ -259,9 +260,11 @@ impl DelayController {
     /// measures a need as a delta does: a stop that was lost is measured when the reply to the
     /// silence probe brings it, not by the pause that follows it. A join or a teleport measures
     /// nothing, since the player was not on its way there, and the next need is measured from it.
+    /// So is a state that comes before its clock has an offset: there is nothing to tell how late
+    /// it is by.
     ///
     /// [`ClockFloor`]: super::clock::ClockFloor
-    pub(crate) fn observe(&mut self, sample: &Sample, theta: f64, frame_dt_real: f64) {
+    pub(crate) fn observe(&mut self, sample: &Sample, theta: Option<f64>, frame_dt_real: f64) {
         let anchor = Anchor {
             server_secs: sample.server_secs,
             clock_epoch: sample.clock_epoch,
@@ -278,6 +281,9 @@ impl DelayController {
             return;
         }
         self.previous = Some(anchor);
+        let Some(theta) = theta else {
+            return;
+        };
         if !sample.continues_stream() || frame_dt_real > HITCH_FRAME_SECS {
             return;
         }
@@ -434,7 +440,11 @@ mod tests {
     fn walk(delay: &mut DelayController, from: f64, count: usize, lateness: impl Fn(usize) -> f64) {
         for k in 0..count {
             let s = from + 0.1 * k as f64;
-            delay.observe(&delta(s, s + THETA + lateness(k), Some(WALK)), THETA, FRAME);
+            delay.observe(
+                &delta(s, s + THETA + lateness(k), Some(WALK)),
+                Some(THETA),
+                FRAME,
+            );
         }
     }
 
@@ -444,13 +454,13 @@ mod tests {
     fn a_need_runs_from_when_the_position_was_due_to_change() {
         let mut delay = DelayController::default();
         assert_eq!(delay.target_delay(), DELAY_SECS);
-        delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), THETA, FRAME);
+        delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), Some(THETA), FRAME);
         assert_eq!(
             delay.target_delay(),
             DELAY_SECS,
             "one state measures nothing"
         );
-        delay.observe(&delta(10.1, 10.15 + THETA, Some(WALK)), THETA, FRAME);
+        delay.observe(&delta(10.1, 10.15 + THETA, Some(WALK)), Some(THETA), FRAME);
         let need = 0.15 - walk_step_secs();
         let target = delay.target_delay();
         assert!(
@@ -460,8 +470,8 @@ mod tests {
         // A fall crosses the height's finer step first.
         let mut delay = DelayController::default();
         let fall = Vec3::new(1.5, -5.0, 0.0);
-        delay.observe(&delta(10.0, 10.0 + THETA, Some(fall)), THETA, FRAME);
-        delay.observe(&delta(10.1, 10.15 + THETA, Some(fall)), THETA, FRAME);
+        delay.observe(&delta(10.0, 10.0 + THETA, Some(fall)), Some(THETA), FRAME);
+        delay.observe(&delta(10.1, 10.15 + THETA, Some(fall)), Some(THETA), FRAME);
         let need = 0.15 - f64::from(2.0 * HALF_STEP.y) / 5.0;
         let target = delay.target_delay();
         assert!((target - (need + DELAY_MARGIN_SECS)).abs() < 1e-6);
@@ -474,8 +484,8 @@ mod tests {
     fn only_a_delta_after_a_moving_one_measures_a_need() {
         let late = |previous: Sample, next: Sample, frame: f64| {
             let mut delay = DelayController::default();
-            delay.observe(&previous, THETA, FRAME);
-            delay.observe(&next, THETA, frame);
+            delay.observe(&previous, Some(THETA), FRAME);
+            delay.observe(&next, Some(THETA), frame);
             delay.needs.delay(&delay.rule)
         };
         let first = delta(10.0, 10.0 + THETA, Some(WALK));
@@ -520,25 +530,48 @@ mod tests {
     fn a_lost_stop_is_measured_by_its_recovery_and_not_by_the_pause() {
         for kind in [SampleKind::ResyncReply, SampleKind::Full] {
             let mut delay = DelayController::default();
-            delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), THETA, FRAME);
+            delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), Some(THETA), FRAME);
             let recovered = Sample {
                 kind,
                 ..delta(10.1, 10.45 + THETA, Some(Vec3::ZERO))
             };
-            delay.observe(&recovered, THETA, FRAME);
+            delay.observe(&recovered, Some(THETA), FRAME);
             let need = 0.45 - walk_step_secs();
             let target = delay.target_delay();
             assert!(
                 (target - (need + DELAY_MARGIN_SECS)).abs() < 1e-6,
                 "{kind:?}: {target} s for a need of {need} s"
             );
-            delay.observe(&delta(40.0, 40.0 + THETA, Some(WALK)), THETA, FRAME);
+            delay.observe(&delta(40.0, 40.0 + THETA, Some(WALK)), Some(THETA), FRAME);
             assert_eq!(
                 delay.target_delay(),
                 target,
                 "{kind:?}: after standing 30 s"
             );
         }
+    }
+
+    /// A state that comes before its clock has an offset measures nothing: its own offset would
+    /// read the server time since the state before it as lateness. The next need is measured
+    /// from it.
+    #[test]
+    fn a_state_before_its_clock_has_an_offset_measures_nothing() {
+        let mut delay = DelayController::default();
+        delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), None, FRAME);
+        let full = Sample {
+            kind: SampleKind::Full,
+            ..delta(10.5, 10.5 + THETA, Some(WALK))
+        };
+        delay.observe(&full, None, FRAME);
+        assert_eq!(delay.target_delay(), DELAY_SECS);
+
+        delay.observe(&delta(10.6, 10.65 + THETA, Some(WALK)), Some(THETA), FRAME);
+        let need = 0.15 - walk_step_secs();
+        let target = delay.target_delay();
+        assert!(
+            (target - (need + DELAY_MARGIN_SECS)).abs() < 1e-6,
+            "{target} s for a need of {need} s"
+        );
     }
 
     /// A join or a teleport measures nothing, and the next delta's need is measured from it: a
@@ -548,14 +581,14 @@ mod tests {
     fn a_join_or_a_teleport_is_measured_from() {
         for kind in [SampleKind::Join, SampleKind::Teleport] {
             let mut delay = DelayController::default();
-            delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), THETA, FRAME);
+            delay.observe(&delta(10.0, 10.0 + THETA, Some(WALK)), Some(THETA), FRAME);
             let back = Sample {
                 kind,
                 ..delta(40.0, 40.0 + THETA, Some(WALK))
             };
-            delay.observe(&back, THETA, FRAME);
+            delay.observe(&back, Some(THETA), FRAME);
             assert_eq!(delay.target_delay(), DELAY_SECS, "{kind:?}");
-            delay.observe(&delta(40.1, 40.15 + THETA, Some(WALK)), THETA, FRAME);
+            delay.observe(&delta(40.1, 40.15 + THETA, Some(WALK)), Some(THETA), FRAME);
             let need = 0.15 - walk_step_secs();
             let target = delay.target_delay();
             assert!(
@@ -632,8 +665,12 @@ mod tests {
         let step = delay.advance(now, THETA, FRAME);
         assert_eq!((step.t_play, step.hard_reset), (10.0 - DELAY_SECS, true));
         // A newer state of a body at rest measures nothing: the playhead plays on.
-        delay.observe(&delta(10.0, 10.0 + THETA, Some(Vec3::ZERO)), THETA, FRAME);
-        delay.observe(&delta(11.0, 11.0 + THETA, Some(WALK)), THETA, FRAME);
+        delay.observe(
+            &delta(10.0, 10.0 + THETA, Some(Vec3::ZERO)),
+            Some(THETA),
+            FRAME,
+        );
+        delay.observe(&delta(11.0, 11.0 + THETA, Some(WALK)), Some(THETA), FRAME);
         assert_eq!(delay.target_delay(), DELAY_SECS);
         while now < 11.15 + THETA {
             now += FRAME;
@@ -643,7 +680,7 @@ mod tests {
         }
 
         // The walk's second state arrives 150 ms after the first's stamp, and measures.
-        delay.observe(&delta(11.1, 11.15 + THETA, Some(WALK)), THETA, FRAME);
+        delay.observe(&delta(11.1, 11.15 + THETA, Some(WALK)), Some(THETA), FRAME);
         let measured = delay.target_delay();
         assert!(measured < DELAY_SECS, "{measured} s");
         for _ in 0..90 {

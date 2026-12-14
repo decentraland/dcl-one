@@ -543,9 +543,7 @@ impl RemoteTimeline {
             pulse_clock.floor.observe(&sample);
             &pulse_clock.floor
         };
-        let theta = clock
-            .theta_for(&sample)
-            .unwrap_or(sample.received_secs - sample.server_secs);
+        let theta = clock.theta_for(&sample);
 
         let tier = self.cadence.tier();
         self.cadence.observe(&sample);
