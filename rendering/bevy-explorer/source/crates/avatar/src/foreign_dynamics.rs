@@ -428,10 +428,27 @@ pub(crate) struct RemoteTimeline {
 
 /// What [`slide_remote_run_ons`] found when it swept an avatar's run-on.
 struct SweptRunOn {
-    /// The buffer's revision the run-on is past the newest state of.
-    revision: u64,
+    /// Where the run-on swept starts and how far it runs. One that starts and runs the same is
+    /// the same run-on, whatever else of the path changed.
+    from: Vec3,
+    whole: Vec3,
     /// `None` when the whole run-on met nothing.
     blocked: Option<BlockedRunOn>,
+}
+
+impl SweptRunOn {
+    /// Whether this is the sweep of `run_on`, and of no later one that starts and runs the same:
+    /// that one has not run as far as this was last swept to.
+    fn is_of(&self, run_on: &RunOn) -> bool {
+        let swept_to = self
+            .blocked
+            .as_ref()
+            .and_then(|blocked| blocked.last)
+            .map_or(0.0, |(swept_to, _)| swept_to.length_squared());
+        self.from == run_on.from
+            && self.whole == run_on.whole
+            && run_on.so_far.length_squared() >= swept_to
+    }
 }
 
 /// A run-on that meets something on its way.
@@ -596,14 +613,7 @@ impl RemoteTimeline {
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
-        let revision = self.buffer.revision();
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
-        // The points dropped are behind the playhead: the sweep of a run-on past the newest stands.
-        if let Some(swept) = &mut self.swept {
-            if swept.revision == revision {
-                swept.revision = self.buffer.revision();
-            }
-        }
     }
 }
 
@@ -921,11 +931,10 @@ const SWEEPS_PER_FRAME: usize = 5;
 /// starts in is not in its way: a position off the wire can be inside the floor its sender
 /// stands on.
 ///
-/// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most: the run-ons not swept whole yet first, then
-/// the ones to move on, of each the one that has run furthest since its last sweep. A run-on
-/// that waits to be swept whole is drawn with nothing in its way, and one that waits to be
-/// moved on is drawn as far off its path as it last was; its next sweep moves it by all it has
-/// run since.
+/// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most, for the run-ons that have run furthest
+/// since their last sweep: all it has run, for one not swept whole yet. A run-on that waits to
+/// be swept whole is drawn with nothing in its way, and one that waits to be moved on is drawn
+/// as far off its path as it last was; its next sweep moves it by all it has run since.
 fn slide_remote_run_ons(
     mut timelines: Query<(Entity, &mut RemoteTimeline)>,
     mut scenes: Query<(Entity, &mut SceneColliderData)>,
@@ -943,23 +952,16 @@ fn slide_remote_run_ons(
         });
         (sweeps > 1).then(|| (end - from).as_vec3() - by)
     }
-    // The avatars whose run-on is not swept whole yet, and the ones whose run-on is to be moved
-    // on, each with how far it has run since its last sweep.
-    let mut unswept = Vec::new();
-    let mut to_move = Vec::new();
+    // The avatars whose run-on waits for a sweep, each with how far it has run since its last.
+    let mut waiting = Vec::new();
     for (avatar, timeline) in timelines.iter_mut() {
         let timeline = timeline.into_inner();
         timeline.blocked = Vec3::ZERO;
         let Some(run_on) = timeline.run_on() else {
             continue;
         };
-        let revision = timeline.buffer.revision();
-        let Some(swept) = timeline
-            .swept
-            .as_ref()
-            .filter(|swept| swept.revision == revision)
-        else {
-            unswept.push((run_on.so_far.length(), avatar));
+        let Some(swept) = timeline.swept.as_ref().filter(|swept| swept.is_of(&run_on)) else {
+            waiting.push((run_on.so_far.length(), avatar));
             continue;
         };
         let Some(blocked) = &swept.blocked else {
@@ -969,62 +971,55 @@ fn slide_remote_run_ons(
         timeline.blocked = off;
         let further = run_on.so_far.distance(swept_to);
         if blocked.last.is_none() || further >= RESWEEP_DISTANCE {
-            to_move.push((further, avatar));
+            waiting.push((further, avatar));
         }
     }
-    let furthest_first = |a: &(f32, Entity), b: &(f32, Entity)| b.0.total_cmp(&a.0);
-    let mut sweeps = SWEEPS_PER_FRAME;
+    waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    unswept.sort_by(furthest_first);
-    for (_, avatar) in unswept.into_iter().take(sweeps) {
+    let mut sweeps = SWEEPS_PER_FRAME;
+    for (_, avatar) in waiting {
+        if sweeps == 0 {
+            break;
+        }
         let Ok((_, timeline)) = timelines.get_mut(avatar) else {
             continue;
         };
         let timeline = timeline.into_inner();
         let Some(run_on) = timeline.run_on() else {
+            continue;
+        };
+        let from = run_on.from.as_dvec3();
+        let swept = match &mut timeline.swept {
+            Some(swept) if swept.is_of(&run_on) => swept,
+            swept => {
+                sweeps -= 1;
+                let started_in: EntityHashMap<HashSet<ColliderId>> = scenes
+                    .iter_mut()
+                    .filter(|(_, colliders)| colliders.reaches_avatar(from))
+                    .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
+                    .filter(|(_, overlapped)| !overlapped.is_empty())
+                    .collect();
+                let blocked = slide(&mut scenes, from, run_on.whole, &started_in)
+                    .is_some()
+                    .then_some(BlockedRunOn {
+                        started_in,
+                        last: None,
+                    });
+                swept.insert(SweptRunOn {
+                    from: run_on.from,
+                    whole: run_on.whole,
+                    blocked,
+                })
+            }
+        };
+        // One just found to meet something is moved on in the same frame, while the frame has a
+        // sweep left for it.
+        let Some(blocked) = swept.blocked.as_mut().filter(|_| sweeps > 0) else {
             continue;
         };
         sweeps -= 1;
-        let from = run_on.from.as_dvec3();
-        let started_in: EntityHashMap<HashSet<ColliderId>> = scenes
-            .iter_mut()
-            .filter(|(_, colliders)| colliders.reaches_avatar(from))
-            .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
-            .filter(|(_, overlapped)| !overlapped.is_empty())
-            .collect();
-        let blocked = slide(&mut scenes, from, run_on.whole, &started_in)
-            .is_some()
-            .then_some(BlockedRunOn {
-                started_in,
-                last: None,
-            });
-        if blocked.is_some() {
-            to_move.push((run_on.so_far.length(), avatar));
-        }
-        timeline.swept = Some(SweptRunOn {
-            revision: timeline.buffer.revision(),
-            blocked,
-        });
-    }
-
-    to_move.sort_by(furthest_first);
-    for (_, avatar) in to_move.into_iter().take(sweeps) {
-        let Ok((_, timeline)) = timelines.get_mut(avatar) else {
-            continue;
-        };
-        let timeline = timeline.into_inner();
-        let Some(run_on) = timeline.run_on() else {
-            continue;
-        };
-        let Some(blocked) = timeline
-            .swept
-            .as_mut()
-            .and_then(|swept| swept.blocked.as_mut())
-        else {
-            continue;
-        };
         let (swept_to, off) = blocked.last.unwrap_or_default();
-        let at = run_on.from.as_dvec3() + (swept_to + off).as_dvec3();
+        let at = from + (swept_to + off).as_dvec3();
         let turned = slide(
             &mut scenes,
             at,
@@ -1695,6 +1690,34 @@ mod tests {
                 drawn.x
             );
         }
+    }
+
+    /// A state that arrives behind the newest one changes the path and not the run-on past it:
+    /// an avatar that has climbed a kerb stays on it, where a run-on swept again from its start
+    /// in one move would be turned off it.
+    #[test]
+    fn a_state_behind_the_newest_leaves_a_run_on_where_it_got_to() {
+        let top = 0.1;
+        let kerb = (Vec3::new(4.7, top - 0.5, 0.0), Vec3::new(0.5, 0.5, 3.0));
+        let (mut app, avatar) = app_among(&[kerb]);
+        let mut states = walker(&app, avatar);
+        // between the walker's last two states, read while its run-on climbs the kerb
+        let late = event(avatar, WALKER_FROM + 0.85, 3.4, 4.0);
+        states.push(pulse(&app, late, PulseSampleKind::Delta, 0, 2.3));
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        while real_now(&app) < 2.25 {
+            frame(&mut app, &mut feed);
+        }
+        let revision = timeline(&app, avatar).buffer.revision();
+        while real_now(&app) < 2.9 {
+            frame(&mut app, &mut feed);
+        }
+        assert!(feed.is_empty());
+        assert!(timeline(&app, avatar).buffer.revision() > revision);
+        let drawn = app.world().get::<Transform>(avatar).unwrap().translation;
+        assert!((drawn.y - top).abs() < 2e-3, "drawn {} m up", drawn.y);
+        assert!(drawn.x > 4.3, "drawn at {} m", drawn.x);
     }
 
     /// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most. Twelve walkers reach the wall in the
