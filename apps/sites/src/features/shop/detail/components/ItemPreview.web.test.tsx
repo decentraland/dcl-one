@@ -5,6 +5,7 @@ import { join } from "node:path";
 // The item preview on the web: the wearable-preview iframe decentraland.org's Shop embeds, mounted once with its final
 // avatar and renderer, told later changes in place, and trusted only for messages its own frame sends.
 
+import { Activity } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -688,6 +689,32 @@ describe("the Bevy avatar preview", () => {
         expect(first.isConnected).toBe(true);
         act(() => vi.advanceTimersByTime(500));
         expect(first.isConnected).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("showing a hidden product after its frame expires accepts the new boot once", () => {
+      vi.useFakeTimers();
+      try {
+        const page = (mode: "visible" | "hidden") => (
+          <ItemPreviewSession>
+            <Activity mode={mode}>
+              <ItemPreview item={item()} renderer="full" />
+            </Activity>
+          </ItemPreviewSession>
+        );
+        const view = render(page("visible"));
+        const first = frame();
+        loaded();
+        view.rerender(page("hidden"));
+        act(() => vi.advanceTimersByTime(501));
+        view.rerender(page("visible"));
+        const next = frame();
+        expect(next).not.toBe(first);
+        loaded();
+        expect(frame()).toBe(next);
+        expect(thumb()).toBeNull();
       } finally {
         vi.useRealTimers();
       }

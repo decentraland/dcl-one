@@ -311,6 +311,9 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     let node: HTMLIFrameElement;
     let scenes = 1;
     drawn.current = false;
+    // React can reconnect this layout effect with its refs intact after hiding
+    // a product. Neither a new boot nor a reused frame has answered this load.
+    live.current = liveFor(mount.n, mount.serialized, mount.options);
     if (previous && previous.account === detailAccount && previous.node.isConnected && !needsMount(previous.mount, previous.held, mount.options)) {
       node = previous.node;
       target.moveBefore(node, null);
