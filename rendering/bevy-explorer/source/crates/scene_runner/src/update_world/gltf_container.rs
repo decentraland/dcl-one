@@ -1973,15 +1973,15 @@ pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
         .collect();
 
     // Parry indexes positions directly and can panic on out-of-range indices.
-    // Filter invalid triangles in place before passing them to the shape builder.
     fn triangles<T: Copy + Into<u32>>(src: &[T], vertex_count: u32) -> (usize, Vec<[u32; 3]>) {
         let (chunks, _) = src.as_chunks::<3>();
-        let mut result: Vec<_> = chunks.iter().map(|chunk| chunk.map(Into::into)).collect();
-        result.retain(|chunk| chunk.iter().all(|&ix| ix < vertex_count));
-        // A mostly invalid mesh should not keep the discarded triangles' capacity.
-        if result.len() < chunks.len() - result.len() {
-            result.shrink_to_fit();
-        }
+        let mut result = Vec::with_capacity(chunks.len());
+        result.extend(
+            chunks
+                .iter()
+                .map(|chunk| chunk.map(Into::into))
+                .filter(|chunk: &[u32; 3]| chunk.iter().all(|&ix| ix < vertex_count)),
+        );
         (chunks.len(), result)
     }
 
