@@ -193,7 +193,7 @@ export function ItemPreviewSession({ children }: { children: ReactNode }) {
   const session = useRef<Handoff>({ host });
   return (
     <DetailFrame.Provider value={session}>
-      <div hidden ref={host} />
+      <div ref={host} className={styles.parking} inert aria-hidden="true" />
       {children}
     </DetailFrame.Provider>
   );
@@ -345,6 +345,14 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       }
       // Stop any audio while the next product resolves. Its emote starts unpaused.
       node.contentWindow?.postMessage({ type: "controller_request", payload: { id: "shop-handoff", namespace: "emote", method: "pause", params: [] } }, origin);
+      if (stash.parked) {
+        window.clearTimeout(stash.parked.timer);
+        stash.parked.node.remove();
+      }
+      // WebGPU can draw between products. A display:none host would give it a zero-sized viewport.
+      const { width, height } = node.getBoundingClientRect();
+      host.style.width = `${width}px`;
+      host.style.height = `${height}px`;
       host.moveBefore(node, null);
       const timer = window.setTimeout(() => {
         if (stash.parked?.node === node) {

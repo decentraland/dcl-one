@@ -616,9 +616,9 @@ describe("the Bevy avatar preview", () => {
   const fromBevy = (data: unknown) => fromPreview(data, frame()!.contentWindow, window.location.origin);
 
   describe("between product pages", () => {
-    const product = (urn: string) => (
+    const product = (urn: string, category: CatalogItem["category"] = "wearable") => (
       <ItemPreviewSession>
-        <ItemPreview key={urn} item={item({ urn })} renderer="full" />
+        <ItemPreview key={urn} item={item({ urn, category })} renderer="full" />
       </ItemPreviewSession>
     );
     const second = URN.replace(/:0$/, ":1");
@@ -649,6 +649,60 @@ describe("the Bevy avatar preview", () => {
       expect(thumb()).toBeNull();
       view.unmount();
       expect(first.isConnected).toBe(false);
+    });
+
+    test("keeps a paused frame sized while waiting for an emote and clears the wearable options", () => {
+      vi.useFakeTimers();
+      try {
+        const view = render(product(URN));
+        const first = frame()!;
+        loaded();
+        vi.spyOn(first, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 860, 620));
+        const pause = vi.spyOn(first.contentWindow!, "postMessage");
+        view.rerender(<ItemPreviewSession>{null}</ItemPreviewSession>);
+        expect(pause).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "controller_request", payload: expect.objectContaining({ method: "pause" }) }),
+          window.location.origin,
+        );
+        const host = first.parentElement!;
+        expect(host.hidden).toBe(false);
+        expect(host.hasAttribute("inert")).toBe(true);
+        expect([host.style.width, host.style.height]).toEqual(["860px", "620px"]);
+        act(() => vi.advanceTimersByTime(250));
+        const post = vi.fn();
+        Object.defineProperty(Element.prototype, "moveBefore", {
+          configurable: true,
+          value(this: Element, node: HTMLIFrameElement, ref: Node | null) {
+            this.insertBefore(node, ref);
+            vi.spyOn(node.contentWindow!, "postMessage").mockImplementation(post);
+          },
+        });
+        view.rerender(product(second, "emote"));
+        act(() => vi.advanceTimersByTime(500));
+        expect(frame()).toBe(first);
+        expect(post).toHaveBeenCalledTimes(1);
+        const [{ type, payload }, origin] = post.mock.calls[0]!;
+        expect([type, origin]).toEqual(["update", window.location.origin]);
+        expect(payload.options.urns).toEqual([second]);
+        expect(payload.options).toHaveProperty("type", undefined);
+        expect(payload.options).toHaveProperty("emote", undefined);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("retires the engine after eight scenes", () => {
+      const view = render(product(URN));
+      const first = frame();
+      loaded();
+      for (let i = 1; i < 8; i++) {
+        view.rerender(product(URN.replace(/:0$/, `:${i}`)));
+        expect(frame()).toBe(first);
+        fromBevy({ type: "load", payload: { renderer: "bevy" } });
+      }
+      view.rerender(product(URN));
+      expect(frame()).not.toBe(first);
+      expect(first!.isConnected).toBe(false);
     });
 
     test("a third product opened before the second draws cannot receive the second's answer", () => {
