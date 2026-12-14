@@ -175,11 +175,20 @@ impl Server {
     pub fn input(&mut self, at_ms: f64, mut state: pulse::PlayerState) -> Option<f64> {
         self.note_input(at_ms, &state);
         let held = self.latest.as_ref().map(|latest| &latest.animation);
-        let animation = after_input(
-            held.unwrap_or(&Animation::default()),
-            state.scene_animation.take().as_ref(),
-            &self.registered,
-        );
+        let input = state.scene_animation.take();
+        // the inputs a wait lasts through change nothing either
+        let animation = if input
+            .as_ref()
+            .is_some_and(|input| self.waits_through(input))
+        {
+            held.cloned().unwrap_or_default()
+        } else {
+            after_input(
+                held.unwrap_or(&Animation::default()),
+                input.as_ref(),
+                &self.registered,
+            )
+        };
         if self.latest.as_ref().is_some_and(|latest| {
             !latest.teleport
                 && matches_player_state(&latest.state, &state)
@@ -198,8 +207,7 @@ impl Server {
             self.awaited = None;
             return;
         };
-        let waits = self.awaited.as_ref();
-        if waits.is_some_and(|waits| waits.animation.clip == animation.clip) {
+        if self.waits_through(animation) {
             return;
         }
         self.awaited = awaited_index(&self.registered, animation).map(|index| Awaited {
@@ -211,6 +219,14 @@ impl Server {
                 ..state.clone()
             },
         });
+    }
+
+    /// Whether an input that carries `animation` is one a wait lasts through: it names the clip
+    /// of the input that waits.
+    fn waits_through(&self, animation: &pulse::SceneAnimation) -> bool {
+        self.awaited
+            .as_ref()
+            .is_some_and(|awaited| awaited.animation.clip == animation.clip)
     }
 
     /// A teleport from the subject that arrived at `at_ms`, as the server's `publish_teleport`
@@ -238,6 +254,8 @@ impl Server {
             ..Default::default()
         };
         self.teleported = true;
+        // a teleport ends a wait: the input after it names the clip from the new place
+        self.awaited = None;
         // a teleport keeps the clip the subject plays
         let animation = self.latest.as_ref().map(|latest| latest.animation.clone());
         self.publish(at_ms, state, animation.unwrap_or_default(), None, true)

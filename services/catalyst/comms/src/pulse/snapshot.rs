@@ -163,8 +163,7 @@ impl SceneContentRegistry {
             self.awaited = None;
             return;
         };
-        let waits = self.awaited.as_ref();
-        if waits.is_some_and(|waits| waits.animation.clip == animation.clip) {
+        if self.waits_through(animation) {
             return;
         }
         self.awaited = self.awaited_index(animation).map(|index| AwaitedClip {
@@ -172,6 +171,21 @@ impl SceneContentRegistry {
             animation: animation.clone(),
             moment: moment(),
         });
+    }
+
+    /// Whether an input that carries `animation` is one a wait lasts through: it names the clip
+    /// of the input that waits. It changes nothing of the animation either, or the clip would
+    /// play ahead of the sounds that input waits for, and they would follow at an earlier time.
+    fn waits_through(&self, animation: &SceneAnimation) -> bool {
+        self.awaited
+            .as_ref()
+            .is_some_and(|awaited| awaited.animation.clip == animation.clip)
+    }
+
+    /// End a wait: the subject teleported, and an input that waited was made at the place it
+    /// left. The inputs after it name the clip from the new place, and wait from there.
+    pub fn end_wait(&mut self) {
+        self.awaited = None;
     }
 
     /// The animation that waited for `index`, now registered, with when and where its input
@@ -240,13 +254,16 @@ impl SceneAnimationState {
     /// held), and a seek or sounds only while a clip plays. An input that names a file, its clip
     /// or a sound, by an index a registration may still bring changes nothing of the animation: it
     /// is taken in when the last of those registrations arrives
-    /// ([`SceneContentRegistry::take_awaited`]). Returns `held` itself when nothing changes.
+    /// ([`SceneContentRegistry::take_awaited`]). Nor do the inputs after it that name the same
+    /// clip. Returns `held` itself when nothing changes.
     pub fn after_input(
         held: &Arc<Self>,
         input: Option<&SceneAnimation>,
         registered: &SceneContentRegistry,
     ) -> Arc<Self> {
-        if input.is_some_and(|input| registered.awaited_index(input).is_some()) {
+        if input.is_some_and(|input| {
+            registered.awaited_index(input).is_some() || registered.waits_through(input)
+        }) {
             return held.clone();
         }
         let clip = input.and_then(|input| {
@@ -681,6 +698,7 @@ impl PeerSnapshotPublisher<'_> {
         let mut point_at_y = None;
         let mut point_at_z = None;
         let mut scene_animation = Arc::default();
+        board.scene_content_mut(from).end_wait();
         if let Some(prev) = board.try_read(from) {
             scene_animation = prev.scene_animation.clone();
             rotation_y = prev.rotation_y;

@@ -64,6 +64,8 @@ struct LastAnim {
     // The scene and content hash of the clip the last send carried, so clip transitions are
     // detected against it.
     sent_clip: Option<(String, String)>,
+    // Whether the Pulse server carried the animation on the last frame.
+    over_pulse: bool,
     // For the standalone packet, sent while the Pulse server does not carry the animation: decides
     // which sends carry the hash pair or the clear (change, repeats, keepalive).
     announcer: ClipAnnouncer,
@@ -185,6 +187,12 @@ impl PositionSender {
         // player comes to rest, velocity/position stop changing, and without this
         // bypass the transition would wait on the idle keepalive (`IDLE_KEEPALIVE_SECONDS`).
         let current_hashes = scene_anim.map(|a| (a.scene_hash.clone(), a.content_hash.clone()));
+        // The clip goes out again when its carrier changes: the new one has not been sent it, and
+        // the Pulse server drops the clip of a connection it lost.
+        if over_pulse != last_anim.over_pulse {
+            last_anim.over_pulse = over_pulse;
+            last_anim.sent_clip = None;
+        }
         let anim_changed = current_hashes != last_anim.sent_clip;
         // Toggling either enabled flag, or a yaw/pitch delta past the threshold, breaks the
         // keepalive and goes out at the next regular slot. Sub-threshold drift just rides the
@@ -675,6 +683,44 @@ pub(crate) mod tests {
         assert!(sends(&mut sender, 0.2, 0.04, 0.0));
         assert!(!sends(&mut sender, 0.4, 0.06, 0.0));
         assert!(sends(&mut sender, 0.6, 0.06, 0.07));
+    }
+
+    /// a player standing in a clip sends it at once when the Pulse server carries the animation
+    /// again (a reconnect), not with the keepalive: the server dropped it with the connection
+    #[test]
+    fn a_playing_clip_goes_out_at_once_when_its_carrier_changes() {
+        let clip = SceneDrivenAnimationRequest {
+            scene_hash: "bafyscene".to_owned(),
+            content_hash: "bafywalk".to_owned(),
+            r#loop: true,
+            ..Default::default()
+        };
+        let dynamics = AvatarDynamicState::default();
+        let mut sender = PositionSender::default();
+        let mut sends = |time: f64, over_pulse: bool| {
+            sender
+                .frame(
+                    PlayerFrame {
+                        time,
+                        translation: Vec3::ZERO,
+                        rotation: Quat::IDENTITY,
+                        dynamics: &dynamics,
+                        scene_anim: Some(&clip),
+                        head_sync: HeadSync::default(),
+                        point_at: PointAtSync::default(),
+                        speeds: LocomotionSpeeds::default(),
+                        ground_carry: Vec3::ZERO,
+                        over_pulse,
+                    },
+                    || None,
+                )
+                .is_some()
+        };
+        assert!(sends(0.0, true));
+        assert!(!sends(0.3, true), "standing waits for the keepalive");
+        // the connection is lost, then accepted again
+        sends(0.4, false);
+        assert!(sends(0.6, true));
     }
 
     /// a walk that stops sends the rest again 0.1, 0.3 and 0.7 s after the stop, then the

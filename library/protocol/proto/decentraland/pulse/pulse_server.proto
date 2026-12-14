@@ -204,6 +204,8 @@ message ServerMessage {
 // long as the server runs. The server counts an observer as holding the last 1024 keys it sent
 // it, in the order sent, and sends an older one again before the next state that names it; so an
 // observer may forget a key older than those once no player it holds plays or waits for its file.
+// It sends an observer one player's keys no faster than a player may register files: a key past
+// that budget is not sent with the state that names it, and goes out with a later one.
 message SceneContentKey {
   uint32 id = 1;
   string scene_hash = 2;

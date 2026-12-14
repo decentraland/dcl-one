@@ -538,6 +538,12 @@ impl Subject {
         if delta.baseline_seq != self.last_seq {
             return false;
         }
+        // A change that came with the state before the held delta is no longer the newest
+        // state's: it keeps that state's pose, and goes out as a movement of its own.
+        let here = ChangePose::of_state(&self.baseline);
+        for news in &mut self.animation_news {
+            news.pose.get_or_insert(here);
+        }
         self.apply_delta(&delta);
         true
     }

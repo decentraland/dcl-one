@@ -1276,7 +1276,7 @@ pub const SCENE_CONTENT_RATE_PER_SEC: u32 = 20;
 
 pub const SCENE_CONTENT_BURST: u32 = 64;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct GameplayBucket {
     tokens: u8,
     last_refill_ms: u32,
@@ -1300,6 +1300,18 @@ impl BucketParams {
 
     fn is_enabled(&self) -> bool {
         self.refill_interval_ms > 0 && self.burst > 0
+    }
+}
+
+/// A token bucket kept outside [`GameplayRateLimiter`], refilled like its buckets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenBucket(GameplayBucket);
+
+impl TokenBucket {
+    /// Take a token at `now_ms` from a bucket that refills `rate_per_sec` tokens a second up to
+    /// `burst`, and starts full; `false` when none is left.
+    pub fn try_take(&mut self, rate_per_sec: u32, burst: u32, now_ms: u32) -> bool {
+        GameplayRateLimiter::charge(&mut self.0, &BucketParams::new(rate_per_sec, burst), now_ms)
     }
 }
 

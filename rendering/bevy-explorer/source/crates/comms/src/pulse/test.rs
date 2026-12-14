@@ -2366,6 +2366,26 @@ fn a_change_waits_for_the_key_of_its_clip() {
     assert!(decoder.handle(key(STEP, "step")).is_empty());
 }
 
+/// a delta that fills the gap before a held one lists a change that came with its own state: the
+/// held delta takes the subject past that state, so the change goes out as a movement of its own,
+/// at that state's tick and pose, and not on the held delta's movement
+#[test]
+fn a_change_before_a_held_delta_keeps_its_own_state() {
+    let mut decoder = decoder_with_keys();
+    let held = movements(decoder.handle(delta(SUBJECT, 6, 7, 1700, 9.0)));
+    assert!(held.is_empty(), "{held:?}");
+
+    let released = movements(decoder.handle(animation_delta(6, walk_clip())));
+    let [(change_at, change), (state_at, state)] = released.as_slice() else {
+        panic!("{released:?}");
+    };
+    approx((*change_at) as f32, 1.6);
+    approx((*state_at) as f32, 1.7);
+    approx(state.position_x - change.position_x, 8.0);
+    assert_eq!(change.scene_driven_animation, Some(walk_rider()));
+    assert_eq!(state.scene_driven_animation, None);
+}
+
 /// a change that can play supersedes an earlier one still waiting for the key of another file:
 /// the earlier one is dropped, and its key releases nothing when it arrives
 #[test]

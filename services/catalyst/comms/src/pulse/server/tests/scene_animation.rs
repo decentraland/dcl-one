@@ -812,3 +812,133 @@ fn a_delta_with_a_clip_change_is_not_batched() {
         }))
     );
 }
+
+/// The inputs after one that waits for a sound name the same clip without the sound. They wait
+/// with it, so the clip does not play ahead of the sound, and the clip and the sound go out as
+/// one change made when the input that named the sound arrived.
+#[test]
+fn a_new_clip_waits_with_its_sound_through_the_inputs_after_it() {
+    let mut srv = observed_pair();
+    let run = CLIPS.len() as u32 + 1;
+    let splash = run + 1;
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    srv.simulate(1250);
+    srv.dispatch(1, 0, &registration(run, "run"), 0, 1290);
+
+    let seq = srv.board.last_seq(1);
+    let with_sound = SceneAnimation {
+        sounds: vec![splash],
+        ..clip(run)
+    };
+    srv.dispatch(1, 0, &input(Some(with_sound)), 0, 1300);
+    srv.dispatch(1, 0, &input(Some(clip(run))), 0, 1310);
+    assert_eq!(srv.board.last_seq(1), seq, "waits for the sound");
+    assert_eq!(held_clip(&srv).as_deref(), Some("walk"));
+    srv.dispatch(1, 0, &registration(splash, "splash"), 0, 1320);
+    assert_eq!(srv.board.last_seq(1), seq + 1);
+
+    let changes = sent_changes(&srv.simulate(1350)).expect("a delta");
+    let [change] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(change.age_ms, 20);
+    let animation = change.animation.as_ref().unwrap();
+    assert_eq!(animation.clip, Some(id(&srv, run)));
+    assert_eq!(animation.sounds, [id(&srv, splash)]);
+}
+
+/// A teleport ends a wait: the input after it that names the clip waits again, from the place
+/// the subject teleported to, and the clip plays as a change made there.
+#[test]
+fn a_teleport_ends_a_wait() {
+    let mut srv = observed_pair();
+    let run = CLIPS.len() as u32 + 1;
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    srv.dispatch(1, 0, &input(Some(clip(run))), 0, 1300);
+    let teleport = client_msg(client_message::Message::Teleport(teleport_request(
+        1, "realm",
+    )));
+    assert_eq!(srv.dispatch(1, 0, &teleport, 0, 1310), Action::Applied);
+    let after = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(PlayerState {
+            scene_animation: Some(clip(run)),
+            ..valid_state(1)
+        }),
+    }));
+    srv.dispatch(1, 0, &after, 0, 1320);
+    srv.dispatch(1, 0, &registration(run, "run"), 0, 1330);
+
+    let played = srv.board.try_read(1).unwrap();
+    assert_eq!(held_clip(&srv).as_deref(), Some("run"));
+    let moment = played.animation_moment.expect("a change that waited");
+    assert_eq!((moment.server_tick, moment.parcel), (1320, 1));
+}
+
+/// An observer is sent a subject's keys no faster than the subject may register files. Subjects
+/// that name more live files between them than the observer is counted as holding make it forget
+/// each key before it is named again; their keys still go out within that budget.
+#[test]
+fn keys_named_again_past_the_latest_told_stay_within_the_registration_budget() {
+    use crate::pulse::hardening::{SCENE_CONTENT_BURST, SCENE_CONTENT_RATE_PER_SEC};
+    use crate::pulse::simulation::MAX_SCENE_CONTENT_TOLD;
+    use crate::pulse::snapshot::SceneContentRegistry;
+
+    const SUBJECTS: [u32; 5] = [1, 2, 3, 4, 5];
+    const SECONDS: u32 = 10;
+    let mut srv = PulseServer::with_config(8, 20, &[50], true);
+    for peer in std::iter::once(0).chain(SUBJECTS) {
+        authed(&mut srv, peer, &format!("wallet-{peer}"));
+        srv.dispatch(
+            peer,
+            0,
+            &client_msg(client_message::Message::Teleport(teleport_request(
+                0, "realm",
+            ))),
+            0,
+            1000,
+        );
+    }
+    srv.peers.get_mut(&0).unwrap().features = FEATURE_SCENE_ANIMATION;
+    srv.simulate(1050);
+
+    // every subject registers as many files as it may hold, at the registration budget
+    let files = SceneContentRegistry::CAPACITY;
+    let spacing = 1000 / SCENE_CONTENT_RATE_PER_SEC;
+    let mut now = 1100;
+    for index in 1..=files {
+        for peer in SUBJECTS {
+            let content = format!("file-{peer}-{index}");
+            assert_eq!(
+                srv.dispatch(peer, 0, &registration(index, &content), 0, now),
+                Action::Applied
+            );
+        }
+        now += spacing;
+    }
+    assert!(SUBJECTS.len() * files as usize > MAX_SCENE_CONTENT_TOLD);
+
+    // then each input names a clip and 8 sounds, going round its files
+    let start = now;
+    let (mut keys, mut named) = (0, 0);
+    for step in 0..SECONDS * 20 {
+        for peer in SUBJECTS {
+            let index = |at: u32| (step * 9 + at) % files + 1;
+            let animation = SceneAnimation {
+                sounds: (1..9).map(index).collect(),
+                ..clip(index(0))
+            };
+            srv.dispatch(peer, 0, &input(Some(animation)), 0, now);
+            named += 9;
+        }
+        now += 50;
+        keys += sent_keys(&srv.simulate(now)).len();
+    }
+    let elapsed = (now - start) / 1000;
+    let budget =
+        SUBJECTS.len() * (SCENE_CONTENT_BURST + SCENE_CONTENT_RATE_PER_SEC * elapsed) as usize;
+    assert!(keys > 0);
+    assert!(
+        keys <= budget,
+        "{keys} keys sent, {budget} in budget, {named} named"
+    );
+}

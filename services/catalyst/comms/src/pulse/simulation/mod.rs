@@ -9,6 +9,7 @@ use crate::protocol::pulse::decentraland::pulse::{
     TeleportPerformed, server_message,
 };
 use crate::pulse::batch::{BatchSubject, SeqEncoding};
+use crate::pulse::hardening::{SCENE_CONTENT_BURST, SCENE_CONTENT_RATE_PER_SEC, TokenBucket};
 use crate::pulse::interest::{
     InterestCollector, InterestEntry, PeerViewSimulationTier, SceneListenerState,
     SpatialAreaOfInterest,
@@ -116,6 +117,10 @@ pub struct PeerToPeerView {
     pub last_sent_seq: u32,
     pub last_sent_wallet_id: Option<String>,
     pub last_sent_tier: PeerViewSimulationTier,
+    /// The keys of the subject's scene files the observer may still be sent: no faster than the
+    /// subject may register files, however many it names again once the observer has forgotten
+    /// them.
+    pub content_keys: TokenBucket,
 }
 
 pub fn create_delta_message(
@@ -223,6 +228,11 @@ struct ContentTold {
 }
 
 impl ContentTold {
+    /// Whether the observer is counted as holding the key of `content`.
+    fn holds(&self, content: &SceneContent) -> bool {
+        self.ids.contains(&content.id)
+    }
+
     /// Whether `content` is news to the observer; it is told from now on. Past
     /// [`MAX_SCENE_CONTENT_TOLD`] the key told longest ago is forgotten, and told again when a
     /// state next names it.
@@ -515,6 +525,8 @@ pub struct PeerSimulation {
     tick_delta_cache: HashMap<(u32, u32, u8, bool), Arc<CachedDelta>>,
     /// The scene files each observer has been sent the key of.
     scene_content_told: HashMap<u32, ContentTold>,
+    /// The time of the tick being simulated.
+    now_ms: u32,
 }
 
 pub const DEFAULT_PENDING_AUTH_CLEAN_TIMEOUT_MS: u32 = 30_000;
@@ -544,6 +556,7 @@ impl PeerSimulation {
             tick_scan_cache: HashMap::new(),
             tick_delta_cache: HashMap::new(),
             scene_content_told: HashMap::new(),
+            now_ms: 0,
         }
     }
 
@@ -568,6 +581,7 @@ impl PeerSimulation {
         tick_counter: u32,
         now_ms: u32,
     ) {
+        self.now_ms = now_ms;
         self.expired.clear();
         self.tick_scan_cache.clear();
         self.tick_delta_cache.clear();
@@ -888,7 +902,8 @@ impl PeerSimulation {
                 .to_string()
         };
 
-        self.tell_clip(observer_id, latest);
+        let mut content_keys = TokenBucket::default();
+        self.tell_clip(observer_id, &mut content_keys, latest);
         self.send(
             observer_id,
             ServerMessage {
@@ -916,6 +931,7 @@ impl PeerSimulation {
             last_sent_seq: latest.seq,
             last_seen_tick: 0,
             last_sent_tier: tier,
+            content_keys,
         };
 
         match latest.emote.clone().filter(|e| e.emote_id.is_some()) {
@@ -1149,17 +1165,24 @@ impl PeerSimulation {
     }
 
     /// Send the observer the key of a scene file, unless it has been sent it or does not read
-    /// the animation.
-    fn tell_scene_content(&mut self, observer_id: u32, content: &Arc<SceneContent>) {
-        if !self.sends_scene_animation()
-            || !self
-                .scene_content_told
-                .entry(observer_id)
-                .or_default()
-                .tell(content)
+    /// the animation. A key past the subject's budget (`keys`) is not sent, nor counted as told:
+    /// the observer holds the change that names it until a later state names it again.
+    fn tell_scene_content(
+        &mut self,
+        observer_id: u32,
+        keys: &mut TokenBucket,
+        content: &Arc<SceneContent>,
+    ) {
+        if !self.sends_scene_animation() {
+            return;
+        }
+        let told = self.scene_content_told.entry(observer_id).or_default();
+        if told.holds(content)
+            || !keys.try_take(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST, self.now_ms)
         {
             return;
         }
+        told.tell(content);
         self.send(
             observer_id,
             ServerMessage {
@@ -1174,9 +1197,9 @@ impl PeerSimulation {
     }
 
     /// Send the observer the key of the clip a full state of `snapshot` names.
-    fn tell_clip(&mut self, observer_id: u32, snapshot: &PeerSnapshot) {
+    fn tell_clip(&mut self, observer_id: u32, keys: &mut TokenBucket, snapshot: &PeerSnapshot) {
         if let Some(clip) = &snapshot.scene_animation.clip {
-            self.tell_scene_content(observer_id, &clip.content);
+            self.tell_scene_content(observer_id, keys, &clip.content);
         }
     }
 
@@ -1187,7 +1210,7 @@ impl PeerSimulation {
         subject_id: u32,
         snapshot: &PeerSnapshot,
     ) {
-        self.tell_clip(observer_id, snapshot);
+        self.tell_clip(observer_id, &mut view.content_keys, snapshot);
         view.last_sent_seq = snapshot.seq;
         self.send(
             observer_id,
@@ -1209,7 +1232,7 @@ impl PeerSimulation {
         subject_id: u32,
         snapshot: &PeerSnapshot,
     ) {
-        self.tell_clip(observer_id, snapshot);
+        self.tell_clip(observer_id, &mut view.content_keys, snapshot);
         view.last_sent_seq = snapshot.seq;
         self.send(
             observer_id,
@@ -1234,7 +1257,7 @@ impl PeerSimulation {
         snapshot: &PeerSnapshot,
         emote: &EmoteState,
     ) {
-        self.tell_clip(observer_id, snapshot);
+        self.tell_clip(observer_id, &mut view.content_keys, snapshot);
         view.last_sent_seq = snapshot.seq;
         self.send(
             observer_id,
@@ -1260,7 +1283,7 @@ impl PeerSimulation {
         snapshot: &PeerSnapshot,
         reason: EmoteStopReason,
     ) {
-        self.tell_clip(observer_id, snapshot);
+        self.tell_clip(observer_id, &mut view.content_keys, snapshot);
         view.last_sent_seq = snapshot.seq;
         self.send(
             observer_id,
@@ -1310,7 +1333,7 @@ impl PeerSimulation {
             })
             .clone();
         for content in &delta.content {
-            self.tell_scene_content(observer_id, content);
+            self.tell_scene_content(observer_id, &mut view.content_keys, content);
         }
         let delta = &delta.delta;
         debug_assert_eq!(
