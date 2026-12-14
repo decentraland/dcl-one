@@ -587,6 +587,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("""[ "$(grep -cE 'max_tick=([6-9]|[1-9][0-9]+),' smoke.log)" -lt 4 ]""", job)
         self.assertIn('[ "$last" -le 5 ]', job)
         self.assertIn('exit "$status"', job)
+        self.assertIn('      - name: Smoke test\n        timeout-minutes: 4\n', job)
+        self.assertIn('kill -TERM "$engine"', job)
         headless = (ci.ROOT / 'rendering/bevy-explorer/source/src/bin/headless.rs').read_text(encoding='utf-8')
         self.assertIn('max_tick={max_tick}, t=', headless)
 
