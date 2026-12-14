@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
+use super::chain_jobs::gate::completed;
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
@@ -942,9 +943,14 @@ pub async fn rpc_envelopes(
     let single = |i: usize| {
         let (method, params) = &requests[i];
         async move {
-            rpc.call(method, params.clone())
+            let answer = rpc
+                .call(method, params.clone())
                 .await
-                .map_err(|e| anyhow::anyhow!("{method}: {e}"))
+                .map_err(|e| anyhow::anyhow!("{method}: {e}"))?;
+            if !answer["result"].is_null() {
+                completed("single RPC");
+            }
+            Ok::<_, anyhow::Error>(answer)
         }
     };
     while let Some((start, len)) = todo.pop() {
@@ -976,6 +982,9 @@ pub async fn rpc_envelopes(
                 // batch past geth's limit is answered by one -32600 error
                 // with the first request's id.
                 if got.iter().all(Option::is_some) {
+                    if got.iter().flatten().any(|a| !a["result"].is_null()) {
+                        completed("RPC batch");
+                    }
                     for (i, answer) in (start..).zip(got) {
                         out[i] = answer.expect("checked above");
                     }
@@ -1193,6 +1202,9 @@ pub async fn refresh_hints(
                 .await?
                 .rows_usize();
                 tx.commit().await?;
+                if !idxs.is_empty() {
+                    completed("factory chunk commit");
+                }
             }
         }
     }
@@ -1454,6 +1466,9 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
             }
         }
     }
+    if !out.is_empty() {
+        completed("header batch");
+    }
     for number in heights {
         if !out.contains_key(number) {
             let header = rpc
@@ -1461,6 +1476,7 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
                 .await
                 .map_err(|e| anyhow::anyhow!("block header {number}: {e}"))?;
             out.insert(*number, header.hash);
+            completed("single header");
         }
     }
     Ok(out)
@@ -1675,13 +1691,16 @@ pub async fn gate(
     super::ensure_chain(&chain_walk::RpcSource::new(*rpc), factories.chain)
         .await
         .context("collections matic: the endpoint's chain")?;
+    completed("chain identity");
     let finalized = rpc
         .finalized_header()
         .await
         .context("collections matic: the finalized block")?;
+    completed("finalized header");
     let undone = revalidate_reads(pool, rpc, HEIGHTS_PER_GATE)
         .await
         .context("collections matic: checking the reads ahead of the walk")?;
+    completed("read revalidation");
     if undone > 0 {
         tracing::warn!(
             undone,
@@ -1691,6 +1710,7 @@ pub async fn gate(
     let hinted = refresh_hints(factories, pool, rpc, &finalized)
         .await
         .context("collections matic: reading the factory lists")?;
+    completed("factory refresh");
     if hinted.added > 0 {
         tracing::info!(
             hinted = hinted.added,
@@ -1709,14 +1729,20 @@ pub async fn gate(
             hinted.remaining
         )));
     }
-    match read_seeds(pool, rpc, Unread::All).await {
+    match read_seeds(pool, rpc, Unread::All)
+        .await
+        .inspect(|_| completed("creation reads"))
+    {
         Ok(0) => {}
         Ok(seeded) => tracing::info!(seeded, "collections matic: creation state read"),
         Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), "collections matic: reading creation state failed; the next attempt retries")
         }
     }
-    match super::curation_attestation::attest(pool, rpc, graph, finalized.number).await {
+    match super::curation_attestation::attest(pool, rpc, graph, finalized.number)
+        .await
+        .inspect(|_| completed("curation attestation"))
+    {
         Ok(done) if done == super::curation_attestation::Attested::default() => {}
         Ok(done) => tracing::info!(
             pages = done.pages,
@@ -6018,6 +6044,15 @@ mod tests {
         batches: Batches,
         seen: Arc<std::sync::atomic::AtomicUsize>,
     ) -> String {
+        delayed_rpc(calls, batches, seen, 0).await
+    }
+
+    async fn delayed_rpc(
+        calls: Answers,
+        batches: Batches,
+        seen: Arc<std::sync::atomic::AtomicUsize>,
+        delay_ms: u64,
+    ) -> String {
         use axum::http::StatusCode;
         use axum::response::IntoResponse;
         use axum::{Json, extract::State, routing::post};
@@ -6082,11 +6117,14 @@ mod tests {
             };
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
-        type Shared = (Answers, Batches, Arc<std::sync::atomic::AtomicUsize>);
+        type Shared = (Answers, Batches, Arc<std::sync::atomic::AtomicUsize>, u64);
         async fn handle(
-            State((calls, batches, seen)): State<Shared>,
+            State((calls, batches, seen, delay_ms)): State<Shared>,
             Json(body): Json<Value>,
         ) -> axum::response::Response {
+            if delay_ms != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
             let calls = calls.lock().unwrap().clone();
             match (body, batches) {
                 (Value::Array(_), Batches::Refused) => Json(json!({
@@ -6109,13 +6147,101 @@ mod tests {
         }
         let app = axum::Router::new()
             .route("/", post(handle))
-            .with_state((calls, batches, seen));
+            .with_state((calls, batches, seen, delay_ms));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}")
+    }
+
+    // A production-duration replay of the old fixed timeout and the solo
+    // progress policy, against the same list on independent databases.
+    #[tokio::test]
+    #[ignore = "runs delayed RPC fixtures for several minutes on scratch PostgreSQL"]
+    async fn slow_factory_gate_deadline_comparison() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        async fn exercise(batches: Batches, delay_ms: u64, progress: bool) {
+            let pool = crate::db::scratch::isolated_pool(2)
+                .await
+                .expect("scratch PostgreSQL");
+            let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+            let size = Factory::collectionsSizeCall {}.abi_encode();
+            let mut calls = HashMap::new();
+            let total = 1_000_u64;
+            for block in ["0x64", "latest"] {
+                calls.insert(call_key(v2, size.clone(), block), word(U256::from(total)));
+                calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+            }
+            for i in 0..total {
+                calls.insert(
+                    call_key(v2, nth(i), "0x64"),
+                    addr(&format!("0x{:040x}", 0x1000 + i)),
+                );
+            }
+            let url = delayed_rpc(
+                Arc::new(std::sync::Mutex::new(calls)),
+                batches,
+                Arc::default(),
+                delay_ms,
+            )
+            .await;
+            let http = crate::http::Outbound::for_tests();
+            let sent = AtomicUsize::new(0);
+            let rpc = Rpc::at(&http, &url).counting(&sent);
+            let idle = Duration::from_secs(60);
+            for attempt in 1..=2 {
+                let start = Instant::now();
+                let check = gate(POLYGON, &pool, &rpc, None);
+                let verdict = if progress {
+                    super::super::chain_jobs::gate::solo(idle, check).await
+                } else {
+                    tokio::time::timeout(idle, check)
+                        .await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("fixed deadline")))
+                };
+                let elapsed = start.elapsed();
+                let rows: Vec<(i32, String)> = sqlx::query_as(
+                    "SELECT idx, address FROM shop.collection_hint WHERE finalized ORDER BY idx",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                eprintln!(
+                    "factory replay: {batches:?} delay_ms={delay_ms} progress={progress} attempt={attempt} elapsed={elapsed:?} http={} rows={} verdict={verdict:?}",
+                    sent.swap(0, Ordering::Relaxed),
+                    rows.len()
+                );
+                for (i, (idx, address)) in rows.iter().enumerate() {
+                    assert_eq!(usize::try_from(*idx).unwrap(), i);
+                    assert_eq!(address, &format!("0x{:040x}", 0x1000 + i));
+                }
+                if progress {
+                    assert_eq!(verdict.unwrap(), None);
+                    assert_eq!(rows.len(), 1000);
+                    break;
+                }
+                if matches!(verdict, Ok(None)) {
+                    assert_eq!(rows.len(), 1000);
+                    break;
+                }
+                assert!(verdict.unwrap_err().to_string().contains("fixed deadline"));
+            }
+        }
+        let profiles = [
+            (Batches::Upto(100), 0),
+            (Batches::Upto(100), 3000),
+            (Batches::Upto(100), 4500),
+            (Batches::Upto(100), 13000),
+            (Batches::Refused, 75),
+        ];
+        futures::future::join_all(profiles.into_iter().flat_map(|(batches, delay)| {
+            [false, true].map(|progress| exercise(batches, delay, progress))
+        }))
+        .await;
     }
 
     /// The fake chain's header at `number`, as the gate reads the finalized one.
