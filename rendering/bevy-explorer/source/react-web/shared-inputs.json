@@ -13794,7 +13794,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/uiSound.ts",
-      "sha256": "d720bf20421daa7a229e94255f6a1efe909a078cf9ed2da798a5ad5431d1cac2"
+      "sha256": "71f63d1c0b2784de0bab8b09ade18183933ac03d8ad35722f01dce47b43cef23"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/urns.ts",
@@ -14150,7 +14150,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeUiSound.test.ts",
-      "sha256": "de90333dc2ee04867340cf00d6c3414e867a63c853b9e040ebce3fa96eb1587d"
+      "sha256": "3df0c38d20f43ae274c89d4c9bc1e24f021f54afc2201d4aa78c395b731949cd"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeVoice.test.ts",
