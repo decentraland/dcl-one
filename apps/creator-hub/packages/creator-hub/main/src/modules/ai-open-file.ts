@@ -77,5 +77,7 @@ export async function openProjectFile(link: string): Promise<void> {
     await shell.openExternal(pathToFileURL(file).href);
     return;
   }
-  await code.open(file);
+  // With the scene folder, the editor opens the file in the scene's window, the one the editor
+  // header's Code button opens, instead of whichever window was used last.
+  await code.open(file, projectDir);
 }

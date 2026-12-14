@@ -56,10 +56,29 @@ describe('openProjectFile', () => {
     diskCalls.mockClear();
   });
 
-  it('should open a document of the scene in the code editor', async () => {
+  it('should open a document of the scene in the code editor, in the scene folder', async () => {
     await openProjectFile('design/gdd.md');
-    expect(openInEditor).toHaveBeenCalledExactlyOnceWith(path.join(scene, 'design', 'gdd.md'));
+    expect(openInEditor).toHaveBeenCalledExactlyOnceWith(
+      path.join(scene, 'design', 'gdd.md'),
+      scene,
+    );
     expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('should open a file at the scene root in the scene folder', async () => {
+    fs.writeFileSync(path.join(scene, 'package.json'), '{}');
+    fs.writeFileSync(path.join(scene, '.dclignore'), 'node_modules');
+    try {
+      await openProjectFile('package.json');
+      await openProjectFile('.dclignore');
+      expect(openInEditor.mock.calls).toEqual([
+        [path.join(scene, 'package.json'), scene],
+        [path.join(scene, '.dclignore'), scene],
+      ]);
+    } finally {
+      fs.rmSync(path.join(scene, 'package.json'));
+      fs.rmSync(path.join(scene, '.dclignore'));
+    }
   });
 
   it('should open a page of the scene in the browser', async () => {
@@ -74,7 +93,11 @@ describe('openProjectFile', () => {
     await openProjectFile('design/play%20test.md#top');
     await openProjectFile(notes);
     await openProjectFile(pathToFileURL(notes).href);
-    expect(openInEditor.mock.calls).toEqual([[notes], [notes], [notes]]);
+    expect(openInEditor.mock.calls).toEqual([
+      [notes, scene],
+      [notes, scene],
+      [notes, scene],
+    ]);
   });
 
   it('should refuse a path outside the scene', async () => {
