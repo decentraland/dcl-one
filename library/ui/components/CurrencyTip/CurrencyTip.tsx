@@ -69,7 +69,7 @@ export type CurrencyTipRef = ((element: Element | null) => void) | undefined
 
 /**
  * A mark's tip: `ref` goes on the mark itself, `tip` is drawn beside it (it renders into a portal, not around the mark).
- * Only the pointer opens it, and Escape, a press elsewhere or leaving the window close it. Focus does not: a focus
+ * Only a mouse pointer opens it (never a finger or a pen), and Escape, a press elsewhere or leaving the window close it. Focus does not: a focus
  * listener makes an svg focusable in Chromium, which would put a tab stop on every amount, and the amount's own text
  * already names its currency for the keyboard.
  */
@@ -80,13 +80,17 @@ export function useCurrencyTip(currency: TipCurrency | null): { ref: CurrencyTip
   const active = on && currency != null
   useEffect(() => {
     if (!active || !anchor) return
-    const enter = () => setOpen(true)
+    // A mouse only: a tap fires the compatibility mouse events too, and nothing on a touch screen ever leaves, so a tip
+    // opened by a finger would stay over the row it just picked. Each pointer is asked, so a hybrid device keeps hover.
+    const enter = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') setOpen(true)
+    }
     const leave = () => setOpen(false)
-    anchor.addEventListener('mouseenter', enter)
-    anchor.addEventListener('mouseleave', leave)
+    anchor.addEventListener('pointerenter', enter as EventListener)
+    anchor.addEventListener('pointerleave', leave)
     return () => {
-      anchor.removeEventListener('mouseenter', enter)
-      anchor.removeEventListener('mouseleave', leave)
+      anchor.removeEventListener('pointerenter', enter as EventListener)
+      anchor.removeEventListener('pointerleave', leave)
       setOpen(false)
     }
   }, [active, anchor])

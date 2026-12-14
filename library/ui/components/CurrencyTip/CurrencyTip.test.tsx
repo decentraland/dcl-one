@@ -267,6 +267,34 @@ describe('when a tip is open', () => {
   })
 })
 
+describe('when a finger or a pen reaches a mark', () => {
+  /** A pointer entering `mark`, as the browser sends it for `pointerType`. */
+  function enter(mark: Element, pointerType: string) {
+    const event = new Event('pointerenter')
+    Object.defineProperty(event, 'pointerType', { value: pointerType })
+    fireEvent(mark, event)
+  }
+
+  it('should open no tip: a tap fires a touch pointer and then compatibility mouse events, and nothing on a touch screen leaves', () => {
+    const { container } = render(
+      <CurrencyTips>
+        <ShopManaMark network="polygon" />
+      </CurrencyTips>
+    )
+    const mark = container.querySelector('svg')!
+    enter(mark, 'touch')
+    expect(screen.queryAllByRole('tooltip')).toEqual([])
+    enter(mark, 'pen')
+    expect(screen.queryAllByRole('tooltip')).toEqual([])
+    fireEvent.mouseEnter(mark)
+    fireEvent.mouseOver(mark)
+    expect(screen.queryAllByRole('tooltip')).toEqual([])
+    // The same mark still opens for a mouse.
+    enter(mark, 'mouse')
+    expect(screen.getAllByRole('tooltip').map((tip) => tip.textContent)).toEqual(['MANA on Polygon'])
+  })
+})
+
 describe('when focus reaches a mark', () => {
   it('should not open its tip: the mark listens to the pointer only, so Chromium adds no tab stop for it', () => {
     const { container } = render(

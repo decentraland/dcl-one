@@ -15170,7 +15170,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "5ea9efc03933d292460894afaaf86dd8384d3fcd96aa632c843d4e75fc3a8b8d"
+      "sha256": "8f361199e8a221c8be311450cacb0f1ed943eb3b8da66cf4455db67f12bcba71"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -21950,7 +21950,7 @@
     },
     {
       "path": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
-      "sha256": "35bc81b770102cef8a9556b9becafadd7edf95b2a35fa35fcf1728da07bda45c"
+      "sha256": "ac6167d164f010b31cbfc63ae1a28d96639b6dcaf4db4217ff26e07c7fc7c4fc"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",

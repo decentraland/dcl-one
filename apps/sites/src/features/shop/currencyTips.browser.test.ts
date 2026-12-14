@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "../test-utils/browser/harness";
-import { hoverMark, tipOnTop } from "../test-utils/browser/tips";
+import { hoverMark, leaveMarks, tipOnTop, visibleTips } from "../test-utils/browser/tips";
 
 const page = browserPage("/src/features/shop/currencyTips.browser.tsx", { aliases: true });
 beforeAll(async () => {
@@ -82,6 +82,42 @@ describe("when the Sites name the currency marks on hover", () => {
     expect(mana.tips).toEqual(["MANA on Sepolia"]);
     await page.press(mana.point);
     await page.until("document.querySelector('[data-testid=method]').textContent === 'mana'");
+  }, 30_000);
+
+  it("opens no tip for a finger: a tap on an option's mark picks it and leaves nothing drawn, and a mouse still names it", async () => {
+    await visit("on", true);
+    const mark = `${OPTION(2)} [id$="-price"] svg`;
+    const point = await page.center(mark);
+    await leaveMarks(page);
+    const frames = () => page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => true)");
+    const tips = () => page.evaluate<number>("document.querySelectorAll('[role=tooltip]').length");
+    // Every tip drawn during the tap, even one closed again at once: here the mouse cursor waits elsewhere, and its
+    // leave would close a tip that a phone, with no cursor, would leave open.
+    await page.evaluate(`(window.__tipsDrawn = 0, new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1 && (n.matches("[role=tooltip]") || n.querySelector("[role=tooltip]"))) window.__tipsDrawn++;
+    }).observe(document.body, { childList: true, subtree: true }), true)`);
+    const drawn = () => page.evaluate<number>("window.__tipsDrawn");
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    try {
+      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      // The finger is down: its pointer has entered the mark, and no tip opened for it.
+      await frames();
+      expect(await page.evaluate<boolean>(`document.querySelector(${JSON.stringify(mark)}).matches(":hover") || document.querySelector(${JSON.stringify(OPTION(2))}).contains(document.elementFromPoint(${point.x}, ${point.y}))`)).toBe(true);
+      expect(await tips()).toBe(0);
+      expect(await drawn()).toBe(0);
+      // Lifted: the tap picks the option, and the compatibility mouse events it fires leave no tip behind.
+      await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.until("document.querySelector('[data-testid=method]').textContent === 'mana'");
+      await frames();
+      expect(await tips()).toBe(0);
+      expect(await drawn()).toBe(0);
+      expect(await visibleTips(page)).toEqual([]);
+    } finally {
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
+    const mouse = await hoverMark(page, mark);
+    expect(mouse.hit).toBe(true);
+    expect(mouse.tips).toEqual(["MANA on Sepolia"]);
   }, 30_000);
 
   it("names a disabled option's mark without making the option pickable", async () => {
