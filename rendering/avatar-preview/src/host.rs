@@ -1687,7 +1687,13 @@ fn fit_to_bounds(
         sound.held = true;
         state.samples = Some(0);
         control.paused = true;
-        control.seek = Some(0.0);
+        state.pose_time = 0.0;
+        control.seek = Some(state.pose_time);
+        return;
+    }
+
+    // Do not measure the old pose while a sound or prop delays playback.
+    if state.wait_for_pose(control, gate.emote_failed.is_some()) {
         return;
     }
 
@@ -1710,7 +1716,8 @@ fn fit_to_bounds(
     let sample = state.samples.unwrap_or(0) + 1;
     if sample < SAMPLES && control.duration > 0.0 {
         state.samples = Some(sample);
-        control.seek = Some(control.duration * sample as f32 / SAMPLES as f32);
+        state.pose_time = control.duration * sample as f32 / SAMPLES as f32;
+        control.seek = Some(state.pose_time);
         return;
     }
 
@@ -2302,6 +2309,8 @@ struct FitState {
     emote_started: bool,
     /// the pose being measured; `None` before measuring starts
     samples: Option<u32>,
+    pose_time: f32,
+    pose_retries: u8,
     /// the host's pause and sound hold, given back when measuring ends
     restore: Option<(bool, bool)>,
     seen: Option<(Vec3, Vec3)>,
@@ -2311,6 +2320,19 @@ struct FitState {
 }
 
 impl FitState {
+    fn wait_for_pose(&mut self, control: &mut avatar::animate::EmoteControl, failed: bool) -> bool {
+        // play_current_emote reports zero duration when play_slot defers playback.
+        // It can take the seek before discovering the hold. Reissue the same time
+        // for up to two extra frames, then frame what is visible.
+        if !failed && (control.seek.is_some() || control.duration == 0.0) && self.pose_retries < 2 {
+            control.seek = Some(self.pose_time);
+            self.pose_retries += 1;
+            return true;
+        }
+        self.pose_retries = 0;
+        false
+    }
+
     /// What measuring holds of the host's (the clip's pause, the sound hold) goes back to it.
     fn give_back(&mut self, paused: Option<&mut bool>, held: &mut bool) {
         if let Some((was_paused, was_held)) = self.restore.take() {
@@ -2340,6 +2362,7 @@ impl FitState {
         if self.samples.is_some() {
             self.restore = None;
             self.samples = None;
+            self.pose_retries = 0;
             self.seen = None;
             self.reach = 0.0;
             self.changed_at = now;
@@ -2733,6 +2756,28 @@ mod tests {
         again.samples = None;
         again.outfit_changed(3.0, Some(&mut paused), &mut held);
         assert_eq!((paused, held), (true, true));
+    }
+
+    #[test]
+    fn only_a_deferred_seek_spends_the_pose_retry_budget() {
+        let (mut state, _, _) = measuring();
+        let mut control = avatar::animate::EmoteControl {
+            duration: 1.0,
+            ..default()
+        };
+        assert!(!state.wait_for_pose(&mut control, false));
+        state.pose_time = 0.5;
+        control.duration = 0.0;
+        assert!(state.wait_for_pose(&mut control, false));
+        assert_eq!(control.seek.take(), Some(0.5));
+        control.duration = 1.0;
+        control.elapsed = 0.5;
+        assert!(!state.wait_for_pose(&mut control, false));
+        control.seek = Some(0.5);
+        assert!(state.wait_for_pose(&mut control, false));
+        assert!(state.wait_for_pose(&mut control, false));
+        assert!(!state.wait_for_pose(&mut control, false));
+        assert!(!state.wait_for_pose(&mut control, true));
     }
 
     #[test]
