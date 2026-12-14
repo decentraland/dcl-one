@@ -671,6 +671,35 @@ pub fn load_cloud_strips(asset_server: &AssetServer) -> CloudStrips {
     }))
 }
 
+// A handle can resolve to an Image without CPU pixels. Never advertise an array
+// layer to wgpu until the corresponding data is present and matches its descriptor.
+fn cloud_strip_bytes(layers: &[&Image]) -> Option<Vec<u8>> {
+    let desc = &layers.first()?.texture_descriptor;
+    let size = desc.size;
+    if desc.format != TextureFormat::Rgba8Unorm || size.depth_or_array_layers != 1 {
+        return None;
+    }
+    let bytes = (size.width as usize)
+        .checked_mul(size.height as usize)?
+        .checked_mul(4)?;
+    if bytes == 0
+        || layers.iter().any(|layer| {
+            let d = &layer.texture_descriptor;
+            d.size != size
+                || d.format != desc.format
+                || d.mip_level_count != 1
+                || layer.data.as_ref().map(Vec::len) != Some(bytes)
+        })
+    {
+        return None;
+    }
+    let mut data = Vec::with_capacity(bytes.checked_mul(layers.len())?);
+    for layer in layers {
+        data.extend_from_slice(layer.data.as_deref()?);
+    }
+    Some(data)
+}
+
 /// Once the three strips have loaded, gives the sky one texture with a layer for each:
 /// repeating around the sky, held at the top and bottom rows, which are clear.
 pub fn stack_cloud_strips(
@@ -687,6 +716,10 @@ pub fn stack_cloud_strips(
     else {
         return;
     };
+    let Some(data) = cloud_strip_bytes(&layers) else {
+        // Keep the individual handles and retry on the next update.
+        return;
+    };
     let mut stacked = Image::new(
         Extent3d {
             width: layers[0].width(),
@@ -694,10 +727,7 @@ pub fn stack_cloud_strips(
             depth_or_array_layers: layers.len() as u32,
         },
         TextureDimension::D2,
-        layers
-            .iter()
-            .flat_map(|layer| layer.data.iter().flatten().copied())
-            .collect(),
+        data,
         layers[0].texture_descriptor.format,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -882,6 +912,36 @@ mod tests {
     const UP: usize = 2;
     const NORTH: usize = 4;
     const CENTRE: usize = SIZE / 2;
+
+    #[test]
+    fn cloud_strip_upload_needs_every_rgba_layer() {
+        let mut strip = Image::new_fill(
+            Extent3d {
+                width: 1024,
+                height: 128,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 1, 2, 3],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        let mut pending = strip.clone();
+        pending.data = None;
+        assert!(cloud_strip_bytes(&[&strip, &pending, &pending]).is_none());
+        assert!(cloud_strip_bytes(&[&strip, &pending, &strip]).is_none());
+        pending.data = strip.data.clone();
+        assert_eq!(
+            cloud_strip_bytes(&[&strip, &pending, &strip])
+                .unwrap()
+                .len(),
+            3 * 524288
+        );
+        pending.data.as_mut().unwrap().pop();
+        assert!(cloud_strip_bytes(&[&strip, &pending, &strip]).is_none());
+        strip.texture_descriptor.size.width /= 2;
+        assert!(cloud_strip_bytes(&[&strip, &strip, &strip]).is_none());
+    }
 
     #[test]
     fn colour_conversions() {
