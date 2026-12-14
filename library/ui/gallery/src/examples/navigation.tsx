@@ -233,7 +233,7 @@ function stay(event: MouseEvent) {
   if ((event.target as Element).closest('a')) event.preventDefault()
 }
 
-function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'pill' }) {
+function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'plain' | 'pill' }) {
   const [selected, setSelected] = useState('wearables')
   return (
     <TabsBar label={`${variant} tabs`} variant={variant}>
@@ -550,11 +550,11 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'Underline, compact and pill',
+        title: 'Underline, compact, plain and pill',
         note: 'Click or use the arrow keys to select a tab.',
         render: () => (
           <div className={layout.stack}>
-            {(['underline', 'compact', 'pill'] as const).map((variant) => (
+            {(['underline', 'compact', 'plain', 'pill'] as const).map((variant) => (
               <TabsVariantDemo key={variant} variant={variant} />
             ))}
           </div>
