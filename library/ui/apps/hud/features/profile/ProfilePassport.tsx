@@ -15,6 +15,9 @@ import {
   GeneralExternalLink,
   GeneralLink,
   MaskIcon,
+  MenusBlock,
+  MenusGift,
+  MenusReport,
   ProgressBar,
   ScrollThumb,
   ShopCard,
@@ -24,8 +27,8 @@ import {
   type FriendCTALabels
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Avatar, BlockUserIcon, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, ReportFlag, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
-import giftIcon from '../../assets/gifting/gift.png'
+import { Avatar, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
+import { USER_MENU_ICON } from '../profileCard/userMenu'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import callIcon from '../../assets/voice/call.png'
 import chatIcon from '../../assets/passport/chat.png'
@@ -706,27 +709,36 @@ export function ProfilePassport({
     fn(profile.address)
   }
   if (!isSelf && onJump != null) {
-    options.push({ label: 'Jump to Location', icon: <img src={jumpInIcon} alt="" width={16} height={16} />, onClick: pick(onJump) })
+    options.push({ label: 'Jump to Location', icon: <img src={jumpInIcon} alt="" width={USER_MENU_ICON} height={USER_MENU_ICON} />, onClick: pick(onJump) })
   }
-  if (!isSelf && onGift != null) options.push({ label: 'Gift', icon: <MaskIcon src={giftIcon} size={16} />, onClick: pick(onGift) })
+  if (!isSelf && onGift != null) options.push({ label: 'Gift', icon: <MenusGift size={USER_MENU_ICON} />, onClick: pick(onGift) })
   const inviteEntry = isSelf ? null : inviteSubmenuItem(inviteItems, () => setMenuOpen(false))
   if (inviteEntry != null) options.push(inviteEntry)
   // Block and Report together at the end, past a separator, as unity-explorer's passport menu
   const destructive: ContextMenuItem[] = []
   if (!isSelf && relationship !== 'blocked' && onBlock != null) {
-    destructive.push({ label: 'Block', icon: <BlockUserIcon />, danger: true, onClick: pick(onBlock) })
+    destructive.push({ label: 'Block', icon: <MenusBlock size={USER_MENU_ICON} />, danger: true, onClick: pick(onBlock) })
   }
-  if (!isSelf && onReport != null) destructive.push({ label: 'Report', icon: <ReportFlag />, danger: true, onClick: pick(onReport) })
+  if (!isSelf && onReport != null) destructive.push({ label: 'Report', icon: <MenusReport size={USER_MENU_ICON} />, danger: true, onClick: pick(onReport) })
   if (options.length > 0 && destructive.length > 0) options.push({ kind: 'separator' })
   options.push(...destructive)
+  // the head every menu on another player has, here with no friendship button: the header's own covers it
   if (options.length > 0) {
-    options.unshift({
-      kind: 'header',
-      name: base,
-      tag: claimed ? undefined : tag || undefined,
-      address: profile.address,
-      avatar: <Avatar src={profile.picture} name={base} color={nameColor} size={40} />
-    })
+    options.unshift(
+      {
+        kind: 'header',
+        type: 'profile',
+        name: base,
+        tag: claimed ? undefined : tag || undefined,
+        verified: claimed,
+        nameColor,
+        address: profile.address,
+        copyName: profile.name,
+        addressLook: 'line',
+        avatar: <Avatar src={profile.picture} name={base} color={nameColor} size={60} framed />
+      },
+      { kind: 'separator' }
+    )
   }
   const menuRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -960,7 +972,7 @@ export function ProfilePassport({
                 </Tooltip>
                 {menuOpen && (
                   <div className={styles.menu}>
-                    <ContextMenu items={options} />
+                    <ContextMenu surface="user" items={options} aria-label={`Options for ${base}`} />
                   </div>
                 )}
               </div>
