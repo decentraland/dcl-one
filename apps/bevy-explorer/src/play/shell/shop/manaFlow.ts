@@ -41,7 +41,7 @@ import {
   type ManaAttemptRecord
 } from './manaPurchase'
 import { boundedReader, deadline, manaIncluded, resolveMana, verifiedVenue } from './manaEvidence'
-import { isGaslessUnavailable, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { isGaslessUnavailable, isSignatureDeclined, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { STORAGE_REFUSED, type Ledger } from './ledger'
 import { assertWalletAccount, WalletRefusal } from './walletGuard'
 import type { Checkout, DialogSlot, ManaQuote, ManaQuotePart, Operation, Quote, QuotePart, ShellPurchaseHandlers, ShellPurchaseView, ShellShopServices, ShellShopWallet } from './purchase'
@@ -49,18 +49,25 @@ import type { Checkout, DialogSlot, ManaQuote, ManaQuotePart, Operation, Quote, 
 /** A MANA sale the chain says can no longer run: it never did. */
 const MANA_NOT_BOUGHT = "This purchase didn't go through. Nothing was bought and no MANA was spent."
 const MANA_NOT_BOUGHT_PART = 'one of its transactions didn’t go through; no MANA was spent for it.'
+const AUTHORIZE_NOT_THROUGH = "The authorization didn't go through. Try again."
 /**
  * What Authorize MANA says when its approve isn't in place. Only an answer proving nothing went says it didn't go through:
  * a lost answer (the relay may hold the signed approve) or a receipt not in yet may still land, so those say it couldn't
  * be confirmed. Either way the purchase itself hasn't gone. A decline and the relay's own limits say so.
+ *
+ * The relay's failures are read by their type, before any wording: their text is the relay's or the transport's (a
+ * "Request cancelled", a transaction "rejected"), never the wallet's, so it never reads as the buyer's decline. A decline
+ * in the wallet comes as its own type (SignatureDeclinedError, or the wallet's 4001).
  */
 export function authorizeFailure(e: unknown): string {
-  if (isRejection(e)) return 'You declined the authorization in your wallet.'
+  if (isGaslessUnavailable(e)) {
+    return relayLimitText(e) ?? (provedNotSent(e) ? AUTHORIZE_NOT_THROUGH : "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
+  }
   const limit = relayLimitText(e)
   if (limit) return limit
+  if (isSignatureDeclined(e) || isRejection(e)) return 'You declined the authorization in your wallet.'
   if (isPendingTxError(e)) return "Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment."
-  if (isGaslessUnavailable(e) && !provedNotSent(e)) return "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again."
-  return friendlyError(e, "The authorization didn't go through. Try again.")
+  return friendlyError(e, AUTHORIZE_NOT_THROUGH)
 }
 
 /** A MANA sale the relay answered, late, that it didn't send. */
