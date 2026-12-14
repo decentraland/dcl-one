@@ -324,6 +324,38 @@ describe("the Bevy avatar preview", () => {
     expect(cover()).toBeNull();
   });
 
+  test("a content error for options the stage has already left stays covered, on Bevy, without the unavailable state", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
+    const { change } = stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    change({ ...OUTFIT, emote: "wave" });
+    fromBevy({ type: "error", payload: { message: "the requested item's model could not be loaded: " + HOODIE } });
+    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
+    expect(screen.queryByTestId("unavailable")).toBeNull();
+    expect(cover()).not.toBeNull();
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(cover()).toBeNull();
+  });
+
+  test("after a content error, the next options failing with no `started` leave Bevy for good", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
+    const { change } = stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "error", payload: { message: "the requested item's model could not be loaded: " + HOODIE } });
+    expect(frame()).toBeNull();
+    change({ ...OUTFIT, urns: [HAT] });
+    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+    expect(params().get("unity")).toBe("true");
+    change(OUTFIT);
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+  });
+
   test("an error with no `started` before it is a failed start: the stage leaves Bevy for good", () => {
     primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
     const { change } = stage();
