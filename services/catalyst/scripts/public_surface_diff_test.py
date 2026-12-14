@@ -40,7 +40,7 @@ class Normalization(unittest.TestCase):
     def test_only_listed_fields_are_replaced(self):
         used = set()
         value = psd.scrub_json({"uptime": 5, "peers": [{"timestamp": 1, "address": "0xa"}]}, used)
-        self.assertEqual(value, {"uptime": "<volatile>", "peers": [{"timestamp": "<volatile>", "address": "0xa"}]})
+        self.assertEqual(value, {"uptime": "<volatile:int>", "peers": [{"timestamp": "<volatile:int>", "address": "0xa"}]})
         self.assertEqual(used, {"body field `uptime`", "body field `timestamp`"})
 
     def test_ports_and_headers(self):
@@ -51,7 +51,7 @@ class Normalization(unittest.TestCase):
         self.assertEqual(headers, ["date: <volatile>", "content-type: t"])
         self.assertIn("127.0.0.1:<port>", body)
 
-    def test_metrics_series_drops_values(self):
+    def test_metrics_series_keeps_values(self):
         text = "# HELP a b\na_total 3\nb{x=\"1\"} 2.5\n"
         self.assertEqual(psd.metrics_series(text), {"a_total": "3", 'b{x="1"}': "2.5"})
 
@@ -65,6 +65,69 @@ class Normalization(unittest.TestCase):
         self.assertIn('h_seconds_bucket{le="1"} <volatile>', out)
         self.assertIn("# TYPE a counter", out)
         self.assertEqual(len(used), 2)
+
+
+def surface(body, status=200):
+    return ([], f"status {status}\n{body}", {"status": status, "body": body.encode()})
+
+
+def metrics(text, status=200):
+    return ([], text, {"status": status, "body": text.encode()})
+
+
+def sides(base, head, base2=None):
+    return {"base": base, "head": head, "base2": base if base2 is None else base2}
+
+
+class Comparison(unittest.TestCase):
+    def test_equal_surfaces_are_identical(self):
+        s = {"GET /a": surface("x")}
+        rows, differences, noisy, _ = psd.compare_surfaces(sides(s, dict(s)))
+        self.assertEqual((differences, noisy), ([], []))
+        self.assertTrue(rows[0][3])
+
+    def test_a_surface_on_one_side_only_is_a_difference_either_way(self):
+        both = {"GET /a": surface("x")}
+        added = dict(both, **{"presence.new (rows)": surface("[]")})
+        for base, head in ((both, added), (added, both)):
+            _, differences, _, _ = psd.compare_surfaces(sides(base, head, base))
+            self.assertEqual(differences, ["presence.new (rows)"])
+
+    def test_base_unequal_to_itself_is_noise(self):
+        _, _, noisy, _ = psd.compare_surfaces(sides({"GET /a": surface("1")}, {"GET /a": surface("1")},
+                                                    {"GET /a": surface("2")}))
+        self.assertEqual(noisy, ["GET /a"])
+
+    BASE = '# TYPE a gauge\na{x="1"} 1\na{x="2"} 1\n'
+
+    def row(self, head, expect="", base=None, base_status=200, head_status=200):
+        out = psd.compare_surfaces(sides({psd.METRICS: metrics(base or self.BASE, base_status)},
+                                         {psd.METRICS: metrics(head, head_status)}), expect)
+        return out[0][0][3], out[1]
+
+    def test_identical_scrape(self):
+        self.assertEqual(self.row(self.BASE), (True, []))
+
+    def test_a_removed_label_set_is_a_difference_even_with_expected_metrics(self):
+        self.assertEqual(self.row('# TYPE a gauge\na{x="1"} 1\n', expect="^new_")[0], False)
+
+    def test_a_new_label_set_of_an_old_family_is_a_difference(self):
+        self.assertEqual(self.row(self.BASE + 'a{x="3"} 1\n', expect="^new_")[0], False)
+
+    def test_expected_new_family_passes_including_its_histogram_parts(self):
+        head = self.BASE + '# HELP new_h h\n# TYPE new_h histogram\nnew_h_bucket{le="1"} 0\nnew_h_sum 0\nnew_h_count 0\n'
+        self.assertEqual(self.row(head, expect="^new_h$")[0], True)
+        self.assertEqual(self.row(head, expect="^other")[0], False)
+        self.assertEqual(self.row(head)[0], False)
+
+    def test_a_changed_value_is_a_difference(self):
+        self.assertEqual(self.row(self.BASE.replace('x="1"} 1', 'x="1"} 2'))[0], False)
+
+    def test_a_scrape_failing_on_the_head_only_is_a_difference(self):
+        self.assertEqual(self.row("", head_status=500)[0], False)
+
+    def test_no_scrape_on_either_side_is_not_captured(self):
+        self.assertEqual(self.row("", base_status=0, head_status=0, base="")[0], "n/a")
 
 
 if __name__ == "__main__":

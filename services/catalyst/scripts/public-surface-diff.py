@@ -155,6 +155,7 @@ class Nats:
         self.send(b'CONNECT {"verbose":false,"pedantic":false,"protocol":0,"echo":false}\r\n')
         self.lock = threading.Lock()
         self.seen = {}
+        self.seen_lock = threading.Lock()
 
     def send(self, data):
         self.sock.sendall(data)
@@ -180,9 +181,14 @@ class Nats:
                 elif parts and parts[0] == b"MSG":
                     subject, length = parts[1].decode(), int(parts[-1])
                     self.file.read(length + 2)
-                    self.seen[subject] = self.seen.get(subject, 0) + 1
+                    with self.seen_lock:
+                        self.seen[subject] = self.seen.get(subject, 0) + 1
         except OSError:
             return
+
+    def snapshot(self):
+        with self.seen_lock:
+            return dict(self.seen)
 
     def close(self):
         try:
@@ -309,22 +315,35 @@ def websocket_first_frame(port):
             status = head.split(b"\r\n")[0].decode()
             frame = rest
             s.settimeout(3)
+
+            def layout(data):  # (header length, payload length) once the frame header is complete
+                if len(data) < 2:
+                    return None
+                size, header = data[1] & 0x7F, 2
+                if size == 126 and len(data) >= 4:
+                    size, header = struct.unpack_from(">H", data, 2)[0], 4
+                elif size == 127 and len(data) >= 10:
+                    size, header = struct.unpack_from(">Q", data, 2)[0], 10
+                elif size in (126, 127):
+                    return None
+                return header, size
             try:
-                while len(frame) < 2 or len(frame) < 2 + (frame[1] & 0x7F):
+                while (layout(frame) is None) or len(frame) < sum(layout(frame)):
                     chunk = s.recv(4096)
                     if not chunk:
                         break
                     frame += chunk
             except OSError:
                 pass
-            payload = frame[2:2 + (frame[1] & 0x7F)] if len(frame) >= 2 else b""
+            shape = layout(frame)
+            payload = frame[shape[0]:shape[0] + shape[1]] if shape else b""
             return {"status": status, "headers": [], "body": payload}
     except OSError as error:
         return {"status": f"error: {error.__class__.__name__}", "headers": [], "body": b""}
 
 
 def metrics_series(text):
-    """Each exposed series with its labels, values dropped: `name{labels}` -> value text."""
+    """Each exposed series: `name{labels}` -> value text."""
     series = {}
     for line in text.splitlines():
         if line and not line.startswith("#"):
@@ -342,7 +361,7 @@ def scrub_json(value, used):
         for key, item in value.items():
             if key in VOLATILE_KEYS:
                 used.add(f"body field `{key}`")
-                out[key] = "<volatile>"
+                out[key] = f"<volatile:{type(item).__name__}>"
             else:
                 out[key] = scrub_json(item, used)
         return out
@@ -358,10 +377,14 @@ def normalize(capture, ports, used):
         if key in VOLATILE_HEADERS:
             used.add(f"header `{key}`")
             value = "<volatile>"
+        for port in ports:
+            if f":{port}" in value:
+                used.add("listener port")
+                value = value.replace(f":{port}", ":<port>")
         headers.append(f"{key}: {value}")
     text = capture["body"].decode("utf-8", "replace")
     for port in ports:
-        if str(port) in text:
+        if f":{port}" in text:
             used.add("listener port")
             text = text.replace(f":{port}", ":<port>")
             # the digits of a port change the length of the body
@@ -470,9 +493,6 @@ class Services:
         if not nats_bin and not self.args.linux_container:
             sys.exit("a NATS server binary is needed: --nats-bin or ARCHIPELAGO_NATS_SERVER_BIN")
         self.nats_bin = nats_bin
-        if self.args.database_url:
-            self.admin_url = self.args.database_url
-            return
         if self.args.linux_container:  # one PostgreSQL per side, in that side's network namespace
             self.admin_url = "postgres://postgres@127.0.0.1:5432/postgres"
             return
@@ -482,20 +502,10 @@ class Services:
              "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", f"127.0.0.1:{self.pg_port}:5432",
              self.args.pg_image, "-c", "fsync=off", "-c", "max_connections=300"],
             stdout=subprocess.DEVNULL, env=dict(os.environ, MSYS_NO_PATHCONV="1"))
-        for _ in range(120):
-            ready = subprocess.run(["docker", "exec", self.container, "pg_isready", "-U", "postgres"],
-                                   capture_output=True)
-            if ready.returncode == 0:
-                time.sleep(1)  # the init server restarts once
-                if subprocess.run(["docker", "exec", self.container, "pg_isready", "-U", "postgres"],
-                                  capture_output=True).returncode == 0:
-                    break
-            time.sleep(1)
+        wait_pg(self.container)
         self.admin_url = f"postgres://postgres@127.0.0.1:{self.pg_port}/postgres"
 
     def psql(self, database, sql):
-        if not self.container:
-            sys.exit("--database-url needs psql seeding: not supported, let the tool start its own PostgreSQL")
         out = subprocess.run(["docker", "exec", "-i", self.container, "psql", "-U", "postgres", "-d", database,
                               "-At", "-v", "ON_ERROR_STOP=1"], input=sql, capture_output=True, text=True)
         if out.returncode:
@@ -505,6 +515,19 @@ class Services:
     def stop(self):
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
+
+
+def wait_pg(container):
+    """PostgreSQL answers twice in a row (the init server restarts once); fails after two minutes."""
+    streak = 0
+    for _ in range(120):
+        ready = subprocess.run(["docker", "exec", container, "psql", "-U", "postgres", "-c", "select 1"],
+                               capture_output=True).returncode == 0
+        streak = streak + 1 if ready else 0
+        if streak >= 2:
+            return
+        time.sleep(1)
+    raise RuntimeError(f"PostgreSQL in {container} did not become ready")
 
 
 def wait_for(check, seconds, what):
@@ -526,36 +549,32 @@ def capture_side(label, binary, services, args, out):
     database = f"psd_{label}".replace("-", "_")
     linux = args.linux_container
     suffix = f"{label}-{os.getpid()}"
-    containers = []
-    if linux:
-        # NODE_POSTURE=journey reaches no host but loopback, so NATS, PostgreSQL and serve of one side
-        # share the network namespace of the NATS container, which publishes the API and bus ports.
-        nats_name = f"psd-nats-{suffix}"
-        run(["docker", "run", "-d", "--name", nats_name, "-p", f"127.0.0.1:{nats_port}:4222",
-             "-p", f"127.0.0.1:{api}:{api}", args.nats_image], stdout=subprocess.DEVNULL)
-        containers.append(nats_name)
-        pg_name = f"psd-pg-{suffix}"
-        run(["docker", "run", "-d", "--name", pg_name, "--network", f"container:{nats_name}",
-             "--tmpfs", "/var/lib/postgresql", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", args.pg_image,
-             "-c", "fsync=off", "-c", "max_connections=300"], stdout=subprocess.DEVNULL)
-        containers.append(pg_name)
-        for _ in range(120):
-            if subprocess.run(["docker", "exec", pg_name, "psql", "-U", "postgres", "-c", "select 1"],
-                              capture_output=True).returncode == 0:
-                break
-            time.sleep(1)
-        services.container = pg_name
-        procs = []
-    else:
-        services.psql("postgres", f"CREATE DATABASE {database};")
-        nats = subprocess.Popen([services.nats_bin, "-a", "127.0.0.1", "-p", str(nats_port)],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        procs = [nats]
-    if linux:
-        services.psql("postgres", f"CREATE DATABASE {database};")
-    url = services.admin_url.rsplit("/", 1)[0] + "/" + database
-    log = (out / f"{label}-serve.log").open("wb")
+    containers, procs = [], []
+    log = watcher = publisher = feeder = None
     try:
+        if linux:
+            # NODE_POSTURE=journey reaches no host but loopback, so NATS, PostgreSQL and serve of one side
+            # share the network namespace of the NATS container, which publishes the API and bus ports.
+            nats_name = f"psd-nats-{suffix}"
+            run(["docker", "run", "-d", "--name", nats_name, "-p", f"127.0.0.1:{nats_port}:4222",
+                 "-p", f"127.0.0.1:{api}:{api}", args.nats_image], stdout=subprocess.DEVNULL)
+            containers.append(nats_name)
+            pg_name = f"psd-pg-{suffix}"
+            run(["docker", "run", "-d", "--name", pg_name, "--network", f"container:{nats_name}",
+                 "--tmpfs", "/var/lib/postgresql", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", args.pg_image,
+                 "-c", "fsync=off", "-c", "max_connections=300"], stdout=subprocess.DEVNULL)
+            containers.append(pg_name)
+            wait_pg(pg_name)
+            services.container = pg_name
+        else:
+            services.psql("postgres", f"CREATE DATABASE {database};")
+            nats = subprocess.Popen([services.nats_bin, "-a", "127.0.0.1", "-p", str(nats_port)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            procs.append(nats)
+        if linux:
+            services.psql("postgres", f"CREATE DATABASE {database};")
+        url = services.admin_url.rsplit("/", 1)[0] + "/" + database
+        log = (out / f"{label}-serve.log").open("wb")
         wait_for(lambda: socket.create_connection(("127.0.0.1", nats_port), timeout=1).close() or True, 20, "NATS")
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME") if k in os.environ}
         if linux:
@@ -656,17 +675,22 @@ def capture_side(label, binary, services, args, out):
                                            f"AND table_name='{table}' AND column_name='snapshot_id';").strip():
                 where = f"WHERE t.snapshot_id = {latest}"
             rows = services.psql(database, (
-                "SELECT coalesce(jsonb_agg(DISTINCT r),'[]') FROM (SELECT to_jsonb(t) - "
+                "SELECT coalesce(jsonb_agg(r ORDER BY r::text),'[]') FROM (SELECT to_jsonb(t) - "
                 f"ARRAY['id','snapshot_id','taken_at','created_at','updated_at'] AS r FROM presence.{table} t {where}) q;"))
             raw[f"presence.{table} (rows)"] = {"status": 200, "headers": [], "body": rows.strip().encode()}
         feeder.stop.set()
-        subjects = {re.sub(r"^_INBOX\..*", "_INBOX.<id>", s): n for s, n in watcher.seen.items()
+        subjects = {re.sub(r"^_INBOX\..*", "_INBOX.<id>", s): n for s, n in watcher.snapshot().items()
                     if s != SNAPSHOTS_SUBJECT}
         raw["NATS subjects serve published"] = {"status": 200, "headers": [], "body": json.dumps(sorted(subjects)).encode()}
         watcher.close()
         publisher.close()
         return raw, [api, metrics, nats_port]
     finally:
+        if feeder:
+            feeder.stop.set()
+        for client in (watcher, publisher):
+            if client:
+                client.close()
         for name in containers:
             if name.startswith("psd-serve-"):
                 with open(out / f"{label}-serve.log", "wb") as f:
@@ -680,7 +704,8 @@ def capture_side(label, binary, services, args, out):
                     proc.wait(10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-        log.close()
+        if log:
+            log.close()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -737,6 +762,62 @@ def summary(headers, body, capture):
     return f"{status} · {len(capture['body'])} B · {digest(headers, body)} · `{flat[:48].replace('|', '/')}`".replace("``", "")
 
 
+ABSENT = ([], "<absent>", {"status": "absent", "body": b""})
+METRICS = "GET /metrics (series)"
+
+
+def metrics_row(b, h, expect):
+    """(before, after, same, note, added series) for the scrape of the base and of the head."""
+    ok_b, ok_h = b[2]["status"] == 200, h[2]["status"] == 200
+    if not ok_b and not ok_h:
+        return ("not captured", "not captured", "n/a",
+                f"scrape not captured ({b[2]['status']}/{h[2]['status']}); see the declared families row", [])
+    if ok_b != ok_h:
+        return (f"{b[2]['status']}", f"{h[2]['status']}", False, "the scrape failed on one side only", [])
+    before, after = metrics_series(b[1]), metrics_series(h[1])
+    family = lambda k: re.sub(r"\{.*", "", k)
+    base_name = lambda n: re.sub(r"_(bucket|count|sum)$", "", n)
+    added = sorted({family(k) for k in after} - {family(k) for k in before})
+    removed_families = sorted({family(k) for k in before} - {family(k) for k in after})
+    new = set(added) | {base_name(n) for n in added}
+    series_added = sorted(set(after) - set(before))
+    series_removed = sorted(set(before) - set(after))
+    stray_added = [k for k in series_added if family(k) not in added]  # a new label set of an old family
+    changed = sorted(k for k in before if k in after and before[k] != after[k])
+    meta = lambda t: {line for line in t.splitlines() if line.startswith("# ")}
+    meta_changed = sorted(line for line in meta(b[1]) ^ meta(h[1]) if not any(f" {n} " in line + " " for n in new))
+    unexpected = [n for n in added if not (expect and (re.search(expect, n) or re.search(expect, base_name(n))))]
+    same = not (series_removed or stray_added or changed or meta_changed or unexpected)
+    note = (f"added families: {', '.join(added) or 'none'}; removed families: {', '.join(removed_families) or 'none'}; "
+            f"removed series: {len(series_removed)}; new label sets of existing families: {len(stray_added)}; "
+            f"changed values: {', '.join(changed) or 'none'}; changed HELP/TYPE: {', '.join(meta_changed) or 'none'}")
+    if unexpected:
+        note += f" (unexpected additions: {', '.join(unexpected)})"
+    return f"{len(before)} series", f"{len(after)} series", same, note, series_added
+
+
+def compare_surfaces(norm, expect_metrics=""):
+    """Rows (surface, before, after, same, note), the differing surfaces and those where the base is not
+    equal to itself, over the union of surfaces any side captured: one captured by a side only differs."""
+    names = list(dict.fromkeys(n for label in ("base", "head", "base2") for n in norm.get(label, {})))
+    rows, differences, noisy, metrics_added = [], [], [], []
+    for name in names:
+        b, h = norm["base"].get(name, ABSENT), norm["head"].get(name, ABSENT)
+        if "base2" in norm and (b[0], b[1]) != (norm["base2"].get(name, ABSENT)[0], norm["base2"].get(name, ABSENT)[1]):
+            noisy.append(name)
+        same, note = (b[0], b[1]) == (h[0], h[1]), ""
+        if name == METRICS and b is not ABSENT and h is not ABSENT:
+            before, after, same, note, metrics_added = metrics_row(b, h, expect_metrics)
+            rows.append((name, before, after, same, note))
+        else:
+            if b is ABSENT or h is ABSENT:
+                note = "captured on one side only"
+            rows.append((name, summary(*b), summary(*h), same, note))
+        if same is not True and same != "n/a":
+            differences.append(name)
+    return rows, differences, noisy, metrics_added
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--head", required=True, help="revision to prove (PR head SHA or ref)")
@@ -746,7 +827,6 @@ def main():
     parser.add_argument("--work", help="where the detached worktrees live (short path on Windows)")
     parser.add_argument("--scratch", default=tempfile.gettempdir(), help="temporary serve data")
     parser.add_argument("--nats-bin", help="nats-server binary (or ARCHIPELAGO_NATS_SERVER_BIN)")
-    parser.add_argument("--database-url", help="unsupported with seeding; let the tool start PostgreSQL")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--linux-container", action="store_true",
                         help="build and run catalyst in Linux containers (a real /metrics scrape, also on Windows)")
@@ -758,7 +838,6 @@ def main():
     parser.add_argument("--rebuild", action="store_true", help="build again even when a binary for the SHA exists")
     parser.add_argument("--no-noise-check", action="store_true", help="skip the second base run")
     parser.add_argument("--expect-metrics", default="", help="regex of series names the head is expected to add")
-    parser.add_argument("--keep-worktrees", action="store_true")
     args = parser.parse_args()
 
     def rev(ref):
@@ -818,45 +897,9 @@ def main():
     for label, raw in raws.items():
         norm[label], u = normalized(raw, ports)
         used |= u
-    names = list(norm["head"])
-    rows, differences, noisy = [], [], []
-    for name in names:
-        b, h = norm["base"][name], norm["head"][name]
-        if "base2" in norm and (b[0], b[1]) != (norm["base2"][name][0], norm["base2"][name][1]) \
-                and not (name == "GET /metrics (series)" and b[2]["status"] != 200):
-            noisy.append(name)
-        same = (b[0], b[1]) == (h[0], h[1])
-        note = ""
-        if name == "GET /metrics (series)":
-            if b[2]["status"] != 200 or h[2]["status"] != 200:
-                note = f"scrape not captured on this host ({b[2]['status']}/{h[2]['status']}); see the declared families row"
-                same = True
-                rows.append((name, "not captured", "not captured", "n/a", note))
-                continue
-            before, after = metrics_series(b[1]), metrics_series(h[1])
-            families = lambda s: {re.sub(r"\{.*", "", k) for k in s}
-            added, removed = sorted(families(after) - families(before)), sorted(families(before) - families(after))
-            labels_added = sorted(set(after) - set(before))
-            changed = sorted(k for k in before if k in after and before[k] != after[k])
-            meta = lambda t: {l for l in t.splitlines() if l.startswith("# ")}
-            new_families = set(added) | {re.sub(r"_(bucket|count|sum)$", "", n) for n in added}
-            meta_changed = sorted(l for l in meta(b[1]) ^ meta(h[1])
-                                  if not any(f" {n} " in l + " " for n in new_families))
-            same = not (added or removed or labels_added or set(before) - set(after) or changed or meta_changed)
-            b = ([], f"{len(before)} series", b[2])
-            h = ([], f"{len(after)} series", h[2])
-            note = (f"added families: {', '.join(added) or 'none'}; removed: {', '.join(removed) or 'none'}; "
-                    f"changed values: {', '.join(changed) or 'none'}; changed HELP/TYPE: {', '.join(meta_changed) or 'none'}")
-            if added and args.expect_metrics:
-                unexpected = [n for n in added if not re.search(args.expect_metrics, n)]
-                note += f" (unexpected additions: {', '.join(unexpected) or 'none'})"
-                same = not unexpected and not removed and not changed and not meta_changed
-                labels_added = [k for k in labels_added if re.sub(r"\{.*", "", k) in new_families or True]
-            (out / "metrics-added.txt").write_text("\n".join(labels_added) + "\n")
-        rows.append((name, summary(*b) if name != "GET /metrics (series)" else b[1], summary(*h) if name != "GET /metrics (series)" else h[1], same, note))
-        if not same:
-            differences.append(name)
-    scraped = norm["head"]["GET /metrics (series)"][2]["status"] == 200 and norm["base"]["GET /metrics (series)"][2]["status"] == 200
+    rows, differences, noisy, metrics_added = compare_surfaces(norm, args.expect_metrics)
+    (out / "metrics-added.txt").write_text("\n".join(metrics_added) + "\n")
+    scraped = any(r[0] == "GET /metrics (series)" and r[3] != "n/a" for r in rows)
     before_f, after_f = declared_families(trees[base]), declared_families(trees[head])
     added_f, removed_f = sorted(after_f - before_f), sorted(before_f - after_f)
     note = f"added: {', '.join(added_f) or 'none'}; removed: {', '.join(removed_f) or 'none'}"
@@ -883,13 +926,10 @@ def main():
     import difflib
     with (out / "diff.txt").open("w") as f:
         for name in differences:
-            if name not in norm["base"]:
-                f.write(f"=== {name}\n")
-                continue
-            b, h = norm["base"][name], norm["head"][name]
+            b, h = norm["base"].get(name, ABSENT), norm["head"].get(name, ABSENT)
             f.write(f"=== {name}\n")
-            f.writelines(difflib.unified_diff((b[0] + b[1].split("\n")), (h[0] + h[1].split("\n")), "base", "head", lineterm="\n"))
-            f.write("\n")
+            f.write("\n".join(difflib.unified_diff(b[0] + b[1].split("\n"), h[0] + h[1].split("\n"),
+                                                    "base", "head", lineterm="")) + "\n")
     (out / "normalized-fields.txt").write_text("\n".join(sorted(used)) + "\n")
     meta = {"base": base, "head": head, "surfaces": len(rows), "different": differences, "noisy": noisy,
             "normalized": sorted(used), "notes": NOTES, "seconds": round(time.time() - started)}
@@ -901,9 +941,8 @@ def main():
     if noisy:
         print("NOISE: base differs from itself on", noisy, "- extend the volatile lists, the comparison is not trustworthy")
     print(f"captures: {out}\nelapsed {meta['seconds']} s; different surfaces: {len(differences)}")
-    if not args.keep_worktrees:
-        pass  # worktrees are cached by SHA for the next run; remove with `git worktree remove`
-    return 1 if noisy else 0
+    # 1: the base differs from itself (the comparison is not trustworthy); 2: base and head differ
+    return 1 if noisy else (2 if differences else 0)
 
 
 if __name__ == "__main__":

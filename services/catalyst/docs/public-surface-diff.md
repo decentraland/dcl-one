@@ -38,7 +38,7 @@ follow each to its public output:
 | `/about`, `/lambdas/explore/realms`, `/realm-provider-ea/*`: `usersCount`, `userCount`, parcels | yes | `content/src/about_comms.rs`, `explore/src/api/realm_provider.rs`, `comms/src/stats/mod.rs` (`CommsCore`) |
 | `/presence/current*`, the presence archive tables | yes: the collector runs every 2 s | `src/presence/collector.rs`, `src/presence/sources.rs` |
 | `/health`, `/live-data` | yes | `src/serve_routes.rs` |
-| Subjects `serve` publishes on the bus | yes: the set of subjects, payloads not compared | `comms/src/gatekeeper/bus.rs` |
+| Subjects `serve` publishes on the bus | yes: the set of subjects after startup and seeding (the watcher subscribes then), payloads not compared | `comms/src/gatekeeper/bus.rs` |
 | Metric series | the `/metrics` scrape in Linux mode; declared families from source on a native Windows run | `comms/src/metrics/declarations.rs` |
 | Pulse server and client protocol, `/ws` signed session messages, gatekeeper and social RPC | no | needs its own proof |
 
@@ -139,7 +139,7 @@ fixture.
 - A row that differs is a finding. Read `diff.txt`, decide whether the change is intended, and
   either fix it or mark the row intended with the reference that rules it (an ADR, or the PR's
   stated change). Do not widen the normalization to make a row pass.
-- Exit status 1 means the base was not equal to itself; any other difference is in the table.
+- Exit status 1 means the base was not equal to itself, 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, or a scrape that failed on one side only), 0 that every difference is an expected addition.
 - Check the "Notes" the script prints for files it does not drive.
 
 ## The PR description table
