@@ -37,57 +37,22 @@
 .link:hover {
   color: var(--dcl-brand-melon);
 }
-.header {
+.navigation {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: var(--dcl-bg-page);
 }
-.navbar {
-  max-width: 1440px;
-  min-height: 92px;
-  margin: auto;
-  padding: 0 var(--dcl-space-48);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--dcl-space-24);
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: var(--dcl-space-12);
+.wordmark {
   flex-shrink: 0;
+  color: inherit;
+  text-decoration: none;
   font-size: var(--dcl-font-size-body-md);
   line-height: 1.25;
 }
-.brand .link {
-  text-decoration: none;
-}
-.brand svg {
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  display: block;
-}
-.brand small {
+.wordmark small {
   display: block;
   font-size: var(--dcl-font-size-body-xs);
   color: var(--dcl-text-secondary);
-}
-.desktopLinks {
-  display: flex;
-  align-items: center;
-  gap: var(--dcl-space-32);
-  font-size: var(--dcl-font-size-body-md);
-}
-.desktopLinks .link {
-  text-decoration: none;
-  white-space: nowrap;
-}
-.menuToggle,
-.mobileLinks {
-  display: none;
 }
 .inner {
   position: relative;
@@ -123,25 +88,6 @@
     color-mix(in srgb, var(--dcl-bg-page) 55%, transparent) 45%,
     color-mix(in srgb, var(--dcl-brand-purple) 75%, transparent)
   );
-}
-.eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
-  padding: 6px var(--dcl-space-12);
-  border: 1px solid var(--dcl-border-subtle);
-  border-radius: var(--dcl-radius-full);
-  font-size: var(--dcl-font-size-body-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  background: color-mix(in srgb, var(--dcl-neutrals-snow) 8%, transparent);
-}
-.eyebrow::before {
-  content: '';
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dcl-brand-ruby);
 }
 .title {
   margin-top: var(--dcl-space-24);
@@ -403,32 +349,7 @@
 .faq h2 {
   margin-bottom: var(--dcl-space-32);
 }
-@media (max-width: 1199px) {
-  .desktopLinks {
-    gap: var(--dcl-space-16);
-  }
-  .navbar {
-    padding: 0 var(--dcl-space-24);
-    gap: var(--dcl-space-16);
-  }
-}
 @media (max-width: 991px) {
-  .desktopLinks,
-  .desktopCta {
-    display: none;
-  }
-  .menuToggle {
-    display: block;
-  }
-  .navbar {
-    min-height: 64px;
-  }
-  .mobileLinks {
-    display: flex;
-    flex-direction: column;
-    gap: var(--dcl-space-16);
-    padding: var(--dcl-space-24);
-  }
   .section,
   .hero {
     scroll-margin-top: 72px;

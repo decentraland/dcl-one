@@ -174,10 +174,16 @@ describe("/creator-fund", () => {
     const toggle = screen.getByRole("button", { name: "Open menu" });
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const menu = document.getElementById("creator-fund-menu")!;
+    const menu = screen.getByRole("dialog");
+    expect(
+      within(menu)
+        .getByRole("link", { name: "Join from Creator Hub" })
+        .getAttribute("href"),
+    ).toBe("/download/creator-hub");
     await user.click(within(menu).getByRole("link", { name: "Dates" }));
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(document.getElementById("creator-fund-menu")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("sets the social card and canonical address", () => {

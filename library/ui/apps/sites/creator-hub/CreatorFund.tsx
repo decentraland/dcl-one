@@ -1,7 +1,8 @@
-import { useState } from 'react'
 import { AnimatedBackground } from '../../../components/AnimatedBackground/AnimatedBackground'
 import { Button } from '../../../components/Button/Button'
 import { DclLogo } from '../../../components/DclLogo/DclLogo'
+import { NavBar, type NavBarSection } from '../../../components/NavBar/NavBar'
+import { Tag } from '../../../components/Tag/Tag'
 import {
   GeneralCheck,
   GeneralPlayers,
@@ -24,6 +25,11 @@ const sections = [
   ['dates', 'Dates'],
   ['faq', 'FAQ']
 ] as const
+const navigation: readonly NavBarSection[] = [
+  ...sections.map(([id, label]) => ({ label, href: `#${id}` })),
+  { label: 'Rules', href: RULES, target: '_blank' },
+  { label: 'Terms', href: TERMS, target: '_blank' }
+]
 const scenes = [
   ['Genesis Plaza', 'scene-genesis-plaza-1I4VaoWT.jpg'],
   ['Cryocene', 'scene-cryocene-ns_DnKl0.jpg'],
@@ -67,78 +73,25 @@ export function CreatorFund({
   contactPrompt,
   googlePlayHref
 }: CreatorFundProps) {
-  const [menuOpen, setMenuOpen] = useState(false)
   const mobile = useMediaQuery('(max-width: 767px)')
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)', true)
-  const navLinks = (
-    <>
-      {sections.map(([id, label]) => (
-        <a className={styles.link} key={id} href={`#${id}`} onClick={() => setMenuOpen(false)}>
-          {label}
-        </a>
-      ))}
-      <a
-        className={styles.link}
-        href={RULES}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={() => setMenuOpen(false)}
-      >
-        Rules
-      </a>
-      <a
-        className={styles.link}
-        href={TERMS}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={() => setMenuOpen(false)}
-      >
-        Terms
-      </a>
-    </>
-  )
   return (
     <div className={styles.root}>
-      <header className={styles.header}>
-        <div className={styles.navbar}>
-          <div className={styles.brand}>
-            <a className={styles.link} href="/" aria-label="Visit Decentraland">
-              <DclLogo size={40} />
-            </a>
-            <a className={styles.link} href="#overview">
-              <strong>Creator Fund</strong>
-              <small>by Decentraland</small>
-            </a>
-          </div>
-          <nav className={styles.desktopLinks} aria-label="Creator Fund sections">
-            {navLinks}
-          </nav>
-          <div className={styles.desktopCta}>
-            <JoinButton />
-          </div>
-          <div className={styles.menuToggle}>
-            <Button
-              variant="secondary"
-              size="sm"
-              aria-expanded={menuOpen}
-              aria-controls="creator-fund-menu"
-              onClick={() => setMenuOpen(!menuOpen)}
-            >
-              {menuOpen ? 'Close menu' : 'Open menu'}
-            </Button>
-          </div>
-        </div>
-        {menuOpen && (
-          <nav
-            id="creator-fund-menu"
-            className={styles.mobileLinks}
-            aria-label="Creator Fund sections"
-          >
-            {navLinks}
-            <JoinButton />
-          </nav>
-        )}
-      </header>
+      <NavBar
+        className={styles.navigation}
+        logoHref="/"
+        density="compact"
+        labels={{ navigation: 'Creator Fund sections', home: 'Visit Decentraland' }}
+        brand={
+          <a className={styles.wordmark} href="#overview">
+            <strong>Creator Fund</strong>
+            <small>by Decentraland</small>
+          </a>
+        }
+        sections={navigation}
+        accountControl={<JoinButton />}
+        signIn={{ href: HUB }}
+      />
       <main>
         <section id="overview" className={styles.hero}>
           <video
@@ -168,7 +121,16 @@ export function CreatorFund({
           </video>
           <div className={styles.heroOverlay} />
           <div className={styles.inner}>
-            <span className={styles.eyebrow}>Beta starts Nov 15</span>
+            <Tag
+              variant="label"
+              icon={
+                <svg viewBox="0 0 18 18" fill="var(--dcl-brand-ruby)" aria-hidden="true">
+                  <circle cx="9" cy="9" r="4" />
+                </svg>
+              }
+            >
+              Beta starts Nov 15
+            </Tag>
             <h1 className={styles.title}>
               Creator Fund <br />
               <span className={styles.highlight}>Earn In Decentraland.</span>
