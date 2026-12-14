@@ -5507,6 +5507,10 @@
           "kind": "regular"
         },
         {
+          "name": "BadgeModel.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "NameEditModal.module.css",
           "kind": "regular"
         },
@@ -6023,6 +6027,10 @@
         },
         {
           "name": "backpackModal.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "badgeModel.test.tsx",
           "kind": "regular"
         },
         {
@@ -13758,7 +13766,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
-      "sha256": "6998d18407637d3f47d36cd8dffc303c0d9765e28b1ec3bf0d8c39e0c6cdb33c"
+      "sha256": "a6b5f7662bda4640c37e444eac6d599cf27aaa362298274595c4ffa1e3153655"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/project.ts",
@@ -14094,7 +14102,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
-      "sha256": "6f11c53f862644ae9e4da796f4703f7010b8e48555f58e3b94fd0fd403ed60ca"
+      "sha256": "baf77ab3e2c644b13c1f97752e7dbb8d7c271c13c7baf4cfb1ac0f7dffd1e77e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -14516,7 +14524,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "12f6524bfc4f539f4faf2ebaa2d54bb9ae928dc2ca48aa760d90d2f1ff757881"
+      "sha256": "2f84faccd13a240d7a5e6a93c5a91ebd2a75a337035c1d8faa5e9eaa2e6e56cd"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14556,7 +14564,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "e2249c658cf844a682aad37e0505f5490be3d167cb226f20b9f939e4e2f038d9"
+      "sha256": "db5b8c217b4ec1def82918b23aaf8ab9d558511ea82ffe9916d09a0deef7c901"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -18223,6 +18231,10 @@
       "sha256": "f562e998f36902a7069a8288e0b093be6a6a984234fc6530a9f558463a2b530a"
     },
     {
+      "path": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "sha256": "1723a1618d9bbbe5fb29aa6aa350deb2e806563c2e073180c13249531f22e7a7"
+    },
+    {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.module.css",
       "sha256": "f8b315584a2c3cbbcfb82a96fb5a04aa81e7b5fc12497eae797e81568b91db0b"
     },
@@ -18260,11 +18272,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "c405c159effe0b49be1b76770fdc98516e9aec34275b6843351bed7595dc0a7f"
+      "sha256": "c1e3ae35de93fd1124a1d7d41e9f515fdbe1eebf653c6773fbdc8b4939135af3"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "407bf1a022c0ba4bd360f48f7f9c3d9bee07099249fdb241b3cef097765acc79"
+      "sha256": "8bba6a183fb1dc82b94a6da7b2f55e529293d4b7b2f3a26439135d31e92b89d8"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -18661,6 +18673,10 @@
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "sha256": "f21d9198421ac81f57ee14398efe4c349f97f34b9ab0759e699960dca4407c86"
+    },
+    {
+      "path": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "sha256": "09d3cb68ea1cfa2250f779f714c9702ca9a875e2b49a922084f975f99bedf79c"
     },
     {
       "path": "library/ui/apps/hud/test/bindingLabels.bench.ts",
@@ -48163,6 +48179,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
       "to": "library/explorer-core/engine/profileEdit.ts",
       "kind": "native:runtime"
@@ -49105,6 +49151,21 @@
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/ui/apps/hud/features/gallery/PassportPhotos.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
       "kind": "test:runtime"
     },
     {
@@ -55330,6 +55391,96 @@
     {
       "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "kind": "test:runtime"
     },
     {
@@ -94199,6 +94350,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
       "kind": "type"
     },
@@ -94595,6 +94751,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/badgeModel.test.tsx",
       "kind": "type"
     },
     {

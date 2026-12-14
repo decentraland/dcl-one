@@ -1617,6 +1617,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
+- **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
+  keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
+  its 3D textures on a plane under one point light, floats and turns in the idle loop while
+  unlocked, rests while locked (and with reduced motion), and holds a spinner while its textures
+  load, a tiered badge's until its tiers arrive. It is a WebGL2 canvas in the HUD, not an engine
+  render as the passport's avatar is: one lit plane needs no scene, camera or cut-out of the
+  engine's, and the hero stays a plain part of the page on every host. The cost is the desktop
+  app, whose HUD browser runs with the GPU off and so always shows the flat picture. Three things
+  differ. unity-explorer's preview takes
+  its ambient light and reflections from the world it renders in; here they are a fixed soft
+  gradient, so a metallic badge can read brighter or darker. A locked badge there is its image at
+  20% alpha; here it keeps the passport's locked style (grayscale, dimmed), so the hero matches the
+  grid's locked cards. The colour is written straight out, with no tonemapping or other
+  post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
+  the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
 - **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
   an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
   its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
@@ -1960,9 +1975,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own velocity choice). Remote avatars get this exit only when the animation reaches them
   before the emote's stop. The sender ends a
   looping emote with an explicit stop over Pulse within a frame or two, which the receiver
-  applies at once, while the receiver holds a scene animation about one packet interval so it
-  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
-  the transition of the clip the avatar already holds.
+  applies at once, while the receiver holds a scene animation back so it lands with the
+  interpolated body: where the Pulse server carries the animation it plays at its server time, the
+  playback delay behind, and otherwise about one packet interval after it arrives. When the stop
+  arrives first, the remote
+  emote fades out over the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

@@ -18,8 +18,11 @@
 //! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. On
 //! the far tier, which sends no blend, it comes from that velocity: the path's derivative at the
 //! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
-//! The scene's movement clip is still applied from the newest received state, not from the
-//! playhead.
+//! A scene's clip that came with a Pulse state plays when the playhead reaches that state
+//! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
+//! applied from the newest received state, not from the playhead.
+
+use std::collections::VecDeque;
 
 use bevy::{
     ecs::entity::EntityHashMap,
@@ -51,7 +54,8 @@ use crate::{
 };
 use comms::{
     global_crdt::{
-        process_transport_updates, ForeignPlayer, PlayerPositionEvent, PlayerSceneAnimEvent,
+        process_transport_updates, ForeignPlayer, ForeignSceneAnim, PlayerPositionEvent,
+        PlayerSceneAnimEvent, PulseCarriesSceneAnimation,
     },
     pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
@@ -167,6 +171,7 @@ pub(crate) fn add_playback_systems(app: &mut App) {
     app.add_event::<SilenceProbe>();
     app.init_resource::<PulseClock>()
         .init_resource::<RemotePlayback>()
+        .init_resource::<PulseCarriesSceneAnimation>()
         .add_systems(
             Update,
             (
@@ -503,6 +508,18 @@ impl RemoteTimeline {
         self.sampler.tune(playback.shaping);
     }
 
+    /// Whether `sample` is on another clock than the states kept: of another clock epoch, or more
+    /// than [`CLOCK_ROLLBACK_SECS`] behind the newest. A clip change's state is never that far
+    /// behind by a restarted clock: it is late because the key of its clip was, and keeps its
+    /// time however long that took.
+    fn starts_new_clock(&self, sample: &Sample) -> bool {
+        self.newest.is_some_and(|newest| {
+            newest.sample.clock_epoch != sample.clock_epoch
+                || (sample.kind != SampleKind::Change
+                    && sample.server_secs < newest.sample.server_secs - CLOCK_ROLLBACK_SECS)
+        })
+    }
+
     /// Takes in one received state, `frame_dt_real` being the real length of the frame that
     /// decoded it and `pulse_clock` the Pulse clock's floor. Returns whether it is the newest
     /// state now: newer than every kept one, or the newest one's tick sent again.
@@ -517,11 +534,7 @@ impl RemoteTimeline {
         pulse_clock: &mut PulseClock,
     ) -> bool {
         let mut sample = received.sample;
-        let new_clock = self.newest.is_some_and(|newest| {
-            newest.sample.clock_epoch != sample.clock_epoch
-                || sample.server_secs < newest.sample.server_secs - CLOCK_ROLLBACK_SECS
-        });
-        if new_clock {
+        if self.starts_new_clock(&sample) {
             self.sender_clock = ClockFloor::default();
             self.buffer.reset(self.cadence.tier());
             self.cadence.restart();
@@ -706,6 +719,7 @@ fn sample_kind(kind: PulseSampleKind) -> SampleKind {
         PulseSampleKind::Teleport => SampleKind::Teleport,
         PulseSampleKind::Join => SampleKind::Join,
         PulseSampleKind::Replay => SampleKind::Replay,
+        PulseSampleKind::Change => SampleKind::Change,
     }
 }
 
@@ -776,12 +790,20 @@ impl Cadence {
     }
 }
 
-/// Pending scene-driven animation for a foreign player, fed by [`PlayerSceneAnimEvent`] (which rides
+/// Pending scene-driven animation for a foreign player.
+///
+/// While the Pulse server carries the animation, each update comes with the Pulse state it was
+/// made at ([`PlayerPositionEvent::scene_anim`]) and waits in `timed` for the playhead to reach
+/// that state: the clip starts with the body where the player started it.
+///
+/// Otherwise it is fed by [`PlayerSceneAnimEvent`] (which rides
 /// LiveKit, separate from the Pulse position stream) and applied in sync with the position packet
 /// whose motion it belongs to, so the clip starts/stops with the visible avatar. Ordering/dedup is
 /// already done in `global_crdt` (by the sender's sequence), so events arrive here in order.
 #[derive(Component, Default)]
 struct PendingSceneAnim {
+    /// The updates Pulse states brought, in arrival order, each with the server time it plays at.
+    timed: VecDeque<(f64, ForeignSceneAnim)>,
     /// The animation awaiting its movement trigger (`None` = clear). Fired in sync with the position
     /// packet whose motion it belongs to: the next packet arms it ([`fire_on_next_movement`]) and the
     /// one after fires it, delaying the clip by ~one packet interval so it lands with the delayed
@@ -803,6 +825,49 @@ struct PendingSceneAnim {
     animated: bool,
 }
 
+impl PendingSceneAnim {
+    /// Queues the update a Pulse state brought, to play at that state's server time `stamp`.
+    /// Updates play in arrival order.
+    fn queue(&mut self, stamp: f64, anim: &ForeignSceneAnim) {
+        let stamp = self
+            .timed
+            .back()
+            .map_or(stamp, |(last, _)| stamp.max(*last));
+        self.timed.push_back((stamp, anim.clone()));
+        self.animated |= anim.anim.is_some();
+    }
+
+    /// A state started a new clock, which the times of the updates still queued mean nothing on:
+    /// they play now.
+    fn play_queued_now(&mut self) {
+        for (stamp, _) in &mut self.timed {
+            *stamp = f64::NEG_INFINITY;
+        }
+    }
+
+    /// The queued updates due by server time `t_play`, as one: the last one's clip, with the
+    /// sounds of every one since the last that played no clip and, if it plays the same clip, an
+    /// earlier seek it does not replace.
+    fn take_due(&mut self, t_play: f64) -> Option<ForeignSceneAnim> {
+        let mut due: Option<ForeignSceneAnim> = None;
+        while self.timed.front().is_some_and(|(at, _)| *at <= t_play) {
+            let (_, mut next) = self.timed.pop_front()?;
+            if let (Some(Some(earlier)), Some(later)) =
+                (due.as_ref().map(|d| d.anim.as_ref()), next.anim.as_mut())
+            {
+                if earlier.urn == later.urn {
+                    later.seek = later.seek.or(earlier.seek);
+                }
+                let mut sounds = earlier.sounds.clone();
+                sounds.append(&mut later.sounds);
+                later.sounds = sounds;
+            }
+            due = Some(next);
+        }
+        due
+    }
+}
+
 fn ingest_remote_samples(
     mut commands: Commands,
     mut move_events: EventReader<PlayerPositionEvent>,
@@ -812,30 +877,51 @@ fn ingest_remote_samples(
     >,
     mut pulse_clock: ResMut<PulseClock>,
     playback: Res<RemotePlayback>,
+    over_pulse: Res<PulseCarriesSceneAnimation>,
     real: Res<Time<Real>>,
 ) {
     let frame_dt_real = real.delta_secs_f64();
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
     // frame reaches it.
-    let mut first_seen = EntityHashMap::<RemoteTimeline>::default();
+    let mut first_seen = EntityHashMap::<(RemoteTimeline, PendingSceneAnim)>::default();
     for ev in move_events.read() {
-        let Ok((timeline, pending)) = players.get_mut(ev.player) else {
+        let Ok((timeline, mut pending)) = players.get_mut(ev.player) else {
             continue;
         };
-        let animated = pending.as_ref().is_some_and(|slot| slot.animated);
-        let received = Received::from_event(ev, &real, animated);
+        // A Pulse server that does not carry the animation states no clip, which reads as "none
+        // plays": the clips then come in the standalone packet ([`PlayerSceneAnimEvent`]), and a
+        // Pulse state must not end them.
+        let clip = ev.scene_anim.as_ref().filter(|_| over_pulse.0);
+        let animated = pending.as_ref().is_some_and(|slot| slot.animated)
+            || clip.is_some_and(|clip| clip.anim.is_some());
         let Some(mut timeline) = timeline else {
-            first_seen
-                .entry(ev.player)
-                .or_insert_with(|| {
-                    let mut timeline = RemoteTimeline::new();
-                    // by the settings' delay rule from its first state
-                    timeline.follow(&playback);
-                    timeline
-                })
-                .ingest(received, frame_dt_real, &mut pulse_clock);
+            let (timeline, pending) = first_seen.entry(ev.player).or_insert_with(|| {
+                let mut timeline = RemoteTimeline::new();
+                // by the settings' delay rule from its first state
+                timeline.follow(&playback);
+                (timeline, PendingSceneAnim::default())
+            });
+            let received = Received::from_event(ev, &real, animated || pending.animated);
+            if timeline.starts_new_clock(&received.sample) {
+                pending.play_queued_now();
+            }
+            if let Some(clip) = clip {
+                pending.queue(ev.timestamp, clip);
+            }
+            timeline.ingest(received, frame_dt_real, &mut pulse_clock);
             continue;
         };
+        let received = Received::from_event(ev, &real, animated);
+        if let Some(pending) = pending.as_deref_mut() {
+            if timeline.starts_new_clock(&received.sample) {
+                pending.play_queued_now();
+            }
+            // Queued whether or not the state is the newest: a clip a late key released comes
+            // with a state older than ones already taken in, and keeps its own time.
+            if let Some(clip) = clip {
+                pending.queue(ev.timestamp, clip);
+            }
+        }
         if !timeline.ingest(received, frame_dt_real, &mut pulse_clock) {
             continue;
         }
@@ -854,12 +940,12 @@ fn ingest_remote_samples(
             }
         }
     }
-    for (player, timeline) in first_seen {
+    for (player, (timeline, pending)) in first_seen {
         commands.entity(player).try_insert((
             timeline,
             AvatarDynamicState::default(),
             RemoteGait::default(),
-            PendingSceneAnim::default(),
+            pending,
         ));
     }
 }
@@ -898,6 +984,7 @@ fn update_foreign_scene_anim(
                 tilt,
                 shown_tilt: Quat::IDENTITY,
                 animated: ev.anim.is_some(),
+                timed: VecDeque::new(),
             });
         }
     }
@@ -1112,6 +1199,16 @@ fn write_remote_poses(
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
 
+        // The animation updates the playhead has reached land now, the lean with them.
+        if let (Some(pending), Some(step)) = (maybe_pending.as_deref_mut(), timeline.step) {
+            if let Some(due) = pending.take_due(step.t_play) {
+                pending.tilt = avatar_tilt_quat(due.tilt.0, due.tilt.1);
+                commands
+                    .entity(foreign_ent)
+                    .try_insert(SceneDrivenAnim { active: due.anim });
+            }
+        }
+
         // Compose the render-only lean onto the played yaw. The yaw itself is what scenes read
         // through the CRDT transform, so the lean never enters it.
         let tilt = match maybe_pending.as_deref_mut() {
@@ -1192,6 +1289,7 @@ mod tests {
             movement_blend: 0.0,
             teleport: false,
             precision: Vec3::ZERO,
+            scene_anim: None,
             receipt: None,
         }
     }
@@ -1949,6 +2047,149 @@ mod tests {
         assert!(state(&app, avatar).0 > 0.0, "the take-off was not applied");
     }
 
+    /// The clip `urn`, as a Pulse state brings it.
+    fn clip(urn: &str) -> ForeignSceneAnim {
+        ForeignSceneAnim {
+            anim: Some(SceneDrivenAnimationRequest {
+                urn: urn.to_owned(),
+                ..Default::default()
+            }),
+            tilt: (0.0, 0.0),
+        }
+    }
+
+    /// The urn of the scene clip the avatar plays.
+    fn playing(app: &App, avatar: Entity) -> Option<String> {
+        let anim = app.world().get::<SceneDrivenAnim>(avatar)?;
+        anim.active.as_ref().map(|anim| anim.urn.clone())
+    }
+
+    /// A clip a Pulse state brought starts when the playhead reaches that state, not when the
+    /// state arrives, and the next one in its turn.
+    #[test]
+    fn a_pulse_clip_plays_when_the_playhead_reaches_its_state() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        let mut states = walk(&app, avatar, (SERVER_AHEAD + 0.5, 0.0), 40, 0, SERVER_AHEAD);
+        states[20].1.scene_anim = Some(clip("walk"));
+        states[23].1.scene_anim = Some(clip("run"));
+        let (s_walk, s_run) = (states[20].1.timestamp, states[23].1.timestamp);
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+
+        let mut waited = false;
+        while real_now(&app) < 4.5 {
+            frame(&mut app, &mut feed);
+            let t = t_play(&app, avatar);
+            let expected = match t {
+                t if t < s_walk => None,
+                t if t < s_run => Some("walk"),
+                _ => Some("run"),
+            };
+            assert_eq!(playing(&app, avatar).as_deref(), expected, "at {t}");
+            let newest = timeline(&app, avatar).newest.unwrap().sample.server_secs;
+            waited |= newest >= s_walk && t < s_walk;
+        }
+        assert!(waited, "the clip's state never waited for the playhead");
+        assert_eq!(playing(&app, avatar).as_deref(), Some("run"));
+    }
+
+    /// A Pulse server that does not carry the animation states no clip on any state, which is not
+    /// an update: the clip the standalone packet brought keeps playing.
+    #[test]
+    fn a_pulse_state_changes_no_clip_while_the_server_carries_none() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let mut states = walk(&app, avatar, (SERVER_AHEAD + 0.5, 0.0), 30, 0, SERVER_AHEAD);
+        for (_, state) in &mut states[10..] {
+            state.scene_anim = Some(ForeignSceneAnim {
+                anim: None,
+                tilt: (0.0, 0.0),
+            });
+        }
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        app.world_mut().send_event(PlayerSceneAnimEvent {
+            player: avatar,
+            time: 0.0,
+            anim: clip("walk").anim,
+            tilt: (0.0, 0.0),
+        });
+        while real_now(&app) < 4.0 {
+            frame(&mut app, &mut feed);
+        }
+        assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// The clip of a player's first state is not lost to a second state in the same frame, which
+    /// finds no timeline on the avatar yet.
+    #[test]
+    fn a_new_players_pulse_clip_survives_a_second_state_in_the_same_frame() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        let mut first = event(avatar, 7.0, 0.0, 1.0);
+        first.scene_anim = Some(clip("walk"));
+        app.world_mut().send_event(first);
+        app.world_mut().send_event(event(avatar, 7.1, 0.1, 1.0));
+        app.update();
+        until_played(&mut app, avatar, 7.0);
+        assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// A clip still waiting when its player's states start a new clock plays at once: its time
+    /// means nothing on the new one.
+    #[test]
+    fn a_new_clock_plays_the_pulse_clips_still_waiting() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        // A set delay longer than the gap between the two clocks' states.
+        let delay = &mut app.world_mut().resource_mut::<RemotePlayback>().delay;
+        (delay.measured, delay.set) = (false, 0.3);
+        let old_ahead = 5000.0;
+        let mut states = walk(&app, avatar, (old_ahead + 0.5, 0.0), 10, 0, old_ahead);
+        let (received, last) = states.last_mut().unwrap();
+        last.scene_anim = Some(clip("walk"));
+        // The new connection's first state comes 100 ms after it, on a clock far behind.
+        let new_ahead = 20.0 - (*received + 0.1);
+        states.extend(walk(&app, avatar, (20.02, 1.0), 10, 1, new_ahead));
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+
+        while timeline(&app, avatar).newest.unwrap().sample.clock_epoch == 0 {
+            assert_eq!(playing(&app, avatar), None, "the clip played on arrival");
+            frame(&mut app, &mut feed);
+        }
+        assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// Updates the playhead passes in one frame land as one: the last one's clip, with the sounds
+    /// of each and a seek made on that clip. They play in the order they arrived, so one that
+    /// came late with an earlier time waits for those ahead of it.
+    #[test]
+    fn pulse_clips_due_together_keep_their_sounds_and_seek() {
+        let update = |urn: &str, seek: Option<f32>, sounds: &[&str]| {
+            let mut update = clip(urn);
+            let anim = update.anim.as_mut().unwrap();
+            anim.seek = seek;
+            anim.sounds = sounds.iter().map(|sound| sound.to_string()).collect();
+            update
+        };
+        let mut pending = PendingSceneAnim::default();
+        pending.queue(1.0, &update("walk", Some(0.5), &["a"]));
+        pending.queue(1.1, &update("walk", None, &["b"]));
+        pending.queue(1.2, &update("run", None, &["c"]));
+        pending.queue(1.15, &update("jump", None, &[]));
+        assert_eq!(pending.take_due(0.9), None);
+
+        let due = pending.take_due(1.1).unwrap().anim.unwrap();
+        assert_eq!((due.urn.as_str(), due.seek), ("walk", Some(0.5)));
+        assert_eq!(due.sounds, ["a", "b"]);
+
+        assert_eq!(pending.take_due(1.15), None);
+        let due = pending.take_due(1.2).unwrap().anim.unwrap();
+        assert_eq!((due.urn.as_str(), due.seek), ("jump", None));
+        assert_eq!(due.sounds, ["c"]);
+    }
+
     #[test]
     fn the_movement_report_keeps_the_position_the_comms_end_to_end_tool_reads() {
         let mut timeline = RemoteTimeline::new();
@@ -1984,6 +2225,69 @@ mod tests {
             teleport: false,
             seq: 0,
         }
+    }
+
+    /// The state a clip change comes as is stamped before the delta that brought it and received
+    /// with it. It adds a point to the path and nothing to what the delay is measured from: the
+    /// clock's offset, the delay's needs and the cadence are those of the deltas alone.
+    #[test]
+    fn the_state_of_a_clip_change_measures_nothing() {
+        let run = |changes: bool| {
+            let mut timeline = RemoteTimeline::new();
+            let mut clock = PulseClock::default();
+            for k in 0..15 {
+                let s = 10.0 + 0.1 * k as f64;
+                let state = |stamp: f64, kind| {
+                    let mut state = received(stamp, Vec3::X);
+                    state.sample.received_secs = s + 0.02 + 3.0 * jitter(k);
+                    state.sample.kind = kind;
+                    state.sample.pose.half_step = Vec3::splat(0.03);
+                    state
+                };
+                let frame = FRAME.as_secs_f64();
+                if changes {
+                    timeline.ingest(state(s - 0.03, SampleKind::Change), frame, &mut clock);
+                }
+                timeline.ingest(state(s, SampleKind::Delta), frame, &mut clock);
+            }
+            let measured = (
+                timeline.target_delay(),
+                clock.floor.theta(),
+                timeline.cadence.interval(),
+            );
+            (measured, timeline.buffer.points().len())
+        };
+        let ((plain, plain_points), (with_changes, points)) = (run(false), run(true));
+        assert_eq!(plain, with_changes);
+        assert_ne!(plain.0, RemoteTimeline::new().target_delay());
+        assert_eq!(points, 2 * plain_points);
+    }
+
+    /// A clip change whose key came long after it keeps its time, however far behind the newest
+    /// state that is, and starts no new clock: the states kept stay, and so does the newest. A
+    /// delta that far behind does start one.
+    #[test]
+    fn a_clip_change_released_late_starts_no_new_clock() {
+        let mut timeline = RemoteTimeline::new();
+        let mut clock = PulseClock::default();
+        let frame = FRAME.as_secs_f64();
+        for k in 0..15 {
+            timeline.ingest(received(100.0 + 0.1 * k as f64, Vec3::X), frame, &mut clock);
+        }
+        let points = timeline.buffer.points().len();
+        let newest = timeline.newest.map(|newest| newest.sample.server_secs);
+
+        let behind = 100.0 - CLOCK_ROLLBACK_SECS - 5.0;
+        assert!(timeline.starts_new_clock(&received(behind, Vec3::X).sample));
+        let mut late = received(behind, Vec3::X);
+        late.sample.kind = SampleKind::Change;
+        assert!(!timeline.starts_new_clock(&late.sample));
+        timeline.ingest(late, frame, &mut clock);
+        assert_eq!(
+            timeline.newest.map(|newest| newest.sample.server_secs),
+            newest
+        );
+        assert!(timeline.buffer.points().len() >= points);
     }
 
     fn cadence_of(times: impl IntoIterator<Item = f64>) -> Cadence {
