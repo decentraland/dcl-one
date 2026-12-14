@@ -13,7 +13,7 @@ use common::structs::{EmoteLifecycleEvent, ForeignAvatar, PlayerAddress, Primary
 use comms::{
     global_crdt::{
         position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
-        RemoteAnimState,
+        PulseCarriesSceneAnimation, RemoteAnimState,
     },
     pulse::plugin::SilenceProbe,
 };
@@ -161,6 +161,13 @@ impl CurrentReceiver {
             clock,
             placed: false,
         }
+    }
+
+    /// This receive path on a Pulse server that carries the scene-driven animation: it takes the
+    /// clips its Pulse states bring.
+    pub fn with_pulse_clips(mut self) -> Self {
+        self.app.insert_resource(PulseCarriesSceneAnimation(true));
+        self
     }
 }
 
