@@ -61,6 +61,19 @@ pub(super) async fn reserve(
 ) -> Result<Vec<Event>> {
     let mut tx = pool.begin().await?;
     super::ledger::fence(&mut tx, s).await?;
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM credits.shop_activity
+        WHERE live=$1 AND state='pending' AND (due<=$2 OR occurred<=$3))",
+    )
+    .bind(s.live)
+    .bind(now)
+    .bind(now - FRESH)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !due {
+        tx.commit().await?;
+        return Ok(vec![]);
+    }
     let next:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source='send' FOR UPDATE")
         .bind(s.live).fetch_one(&mut *tx).await?;
     if next > now {

@@ -4,6 +4,21 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool};
 
 pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -> Result<i64> {
+    // An ordinary tick only reads the activation. Handoffs recheck under
+    // the exclusive lock below, and each writer still fences its epoch.
+    if (!live || (activation > 0 && activation <= at))
+        && let Some(started) = sqlx::query_scalar(
+            "SELECT s.position FROM credits.shop_activity_progress s
+            JOIN credits.shop_activity_progress e ON e.live=s.live AND e.source='epoch'
+            WHERE s.live=$1 AND s.source='start' AND e.position=$2",
+        )
+        .bind(live)
+        .bind(activation)
+        .fetch_optional(pool)
+        .await?
+    {
+        return Ok(started);
+    }
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO credits.shop_activity_progress(live,source,position)

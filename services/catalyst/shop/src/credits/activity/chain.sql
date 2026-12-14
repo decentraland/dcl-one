@@ -4,7 +4,7 @@
 SELECT e.block_number,e.log_index,e.tx_hash,e.block_time,e.kind,e.venue,
     jsonb_build_object('lines',l.lines,'payer',p.payer,'currency',p.currency,'gross',p.gross,
         'consideration',p.legs,'settled',p.settled,'primary',l.mint,'payment',p.paid,'broker',b.broker,
-        'caller',n.caller,'name',n.name,'raw',t.assets,'signature',t.hashed_signature,'signer',t.signer,'marketplace',t.marketplace_address) facts
+        'caller',n.caller,'beneficiary',n.beneficiary,'name',n.name,'raw',t.assets,'signature',t.hashed_signature,'signer',t.signer,'marketplace',t.marketplace_address) facts
 FROM shop.sale_execution e
 LEFT JOIN shop.name_purchase n ON e.kind='name_fee' AND (n.block_number,n.log_index,n.tx_hash)=(e.block_number,e.log_index,e.tx_hash)
 LEFT JOIN shop.trade_event t ON e.kind='trade' AND (t.network,t.block_number,t.log_index,t.tx_hash)=(e.network,e.block_number,e.log_index,e.tx_hash)

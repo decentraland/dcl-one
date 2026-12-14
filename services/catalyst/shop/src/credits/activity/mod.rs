@@ -182,6 +182,16 @@ fn decorate(pool: &PgPool, s: &Settings, e: &Event) {
     }
 }
 
+async fn clear_displaced(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Result<()> {
+    sqlx::query("UPDATE credits.shop_activity SET canonical=NULL
+                WHERE live=$1 AND epoch=$2 AND kind='sale' AND identity<>$3
+                  AND data->>'network'=$4 AND data->>'hash'=$5
+                  AND canonical->'block'=$6::jsonb->'block' AND canonical->'index'=$6::jsonb->'index'")
+                .bind(s.live).bind(s.activation).bind(&e.identity).bind(e.field("network"))
+                .bind(e.field("hash")).bind(&e.data).execute(&mut *conn).await?;
+    Ok(())
+}
+
 async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Result<bool> {
     let now = Utc::now().timestamp();
     let age = now - e.occurred;
@@ -211,12 +221,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
         // A re-included receipt can occupy an old sibling's global log
         // position. Only the proven receipt ordinal owns that location.
         if e.sale() && e.data["block"].is_number() {
-            sqlx::query("UPDATE credits.shop_activity SET canonical=NULL
-                WHERE live=$1 AND epoch=$2 AND kind='sale' AND identity<>$3
-                  AND data->>'network'=$4 AND data->>'hash'=$5
-                  AND canonical->'block'=$6::jsonb->'block' AND canonical->'index'=$6::jsonb->'index'")
-                .bind(s.live).bind(s.activation).bind(&e.identity).bind(e.field("network"))
-                .bind(e.field("hash")).bind(&e.data).execute(&mut *conn).await?;
+            clear_displaced(conn, s, e).await?;
         }
         tracing::info!(
             live = s.live,

@@ -7,9 +7,9 @@ use super::{Event, Settings, alerts};
 use crate::chain_index::rpc::{Rpc, RpcLog, hex_to_i64};
 use crate::market::{
     chain_walk::{self, ChainNet},
-    listings,
+    ethereum_sales, listings, nft_index,
     nft_index::deployments::Deployments,
-    sale_fold, trade_events,
+    sale_fold, sales_index, trade_events,
 };
 use alloy_primitives::{U256, keccak256};
 use anyhow::{Context, Result, ensure};
@@ -321,12 +321,86 @@ fn funding(s: &Settings, net: ChainNet, f: &mut Fact, logs: &[RpcLog]) {
     d["address"] = json!(payer);
 }
 
+// A count of same-venue logs alone cannot distinguish two buys whose
+// contents exchanged positions. Compare what the settled source saw with
+// the actual log at the candidate index before granting a first identity.
+fn verify_rebound(f: &Fact, log: &RpcLog) -> Result<()> {
+    let d = &f.facts;
+    let lines = &d["lines"];
+    let money = &d["consideration"];
+    let agrees = match f.kind.as_str() {
+        "store" => {
+            let (_, items) = sales_index::decode_bought(log)?.context("missing Bought")?;
+            !items.is_empty()
+                && lines.as_array().is_some_and(|l| l.len() == items.len())
+                && money.as_array().is_some_and(|m| m.len() == items.len())
+                && items
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (contract, item, to, price))| {
+                        lines[i]["contract"] == contract.as_str()
+                            && lines[i]["item"] == item.as_str()
+                            && lines[i]["recipient"] == to.as_str()
+                            && money[i][2] == price.as_str()
+                    })
+        }
+        "name_fee" => {
+            let n = ethereum_sales::decode_name(log, f.block_time)?;
+            d["name"] == n.name
+                && d["caller"] == n.caller
+                && d["beneficiary"] == n.beneficiary
+                && d["gross"] == n.price
+        }
+        "order" | "bid" => {
+            let (contract, token, buyer, seller, price) = if f.kind == "order" {
+                let v = nft_index::decode_log(log, f.block_time)?.context("missing order")?;
+                (
+                    v.contract_address,
+                    v.token_id,
+                    v.to_address,
+                    v.from_address,
+                    v.amount,
+                )
+            } else {
+                let v = sales_index::decode_log(log, f.block_time)?.context("missing bid")?;
+                (
+                    v.contract_address,
+                    v.token_id,
+                    Some(v.buyer),
+                    v.seller,
+                    v.price,
+                )
+            };
+            lines[0]["contract"] == contract
+                && lines[0]["token"] == token
+                && buyer.is_some()
+                && lines[0]["recipient"] == json!(buyer)
+                && money[0][3] == json!(buyer)
+                && money[0][4] == json!(seller)
+                && price.is_some()
+                && money[0][2] == json!(price)
+        }
+        _ => false,
+    };
+    ensure!(agrees, "changed purchase evidence");
+    Ok(())
+}
+
+// One map per network pass. Install a failure before awaiting so that
+// dropping a timed-out future cannot trigger a second request for a sibling.
+#[derive(Default)]
+struct ProofReads {
+    headers: BTreeMap<u64, Option<crate::chain_index::rpc::BlockHeader>>,
+    receipts: BTreeMap<String, Option<Value>>,
+}
+
 async fn enrich(
     pool: &PgPool,
     f: &mut Fact,
     net: ChainNet,
     s: &Settings,
     rpc: &Rpc<'_>,
+    reads: &mut ProofReads,
 ) -> Result<String> {
     let number = u64::try_from(f.block_number)?;
     if f.kind == "collection" {
@@ -344,17 +418,33 @@ async fn enrich(
             .and_then(|l| l.transaction_hash)
             .context("missing completion hash")?;
     }
-    let header = rpc.block_header(number).await?;
+    if let std::collections::btree_map::Entry::Vacant(slot) = reads.headers.entry(number) {
+        let saved = slot.insert(None);
+        *saved = rpc.block_header(number).await.ok();
+    }
+    let header = reads.headers[&number]
+        .as_ref()
+        .context("missing activity header")?;
     ensure!(
         header.timestamp == f.block_time,
         "activity timestamp changed"
     );
-    let reply = rpc
-        .call("eth_getTransactionReceipt", json!([f.tx_hash]))
-        .await?;
+    if let std::collections::btree_map::Entry::Vacant(slot) =
+        reads.receipts.entry(f.tx_hash.clone())
+    {
+        let saved = slot.insert(None);
+        *saved = rpc
+            .call("eth_getTransactionReceipt", json!([f.tx_hash]))
+            .await
+            .ok();
+    }
+    let reply = reads.receipts[&f.tx_hash]
+        .as_ref()
+        .context("missing activity receipt")?;
     let logs = receipt(&reply["result"], &f.tx_hash, f.block_number, &header.hash)?;
     let pos = anchor(net, f, &logs)?;
     if let Some(expected) = f.facts["venueLogs"].as_u64() {
+        verify_rebound(f, &logs[pos])?;
         let count = logs
             .iter()
             .filter(|l| {
@@ -390,6 +480,10 @@ async fn enrich(
             && f.facts["signature"] == json!(decoded.hashed_signature)
             && f.facts["signer"] == json!(decoded.signer)
             && f.facts["marketplace"] == decoded.marketplace_address;
+        ensure!(
+            matched || f.facts["observedDays"].is_null(),
+            "changed trade evidence"
+        );
         if f.facts["lines"].as_array().is_none_or(Vec::is_empty) {
             f.facts["lines"] = json!(raw_lines(&mut *pool.acquire().await?, net, f).await?);
         }
@@ -518,7 +612,9 @@ fn matches_observation(old: &Fact, new: &Fact) -> bool {
             && old.facts["signature"].is_string()
             && same(&["raw", "signature", "signer"]);
     }
-    if !old.facts["consideration"].is_array() || !same(&["consideration", "name", "caller"]) {
+    if !old.facts["consideration"].is_array()
+        || !same(&["consideration", "name", "caller", "beneficiary"])
+    {
         return false;
     }
     let assets = |f: &Fact| {
@@ -549,11 +645,13 @@ async fn relocated(
     lane: &str,
     through: i64,
     now: i64,
-) -> Result<Vec<Fact>> {
+    forward: Option<&[String]>,
+) -> Result<(Vec<Fact>, HashSet<String>, Vec<i64>)> {
     let since = now.div_euclid(86400) * 86400 - 86400;
     let pending = sqlx::query_as::<_, (i64, Value)>(
         "SELECT id,fact FROM credits.shop_activity_proof WHERE live=$1 AND epoch=$2 AND network=$3
-          AND fact->'facts'->>'sourceKind' IN ($4,'both')
+          AND (fact->'facts'->>'sourceKind' IN ($4,'both') OR fact->'facts'->>'trackedBoth'='true')
+          AND ($6::text[] IS NULL OR fact->>'tx_hash'=ANY($6))
           AND (fact->>'block_time')::bigint >= $5
           AND (fact->'facts'->>'relocation') IS DISTINCT FROM 'true'
           ORDER BY block_number,log_index FOR UPDATE",
@@ -563,42 +661,50 @@ async fn relocated(
     .bind(net.db_name())
     .bind(lane)
     .bind(since)
+    .bind(forward)
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
     .map(|(id, v)| serde_json::from_value::<Fact>(v).map(|f| (id, f)))
     .collect::<Result<Vec<_>, _>>()?;
-    let positions = sqlx::query_as::<_, (i64, i32)>("WITH tracked AS (
-        SELECT data->>'hash' AS hash,data->>'signature' AS signature FROM credits.shop_activity
-        WHERE live=$2 AND epoch=$3 AND kind='sale' AND data->>'network'=$1
-          AND coalesce(canonical_time,occurred)>=$4
-        UNION SELECT * FROM unnest($6::text[],$7::text[]))
+    // A prior observation in another lane cannot suppress a first
+    // observation in this lane. Keep the hashes even if a replacement
+    // no longer has the tracked signature.
+    let mut sources = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT data->>'hash',data->>'signature' FROM credits.shop_activity
+         WHERE live=$1 AND epoch=$2 AND kind='sale' AND data->>'network'=$3
+           AND coalesce(canonical_time,occurred)>=$4
+           AND (CASE WHEN $5='sale' THEN saw_sale ELSE saw_raw END OR data->>'trackedBoth'='true')
+           AND ($6::text[] IS NULL OR data->>'hash'=ANY($6))",
+    )
+    .bind(s.live)
+    .bind(s.activation)
+    .bind(net.db_name())
+    .bind(since)
+    .bind(lane)
+    .bind(forward)
+    .fetch_all(&mut *conn)
+    .await?;
+    sources.extend(pending.iter().map(|(_, f)| {
+        (
+            f.tx_hash.clone(),
+            f.facts["signature"].as_str().map(str::to_owned),
+        )
+    }));
+    let (hashes, signatures): (Vec<_>, Vec<_>) = sources.into_iter().unzip();
+    if hashes.is_empty() {
+        return Ok((Vec::new(), HashSet::new(), Vec::new()));
+    }
+    let positions = sqlx::query_as::<_, (i64, i32)>("WITH tracked(hash,signature) AS (
+        SELECT * FROM unnest($1::text[],$2::text[]))
         SELECT e.block_number,e.log_index FROM tracked a
-        JOIN shop.sale_execution e ON e.network=$1 AND e.tx_hash=a.hash WHERE $8='sale' AND e.block_number<=$5
+        JOIN shop.sale_execution e ON e.network=$3 AND e.tx_hash=a.hash WHERE $4='sale' AND e.block_number<=$5
         UNION
         SELECT e.block_number,e.log_index FROM tracked a
-        JOIN shop.trade_event e ON e.network=$1 AND e.kind='traded' AND e.hashed_signature=a.signature AND e.tx_hash=a.hash
-        WHERE $8='raw' AND e.block_number<=$5 ORDER BY 1,2")
-        .bind(net.db_name())
-        .bind(s.live)
-        .bind(s.activation)
-        .bind(since)
-        .bind(through)
-        .bind(
-            pending
-                .iter()
-                .map(|(_,f)| f.tx_hash.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            pending
-                .iter()
-                .map(|(_,f)| f.facts["signature"].as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(lane)
-        .fetch_all(&mut *conn)
-        .await?;
+        JOIN shop.trade_event e ON e.network=$3 AND e.kind='traded' AND e.hashed_signature=a.signature AND e.tx_hash=a.hash
+        WHERE $4='raw' AND e.block_number<=$5 ORDER BY 1,2")
+        .bind(&hashes).bind(signatures).bind(net.db_name()).bind(lane).bind(through)
+        .fetch_all(&mut *conn).await?;
     let mut out = Vec::new();
     for group in positions.chunk_by(|a, b| a.0 == b.0) {
         let block = group[0].0;
@@ -613,6 +719,7 @@ async fn relocated(
     // Only a one-to-one evidence match may establish a first identity.
     // Keep ambiguous originals for a later publication. Invalidate any
     // old RPC claim atomically with the new targets and scan revision.
+    let mut matched_ids = Vec::new();
     for (id, old) in &pending {
         let mut matches = out
             .iter()
@@ -628,7 +735,7 @@ async fn relocated(
                     .count()
                     == 1
             });
-        let sql = if let Some((i, new)) = unique {
+        if let Some((i, new)) = unique {
             let count = out
                 .iter()
                 .filter(|f| f.tx_hash == new.tx_hash && f.kind == new.kind && f.venue == new.venue)
@@ -639,14 +746,25 @@ async fn relocated(
                 out[i].facts["venueLogs"] = json!(count);
             }
             out[i].facts["relocation"] = json!(false);
-            "DELETE FROM credits.shop_activity_proof WHERE id=$1"
+            // Remember which scans saw this transaction before the
+            // rewind, without treating that as current payment evidence.
+            if old.facts["sourceKind"] == "both" || old.facts["trackedBoth"] == true {
+                out[i].facts["trackedBoth"] = json!(true);
+            }
+            let mut days = old.facts["observedDays"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            days.insert(old.block_time.div_euclid(86400).to_string(), json!(true));
+            out[i].facts["observedDays"] = Value::Object(days);
+            matched_ids.push(*id);
         } else {
             // Do not let an old coordinate prove an inserted sibling.
-            "UPDATE credits.shop_activity_proof SET fact=jsonb_set(fact,'{facts,unresolved}','true') WHERE id=$1"
-        };
-        sqlx::query(sql).bind(id).execute(&mut *conn).await?;
+            sqlx::query("UPDATE credits.shop_activity_proof SET fact=jsonb_set(fact,'{facts,unresolved}','true') WHERE id=$1")
+                .bind(id).execute(&mut *conn).await?;
+        }
     }
-    Ok(out)
+    Ok((out, hashes.into_iter().collect(), matched_ids))
 }
 
 pub(super) async fn observe(
@@ -666,6 +784,7 @@ pub(super) async fn observe(
     let trade_revision = trade_revision(&mut tx, net).await?;
     let mut positions = Vec::new();
     let mut events = BTreeMap::new();
+    let mut replaced = Vec::new();
     for (lane, until) in [("sale", sales), ("raw", raw), ("collection", collection)] {
         let key = format!("{}:{lane}", net.db_name());
         sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
@@ -687,24 +806,43 @@ pub(super) async fn observe(
             "raw" => trade_revision.clone(),
             _ => None,
         };
-        let mut candidates = Vec::new();
+        let (mut candidates, mut tracked, mut matched) = (Vec::new(), HashSet::new(), Vec::new());
         if previous != revision {
             if previous.is_some() {
-                candidates = relocated(&mut tx, s, net, lane, from, now).await?;
+                (candidates, tracked, matched) =
+                    relocated(&mut tx, s, net, lane, to, now, None).await?;
             }
             sqlx::query(
                 "UPDATE credits.shop_activity_progress SET revision=$3 WHERE live=$1 AND source=$2",
             )
             .bind(s.live)
             .bind(&key)
-            .bind(revision)
+            .bind(&revision)
             .execute(&mut *tx)
             .await?;
         }
         if from < to {
-            candidates.extend(rows(&mut tx, net, from, to, lane).await?);
+            let appended = rows(&mut tx, net, from, to, lane).await?;
+            // A re-inclusion can cross the old cursor or arrive several
+            // bounded passes after the rewind. Tracked transactions must
+            // pass the same sibling checks on either side of that cursor.
+            if lane != "collection" && previous == revision && !appended.is_empty() {
+                let hashes = appended
+                    .iter()
+                    .map(|f| f.tx_hash.clone())
+                    .collect::<Vec<_>>();
+                (candidates, tracked, matched) =
+                    relocated(&mut tx, s, net, lane, to, now, Some(&hashes)).await?;
+            }
+            candidates.extend(
+                appended
+                    .into_iter()
+                    .filter(|f| !tracked.contains(&f.tx_hash)),
+            );
+
             positions.push((key, from, to));
         }
+        replaced.append(&mut matched);
         for mut f in candidates {
             if f.block_time < start {
                 continue;
@@ -726,6 +864,14 @@ pub(super) async fn observe(
                     if f.facts["venueLogs"].is_number() {
                         existing.facts["venueLogs"] = f.facts["venueLogs"].clone();
                     }
+                    if let Some(other) = f.facts["observedDays"].as_object() {
+                        let mut days = existing.facts["observedDays"]
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default();
+                        days.extend(other.clone());
+                        existing.facts["observedDays"] = Value::Object(days);
+                    }
                     existing.facts["sourceKind"] = json!("both");
                     continue;
                 }
@@ -737,6 +883,14 @@ pub(super) async fn observe(
             }
             events.insert(k, f);
         }
+    }
+    // A shared observation must still constrain the raw scan after the
+    // sale scan matched it. Retire the locked originals only now.
+    if !replaced.is_empty() {
+        sqlx::query("DELETE FROM credits.shop_activity_proof WHERE id=ANY($1)")
+            .bind(replaced)
+            .execute(&mut *tx)
+            .await?;
     }
     for (_, f) in events {
         if f.kind != "collection" && f.kind != "trade" && f.facts["payment"] != true {
@@ -773,8 +927,9 @@ async fn queue(
                 due=least(q.due,excluded.due),
                 fact=CASE WHEN q.fact->>'tx_hash'<>excluded.fact->>'tx_hash'
                     OR q.fact->'facts'->>'relocation'='true' THEN excluded.fact
-                    ELSE jsonb_set(CASE WHEN q.fact->'facts'->>'sourceKind'='raw' THEN excluded.fact ELSE q.fact END,
-                              '{facts,sourceKind}',to_jsonb('both'::text)) END
+                    ELSE jsonb_set(jsonb_set(CASE WHEN q.fact->'facts'->>'sourceKind'='raw' THEN excluded.fact ELSE q.fact END,
+                              '{facts,sourceKind}',to_jsonb('both'::text)), '{facts,observedDays}',
+                              coalesce(q.fact->'facts'->'observedDays','{}'::jsonb)||coalesce(excluded.fact->'facts'->'observedDays','{}'::jsonb)) END
                 WHERE q.epoch=excluded.epoch AND (q.fact->>'tx_hash'<>excluded.fact->>'tx_hash'
                   OR q.fact->'facts'->>'relocation'='true'
                   OR q.fact->'facts'->>'sourceKind'<>excluded.fact->'facts'->>'sourceKind')")
@@ -809,6 +964,7 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
     .bind(now).bind(s.activation)
     .fetch_all(pool)
     .await?;
+    let mut reads = ProofReads::default();
     for value in pending {
         let mut f: Fact = serde_json::from_value(value.clone())?;
         let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6 AND epoch=$7 AND fact=$8")
@@ -835,7 +991,7 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
         } else {
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(4),
-                enrich(pool, &mut f, net, s, rpc),
+                enrich(pool, &mut f, net, s, rpc, &mut reads),
             )
             .await;
             if let Ok(Ok(identity)) = result {
@@ -906,6 +1062,11 @@ pub(super) async fn consume(
     {
         // A replay can repair a known identity only. It cannot create
         // a new dispatch for a previously unseen sibling in the receipt.
+        // A newly proven ordinal supersedes any previous owner of the
+        // physical log, even when that ordinal cannot open a new card.
+        if fact["facts"]["relocation"] == true {
+            super::clear_displaced(&mut tx, s, e).await?;
+        }
         if fact["facts"]["relocation"]!=true || sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT FROM credits.shop_activity WHERE live=$1 AND epoch=$2 AND identity=$3)")
             .bind(s.live).bind(s.activation).bind(&e.identity).fetch_one(&mut *tx).await? {
@@ -930,6 +1091,7 @@ pub(super) async fn recap_omissions(
     let mut omit = Vec::new();
     let mut incomplete:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM credits.shop_activity_proof q
         WHERE q.live=$1 AND (((fact->>'block_time')::bigint >= $2 AND (fact->>'block_time')::bigint < $2 + 86400::bigint)
+        OR (fact->'facts'->'observedDays') ? (($2::bigint / 86400)::text)
         OR EXISTS(SELECT FROM credits.shop_activity a WHERE a.live=q.live AND a.epoch=q.epoch AND a.kind='sale'
             AND a.data->>'network'=q.network AND a.data->>'hash'=q.fact->>'tx_hash'
             AND coalesce(a.canonical_time,a.occurred)>=$2 AND coalesce(a.canonical_time,a.occurred)<$2 + 86400::bigint)))")
@@ -938,24 +1100,28 @@ pub(super) async fn recap_omissions(
         let (sales, raw, collection, generation) = heights(conn, net).await?;
         // A publication can change between the last scan and recap. No
         // repair is queued yet in that snapshot, even for a moved sale.
-        for (lane, revision) in [
-            ("sale", generation.map(|g| g.to_string())),
-            ("raw", trade_revision(conn, net).await?),
+        for (lane, height, revision) in [
+            ("sale", sales, generation.map(|g| g.to_string())),
+            ("raw", raw, trade_revision(conn, net).await?),
+            ("collection", collection, None),
         ] {
-            let scanned: Option<String> = sqlx::query_scalar(
-                "SELECT revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",
+            if lane == "collection" && net != ChainNet::Matic {
+                continue;
+            }
+            let scanned: Option<(i64,Option<String>)> = sqlx::query_as(
+                "SELECT position,revision FROM credits.shop_activity_progress WHERE live=$1 AND source=$2",
             )
             .bind(live)
             .bind(format!("{}:{lane}", net.db_name()))
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
-            incomplete |= revision.is_none() || scanned != revision;
+            .fetch_optional(&mut *conn).await?;
+            incomplete |= height
+                .zip(scanned)
+                .is_none_or(|(published, (position, seen))| {
+                    position < published
+                        || seen != revision
+                        || (lane != "collection" && revision.is_none())
+                });
         }
-        // Only Polygon's first completion emits Complete. Ethereum's
-        // legacy collection walk cannot contribute this event.
-        incomplete |=
-            sales.is_none() || raw.is_none() || (net == ChainNet::Matic && collection.is_none());
         let events = sqlx::query_as::<_, Event>(
             "SELECT identity,kind,coalesce(canonical_time,occurred) AS occurred,due,data||coalesce(canonical,'{}'::jsonb) AS data,batch FROM credits.shop_activity
             WHERE live=$1 AND coalesce(canonical_time,occurred) >= $2 AND coalesce(canonical_time,occurred) < $2 + 86400::bigint AND data?'block'
@@ -986,6 +1152,7 @@ pub(super) async fn recap_omissions(
                     if f.block_time != e.occurred
                         || i64::from(f.log_index) != index
                         || f.kind != e.field("venue")
+                        || (f.kind == "trade" && f.facts["signature"] != e.data["signature"])
                     {
                         continue;
                     }
@@ -1410,5 +1577,35 @@ mod tests {
                 .is_empty()
         );
         db.drop().await;
+    }
+}
+
+#[cfg(test)]
+mod rebound_tests {
+    use super::*;
+    #[test]
+    fn swapping_two_buys_preserves_log_count_but_fails_event_evidence() {
+        let venue = Deployments::mainnet(ChainNet::Matic).markets[0].0;
+        let wallet = format!("0x{:040x}", 1);
+        let token = format!("0x{:040x}", 2);
+        let log = |amount: u64| {
+            serde_json::from_value::<RpcLog>(json!({
+          "address":venue,"blockNumber":"0x2a","logIndex":"0x5","transactionHash":format!("0x{:064x}",7),
+          "topics":[nft_index::TOPIC_ORDER_SUCCESSFUL,format!("0x{:064x}",42),format!("0x{:064x}",1),format!("0x{:064x}",1)],
+          "data":format!("0x{:064x}{:064x}{amount:064x}",9,2)
+        })).unwrap()
+        };
+        let fact = Fact {
+            block_number: 42,
+            log_index: 5,
+            block_time: 100,
+            tx_hash: format!("0x{:064x}", 7),
+            kind: "order".to_owned(),
+            venue: venue.to_owned(),
+            facts: json!({"lines":[{"contract":token,"token":"42","recipient":wallet}],
+              "consideration":[[0,"mana","100",wallet,wallet]]}),
+        };
+        verify_rebound(&fact, &log(100)).unwrap();
+        assert!(verify_rebound(&fact, &log(200)).is_err());
     }
 }

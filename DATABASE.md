@@ -6402,7 +6402,10 @@ frozen dispatch. Proof consumers compare the claimed fact in the same
 transaction as admission so a stronger observation survives a stale worker.
 When the sales generation or trade history changes, the worker checks the
 current and previous UTC days for relocated transactions behind its cursor.
-The recap flags revisions not yet scanned. Even an unchanged block number
+The recap flags unscanned revisions and positions below the sales,
+trade or Polygon collection publication height. Forward windows also
+check tracked transactions for re-inclusion beyond the old cursor.
+Pending observations retain the UTC days affected by earlier moves. Even an unchanged block number
 and log index require fresh receipt and block timestamp evidence. A move
 across midnight keeps both days incomplete while its proof is pending.
 An admitted purchase can only repair its original receipt identity. A
@@ -6411,7 +6414,11 @@ venue, event and decoded sale details. Ambiguous observations remain
 unresolved until another rewrite or expiry. A partial unique index reserves
 each active proof target while retaining unresolved observations separately
 by ID, even at the same coordinates. Unseen siblings cannot open
-a dispatch during repair.
+a dispatch during repair. Non-trade first admissions after a move check
+the decoded receipt payload against the matched purchase. Header and
+receipt results, including failures, are shared only within one network
+scan. Dispatch checks the canonical header independently. An unchanged
+activation and an idle send queue need no exclusive progress row lock.
 The receipt index finds siblings when the new position displaces the
 previous owner of a block-global log index. An older activation cannot reserve
 another post.
