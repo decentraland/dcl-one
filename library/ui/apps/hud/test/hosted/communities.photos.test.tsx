@@ -1,5 +1,5 @@
-// The community card's Places and Photos tabs: a place's owner under its title, the button beside
-// the tabs that links a place, a World's access said on its tile, the empty texts, and the photos
+// The community card's Places and Photos tabs: a place's owner under its title, the plus beside
+// PLACES that links a place, a World's access said on its card, the empty texts, and the photos
 // taken at the community's places: 15 a page, read once the card's places are, opened in the photo
 // viewer.
 import { describe, it, expect, vi, afterEach } from 'vitest'
@@ -40,18 +40,21 @@ function renderCard(role: string, { photos = null, places = [], session }: { pho
 const openTab = async (name: 'PLACES' | 'PHOTOS'): Promise<void> => userEvent.click(screen.getByRole('tab', { name }))
 
 describe('community card places', () => {
-  it('marks the PLACES tab with a plus for owners and moderators, and the tab still only opens Places', async () => {
+  it('gives owners and moderators a plus beside PLACES that opens the Edit Community form, while the tab only opens Places', async () => {
     for (const role of ['owner', 'moderator']) {
       const s = renderCard(role)
+      await userEvent.click(screen.getByRole('button', { name: 'Add place' }))
+      expect(s.onEdit).toHaveBeenCalledTimes(1)
+      // a button of its own, beside the tab rather than inside it
+      expect(screen.getByRole('button', { name: 'Add place' }).closest('[role="tab"]')).toBeNull()
       const places = screen.getByRole('tab', { name: 'PLACES' })
-      expect(places.querySelector('svg')).not.toBeNull()
       await userEvent.click(places)
       expect(places).toHaveAttribute('aria-selected', 'true')
-      expect(s.onEdit).not.toHaveBeenCalled()
+      expect(s.onEdit).toHaveBeenCalledTimes(1)
       document.body.innerHTML = ''
     }
     renderCard('member')
-    expect(screen.getByRole('tab', { name: 'PLACES' }).querySelector('svg')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add place' })).toBeNull()
   })
 
   it('tells a member that no place is linked, and an owner nothing beside ADD PLACE', async () => {

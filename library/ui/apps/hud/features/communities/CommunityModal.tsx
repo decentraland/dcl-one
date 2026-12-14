@@ -4,7 +4,7 @@
 // (places/events/photos) arrives via the bridge `communityDetail` relay; the announcements
 // (Announcements.tsx), the members and the Members tab's sections are read a page at a time.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
@@ -71,21 +71,6 @@ const TABS: TabItem<Tab>[] = [
   { id: 'places', label: 'PLACES' },
   { id: 'photos', label: 'PHOTOS' }
 ]
-// Owners and moderators see a plus beside PLACES: a mark that places can be linked, the tab itself
-// still only opens the Places tab.
-const MANAGER_TABS: TabItem<Tab>[] = TABS.map((t) =>
-  t.id === 'places'
-    ? {
-        ...t,
-        iconAfter: (
-          <span className={styles.placesPlus} aria-hidden>
-            <Plus size={21} />
-          </span>
-        )
-      }
-    : t
-)
-
 function compact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
@@ -252,10 +237,8 @@ function MoreRows({ count, total, loadingMore, onLoadMore }: { count: number; to
   )
 }
 
-/** A linked place, drawn as the Places page draws one: with the places service's row and a
- *  session, hovering it shows the place's actions and JUMP IN, and a press opens Place Detail; a
- *  place the user owns also shows delete while hovered. A jump closes the community card
- *  (`onTravelled`). */
+/** Without the places service's row, or a session, the card has no actions. A jump closes the
+ *  community card (`onTravelled`). */
 function PlaceCard({ place, onDelete, deleting = false, onTravelled }: { place: CommunityPlace; onDelete?: () => void; deleting?: boolean; onTravelled: () => void }): React.JSX.Element {
   const session = useOptionalSession()
   return (
@@ -308,7 +291,6 @@ function AddPlaceTile({ onClick }: { onClick: () => void }): React.JSX.Element {
   )
 }
 
-/** A photo of the Photos tab: a press opens it in the photo viewer. */
 function PhotoTile({ photo, label, onOpen }: { photo: GalleryPhoto; label: string; onOpen: () => void }): React.JSX.Element {
   return (
     <Button appearance="hud" size="bare" variant="clear" className={styles.photo} aria-label={label} onClick={onOpen}>
@@ -320,10 +302,8 @@ function PhotoTile({ photo, label, onOpen }: { photo: GalleryPhoto; label: strin
 export const NO_PLACES = 'No Places linked to this Community yet.'
 export const NO_PHOTOS = 'No photos here yet!'
 
-/** The Photos tab: the public photos taken at the community's places, a page at a time. */
 function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { photos: CommunityPhotos | null; manager: boolean; onOpen: (index: number) => void; onLoadMore: () => void; onRetry: () => void; onEdit?: () => void }): React.JSX.Element {
   if (photos == null || photos.loading) return <div className={styles.empty}>Loading…</div>
-  // photos that could not be read say so, rather than claiming there are none
   if (photos.failed) {
     return <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: onRetry }]} />
   }
@@ -542,8 +522,7 @@ export function CommunityModal({
   /** Answer a member's join request, or cancel an invite sent to them. */
   onManageRequest?: (member: CommunityRequestMember, intention: 'accepted' | 'rejected' | 'cancelled') => void
   onUnban?: (member: CommunityRequestMember) => void
-  /** The Photos tab, read a page at a time (null until the card's places are read); a press on a
-   *  photo opens it by its index. */
+  /** Null until the card's places are read. */
   photos?: CommunityPhotos | null
   onOpenPhoto?: (index: number) => void
   onLoadMorePhotos?: () => void
@@ -558,6 +537,9 @@ export function CommunityModal({
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('announcements')
   const scroller = useRef<HTMLDivElement>(null)
+  const tabsRow = useRef<HTMLDivElement>(null)
+  const placesSlot = useRef<HTMLSpanElement>(null)
+  const [placesPlusAt, setPlacesPlusAt] = useState<{ left: number; top: number } | null>(null)
   const [coverFailed, setCoverFailed] = useState(false)
   // the places being deleted: their delete waits for the card's places (or an error) to come back
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set())
@@ -670,6 +652,30 @@ export function CommunityModal({
   }
   // owners and moderators get the ADD PLACE tile, and delete on the places they own
   const canModify = community.role === 'owner' || community.role === 'moderator'
+  // A tab is a button and cannot hold another: the PLACES tab keeps an empty slot after its label,
+  // and the plus that opens the Edit Community form is a button of its own laid over it.
+  const showPlacesPlus = canModify && onEdit != null
+  const tabItems = useMemo(
+    () => (showPlacesPlus ? TABS.map((t) => (t.id === 'places' ? { ...t, iconAfter: <span ref={placesSlot} className={styles.placesSlot} aria-hidden /> } : t)) : TABS),
+    [showPlacesPlus]
+  )
+  useLayoutEffect(() => {
+    const row = tabsRow.current
+    const slot = placesSlot.current
+    if (!showPlacesPlus || row == null || slot == null) return
+    const place = (): void => {
+      const r = row.getBoundingClientRect()
+      const at = slot.getBoundingClientRect()
+      // the card is scaled with the HUD: measure in its own, unscaled pixels
+      const unscale = r.width > 0 ? row.offsetWidth / r.width : 1
+      setPlacesPlusAt({ left: (at.left - r.left) * unscale, top: (at.top - r.top) * unscale })
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(row)
+    observer.observe(slot)
+    return () => observer.disconnect()
+  }, [showPlacesPlus])
   const confirmRemovePlace = (place: CommunityPlace): void => {
     void showConfirm({
       title: `Are you sure you want to delete [${place.title}] from [${community.name}]'s Places?`,
@@ -810,8 +816,22 @@ export function CommunityModal({
           </div>
         </header>
 
-        <div className={styles.tabsRow}>
-          <Tabs variant="underline" className={styles.tabs} items={canModify ? MANAGER_TABS : TABS} value={tab} onChange={setTab} aria-label="Community sections" />
+        <div ref={tabsRow} className={styles.tabsRow}>
+          <Tabs variant="underline" className={styles.tabs} items={tabItems} value={tab} onChange={setTab} aria-label="Community sections" />
+          {showPlacesPlus && (
+            <Button
+              appearance="hud"
+              size="bare"
+              variant="clear"
+              className={styles.placesPlus}
+              data-placed={placesPlusAt != null || undefined}
+              style={placesPlusAt != null ? ({ '--plus-x': `${placesPlusAt.left}px`, '--plus-y': `${placesPlusAt.top}px` } as CSSProperties) : undefined}
+              aria-label="Add place"
+              onClick={onEdit}
+            >
+              <Plus size={14} />
+            </Button>
+          )}
         </div>
 
         {tab === 'members' && memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
@@ -980,7 +1000,6 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
   const session = useSession()
   const { communities, friends, chat, voiceChat } = session
   const { loadDetail } = communities
-  // the photo shown in the viewer, by its place in the card's photos
   const [viewing, setViewing] = useState<number | null>(null)
   const photos = communities.photos?.id === communityId ? communities.photos : null
   const viewed = viewing != null ? photos?.photos[viewing] : undefined
@@ -994,14 +1013,12 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
           canEdit: false,
           onIndex: (index) => {
             setViewing(index)
-            // stepping towards the last photo held reads the next page
             if (index >= photos.photos.length - PHOTOS_AHEAD) communities.loadMorePhotos()
           },
           onLoadMeta: session.gallery.loadPhoto,
           loadWearables: session.gallery.loadWearables,
           onClose: () => setViewing(null),
           onViewPerson: (u) => openPassport(u.address),
-          // as a place's JUMP IN: a jump that goes ahead closes the viewer, the card and the page
           onJumpIn: (place) => {
             const outcome = travelToPhoto(place, session.map)
             if (outcome === 'refused') return
