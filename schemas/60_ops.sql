@@ -1573,6 +1573,8 @@ CREATE TABLE credits.shop_activity_input (
 );
 CREATE UNIQUE INDEX shop_activity_input_owner_idx ON credits.shop_activity_input (logical_key)
     WHERE live AND logical_key IS NOT NULL;
+CREATE INDEX shop_activity_input_due_idx ON credits.shop_activity_input (transition,alert_id)
+    WHERE live AND activity_owned AND NOT processed;
 CREATE TABLE credits.shop_activity_progress (
     repair_revision text,
     repair_after text,
@@ -1605,6 +1607,7 @@ CREATE TABLE credits.shop_activity (
     PRIMARY KEY (live,identity)
 );
 CREATE INDEX shop_activity_pending_idx ON credits.shop_activity (live,due,identity) WHERE state='pending';
+CREATE INDEX shop_activity_reserved_idx ON credits.shop_activity (live,occurred) WHERE state='reserved';
 CREATE INDEX shop_activity_expired_headers_idx ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
     WHERE kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader';
 CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canonical_time,occurred));

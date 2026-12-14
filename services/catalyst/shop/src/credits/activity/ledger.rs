@@ -3,6 +3,27 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool};
 
+// Only absence of all live evidence permits an initial owner. Callers
+// hold the shared (claim) or exclusive (activation) installation fence.
+pub(in super::super) async fn missing_epoch(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    sqlx::query(
+        "LOCK TABLE credits.shop_activity_input,credits.shop_activity,credits.shop_activity_proof
+        IN ACCESS SHARE MODE NOWAIT",
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT FROM credits.shop_activity_progress
+        WHERE live AND source='epoch' AND position<>0) AND (
+        EXISTS(SELECT FROM credits.shop_activity_progress WHERE live)
+        OR EXISTS(SELECT FROM credits.shop_activity_input WHERE live)
+        OR EXISTS(SELECT FROM credits.shop_activity WHERE live)
+        OR EXISTS(SELECT FROM credits.shop_activity_proof WHERE live))",
+    )
+    .fetch_one(conn)
+    .await
+}
+
 pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -> Result<i64> {
     // An ordinary tick only reads the activation. Handoffs recheck under
     // the exclusive lock below, and each writer still fences its epoch.
@@ -26,6 +47,10 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop-alert-activation',0))")
             .execute(&mut *tx)
             .await?;
+        if missing_epoch(&mut tx).await? {
+            tx.rollback().await?;
+            anyhow::bail!("missing Shop activation for existing live state");
+        }
     }
     sqlx::query(
         "INSERT INTO credits.shop_activity_progress(live,source,position)
@@ -52,6 +77,21 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
             if activation < at - FRESH {
                 tx.rollback().await?;
                 anyhow::bail!("stale activation for new Shop handoff");
+            }
+            // A change of activation cannot silently retire an outstanding
+            // financial decision, including one made before card admission.
+            if epoch > 0 && sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT FROM credits.shop_activity WHERE live AND epoch=$1
+                 AND state IN ('pending','reserved') AND kind NOT IN ('collection','daily_summary')
+                 AND (kind<>'sale' OR data?'funding' OR data->>'method' IN ('Credits','Credits + MANA')))
+                 OR EXISTS(SELECT FROM credits.alerts a
+                 LEFT JOIN credits.shop_activity_input i ON i.live AND i.alert_id=a.id
+                 WHERE a.kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary')
+                   AND ((a.kind IN ('purchase_settled','dispute_won') AND a.status='pending')
+                     OR (i.epoch=$1 AND i.activity_owned AND NOT i.delivered AND NOT i.processed)))")
+                .bind(epoch).fetch_one(&mut *tx).await? {
+                tx.rollback().await?;
+                anyhow::bail!("drain outstanding Shop financial work or return it to the webhook before reactivation");
             }
             // Old writers must be drained before a handoff. A claim can
             // outlive the HTTP response, even between two per-row finishes
@@ -213,6 +253,102 @@ async fn decision(
     .await
 }
 
+// Both paths hold the epoch fence. Serialize the decision with reservation
+// on the send row. A legacy win bumps its version so an older repeatable
+// read snapshot cannot reserve the same salt after this claim commits.
+async fn settlement_covered(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    data: &Value,
+    start: i64,
+    now: i64,
+) -> sqlx::Result<Option<bool>> {
+    if start > 0
+        && sqlx::query(
+            "SELECT position FROM credits.shop_activity_progress
+        WHERE live AND source='send' FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let salt = data["salt"].as_str();
+    let chain = data["chainId"].as_i64();
+    let hash = data["txHash"].as_str();
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM credits.shop_activity_input
+       WHERE live AND alert_id=$1 AND NOT activity_owned)",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?
+    {
+        return Ok(Some(false));
+    }
+    // A definitive 429 can still return a reservation to pending. Wait
+    // for the outcome instead of permanently skipping the source.
+    let (closed, in_flight, ambiguous): (bool, bool, bool) = sqlx::query_as(
+        "WITH prior AS (
+            SELECT state,epoch,data ? 'settlementSalts' AS recorded,
+                coalesce(data->'settlementSalts',data#>'{funding,salts}') salts
+            FROM credits.shop_activity WHERE live AND kind='sale'
+            AND data->>'network'=$1 AND data->>'hash'=$2
+            AND state IN ('sent','uncertain','reserved')
+        )
+        SELECT coalesce(bool_or(state<>'reserved' AND salts ? $3),false),
+               coalesce(bool_or(state='reserved' AND salts ? $3),false),
+               coalesce(bool_or(epoch<>$4 AND NOT recorded AND CASE WHEN jsonb_typeof(salts)='array'
+                   THEN jsonb_array_length(salts)=0 ELSE true END),false) FROM prior",
+    )
+    .bind(match chain {
+        Some(137) => "matic",
+        Some(1) => "ethereum",
+        _ => "",
+    })
+    .bind(hash)
+    .bind(salt)
+    .bind(start)
+    .fetch_one(&mut *conn)
+    .await?;
+    if closed {
+        return Ok(Some(true));
+    }
+    if in_flight || ambiguous {
+        if ambiguous {
+            tracing::warn!(
+                id,
+                "Reconcile earlier Shop receipt without frozen settlement evidence"
+            );
+        }
+        return Ok(None);
+    }
+    if start > 0 {
+        let fee: bool = sqlx::query_scalar(
+            "SELECT coalesce(bool_and(sale_kind='publication_fee'),false)
+            FROM credits.authorization_lines WHERE authorization_id=$1",
+        )
+        .bind(salt)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !fee {
+            let at:Option<i64>=sqlx::query_scalar("SELECT floor(extract(epoch FROM block_time))::bigint
+              FROM credits.usages WHERE salt=$1 AND chain_id=$2 AND tx_hash=$3 AND block_time IS NOT NULL
+              ORDER BY block_number,log_index LIMIT 1")
+                .bind(salt).bind(chain).bind(hash).fetch_optional(&mut *conn).await?;
+            let Some(at) = at else { return Ok(None) };
+            if at >= start && now - at < FRESH {
+                return Ok(None);
+            }
+        }
+        sqlx::query("UPDATE credits.shop_activity_progress SET position=position WHERE live AND source='send'")
+            .execute(&mut *conn).await?;
+    }
+    terminal(conn, id, alerts::PURCHASE_SETTLED, data).await?;
+    Ok(Some(false))
+}
+
 // None means the evidence is not available yet. Do not spend a posting
 // attempt or mark the financial alarm delivered while ownership is unknown.
 pub(in super::super) async fn activity_owns(
@@ -222,6 +358,7 @@ pub(in super::super) async fn activity_owns(
     data: &Value,
     created: i64,
     start: i64,
+    now: i64,
 ) -> sqlx::Result<Option<bool>> {
     if !matches!(
         kind,
@@ -229,53 +366,18 @@ pub(in super::super) async fn activity_owns(
             | alerts::PACK_REVERSED
             | alerts::PURCHASE_SETTLED
             | alerts::REPEATED_EXPIRY
+            | "dispute_won"
             | super::super::daily_summary::DAILY_SUMMARY
     ) {
         return Ok(Some(false));
     }
-    // A prior dispatch can predate the settlement writer. The receipt
-    // locates candidate cards. Only a frozen salt identifies a debit.
     if kind == alerts::PURCHASE_SETTLED {
-        let coverage: Option<Option<bool>> = sqlx::query_scalar(
-            "WITH prior AS (
-                SELECT epoch,coalesce(data->'settlementSalts',data#>'{funding,salts}') salts
-                FROM credits.shop_activity WHERE live AND kind='sale'
-                AND data->>'network'=$1 AND data->>'hash'=$2
-                AND state IN ('sent','uncertain','reserved')
-             )
-             SELECT CASE WHEN bool_or(salts ? $3) THEN true
-                         WHEN $3 IS NOT NULL AND bool_and(epoch=$4 OR CASE WHEN jsonb_typeof(salts)='array'
-                             THEN jsonb_array_length(salts)>0 ELSE false END) THEN false
-                    END FROM prior HAVING count(*)>0",
-        )
-        .bind(match data["chainId"].as_i64() {
-            Some(137) => "matic",
-            Some(1) => "ethereum",
-            _ => "",
-        })
-        .bind(data["txHash"].as_str())
-        .bind(data["salt"].as_str())
-        .bind(start)
-        .fetch_optional(&mut *pool)
-        .await?;
-        // An exclusion from a retired card never assigns the current
-        // sender's payment to the webhook. While live, the usage block
-        // below decides ownership even before the current card arrives.
-        if let Some(covered) = coverage
-            && (start < 0 || covered != Some(false))
-        {
-            if covered.is_none() {
-                tracing::warn!(
-                    id,
-                    "Reconcile earlier Shop receipt without frozen settlement evidence"
-                );
-            }
-            return Ok(covered);
-        }
+        return settlement_covered(pool, id, data, start, now).await;
     }
     if start < 0 && kind == super::super::daily_summary::DAILY_SUMMARY {
         return sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM credits.alerts a
+            "SELECT EXISTS(SELECT FROM credits.shop_activity_input WHERE live AND alert_id=$1 AND (activity_owned OR delivered))
+             OR EXISTS(SELECT FROM credits.alerts a
             JOIN credits.shop_activity p ON p.live AND p.identity='daily_financial:'||a.dedupe_key
             WHERE a.id=$1 AND p.state IN ('sent','uncertain','reserved'))",
         )
@@ -346,7 +448,7 @@ pub(in super::super) async fn activity_owns(
     }
     let mut delivered = false;
     let occurred = match kind {
-        alerts::PACK_CREDITED | alerts::PACK_REVERSED => {
+        alerts::PACK_CREDITED | alerts::PACK_REVERSED | "dispute_won" => {
             sqlx::query_as::<_, Fact>(include_str!("ledger.sql"))
                 .bind(start.min(created))
                 .bind(true)
@@ -357,18 +459,6 @@ pub(in super::super) async fn activity_owns(
                     delivered = f.delivered;
                     f.stripe_time
                 })
-        }
-        alerts::PURCHASE_SETTLED => {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT floor(extract(epoch FROM block_time))::bigint FROM credits.usages
-            WHERE salt=$1 AND chain_id=$2 AND tx_hash=$3 AND block_time IS NOT NULL
-            ORDER BY block_number,log_index LIMIT 1",
-            )
-            .bind(data["salt"].as_str())
-            .bind(data["chainId"].as_i64())
-            .bind(data["txHash"].as_str())
-            .fetch_optional(&mut *pool)
-            .await?
         }
         alerts::REPEATED_EXPIRY => {
             // A successful sibling or a resolved episode suppresses both messages.
@@ -386,9 +476,6 @@ pub(in super::super) async fn activity_owns(
         _ => return Ok(Some(false)),
     };
     let Some(at) = occurred else { return Ok(None) };
-    if kind == alerts::PURCHASE_SETTLED {
-        return Ok(Some(at >= start));
-    }
     // A provider clock ahead of the writer cannot transfer an alert
     // created before activation to an intake that cannot see it.
     let d = decision(pool, &key, id, at, start, created, delivered).await?;
@@ -436,6 +523,34 @@ pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> 
 // time its effects were committed. Read completed facts regardless of the
 // legacy webhook's delivery status so a shadow comparison never claims it.
 pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) -> Result<()> {
+    // A claim can commit before admission. Even a multi-day outage
+    // must close that decision when its source leaves the intake scan.
+    if s.live {
+        let mut tx = pool.begin().await?;
+        fence(&mut tx, s).await?;
+        let expired=sqlx::query_scalar::<_,i64>(
+            "WITH overdue AS (
+              UPDATE credits.shop_activity_input i SET processed=true
+              FROM credits.alerts a
+              WHERE i.live AND i.epoch=$1 AND i.activity_owned AND NOT i.processed
+              AND i.transition<=$2 AND a.id=i.alert_id
+              RETURNING i.alert_id,CASE WHEN a.kind='daily_summary' THEN 'daily_financial:'||a.dedupe_key
+                  WHEN i.logical_key LIKE 'alert:%' THEN a.kind||':'||a.dedupe_key ELSE i.logical_key END AS card)
+             UPDATE credits.alerts SET status='failed',finished_at=timezone('UTC',now()),last_error=$3
+             WHERE id IN (SELECT alert_id FROM overdue WHERE NOT EXISTS (
+               SELECT FROM credits.shop_activity p WHERE p.live AND p.identity=overdue.card))
+               AND status IN ('pending','skipped') RETURNING id")
+            .bind(s.activation).bind(now-super::FINANCIAL_WINDOW).bind(super::DEADLINE_REASON)
+            .fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        for id in expired {
+            tracing::warn!(
+                id,
+                reason = super::DEADLINE_REASON,
+                "Unadmitted Shop financial notice expired"
+            );
+        }
+    }
     let facts = sqlx::query_as::<_, Fact>(include_str!("ledger.sql"))
         .bind(start.max(now.div_euclid(86400) * 86400 - 86400))
         .bind(s.live)

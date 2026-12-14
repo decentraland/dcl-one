@@ -4,7 +4,7 @@ mod cards;
 mod chain;
 mod delivery;
 mod ledger;
-pub(super) use ledger::{activity_owns, terminal};
+pub(super) use ledger::{activity_owns, missing_epoch, terminal};
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +18,15 @@ use sqlx::{FromRow, PgPool};
 use std::{sync::Arc, time::Duration};
 
 const FRESH: i64 = 900;
+const FINANCIAL_WINDOW: i64 = 24 * 60 * 60;
+const FINANCIAL: [&str; 5] = [
+    alerts::PACK_CREDITED,
+    alerts::PACK_REVERSED,
+    "dispute_won",
+    alerts::REPEATED_EXPIRY,
+    "daily_financial",
+];
+const DEADLINE_REASON: &str = "Financial delivery window elapsed (24h)";
 const JOB: &str = "shop-activity";
 
 pub struct Settings {
@@ -152,6 +161,13 @@ struct Event {
 }
 
 impl Event {
+    fn lifetime(&self) -> i64 {
+        if FINANCIAL.contains(&self.kind.as_str()) {
+            FINANCIAL_WINDOW
+        } else {
+            FRESH
+        }
+    }
     fn sale(&self) -> bool {
         self.kind == "sale"
     }
@@ -182,7 +198,7 @@ async fn admit(pool: &PgPool, s: &Settings, e: &Event) -> Result<()> {
 }
 
 fn decorate(pool: &PgPool, s: &Settings, e: &Event) {
-    if Utc::now().timestamp() - e.occurred < FRESH
+    if Utc::now().timestamp() - e.occurred < e.lifetime()
         && let Some(address) = e.wallet()
     {
         cards::decorate(pool.clone(), s.live, e.identity.clone(), address);
@@ -202,7 +218,17 @@ async fn clear_displaced(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event)
 async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Result<bool> {
     let now = Utc::now().timestamp();
     let age = now - e.occurred;
-    let stale = age >= FRESH;
+    let stale = age >= e.lifetime();
+    let missed =
+        stale && e.lifetime() == FINANCIAL_WINDOW && !(s.live && e.data["legacyDelivered"] == true);
+    let mut overdue;
+    let data = if missed {
+        overdue = e.data.clone();
+        overdue["terminalReason"] = serde_json::json!(DEADLINE_REASON);
+        &overdue
+    } else {
+        &e.data
+    };
     let lane = e.field("sourceKind");
     if e.sale() && e.data["eventDigest"].is_string() {
         let mismatch: Option<bool> = sqlx::query_scalar(
@@ -253,12 +279,21 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                OR (a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both'))
                OR (NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
-        .bind(e.due.min(e.occurred+FRESH-30)).bind(&e.data)
+        .bind(e.due.min(e.occurred+e.lifetime()-30)).bind(data)
         .bind(if s.live && e.data["legacyDelivered"]==true {"sent"} else if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
         .bind(matches!(lane,"sale"|"both") || e.data["trackedBoth"]==true)
         .bind(matches!(lane,"raw"|"both") || e.data["trackedBoth"]==true)
         .execute(&mut *conn).await?;
     if row.rows_affected() == 1 {
+        if missed {
+            tracing::warn!(
+                live = s.live,
+                kind = e.kind,
+                occurred = e.occurred,
+                reason = DEADLINE_REASON,
+                "Shop financial notice expired at intake"
+            );
+        }
         // A re-included receipt can occupy an old sibling's global log
         // position. Only the proven receipt ordinal owns that location.
         if e.sale() && e.data["block"].is_number() {

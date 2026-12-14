@@ -1,4 +1,4 @@
-use super::{Event, FRESH, Settings, cards};
+use super::{DEADLINE_REASON, Event, FINANCIAL, FINANCIAL_WINDOW, FRESH, Settings, cards};
 use crate::http::Outbound;
 use anyhow::{Result, ensure};
 use chrono::Utc;
@@ -11,7 +11,7 @@ const MAX_SHARED_PAUSE: i64 = 30 * 60;
 pub(super) enum Outcome {
     Sent(String),
     Refused(i64),
-    Rejected,
+    Rejected(&'static str, i64),
     Uncertain,
     Shadow,
 }
@@ -28,28 +28,36 @@ async fn post(http: &Outbound, endpoint: &str, token: &str, body: serde_json::Va
     else {
         return Outcome::Uncertain;
     };
-    if r.status().as_u16() == 429 {
-        let delay = r
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(60);
-        return Outcome::Refused(delay.max(1));
+    let delay = r
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(60)
+        .max(1);
+    let status = r.status();
+    if status.as_u16() == 429 {
+        return Outcome::Refused(delay);
     }
-    if r.status().is_server_error() {
+    if status.is_server_error() || status.is_redirection() {
         return Outcome::Uncertain;
-    }
-    if !r.status().is_success() {
-        return Outcome::Rejected;
     }
     let Ok(answer) = r.json::<serde_json::Value>().await else {
         return Outcome::Uncertain;
     };
-    match answer["ok"].as_bool() {
-        Some(true) => Outcome::Sent(answer["ts"].as_str().unwrap_or("").to_owned()),
-        Some(false) => Outcome::Rejected,
-        None => Outcome::Uncertain,
+    // A Slack failure can still have side effects. Only explicit,
+    // documented refusal before posting permits a financial retry.
+    match (answer["ok"].as_bool(), answer["error"].as_str()) {
+        (Some(true), _) if status.is_success() => {
+            Outcome::Sent(answer["ts"].as_str().unwrap_or("").to_owned())
+        }
+        (Some(false), Some("not_in_channel")) => Outcome::Rejected("not_in_channel", delay),
+        (Some(false), Some("channel_not_found")) => Outcome::Rejected("channel_not_found", delay),
+        (Some(false), Some("invalid_auth")) => Outcome::Rejected("invalid_auth", delay),
+        (Some(false), Some("missing_scope")) => Outcome::Rejected("missing_scope", delay),
+        (Some(false), Some("token_revoked")) => Outcome::Rejected("token_revoked", delay),
+        (Some(false), Some("invalid_blocks")) => Outcome::Rejected("invalid_blocks", delay),
+        _ => Outcome::Uncertain,
     }
 }
 
@@ -77,6 +85,46 @@ pub(super) async fn reserve(
     }
 }
 
+// The receipt can prove a sale after its financial alarm went to the
+// webhook. Never attribute a cart total to just the remaining salts.
+async fn freeze_payment(conn: &mut sqlx::PgConnection, row: &mut Event, live: bool) -> Result<()> {
+    let evidence = if row.batch.is_some() {
+        &row.data["settlementSalts"]
+    } else if row.data["validation"]["funding"]["salts"].is_array() {
+        &row.data["validation"]["funding"]["salts"]
+    } else {
+        &row.data["funding"]["salts"]
+    };
+    let mut salts: Vec<String> = if matches!(row.field("method"), "Credits" | "Credits + MANA") {
+        evidence
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if live
+        && !salts.is_empty()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM credits.alerts a
+        LEFT JOIN credits.shop_activity_input i ON i.live AND i.alert_id=a.id
+        WHERE a.kind='purchase_settled' AND a.dedupe_key=ANY($1)
+        AND (NOT i.activity_owned OR a.status='sent' OR (a.status='pending' AND a.attempts>0)))",
+        )
+        .bind(&salts)
+        .fetch_one(conn)
+        .await?
+    {
+        salts.clear();
+        row.data["payment"] = serde_json::json!("Payment details unavailable");
+        row.data["method"] = serde_json::json!("unknown");
+    }
+    row.data["settlementSalts"] = serde_json::json!(salts);
+    Ok(())
+}
+
 async fn reserve_snapshot(
     pool: &PgPool,
     s: &Settings,
@@ -92,11 +140,15 @@ async fn reserve_snapshot(
     super::ledger::lock_epoch(&mut tx, s, true).await?;
     let due: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM credits.shop_activity
-        WHERE live=$1 AND state='pending' AND (due<=$2 OR occurred<=$3))",
+        WHERE live=$1 AND state='pending' AND (due<=$2 OR occurred<=$3))
+        OR EXISTS(SELECT FROM credits.shop_activity WHERE live=$1 AND state='reserved'
+            AND occurred<=$4 AND kind=ANY($5))",
     )
     .bind(s.live)
     .bind(now)
     .bind(now - FRESH)
+    .bind(now - FINANCIAL_WINDOW)
+    .bind(&FINANCIAL[..])
     .fetch_one(&mut *tx)
     .await?;
     if !due {
@@ -114,15 +166,41 @@ async fn reserve_snapshot(
     .await?;
     // A refused batch can be retried only while every member is eligible.
     if verified.is_none() {
+        // A crash after reservation is never proof of non-delivery.
+        // Close those records as uncertain and keep the original batch.
+        let overdue = sqlx::query_as::<_, (String, String, i64)>(
+            "UPDATE credits.shop_activity SET
+               state=CASE WHEN state='reserved' THEN 'uncertain' ELSE 'expired' END,
+               data=data||jsonb_build_object('terminalReason',$4::text)
+             WHERE live=$1 AND (state='pending' OR state='reserved')
+               AND occurred<=$2 AND kind=ANY($3) RETURNING kind,state,occurred",
+        )
+        .bind(s.live)
+        .bind(now - FINANCIAL_WINDOW)
+        .bind(&FINANCIAL[..])
+        .bind(DEADLINE_REASON)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (kind, state, occurred) in overdue {
+            tracing::warn!(
+                live = s.live,
+                kind,
+                state,
+                occurred,
+                reason = DEADLINE_REASON,
+                "Shop financial notice reached its deadline"
+            );
+        }
         sqlx::query(
             "UPDATE credits.shop_activity SET state='expired',
             due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
-         WHERE live=$1 AND state='pending' AND (occurred <= $2 OR batch IN
+         WHERE live=$1 AND state='pending' AND kind<>ALL($3) AND (occurred <= $2 OR batch IN
            (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
               AND batch IS NOT NULL AND occurred <= $2))",
         )
         .bind(s.live)
         .bind(now - FRESH)
+        .bind(&FINANCIAL[..])
         .execute(&mut *tx)
         .await?;
     }
@@ -130,7 +208,7 @@ async fn reserve_snapshot(
         tx.commit().await?;
         return Ok(vec![]);
     }
-    let rows=sqlx::query_as::<_,Event>(
+    let mut rows=sqlx::query_as::<_,Event>(
         "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2 ORDER BY due,identity LIMIT 1)
          SELECT a.identity,a.kind,a.occurred,a.due,a.data||jsonb_build_object('validation',a.canonical) AS data,a.batch FROM credits.shop_activity a,head h
          WHERE a.live=$1 AND a.epoch=$3 AND a.state='pending' AND a.due<=$2
@@ -149,7 +227,7 @@ async fn reserve_snapshot(
     };
     // A repair may commit while the header request is in flight.
     if rows.len() != verified.len()
-        || rows.iter().any(|e| e.occurred <= now - FRESH)
+        || rows.iter().any(|e| e.occurred <= now - e.lifetime())
         || rows
             .iter()
             .zip(verified)
@@ -166,15 +244,25 @@ async fn reserve_snapshot(
         }
     }
     let batch = rows[0].batch.unwrap_or_else(Uuid::new_v4);
+    for row in &mut rows {
+        if row.sale() {
+            freeze_payment(&mut tx, row, s.live).await?;
+        }
+    }
     let keys = rows.iter().map(|r| r.identity.as_str()).collect::<Vec<_>>();
-    // Resolution can remove funding from the display data. Preserve
-    // debit identities before a later repair moves the canonical proof.
-    // A refused batch keeps its first frozen evidence.
-    let n=sqlx::query("UPDATE credits.shop_activity SET state='reserved',batch=$1,
-        data=CASE WHEN kind='sale' AND batch IS NULL AND jsonb_typeof(canonical#>'{funding,salts}')='array'
-              THEN data||jsonb_build_object('settlementSalts',canonical#>'{funding,salts}') ELSE data END,
-        canonical=canonical-'pendingHeader' WHERE live=$2 AND identity=ANY($3) AND state='pending'")
-        .bind(batch).bind(s.live).bind(keys).execute(&mut *tx).await?;
+    let frozen: Vec<_> = rows.iter().map(|r| r.data.clone()).collect();
+    let n = sqlx::query(
+        "UPDATE credits.shop_activity a SET state='reserved',batch=$1,
+        data=f.data-'validation',canonical=canonical-'pendingHeader'
+        FROM unnest($3::text[],$4::jsonb[]) AS f(identity,data)
+        WHERE live=$2 AND a.identity=f.identity AND state='pending'",
+    )
+    .bind(batch)
+    .bind(s.live)
+    .bind(keys)
+    .bind(frozen)
+    .execute(&mut *tx)
+    .await?;
     ensure!(
         n.rows_affected() == rows.len() as u64,
         "concurrent Shop reservation"
@@ -204,7 +292,13 @@ pub(super) async fn finish(
     outcome: Outcome,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    super::ledger::fence(&mut tx, s).await?;
+    if let Err(error) = super::ledger::fence(&mut tx, s).await {
+        // A handback can close an abandoned reservation as uncertain
+        // while a confirmed acknowledgement is still on its way.
+        if !matches!(outcome, Outcome::Sent(_)) || error.is::<sqlx::Error>() {
+            return Err(error);
+        }
+    }
     let live = s.live;
     let mut ts = None;
     let state = match outcome {
@@ -236,15 +330,52 @@ pub(super) async fn finish(
             }
             "pending"
         }
-        Outcome::Rejected => "rejected",
+        Outcome::Rejected(reason, delay) => {
+            let result=sqlx::query_as::<_,(String,String)>(
+                "UPDATE credits.shop_activity SET
+                    state=CASE WHEN kind<>ALL($2) THEN 'rejected'
+                          WHEN occurred<=$3 THEN 'expired' ELSE 'pending' END,
+                    due=greatest($4,$5+least(1800,coalesce((data->>'retryDelay')::int,60))),
+                    data=data||jsonb_build_object('rejection',$6::text,'retryDelay',
+                        least(1800,coalesce((data->>'retryDelay')::int,60)*2))
+                        || CASE WHEN occurred<=$3 AND kind=ANY($2) THEN jsonb_build_object('terminalReason',$7::text) ELSE '{}'::jsonb END
+                 WHERE batch=$1 AND state='reserved' RETURNING kind,state")
+                .bind(batch).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW)
+                .bind(now.saturating_add(delay)).bind(now).bind(reason).bind(DEADLINE_REASON)
+                .fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            for (kind, state) in result {
+                let destination = if matches!(
+                    kind.as_str(),
+                    "sale" | "collection" | "daily_summary" | "pack_credited"
+                ) {
+                    "activity"
+                } else {
+                    "private_ops"
+                };
+                tracing::warn!(
+                    reason,
+                    destination,
+                    state,
+                    "Slack explicitly refused Shop activity"
+                );
+            }
+            return Ok(());
+        }
         Outcome::Uncertain => "uncertain",
     };
     sqlx::query(
-        "UPDATE credits.shop_activity SET state=$2,slack_ts=$3 WHERE batch=$1 AND state='reserved'",
+        "UPDATE credits.shop_activity SET
+            state=CASE WHEN $2='pending' AND kind=ANY($5) AND occurred<=$6 THEN 'expired' ELSE $2 END,
+            data=CASE WHEN $2='sent' THEN data-'terminalReason'
+                WHEN $2='pending' AND kind=ANY($5) AND occurred<=$6 THEN data||jsonb_build_object('terminalReason',$7::text)
+                ELSE data END,
+            slack_ts=$3 WHERE batch=$1 AND live=$4 AND (state='reserved' OR (state='uncertain' AND $2='sent'))",
     )
     .bind(batch)
     .bind(state)
     .bind(ts)
+    .bind(s.live).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW).bind(DEADLINE_REASON)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

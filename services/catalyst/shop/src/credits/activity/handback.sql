@@ -39,12 +39,34 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Drain or reconcile partially posted Shop receipts first';
     END IF;
-    cutoff := timezone('UTC',clock_timestamp()) - interval '900 seconds';
+    cutoff := timezone('UTC',clock_timestamp()) - interval '24 hours';
+    WITH overdue AS (
+        UPDATE credits.shop_activity_input i SET processed=true FROM credits.alerts a
+        WHERE i.live AND i.epoch=expected AND i.activity_owned AND NOT i.processed
+            AND i.transition<=extract(epoch FROM cutoff) AND a.id=i.alert_id
+        RETURNING i.alert_id,CASE WHEN a.kind='daily_summary' THEN 'daily_financial:'||a.dedupe_key
+            WHEN i.logical_key LIKE 'alert:%' THEN a.kind||':'||a.dedupe_key ELSE i.logical_key END AS card)
+    UPDATE credits.alerts SET status='failed',finished_at=timezone('UTC',now()),
+        last_error='Financial delivery window elapsed (24h)'
+        WHERE id IN (SELECT alert_id FROM overdue WHERE NOT EXISTS (
+            SELECT FROM credits.shop_activity p WHERE p.live AND p.identity=overdue.card))
+            AND status IN ('pending','skipped');
+    IF FOUND THEN
+        RAISE WARNING 'Unadmitted Shop payments reached the 24h deadline';
+    END IF;
+    -- The existing webhook has no private dispute-restoration format.
+    IF EXISTS (SELECT FROM credits.shop_activity WHERE live AND kind='dispute_won'
+               AND state='pending' AND occurred>extract(epoch FROM cutoff))
+       OR EXISTS (SELECT FROM credits.alerts a LEFT JOIN credits.shop_activity_input i
+                 ON i.live AND i.alert_id=a.id WHERE a.kind='dispute_won'
+                 AND ((a.status='pending' AND i.alert_id IS NULL) OR (i.epoch=expected AND i.activity_owned AND NOT i.processed))) THEN
+        RAISE EXCEPTION 'Drain or reconcile outstanding Shop restorations before handback';
+    END IF;
 
     -- A decision can precede admission. Return only the original alert of
     -- an unposted logical payment. Keep the key and all terminal decisions.
     WITH returned AS (
-        UPDATE credits.shop_activity_input i SET activity_owned=false
+        UPDATE credits.shop_activity_input i SET activity_owned=false,epoch=-expected,processed=true
         FROM credits.alerts a
         WHERE i.live AND i.epoch=expected AND i.activity_owned AND NOT i.delivered
           AND i.alert_id=a.id AND a.status IN ('pending','skipped')
@@ -66,7 +88,16 @@ BEGIN
     -- The claim path also checks the frozen receipt for a late settlement
     -- and the independent private report for a summary admitted before its
     -- ownership record. No live reservation can race this transaction.
-    UPDATE credits.shop_activity SET state='expired' WHERE live AND state='pending';
+    UPDATE credits.shop_activity SET state='expired',
+        data=CASE WHEN kind IN ('daily_financial','pack_credited','pack_reversed','dispute_won','repeated_expiry')
+            THEN data||jsonb_build_object('terminalReason',CASE WHEN occurred<=extract(epoch FROM cutoff)
+                THEN 'Financial delivery window elapsed (24h)' ELSE 'Live activity retired by operator' END)
+            ELSE data END
+        WHERE live AND state='pending';
+    IF EXISTS (SELECT FROM credits.shop_activity WHERE live AND epoch=expected AND state='expired'
+        AND data->>'terminalReason'='Financial delivery window elapsed (24h)') THEN
+        RAISE WARNING 'Financial delivery window elapsed (24h). Review expired Shop notices';
+    END IF;
     UPDATE credits.shop_activity_progress SET position=-expected
         WHERE live AND source='epoch';
 END

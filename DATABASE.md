@@ -6324,10 +6324,22 @@ mode across all replicas. Shadow produces local records without contacting
 Slack. Keep the existing payment notifications active through the shadow
 comparison. Before activating the live owner, retire overlapping senders
 and drain old binaries. In live mode the credits webhook skips pack grants,
-reversals, settled sale lines, repeated expiry and daily summaries. It keeps
+reversals, covered settled sale lines, repeated expiry and daily summaries. It keeps
 the separate financial alarms. The activity job sends the original daily
 accounting report to the restricted channel separately from its public recap. Won disputes produce a dedicated restoration
 fact in the webhook transaction when Shop activity is enabled.
+
+The webhook owns publication fees immediately. Other fresh Credits
+settlements can wait for an exact match until the original usage block
+time plus 900 seconds. A pending candidate or a 429 consumes no webhook
+attempt. A matching sent or uncertain card closes the duplicate path.
+An in-flight reservation waits for its result. At the deadline the
+webhook takes an uncovered debit. Its claim locks the send row and
+changes its row version before commit so a stale reservation snapshot
+cannot win. A later card can still report the sale. If the webhook owns
+any part of the cart, the bot omits the combined payment. The lookup
+uses the receipt index and checks the alert key for each authorized salt.
+Compare shadow coverage against settled purchases as well as sales.
 
 The workload is sparse and can burst. Budget for tens of purchases a day,
 several executions per transaction and hundreds of candidates in a busy day.
@@ -6362,7 +6374,13 @@ dispatch. Payment records use the grant, reversal transition, dispute or
 expiry episode. Recaps cover a closed UTC day of admitted activity. The
 window defaults to 300 seconds (`SHOP_SLACK_WINDOW_SECS`) and each post
 holds at most five purchases. A partial index serves the next pending
-batch. The time index serves the daily recap, and a batch index serves
+batch. The partial transition index on unprocessed live decisions
+finds financial claims interrupted before admission. Beyond 24 hours
+the node warns and records the deadline on the source alert even if
+the downtime exceeded the intake lookback.
+The reserved index on mode and occurrence time finds abandoned
+financial sends at the daily deadline without reading closed batches.
+The time index serves the daily recap, and a batch index serves
 outcome updates. A partial creation-time index on `credits.alerts` limits
 the payment scan to recent activity independently of webhook lease state.
 A partial lookup on sent payment keys and expiry attempts checks for
@@ -6381,8 +6399,8 @@ remain uncertain. A process lost after reservation may lose a post and will
 never automatically repeat it. Retain the identity rows across rebuilds.
 Initialize a new deployment with delivery disabled. After a restore, reconcile
 the independent delivery records and activation positions before restarting
-the sender. Never enable a fork of the live database. Events over 15 minutes
-old expire. Compare shadow observations, skips and dispatch ages by venue
+the sender. Never enable a fork of the live database. Sales, public recaps
+and collection notices expire at 15 minutes. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 
 Supply the HTTPS origin in `SHOP_SLACK_SITES_ORIGIN`, the chain endpoints
@@ -6404,11 +6422,25 @@ the proposed Shop sender until restart. A transient database failure
 retains the configured sender. The job retries activation under a
 three-second deadline before intake. The node and unrelated alarms
 continue. Claims check the committed epoch under a shared lock before
-the batch limit. Until first activation the legacy webhook still owns
+the batch limit. A pre-install writer with delivery off or in shadow
+checks the Credits catalog for absence of the activity tables and source
+indexes under the same activation fence. A partial schema or failed
+ownership read defers migrated claims and leaves unrelated alarms available.
+Until first activation the legacy webhook still owns
 its alerts. After activation a stale replica skips migrated kinds and
 cannot hold the current epoch's job leases. Missing event evidence at
-24 hours leaves a failed alert for manual reconciliation. A private
-financial post can expire after 15 minutes like any other Shop notice.
+24 hours leaves a failed alert for manual reconciliation.
+
+The private financial report, pack purchases, reversals, dispute
+restorations and repeated checkout expiry notices have 24 hours from
+the original occurrence. After 15 minutes the message shows a Delayed
+label and the original UTC timestamp. A confirmed rate limit or known
+Slack refusal such as missing channel membership can retry the same
+financial batch until its deadline. Refusals back off from one minute
+to 30 minutes and respect longer provider waits. Unclassified
+failures stay uncertain. At 24 hours the worker warns and
+records `data.terminalReason`. Pending rows expire. A reservation with
+no recorded reply becomes uncertain and cannot be sent again.
 
 ### Return Shop financial delivery to the Credits webhook
 
@@ -6435,13 +6467,18 @@ One transaction can cover several purchases. Drain pending siblings
 and outstanding receipt proofs for transactions already posted,
 or reconcile individual settlement salts manually before retrying.
 Never infer the outcome of one purchase from a different card.
-The transaction returns fresh unposted
+Drain or reconcile dispute restorations before handback. The legacy
+webhook has no private restoration message. The transaction returns eligible unposted
 financial work, including source alerts skipped for this owner, and
 expires the remaining pending activity. The negative epoch records
 the retired activation. Repeating the same return is safe. Only a
 strictly newer activation can take over again. Start the webhook
 writer with Shop off or in shadow and check that the financial queue
-drains once. Check late payments against prior decisions, private
+drains once. A returned input keeps its original transition and a
+negative epoch. The webhook enforces its delayed label and deadline,
+reserves before posting and closes an ambiguous result for manual
+review. Ordinary legacy alerts keep their previous delivery policy.
+Check late payments against prior decisions, private
 reports by identity and settlements by the indexed network and
 transaction hash plus the authorization salt frozen at reservation.
 A salt absent from a prior dispatch still follows the usage block
@@ -6471,7 +6508,9 @@ the overlap window, reconcile failed or possibly attempted pending posts,
 sent grouped settlements, sent expiry episodes and old-format grants or reversals first. These
 conditions block a new handoff. A confirmed legacy pack remains part of
 the accounting without a second dispatch. A new handoff expires pending live
-events and resets the scan positions. Old reservations become uncertain. Writers
+events and resets the scan positions. Outstanding financial decisions,
+payments and reservations prevent replacing a live epoch. Drain them
+or use the authorized return procedure first. Writers
 check the activation under a shared lock, and intake and retry work carries
 its original epoch. Each lane can record coverage of a purchase even
 after the card is frozen. The recap checks publication membership on a

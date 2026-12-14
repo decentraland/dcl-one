@@ -315,9 +315,22 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
 }
 
 pub(super) fn render(s: &Settings, rows: &[Event]) -> Value {
+    render_at(s, rows, chrono::Utc::now().timestamp())
+}
+
+pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
     let head = &rows[0];
+    let delayed = (head.lifetime() > super::FRESH && now - head.occurred >= super::FRESH)
+        .then(|| chrono::DateTime::from_timestamp(head.occurred, 0))
+        .flatten()
+        .map(|at| format!("Delayed · {} UTC", at.format("%Y-%m-%d %H:%M:%S")));
     if head.kind == "daily_financial" {
-        return json!({"channel":s.channels[1],"text":super::super::daily_summary::message(&head.data),
+        let report = super::super::daily_summary::message(&head.data);
+        let text = match delayed {
+            Some(label) => format!("{label}\n{report}"),
+            None => report,
+        };
+        return json!({"channel":s.channels[1],"text":text,
             "unfurl_links":false,"unfurl_media":false,"parse":"none"});
     }
     let many = rows.len() > 1;
@@ -330,6 +343,13 @@ pub(super) fn render(s: &Settings, rows: &[Event]) -> Value {
             details(s, e)
         };
         if i == 0 {
+            if let Some(label) = &delayed {
+                blocks.push(
+                    json!({"type":"context","elements":[{"type":"plain_text","text":label}]}),
+                );
+                fallback.push_str(label);
+                fallback.push('\n');
+            }
             let header = if many {
                 format!("🛍️ {} Shop purchases", rows.len())
             } else {

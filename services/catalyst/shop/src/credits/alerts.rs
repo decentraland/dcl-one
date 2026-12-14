@@ -398,6 +398,8 @@ enum Refusal {
 
 /// A claimed alert.
 struct Claimed {
+    returned_at: Option<chrono::NaiveDateTime>,
+    reserved: bool,
     id: i64,
     kind: String,
     payload: Value,
@@ -457,7 +459,7 @@ impl Delivery {
     // Unknown or superseded ownership must leave the Shop rows for a
     // healthy sender. A savepoint contains a busy epoch row or SQL error
     // so unrelated alarms can still be claimed in the same pass.
-    async fn claim_epoch(&self, conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+    pub(super) async fn claim_epoch(&self, conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
         let mut check = conn.begin().await?;
         let result = async {
             let available: bool = sqlx::query_scalar(
@@ -466,10 +468,30 @@ impl Delivery {
             if !available {
                 return Ok::<_,sqlx::Error>(None);
             }
+            // Only a completely pre-install schema proves absence of an
+            // owner. Keep the shared activation lock through the claim.
+            let (tables,objects):(i64,i64)=sqlx::query_as(
+                "SELECT count(*) FILTER(WHERE c.relkind='r' AND c.relname IN
+                    ('shop_activity_progress','shop_activity_input','shop_activity','shop_activity_proof')),count(*)
+                 FROM pg_catalog.pg_class c WHERE c.relnamespace='credits'::regnamespace
+                 AND c.relname IN ('shop_activity_progress','shop_activity_input','shop_activity','shop_activity_proof',
+                     'alerts_activity_sent_idx','alerts_activity_created_idx','shop_activity_reversal_source_idx')")
+                .fetch_one(&mut *check).await?;
+            if objects==0 && !self.activity.as_ref().is_some_and(|s|s.live) {
+                return Ok(Some(0));
+            }
+            if tables!=4 {
+                tracing::error!("Shop ownership schema incomplete. Check schema migration before claiming financial alerts");
+                return Ok(None);
+            }
             sqlx::query("LOCK TABLE credits.shop_activity_progress IN ROW SHARE MODE NOWAIT")
                 .execute(&mut *check).await?;
             let epoch:i64 = sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE NOWAIT")
                 .fetch_optional(&mut *check).await?.unwrap_or(0);
+            if epoch==0 && super::activity::missing_epoch(&mut check).await? {
+                tracing::error!("Missing Shop activation for existing live state. Reconcile ownership before resuming");
+                return Ok(None);
+            }
             Ok((epoch==0 || (epoch<0 && self.webhook.is_some()) || self.activity.as_ref().is_some_and(|s| s.owns(epoch))).then_some(epoch))
         }.await;
         match result {
@@ -479,7 +501,15 @@ impl Delivery {
             }
             Err(error) => {
                 check.rollback().await?;
-                tracing::warn!(%error, "Shop claims deferred while ownership is unavailable");
+                let state = error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .unwrap_or_default();
+                if matches!(state.as_ref(), "55P03" | "40001") {
+                    tracing::warn!(sqlstate=%state,"Shop claims deferred while ownership is busy");
+                } else {
+                    tracing::error!(sqlstate=%state,"Cannot read Shop alert ownership. Check schema and permissions");
+                }
                 Ok(None)
             }
         }
@@ -529,6 +559,8 @@ impl Delivery {
         .await?
         .into_iter()
         .map(|row| Claimed {
+            returned_at:None,
+            reserved:row.get::<Option<&str>,_>("last_error")==Some("Shop webhook reserved"),
             id: row.get("id"),
             kind: row.get("kind"),
             payload: row.get::<sqlx::types::Json<Value>, _>("payload").0,
@@ -544,8 +576,8 @@ impl Delivery {
         claimed.sort_by_key(|alert| alert.id);
         let mut outcome = PassOutcome::default();
         let mut legacy = Vec::new();
-        for alert in claimed {
-            let owned = if alert.kind == "dispute_won" {
+        for mut alert in claimed {
+            let owned = if alert.kind == "dispute_won" && cutover.is_none_or(|t| t <= 0) {
                 Some(true)
             } else if let Some(start) = cutover {
                 super::activity::activity_owns(
@@ -555,8 +587,10 @@ impl Delivery {
                     &alert.payload,
                     alert.created_at.and_utc().timestamp(),
                     start,
+                    now.and_utc().timestamp(),
                 )
                 .await?
+                .map(|owned| owned || alert.kind == "dispute_won")
             } else {
                 Some(false)
             };
@@ -595,7 +629,22 @@ impl Delivery {
                         .bind(alert.id).bind(now+BACKOFF).execute(&mut *tx).await?;
                     outcome.retried += 1;
                 }
-                Some(false) => legacy.push(alert),
+                Some(false) => {
+                    if cutover.is_some()
+                        && matches!(
+                            alert.kind.as_str(),
+                            PACK_CREDITED
+                                | PACK_REVERSED
+                                | REPEATED_EXPIRY
+                                | super::daily_summary::DAILY_SUMMARY
+                        )
+                    {
+                        alert.returned_at=sqlx::query_scalar("SELECT to_timestamp(transition) AT TIME ZONE 'UTC'
+                            FROM credits.shop_activity_input WHERE live AND alert_id=$1 AND epoch<0 AND NOT activity_owned")
+                            .bind(alert.id).fetch_optional(&mut *tx).await?;
+                    }
+                    legacy.push(alert);
+                }
             }
         }
         tx.commit().await?;
@@ -606,7 +655,10 @@ impl Delivery {
                 tracing::error!(alert = %text, kind = alert.kind, "CREDITS_ALERTS_SLACK_WEBHOOK is unset: a credits alert is logged here and not sent");
                 finish(credits, alert.id, "skipped", now).await?;
                 outcome.skipped += 1;
-            } else if alert.attempts > 1 && alert.created_at <= now - MAX_AGE {
+            } else if alert.returned_at.is_none()
+                && alert.attempts > 1
+                && alert.created_at <= now - MAX_AGE
+            {
                 // Given up only after one attempted post: an alert queued while
                 // no writer delivered is posted late rather than never.
                 let text = render(&alert.kind, &alert.payload, &self.shop);
@@ -637,7 +689,31 @@ impl Delivery {
         messages.sort_by_key(|(alerts, _)| alerts[0].id);
         // Once Slack rate limits, the rest of the pass waits as it asked.
         let mut hold = None;
-        for (alerts, text) in messages {
+        for (alerts, mut text) in messages {
+            // Only notices explicitly returned by the operator use this
+            // stricter contract. Ordinary webhook delivery is unchanged.
+            if let Some(at) = alerts[0].returned_at {
+                let alert = alerts[0];
+                let stamp = clock(now);
+                if alert.reserved || stamp >= at + MAX_AGE {
+                    let reason = if alert.reserved {
+                        "Shop webhook outcome uncertain"
+                    } else {
+                        "Financial delivery window elapsed (24h)"
+                    };
+                    close_returned(credits, alert.id, lease_until, stamp, reason).await?;
+                    outcome.failed += 1;
+                    continue;
+                }
+                if stamp >= at + chrono::Duration::minutes(15) {
+                    text = format!("Delayed · {} UTC\n{text}", at.format("%Y-%m-%d %H:%M:%S"));
+                }
+                if hold.is_none() && sqlx::query("UPDATE credits.alerts SET last_error='Shop webhook reserved'
+                    WHERE id=$1 AND status='pending' AND next_attempt_at=$2 AND last_error IS DISTINCT FROM 'Shop webhook reserved'")
+                    .bind(alert.id).bind(lease_until).execute(&credits.pool).await?.rows_affected()!=1 {
+                    continue;
+                }
+            }
             if let Some((limited_at, until)) = hold {
                 for alert in &alerts {
                     let held_since = alert.held_since.unwrap_or(limited_at);
@@ -653,7 +729,9 @@ impl Delivery {
                         credits,
                         alert.id,
                         lease_until,
-                        until,
+                        alert
+                            .returned_at
+                            .map_or(until, |at| until.min(at + MAX_AGE)),
                         &format!("{HOLD_SINCE_PREFIX}{}", held_since.and_utc().to_rfc3339()),
                         true,
                     )
@@ -679,7 +757,9 @@ impl Delivery {
                             credits,
                             alert.id,
                             lease_until,
-                            until,
+                            alert
+                                .returned_at
+                                .map_or(until, |at| until.min(at + MAX_AGE)),
                             "Slack answered 429 Too Many Requests",
                             false,
                         )
@@ -691,6 +771,18 @@ impl Delivery {
                 Err(Refusal::Failed(error)) => {
                     let failed_at = clock(now);
                     for alert in &alerts {
+                        if alert.returned_at.is_some() {
+                            close_returned(
+                                credits,
+                                alert.id,
+                                lease_until,
+                                failed_at,
+                                "Shop webhook outcome uncertain",
+                            )
+                            .await?;
+                            outcome.failed += 1;
+                            continue;
+                        }
                         tracing::warn!(kind = alert.kind, attempts = alert.attempts, %error, "a credits alert was not delivered; retried with backoff");
                         let rescheduled = retry(
                             credits,
@@ -761,6 +853,31 @@ fn backoff(attempts: i32) -> chrono::Duration {
 /// slow posts took time.
 fn clock(now: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
     now.max(super::store::now())
+}
+
+async fn close_returned(
+    credits: &Credits,
+    id: i64,
+    lease: chrono::NaiveDateTime,
+    now: chrono::NaiveDateTime,
+    reason: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE credits.alerts SET status='failed',finished_at=$2,last_error=$3
+        WHERE id=$1 AND status='pending' AND next_attempt_at=$4",
+    )
+    .bind(id)
+    .bind(now)
+    .bind(reason)
+    .bind(lease)
+    .execute(&credits.pool)
+    .await?;
+    tracing::warn!(
+        id,
+        reason,
+        "Returned Shop financial notice closed without retry"
+    );
+    Ok(())
 }
 
 /// Reschedules this pass's claim, undoing the attempt for an unposted alert.
