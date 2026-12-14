@@ -369,7 +369,6 @@ describe('community modal clicks', () => {
     kind: 'communityDetail',
     id: 'c1',
     places: [],
-    events: [],
     ...over
   })
 
@@ -562,7 +561,6 @@ describe('community card places', () => {
     kind: 'communityDetail',
     id: 'c1',
     places,
-    events: [],
   })
   function renderCard(role: string, places: CommunityDetailMessage['places']) {
     const spies = { onJoin: vi.fn(), onRequestToJoin: vi.fn(), onCancelRequest: vi.fn(), onLeave: vi.fn(), onOpenChat: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onRemovePlace: vi.fn() }
@@ -648,7 +646,7 @@ describe('community card place actions', () => {
         <PopupHost />
         <CommunityModal
           community={community({ id: 'c1', name: 'Builders', role })}
-          detail={{ kind: 'communityDetail', id: 'c1', places: [place], events: [] }}
+          detail={{ kind: 'communityDetail', id: 'c1', places: [place] }}
           onJoin={vi.fn()}
           onRequestToJoin={vi.fn()}
           onCancelRequest={vi.fn()}
@@ -1416,7 +1414,7 @@ describe('community card members', () => {
   const plain = { address: '0xabcd1234', name: 'Plain', role: 'member', hasClaimedName: false }
   const me = { address: '0xme', name: 'Me', role: 'member', hasClaimedName: true }
   const members = [owner, mod, plain, me]
-  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [], events: [] }
+  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [] }
   const listOf = (rows: CommunityMember[], over: Partial<CommunityMembers> = {}): CommunityMembers => ({ id: 'c1', members: rows, total: rows.length, loading: false, loadingMore: false, ...over })
   const withMembers = listOf(members)
 

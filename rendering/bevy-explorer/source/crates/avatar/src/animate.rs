@@ -63,6 +63,8 @@ use scene_runner::{
     permissions::Permission,
 };
 
+#[cfg(feature = "explorer")]
+use crate::foreign_dynamics::RemoteGait;
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
@@ -832,6 +834,16 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
     (&playback.urn, playback.mask, playback.generation)
 }
 
+/// The clip of a moving gait and the speed it is drawn for, m/s; `None` for standing still. The
+/// engine has one clip for both jogging and running.
+pub(crate) fn gait_clip(gait: MoveKind) -> Option<(&'static EmoteUrn, f32)> {
+    match gait {
+        MoveKind::Walk => Some((&URN_WALK, WALK_CLIP_SPEED)),
+        MoveKind::Jog | MoveKind::Run => Some((&URN_RUN, RUN_CLIP_SPEED)),
+        _ => None,
+    }
+}
+
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
 pub fn animate(
@@ -850,6 +862,7 @@ pub fn animate(
         ),
         Without<FrozenPose>,
     >,
+    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1058,7 +1071,8 @@ pub fn animate(
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
-                // Set on foreign avatars from rfc4::Movement.jump_count >= 2 (see foreign_dynamics).
+                // Set on foreign avatars while the state at their playhead has jump_count >= 2
+                // in the air (see foreign_dynamics).
                 (
                     ActiveEmote {
                         playback: EmotePlayback {
@@ -1072,8 +1086,8 @@ pub fn animate(
                     MoveKind::DoubleJump,
                 )
             } else if dynamic_state.move_kind == MoveKind::Glide {
-                // Set on foreign avatars from rfc4::Movement.glide_state ∈ {OPENING_PROP, GLIDING},
-                // or CLOSING_PROP in the air.
+                // Set on foreign avatars while the state at their playhead has glide_state
+                // OPENING_PROP or GLIDING, or CLOSING_PROP in the air (see foreign_dynamics).
                 // Frozen at the neutral (straight) pose since we have no tilt input available.
                 (
                     ActiveEmote {
@@ -1130,11 +1144,19 @@ pub fn animate(
             } else {
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
+                // A remote avatar shows the gait its sender sends; every other avatar, and a
+                // remote one on the far tier, the gait of its speed.
+                #[cfg(feature = "explorer")]
+                let gait = remote_gaits
+                    .get(avatar_ent)
+                    .ok()
+                    .and_then(|gait| gait.move_kind())
+                    .unwrap_or_else(|| fallback_gait(damped_velocity_len));
+                #[cfg(not(feature = "explorer"))]
                 let gait = fallback_gait(damped_velocity_len);
-                let (urn, speed) = match gait {
-                    MoveKind::Walk => (&*URN_WALK, directional_velocity_len / WALK_CLIP_SPEED),
-                    MoveKind::Jog => (&*URN_RUN, directional_velocity_len / RUN_CLIP_SPEED),
-                    _ => (&*URN_IDLE, 1.0),
+                let (urn, speed) = match gait_clip(gait) {
+                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
+                    None => (&*URN_IDLE, 1.0),
                 };
                 (
                     ActiveEmote {

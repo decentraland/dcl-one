@@ -1108,6 +1108,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   word "camera" in the empty state is emphasised text and no control: unity-explorer lays a button
   over it that does nothing. The bar's fill is the design system's ruby-to-yellow gradient, a
   shade apart from unity-explorer's.
+- **Where the camera reel's notices show.** Over the Gallery's header band and over the opened
+  photo, as in unity-explorer, and the opened photo's info panel opens as it was last left. Three
+  differences. A notice that is up while the info panel slides stays where it was shown;
+  unity-explorer's moves with the photo. The notices of the lobby's Gallery, of the passport's
+  Photos tab, of anything shown while a passport or a dialog is over the Gallery or the opened
+  photo, and of anything shown after the Gallery closes join the HUD's stack at the top of the
+  screen, since those surfaces have no band of their own. The delete and download notices of a
+  selection are notices of their own, which unity-explorer has none of: with another notice on
+  their row they stack under it.
 - **The third-person and drone cameras collide with scene geometry.** Each is pulled in front of
   the scene colliders on both `CL_PHYSICS` and `CL_POINTER` and of the terrain, with unity-explorer's
   camera radius, distances and easing times. The layer rule is unity-explorer's, kept so a scene
