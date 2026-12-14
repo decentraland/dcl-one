@@ -918,22 +918,23 @@ def tracked_kit_files(paths=KIT_PATHS):
     return sorted(name for name in names(('ls-files',), '--', *paths) if (ROOT / name).is_file())
 
 
-def read_kit_ceiling(text):
-    """The recorded ceiling, or ValueError when it is not an object of whole, non-negative counts."""
+def read_ceiling(text):
+    """A recorded ceiling (KIT_FILE or CONTROL_FILE), or ValueError when it is not an object of whole, non-negative
+    counts."""
     ceiling = json.loads(text)
     if not isinstance(ceiling, dict) or not all(
             type(count) is int and count >= 0 for count in ceiling.values()):
-        raise ValueError('expected an object that maps each kit path to a whole number')
+        raise ValueError('expected an object that maps each path to a whole number')
     return ceiling
 
 
-def base_kit_ceiling(base, file=KIT_FILE):
+def base_ceiling(base, file):
     """The ceiling the base revision records in `file`, or None when it records none."""
     try:
         text = git('show', f'{base}:{file}')
     except subprocess.CalledProcessError:
         return None
-    return read_kit_ceiling(text)
+    return read_ceiling(text)
 
 
 def kit_issues(ceiling, current):
@@ -951,7 +952,7 @@ def kit_issues(ceiling, current):
 
 
 def raised_ceilings(limits, values):
-    """Each kit whose value is above the limit recorded for it. A kit without a limit is new and passes."""
+    """Each path whose value is above the limit recorded for it. A path without a limit is new and passes."""
     return [f'{name}: {value} is above the recorded ceiling of {limits[name]}; a ceiling is never raised'
             for name, value in sorted(values.items()) if name in limits and value > limits[name]]
 
@@ -959,6 +960,18 @@ def raised_ceilings(limits, values):
 def base_kit_counts(base, paths=KIT_PATHS):
     """The component files each kit holds at the base revision."""
     return kit_counts(git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0'), paths)
+
+
+def write_ceiling(file, recorded, earlier, values):
+    """Record `values` in `file` unless one is above its limit, the lower of the recorded and the base revision's
+    ceiling, so a writer raises neither. The issues that refused it, or none."""
+    limits = dict(earlier)
+    for name, count in (recorded or {}).items():
+        limits[name] = min(count, limits.get(name, count))
+    issues = raised_ceilings(limits, values)
+    if not issues:
+        file.write_text(json.dumps(values, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    return issues
 
 
 def grown_kits(earlier, before, current):
@@ -972,17 +985,11 @@ def kit_ceiling(base, write=False):
     """The issues of the kit ceiling check against the working tree and the base revision. With `write`,
     record the current counts instead when none of them is above the recorded or the base ceiling."""
     file = ROOT / KIT_FILE
-    recorded = read_kit_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
-    earlier = base_kit_ceiling(base) or {}
+    recorded = read_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
+    earlier = base_ceiling(base, KIT_FILE) or {}
     current = kit_counts(tracked_kit_files())
     if write:
-        limits = dict(earlier)
-        for name, count in (recorded or {}).items():
-            limits[name] = min(count, limits.get(name, count))
-        issues = raised_ceilings(limits, current)
-        if not issues:
-            file.write_text(json.dumps(current, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        return issues
+        return write_ceiling(file, recorded, earlier, current)
     if recorded is None:
         raise ValueError(f'{KIT_FILE} is missing')
     # A kit above its ceiling is reported once, by kit_issues.
@@ -1121,18 +1128,12 @@ def control_ceiling(base, write=False):
     """The issues of the control ceiling check against the working tree and the base revision. With `write`,
     record the current totals instead when none of them is above the recorded or the base ceiling."""
     file = ROOT / CONTROL_FILE
-    recorded = read_kit_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
-    earlier = base_kit_ceiling(base, CONTROL_FILE) or {}
+    recorded = read_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
+    earlier = base_ceiling(base, CONTROL_FILE) or {}
     current = control_file_counts(tracked_control_sources())
     totals = control_totals(current)
     if write:
-        limits = dict(earlier)
-        for name, count in (recorded or {}).items():
-            limits[name] = min(count, limits.get(name, count))
-        issues = raised_ceilings(limits, totals)
-        if not issues:
-            file.write_text(json.dumps(totals, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        return issues
+        return write_ceiling(file, recorded, earlier, totals)
     if recorded is None:
         raise ValueError(f'{CONTROL_FILE} is missing')
     before = control_file_counts(base_control_sources(base))

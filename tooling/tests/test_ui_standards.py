@@ -346,12 +346,12 @@ class TokensReportTest(unittest.TestCase):
                  'kitchen/Sink.tsx', 'other/Other.tsx']
         self.assertEqual(ui_standards.kit_counts(files, ('kit', 'gone')), {'kit': 2, 'gone': 0})
 
-    def test_kit_ceiling_file_must_map_kits_to_whole_numbers(self):
-        self.assertEqual(ui_standards.read_kit_ceiling('{"kit": 2}'), {'kit': 2})
+    def test_ceiling_file_must_map_paths_to_whole_numbers(self):
+        self.assertEqual(ui_standards.read_ceiling('{"kit": 2}'), {'kit': 2})
         for text in ('[1]', '"kit"', '{"kit": "2"}', '{"kit": 1.5}', '{"kit": true}', '{"kit": -1}', '{"kit": null}',
                      '{'):
             with self.assertRaises(ValueError, msg=text):
-                ui_standards.read_kit_ceiling(text)
+                ui_standards.read_ceiling(text)
 
     def test_raised_ceilings_names_each_value_above_its_limit_and_lets_a_new_kit_pass(self):
         self.assertEqual(ui_standards.raised_ceilings({'kit': 3, 'other': 2}, {'kit': 3, 'other': 1, 'new': 5}), [])
