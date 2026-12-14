@@ -193,6 +193,19 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_CACHE_MAX_BYTES", default_value_t = 21_474_836_480)]
     pub ab_cdn_cache_max_bytes: u64,
 
+    /// The satellite map tiles' own file cache budget, in `<AB_CDN_CACHE_DIR>/satellite-maps`
+    /// (`explore::api::satellite_maps`): apart from the bundles' budget, so tiles never evict bundles.
+    #[arg(
+        long,
+        env = "SATELLITE_MAPS_CACHE_MAX_BYTES",
+        default_value_t = 2_147_483_648
+    )]
+    pub satellite_maps_cache_max_bytes: u64,
+
+    /// Directory of immutable Bevy JPEG sections and their atomically published manifest.
+    #[arg(long, env = "SATELLITE_MAPS_PUBLISHED_DIR", value_parser = absolute_dir)]
+    pub satellite_maps_published_dir: Option<PathBuf>,
+
     /// The durable asset-bundle publications (`<producer-key>`: bundle
     /// files; manifests are rows of `ops.asset_bundle_manifests`, and a
     /// `manifest/…` file here is not read) every replica shares; an existing
@@ -511,6 +524,11 @@ pub struct AbCdnConfig {
     /// are `AB_CDN_CACHE_DIR` / `AB_CDN_CACHE_MAX_BYTES` under explore/api above).
     #[arg(long, env = "AB_CDN_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_enabled: bool,
+
+    /// The satellite map's KTX2 tiles and their manifest, which `/satellite-maps` serves as JPEG (off with the
+    /// asset-bundle CDN); empty serves none. The mirror posture names Decentraland's (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
+    pub satellite_maps_upstream_url: String,
 
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]

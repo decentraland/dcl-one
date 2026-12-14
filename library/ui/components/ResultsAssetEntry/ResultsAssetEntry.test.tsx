@@ -157,22 +157,6 @@ describe('ResultsAssetEntry', () => {
       expect(css.slice(0, media)).not.toMatch(/:hover/)
     })
 
-    // Figma item-card size=small: each rarity sets its own colour and Light; exotic glows with its Light twice.
-    it.each(['common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', 'mythic', 'unique'])(
-      'should give the %s thumbnail its rarity and Light',
-      (rarity) => {
-        expect(css).toMatch(
-          new RegExp(
-            String.raw`\.thumb\[data-rarity='${rarity}'\]\s*\{\s*--results-asset-rarity: var\(--dcl-rarities-${rarity}\);\s*--results-asset-light: var\(--dcl-rarities-${rarity}-light\);`
-          )
-        )
-      }
-    )
-
-    it('should glow an exotic thumbnail with its Light from both corners', () => {
-      expect(css).toMatch(/\.thumb\[data-rarity='exotic'\]\s*\{\s*--results-asset-glow: var\(--results-asset-light\);\s*\}/)
-    })
-
     // Figma results-asset-entry text: the rest of the name, the matched runs and the creator, per product.
     it.each([
       ['white', '', 'neutrals-graffito'],

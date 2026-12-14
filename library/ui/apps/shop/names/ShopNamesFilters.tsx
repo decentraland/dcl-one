@@ -7,7 +7,7 @@ import { useState, type ComponentType, type FormEvent } from 'react'
 
 import { MaskIcon } from '../../../components/MaskIcon/MaskIcon'
 import type { ShopCardLinkProps } from '../../../components/ShopCard/ShopCard'
-import { Switch } from '../../../components/Switch/Switch'
+import { FilterSwitchRow, ShopFilters } from '../../../components/ShopFilters/ShopFilters'
 import { ShopFilterSection } from '../ShopCategoryFilter'
 import { PriceRange } from '../../../components/PriceRange/PriceRange'
 import chevronIcon from '../assets/names/web/filter-down-chevron.svg'
@@ -66,17 +66,11 @@ export function ShopNamesFilters({
   onSale,
   onOnSale
 }: ShopNamesFiltersProps) {
-  const [openCategories, setOpenCategories] = useState(true)
   const [openPrice, setOpenPrice] = useState(true)
   const Anchor = linkComponent ?? 'a'
   return (
-    <div className={styles.filters} data-testid="names-filters">
-      <ShopFilterSection
-        variant="filterSection"
-        title="Shop All"
-        open={openCategories}
-        onToggle={() => setOpenCategories((o) => !o)}
-      >
+    <ShopFilters className={styles.filters} data-testid="names-filters">
+      <ShopFilterSection variant="filterSection" divider title="Shop All">
         <div className={styles.content}>
         <Anchor className={styles.collapsed} href={hrefs.wearables}>
           <span className={styles.collapsedTitle}>
@@ -104,10 +98,9 @@ export function ShopNamesFilters({
         </Anchor>
         </div>
       </ShopFilterSection>
-      <hr className={styles.divider} />
       <ShopFilterSection
         variant="filterSection"
-        flush
+        divider
         title="Price"
         open={openPrice}
         onToggle={() => setOpenPrice((o) => !o)}
@@ -120,24 +113,16 @@ export function ShopNamesFilters({
           normalizePrice={normalizePrice}
         />
       </ShopFilterSection>
-      <hr className={styles.divider} />
       <section className={styles.section}>
-        <div className={styles.content}>
-          <div className={styles.item}>
-            <span className={styles.itemLabel}>On Sale</span>
-            <Switch
-              appearance="hud"
-              className={styles.switch}
-              label="Only NAMEs on sale"
-              labelHidden
-              checked={onSale}
-              onCheckedChange={onOnSale}
-              data-testid="names-on-sale"
-            />
-          </div>
-        </div>
+        <FilterSwitchRow
+          label="On Sale"
+          switchLabel="Only NAMEs on sale"
+          checked={onSale}
+          onChange={onOnSale}
+          testId="names-on-sale"
+        />
       </section>
-    </div>
+    </ShopFilters>
   )
 }
 

@@ -36,6 +36,8 @@ export type PreviewFrameOptions = {
   zoomScale?: number;
   wheelZoom?: number;
   wheelStart?: number;
+  /** Hides the renderer's own controls (Unity's and Bevy's view switcher, emote and sound buttons); Babylon draws none. */
+  hideControls?: boolean;
   unity?: boolean;
   /**
    * The Bevy avatar preview (rendering/avatar-preview), from this site's /avatar-preview/ in place of wearable-preview.
@@ -131,8 +133,8 @@ function setKeys(options: PreviewFrameOptions): Set<string> {
 /**
  * The update for these options. Babylon lays an update over the mount URL's options, so a key the URL set and these
  * options leave unset goes as an own property holding undefined (postMessage keeps it): left out, the URL's value would
- * come back. Bevy lays it over the URL's and every update's before it (preview.js: `state.overrides`), so every key it
- * holds goes that way. Unity skips such a key, which needsMount has already ruled out.
+ * come back. Bevy also lays each update whole over the URL's options (preview.js: `state.overrides`); every key it
+ * holds goes that way, a superset of the URL's keys. Unity skips such a key, which needsMount has already ruled out.
  */
 function updateFor(mount: Mount, held: ReadonlySet<string>, options: PreviewFrameOptions): Record<string, unknown> {
   const update: Record<string, unknown> = {};

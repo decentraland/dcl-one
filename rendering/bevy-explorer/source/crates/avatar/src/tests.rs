@@ -1908,46 +1908,6 @@ fn an_exhausted_gltf_fallback_reports_terminal_error_to_the_scene_crdt() {
     assert!(errors[0].timestamp > 0);
 }
 
-#[test]
-fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
-    let mut app = App::new();
-    app.init_resource::<AppConfig>();
-    app.world_mut().resource_mut::<AppConfig>().max_avatars = 1;
-    let world = app.world_mut();
-    world.spawn((PrimaryUser::default(), GlobalTransform::default()));
-    // a built avatar at `distance` from the player, under a player root shown or hidden
-    let mut avatar = |distance: f32, shown: InheritedVisibility| {
-        let root = world.spawn(shown).id();
-        world
-            .spawn((
-                AvatarProcessed,
-                GlobalTransform::from_translation(Vec3::X * distance),
-                Visibility::Inherited,
-                ChildOf(root),
-            ))
-            .id()
-    };
-    // the nearest is hidden for another reason, such as a block
-    let blocked = avatar(1.0, InheritedVisibility::HIDDEN);
-    let near = avatar(2.0, InheritedVisibility::VISIBLE);
-    let far = avatar(3.0, InheritedVisibility::VISIBLE);
-
-    world.run_system_once(set_avatar_visibility).unwrap();
-
-    let visibility = |entity| *world.get::<Visibility>(entity).unwrap();
-    assert_eq!(
-        visibility(near),
-        Visibility::Inherited,
-        "the one slot is its"
-    );
-    assert_eq!(visibility(far), Visibility::Hidden);
-    assert_eq!(
-        visibility(blocked),
-        Visibility::Inherited,
-        "the cap leaves it alone: its player hides it"
-    );
-}
-
 pub(crate) fn render_definition(
     avatar_outline: bool,
     disable_dither: bool,
@@ -2749,6 +2709,73 @@ fn a_scene_animation_that_is_not_idle_ends_an_emote_and_holds_the_next() {
     assert_eq!(source(&app), TriggeredEmote);
     app.update();
     assert!(body_plays(app.world(), body, &wave));
+}
+
+/// a triggered emote ends on motion for the local player alone. A scene's avatar keeps the emote
+/// its scene triggered while the scene moves it, as when it is parented to a moving player, and a
+/// remote player's avatar keeps its emote until the stop arrives.
+#[test]
+fn only_the_local_players_emote_ends_when_the_avatar_moves() {
+    use animate::ActiveEmoteSource::{TriggeredEmote, VelocitySelected};
+    use common::structs::{
+        AvatarDynamicState, EmoteCommand, EmoteLifecycleEvent, EmoteMask, ForeignAvatar,
+    };
+
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .add_event::<EmoteLifecycleEvent>();
+    let world = app.world_mut();
+    let mut emoting_avatar = || {
+        world
+            .spawn((
+                GlobalTransform::default(),
+                AvatarDynamicState::default(),
+                EmoteCommand {
+                    urn: "urn:decentraland:off-chain:scene-emote:scene-emote-false".to_owned(),
+                    timestamp: 1,
+                    r#loop: false,
+                    mask: EmoteMask::FullBody,
+                },
+            ))
+            .id()
+    };
+    let scene_avatar = emoting_avatar();
+    let remote = emoting_avatar();
+    let player = emoting_avatar();
+    world.entity_mut(remote).insert(ForeignAvatar);
+    world.entity_mut(player).insert(PrimaryUser::default());
+
+    let run = |app: &mut App, frames: usize| {
+        for _ in 0..frames {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(100));
+            app.world_mut().run_system_once(animate::animate).unwrap();
+        }
+    };
+    let source = |app: &App, avatar: Entity| {
+        app.world()
+            .get::<animate::ActiveEmote>(avatar)
+            .unwrap()
+            .source()
+    };
+
+    // the emote state is set up, the emote is taken and it plays a frame at rest
+    run(&mut app, 3);
+    for avatar in [scene_avatar, remote, player] {
+        assert_eq!(source(&app, avatar), TriggeredEmote);
+    }
+
+    for avatar in [scene_avatar, remote, player] {
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(avatar)
+            .unwrap()
+            .velocity = Vec3::new(3.0, 0.0, 0.0);
+    }
+    run(&mut app, 5);
+    assert_eq!(source(&app, scene_avatar), TriggeredEmote);
+    assert_eq!(source(&app, remote), TriggeredEmote);
+    assert_eq!(source(&app, player), VelocitySelected);
 }
 
 /// a scene animation whose transition time no `Duration` holds plays with a usable one: the

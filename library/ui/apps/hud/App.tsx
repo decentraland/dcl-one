@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { EngineRpc } from '@explorer-core/engine/engineRpc'
-import { EngineHost } from './features/engine/EngineHost'
+import { EngineHost, preloadEngine } from './features/engine/EngineHost'
 import type { LoginDriver } from '@explorer-core/engine/driver'
 import { mockPublicReelPage, startMockBridge } from '@explorer-core/engine/mockBridge'
 import { setPublicReelFetcher } from './features/gallery/publicReels'
@@ -12,6 +12,7 @@ import { jumpToFriend } from './features/friends/jumpToFriend'
 import { SettingsPanel } from './features/settings/SettingsPanel'
 import { ProfilePanel } from './features/profile/ProfilePanel'
 import { NotificationsPanel } from './features/notifications/NotificationsPanel'
+import { FriendOnlineToastHost } from './features/friends/FriendOnlineToasts'
 import { NotificationToastHost } from './features/notifications/NotificationToast'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
@@ -40,9 +41,10 @@ import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDia
 import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams } from '@hud-host'
+import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
+import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
 import { DebugPanelHost } from './features/debug/DebugPanel'
 import { BootProgress } from './features/engine/BootProgress'
 import { StartupFlow } from './features/startup/StartupFlow'
@@ -51,7 +53,7 @@ import { SceneLoadingOverlay } from './features/session/SceneLoadingOverlay'
 import { openTravelError } from './features/session/TravelError'
 import { useAutoGraphicsToast } from './features/autoGraphics/autoGraphicsToast'
 import { usePlatformBanNotices } from './features/session/PlatformBanDialog'
-import { useEngineSession, type EngineSession } from './features/session/useEngineSession'
+import { useEngineSession, type EngineSession, type OpenItemPurchase } from './features/session/useEngineSession'
 import { useWindowKeyDown } from './lib/useWindowKeyDown'
 import { useHudInsetReport } from './lib/hudInset'
 import { isMobile, isChromiumBased, hasBypassCookie } from '@explorer-core/lib/isMobile'
@@ -69,6 +71,8 @@ import { openRealmError } from './features/error/RealmErrorModal'
 import { ConnectivityFeedback } from './features/error/ConnectivityFeedback'
 import { LoadingFailure } from './features/error/LoadingFailure'
 import { exitApplication } from './features/gate/exitApplication'
+import { launchQuestions, type RealmTrust } from './features/gate/launchQuestions'
+import { isLaunchValueAllowed } from '@explorer-core/lib/launchAllowed'
 import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
@@ -129,6 +133,25 @@ const SAMPLE_INTEGRATED_GPU: GpuAdapterInfo = { vendor: 'intel', architecture: '
 // front-end doesn't recognise get an interstitial before anything boots — captured at module
 // scope, from the ENTRY url, so a later history.replaceState can't retire the warning.
 const UNTRUSTED_PARAMS = untrustedLaunchParams({ native: MODE === 'native' })
+// The start-up realm is gated the same way, after one lookup when nothing vouches for it outright
+// (lib/trustedRealm.ts): the catalyst server list, asked once, here, for the entry url's realm.
+const UNTRUSTED_REALM = untrustedLaunchRealm({ native: MODE === 'native' })
+
+/** Whether the entry url's realm may be entered without asking: at once for most, else when the
+ *  server list has answered. */
+function useLaunchRealmTrust(): RealmTrust {
+  const [trust, setTrust] = useState<RealmTrust>(UNTRUSTED_REALM == null ? 'trusted' : 'checking')
+  useEffect(() => {
+    let mounted = true
+    void UNTRUSTED_REALM?.trusted.then((trusted) => {
+      if (mounted) setTrust(trusted ? 'trusted' : 'untrusted')
+    })
+    return () => {
+      mounted = false
+    }
+  }, [])
+  return trust
+}
 const EDITOR = EDITOR_BUILD && MODE === 'engine' && editorOffered(location.hostname, location.search)
 // the ENTRY url: the engine's url sync rewrites it
 const ENTRY_SEARCH = location.search
@@ -161,6 +184,9 @@ export interface HudAppHost {
   /** Opens the host's purchase confirmation for one collection item a scene asked to sell, and
    *  resolves with how it ended. Absent where the host cannot buy: such a request is unavailable. */
   purchaseSceneItem?: PurchaseSceneItem
+  /** Opens the host's purchase confirmation for one collection item over the HUD (the passport's BUY), and resolves once
+   *  it is open. Absent where the host cannot buy: BUY then opens the item in the Shop. */
+  openItemPurchase?: OpenItemPurchase
   /** After the Shop surface crashed, before it opens again. */
   onShopCrash?(): void
   /** Providers around the whole HUD (/play's query client). */
@@ -186,8 +212,22 @@ export function HudApp(host: HudAppHost): React.JSX.Element {
   // Ahead of every other gate: returning here is what keeps EngineHost unmounted, and EngineHost is
   // what injects boot.js and starts the scene.
   const [trustUntrusted, setTrustUntrusted] = useState(false)
-  if (UNTRUSTED_PARAMS.length > 0 && !trustUntrusted) {
-    return <UntrustedLaunchGate params={UNTRUSTED_PARAMS} onProceed={() => setTrustUntrusted(true)} />
+  const realmTrust = useLaunchRealmTrust()
+  // The exact values the player always allows, as stored when the app mounts: forgetting one in
+  // Settings is for the next launch, and must not bring the gate back over a running session.
+  const [alwaysAllowed] = useState(() => new Set([...UNTRUSTED_PARAMS, ...(UNTRUSTED_REALM != null ? [UNTRUSTED_REALM.param] : [])].filter(isLaunchValueAllowed)))
+  const asked = launchQuestions(UNTRUSTED_PARAMS, UNTRUSTED_REALM?.param ?? null, realmTrust, (param) => alwaysAllowed.has(param))
+  const asking = asked.rows.length > 0 && !trustUntrusted
+  // While this gate holds the boot, the engine's download starts on a page that boots it once the
+  // gate is answered (preloadEngine: the bytes alone, which no entry param chooses).
+  const preload = (asked.checking || asking) && MODE === 'engine' && GATE_REASON == null && !SHOWCASE && gpu.state === 'ok'
+  useEffect(() => {
+    if (preload) preloadEngine()
+  }, [preload])
+  // nothing boots while the realm is looked up: the gate lists every untrusted param at once
+  if (asked.checking) return <GateChecking />
+  if (asking) {
+    return <UntrustedLaunchGate params={asked.rows} onProceed={() => setTrustUntrusted(true)} />
   }
   if (GATE_REASON) return <MobileGate reason={GATE_REASON} />
   if (gpu.state === 'checking') return <GateChecking />
@@ -266,7 +306,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem })
+  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase })
   // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
   useGiftTransfers(session.profile.data?.address, session.playSound)
@@ -502,6 +542,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         {rpc && <EngineHost rpc={rpc} />}
         <PopupHost />
         <ToastHost />
+        <FriendOnlineToastHost />
         {/* After PopupHost: the crash surface sits above the popup layer. */}
         {crash && <CrashModal error={crash} onReload={session.reload} onDismiss={crash.source === 'runtime' ? session.dismissFatal : undefined} />}
       </SessionProvider>
@@ -608,7 +649,10 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       {/* Popups (imperative overlay stack) live inside the session provider so popup-mounted surfaces
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
+      {/* The shell's purchase dialog's avatar, drawn by the engine through every layer above (only in the shell). */}
+      {inShell && <ShellPurchasePreview />}
       <ToastHost />
+      <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
       <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} />

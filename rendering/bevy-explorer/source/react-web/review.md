@@ -139,7 +139,11 @@ Never blind-update. A baseline refresh in a PR must be reviewed image-by-image.
     the new owned-grid + assign-to-slot are exercised, not just the 10 base emotes.
 - **Captures are viewport-sized, hover-free.** A scrolling panel is pinned only above the fold: the
   `passport` baseline shows About Me + the Equipped Wearables grid; Equipped Emotes, Badges, the
-  About → Equipped → Badges order and the SHOP-link rule are tier-1 (`profile.passport.test.tsx`).
+  About → Equipped → Badges order, the VIEW and BUY rule and the sale lookup are tier-1
+  (`profile.passport.test.tsx`); a lifted card's panel shows on hover or keyboard focus, neither of
+  which a capture holds, so it is looked at by hand. The equipped items' sale state is a request to
+  the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that a ribbon cannot come and go
+  between runs.
 
 ---
 
@@ -184,8 +188,10 @@ logout via the profile chip.
 The 3D nametags, the pointer-lock crosshair, and projected proximity tips are drawn **in the engine**
 (the nametags by `crates/avatar/src/nametag`, the rest by the bridge scene), not the DOM, so `?mock=1`
 can't show them and screenshots can't be deterministic. Verify these by hand (or have an agent drive
-the Chrome extension against a live world) after any change to `crates/avatar/src/nametag` or
-`bridge-scene/src/domains/{pointer,proximity,avatarPointer}.*`. `/nametag_state` reports every shown
+the Chrome extension against a live world) after any change to `crates/avatar/src/nametag`,
+`bridge-scene/src/domains/{pointer,proximity,avatarPointer,passportPreview}.*`,
+`apps/bevy-explorer/src/play/shell/shop/purchaseAvatar.*`, `library/ui/apps/hud/features/profile/PassportAvatar.tsx`
+or `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`. `/nametag_state` reports every shown
 tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test bubble:
 
 - [ ] **Nametags** appear above every avatar's head, follow them while walking, and **face the camera**.
@@ -283,12 +289,36 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,
       on the panel's own background with no edge where the column meets the rest of the panel, at
       any window size. A left drag turns it with the rotate cursor in the pointer's place and it
-      coasts to a stop; the wheel and
-      a right drag do nothing. Badges hides it; back on another tab it faces front and does not wave
-      again. A click on an equipped emote's tile plays that emote. Nothing under the passport shows
-      in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop, the
-      lobby and another passport (the Photos tab's people), and close it: what was under it draws
+      coasts to a stop; the wheel and a right drag do nothing here (the stage zooms only for the
+      purchase dialog's avatar, below). Badges hides it; back on another tab it faces front and does
+      not wave again. A click on an equipped emote's tile plays that emote. Nothing under the passport
+      shows in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop,
+      the lobby and another passport (the Photos tab's people), and close it: what was under it draws
       again. With no engine (`?mock=1`) the column shows the profile's picture at once.
+- [ ] **Purchase dialog avatar** (`apps/bevy-explorer/src/play/shell/shop/purchaseAvatar.tsx`,
+      `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`, on the passport's stage): BUY on
+      one wearable or emote in the in-world Shop opens the dialog with a spinner in the avatar's
+      window, then the buyer wearing the item, on the dialog's own colour, with no edge at the
+      window's rounded corners; a cart or a NAME shows no window. "Drag to rotate · Scroll to zoom"
+      sits at the avatar's feet until the first drag or wheel. A left drag turns the avatar (a press
+      on the hint too) and the wheel zooms toward the pointer, both only inside the window; outside
+      it the dialog scrolls as before. An emote plays at once, with STOP (then PLAY) at the window's
+      foot and the hint just above it, each on its own rounded see-through pill with the avatar showing
+      right around it (no dark box behind either). A passport opened over the dialog takes the avatar and the window
+      closes, empty; once the passport closes the avatar is drawn anew at the whole body and the
+      wheel starts over. A passport open under the dialog shows its picture until the dialog closes,
+      then gets its avatar back, its spinner up until the engine draws it anew. STOP / PLAY shows a
+      ring inside its own box when Tab reaches it; with the keyboard on it when the avatar goes (a
+      passport takes the stage), the focus moves to CANCEL, where Tab and Escape keep working, and STOP
+      back does not take it. An avatar that can't be drawn, or no answer from
+      the engine within 15 seconds (the app's deadline; the shell gives up after 20 if the app itself
+      never answers, its frame reloaded), leaves the window closed and empty; the purchase still
+      works. Covered by `apps/bevy-explorer/src/play/test/purchaseAvatar.test.tsx` and
+      `apps/bevy-explorer/src/play/test/browser/purchaseAvatar.browser.test.ts` (the cut, real presses,
+      drags, the wheel, STOP's focus ring, Enter and its focus handed to CANCEL in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
+      and `passportAvatar.test.tsx` (the stage shared with the passport). No visual baseline: the dialog
+      is drawn by the `/play` shell, not by `?mock=1`; the browser test checks its paint instead (what is
+      under the window shows at the corners of STOP's and the hint's boxes, at HUD scales 1 and 0.75).
 - [ ] **Minimap Camera style** (`bridge-scene/src/domains/minimap.tsx`, map region): picking Camera in
       Minimap settings, expanding the minimap in that style and entering a World each show the map
       square black until the engine reports `minimapReady`, then the top-down view, with nothing of
@@ -703,24 +733,44 @@ applies the gates. Expectations:
 
 ## Passport-opened Shop
 
-The passport's SHOP (an equipped item's, a creation's Buy or View) opens the in-world Shop on that item
+The passport's VIEW (an equipped item's, a creation's) opens the in-world Shop on that item
 (`session.shop.openItem`, offered only where the host has the in-world Shop and the scene editor does not hold the
-HUD). Expectations:
+HUD); its BUY opens the purchase dialog over the passport (`session.shop.buyItem`), and the Shop on the item only
+where that dialog won't open. Expectations:
+
+- **BUY or VIEW by sale state.** An item on primary sale wears the ON SALE ribbon and its lifted card shows its
+  Credits price (when it has one), BUY and a square link to its web page; any other listed item shows VIEW. A
+  creation's state comes with the catalogue row; the equipped items' comes from one catalogue request for the listed
+  urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card stays on VIEW. An item with no
+  listing has no action and does not lift.
 
 - **The item travels with the Shop's state** (`session.shop.item`, a new object per ask, so the same item asked again
   is a new ask) and is cleared when the Shop closes. `openItem` opens the Shop outright (`showShop`), never as a toggle.
 - **The passport goes first.** Unsaved profile edits ask "Discard changes?" before the Shop opens; Keep editing opens
   nothing.
-- **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) get the action;
-  any other listed item keeps its web link.
-- **The Shop takes it while rendering**, on its home, reads the urn's own catalogue row
-  (`fetchCatalogItemByUrn`), and opens its panel tried on: an emote at once, a wearable once the look is known, or
-  without the try-on after `ASKED_LOOK_WAIT_MS`. An item it cannot find says so in a toast. The player's own choice
-  (a pick, a try-on, an outfit, a section, a typed search) or closing the Shop drops an ask not opened yet.
+- **BUY buys over the passport**, which stays until the purchase's Go to backpack (asked first with unsaved edits,
+  as the Shop is), and the Backpack opens. Another purchase holding the dialog opens nothing. An earlier purchase
+  holding the item (alone, or as one of a cart's lines) and still settling opens nothing new: the shell shows its
+  dialog again over the passport, and the passport follows the operation the shell answered with, so its Go to
+  backpack goes where BUY's would, while the Shop's page, if mounted, still lets go of what the cart bought. A
+  checkout of several parts says Go to backpack on its last part only: the passport hears it when the item is in that
+  part, and otherwise the Shop's page takes it if mounted (with only the passport, the dialog just closes). The host refusing the purchase opens the Shop on the item, as VIEW does,
+  unless the passport closed or another popup opened over it while the shell answered. A purchase started again from
+  the dialog (TRY AGAIN, a changed price) is followed on to its Go to backpack; one cancelled or failed, or a passport
+  closed, is no longer followed, and its Go to backpack, if any, is the Shop's.
+- **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) open in the
+  in-world Shop; any other listed item's BUY or VIEW is its web link.
+- **The Shop takes it while rendering**, on its catalogue (Wearables, or Emotes for an emote), reads the urn's own
+  catalogue row (`fetchCatalogItemByUrn`), and opens its panel tried on: an emote at once, a wearable once the look is
+  known, or without the try-on after `ASKED_LOOK_WAIT_MS`. An item it cannot find says so in a toast. The player's own
+  choice (a pick, a try-on, an outfit, a section, a typed search) or closing the Shop drops an ask not opened yet.
 - Tests: `library/ui/apps/hud/test/hosted/shopRequest.test.tsx` (the session contract);
-  `library/ui/apps/hud/test/hosted/passport.container.test.tsx` (the discard confirm); `profile.passport` and
-  `profile.passportCreations` (the tiles' action); `apps/bevy-explorer/src/play/test/inWorldShop.test.tsx` ("opened
-  on an item").
+  `library/ui/apps/hud/test/hosted/passport.container.test.tsx` (the discard confirm, BUY over the passport and its
+  fallback); `profile.passport` and `profile.passportCreations` (the tiles' action);
+  `apps/bevy-explorer/src/play/test/inWorldShop.test.tsx` ("opened on an item");
+  `apps/bevy-explorer/src/play/test/scenePurchase.test.ts` (what BUY opens and follows);
+  `apps/bevy-explorer/src/play/test/inWorldShopCart.test.tsx` (a cart purchase BUY showed again, with the Shop
+  mounted).
 
 ## Preview texture optimization
 
@@ -864,6 +914,21 @@ the ⋮ and Tab closes the menu and moves on from it (§7). A pointer click leav
 inside a menu never focuses the chat input. Tests: `library/ui/test/hud-menus.browser.build.test.ts`
 (real browser) and `library/ui/apps/hud/test/hosted/communityChat.render.test.tsx`.
 
+Every message (another user's, the local user's, a system line) has its options
+(`features/chat/MessageMenu.tsx`): the dots in the bubble's top right corner, shown while the
+message is hovered, the dots hold the keyboard's focus or their menu is open. The menu is Copy, which
+takes the words the bubble shows (the translation while it is shown) and says nothing, and then
+Translate, or See Original on a message showing its translation; a message with nothing to translate
+(emoji, numbers or punctuation alone) has Copy only, and no icon by its time. It opens beside the
+bubble with its top at the bubble's, on the bubble's other side when it would pass the window's
+right edge, follows the message while the list scrolls and closes once the message leaves the list's
+view. The keyboard and focus rules are the conversation options'. The icon by a message's time is also the one-click
+Translate on a message of another user or a system line with no translation; it and the icon of a
+translation set aside show only while the message is hovered or the icon is focused, as does every
+state but a waiting one on the local user's message and in a conversation that translates by itself.
+Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
+placement needs a look in `?mock=1`.
+
 ## UI sounds
 
 The HUD's controls and surfaces sound through one place each, and the page only names a sound
@@ -879,28 +944,58 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
   highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
 - **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
-  highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
-  `menu` (a button that opens a menu and has no `aria-haspopup`), or `off`, which silences it and
-  everything under it (the debug panel's controls, the scene editor's home, an empty emote slot).
-  A new control needs nothing unless one of these applies; a new close button needs an accessible
-  name that begins with "Close" or "Dismiss", or `soft`.
+  highlight, for a dense grid, and for the emotes wheel's centre, which the pointer crosses between
+  slots), `tab` (a button that selects a page, as the menu's page list),
+  `menu` (a button that opens a menu and has no `aria-haspopup`), `equip` or `unequip` (a button
+  that puts an item on or takes it off: `backpackEquip` and `backpackUnequip`, on the item card's
+  EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP), `map` (the map's markers and the
+  minimap: `mapHover` and `mapClick`), `hover` (a highlight alone, where the feature plays the
+  press: the map's zoom buttons), or `off`, which silences it and everything under it (the debug
+  panel's controls, the scene editor's home, an empty emote slot). A new control needs nothing
+  unless one of these applies; a new close button needs an accessible name that begins with
+  "Close" or "Dismiss", or `soft`. No other sound is read from a name, which may be a player's or
+  a creator's text.
+- **Search fields** carry `data-ui-sound="typing"` (`design/SearchField.tsx` and the map's search
+  bar) and play `searchInput` as their text changes. A new search field built on `SearchField`
+  has it already.
+- **The backpack** (`features/backpack/BackpackPage.tsx`) plays `backpackEquip` itself where no
+  button does: a double click on an item or an emote that puts it on, and an emote put in a slot
+  by its number key (once for a held key, and not for an emote that slot already holds).
+- **The map** plays `mapClick` for a click that picks a parcel (`features/map/MapCanvas.tsx`) and
+  `mapZoomIn` or `mapZoomOut` as a zoom step starts (`useMapCamera`'s `onZoom`), from the buttons
+  or the wheel; a zoom refused at either end, or while a step runs, is silent.
+- **Toasts**: a notification's toast plays its sound once as it shows
+  (`toastSound` in `features/notifications/NotificationToast.tsx`): a friend request
+  `toastFriendRequest`, an accepted one `toastFriendAccepted`, a badge or a completed Credits goal
+  `toastReward`, a gift `toastGift`; the others are silent. A friend coming online plays
+  `toastFriendOnline` with their pill (`features/friends/FriendOnlineToasts.tsx`), which sits at the
+  screen's bottom right: 10 units from both edges, growing to the left and, for several friends,
+  upward, 5 s each; a name too long for the screen ends in an ellipsis and a
+  stack too tall is cut at the top (`test/friendOnlineToasts.test.tsx`; the position is checked in
+  `?mock=1`).
 - **Surfaces** (`features/sound/usePanelSounds.ts`): the full-screen pages play `menuOpen` as the
   first opens and `menuClose` as the last closes, the emotes wheel `emoteWheelOpen` and
   `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
   session's state, so a key sounds as the button does.
 - **The session** (`playUiSound` in `useEngineSession.ts`) drops a sound from before the bridge
-  scene answers, and lets `sliderStep` and `chatInput` repeat at most every 100 ms. A highlight
+  scene answers, and lets `sliderStep`, `chatInput` and `searchInput` repeat at most every
+  100 ms; `toastFriendOnline`, which the session plays itself, has the same floor. A highlight
   has no such floor: the pointer crossing the rail sounds every button. What a control shows
   changing under a still pointer (a selected page's icon) is not a second highlight.
 - Not sounded: a toggle row or a dropdown option taken from the keyboard (no click reaches the
   page's root), links, and the mock bridge (`?mock=1` drops `playUiSound`), so hearing a sound
   needs the engine.
 - Tests: `library/ui/apps/hud/features/sound/*.test.ts*`,
-  `library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx`, `chat.clicks.test.tsx`;
+  `library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx`, `chat.clicks.test.tsx`,
+  `backpack.clicks.test.tsx`, `map.page.test.tsx`, `notifications.toast.test.tsx`;
   `src/test/bridgeUiSound.test.ts` (every sound has its clip in the scene's content).
 - By ear, with the engine: cross and click the rail's buttons, open a page and change page from
   its list, close it, switch a tab and a toggle in Settings, drag a volume slider, open the emotes
-  wheel and the friends panel, open a friend's ⋮ menu, close a popup. Each sounds once.
+  wheel and the friends panel, open a friend's ⋮ menu, close a popup. In the backpack equip and
+  unequip an item from its card, by a double click and from its slot, and type in the search
+  field. On the map cross and click a marker, click a parcel, zoom with the buttons and the wheel
+  to both ends. Receive a friend request, a gift and a badge, and have a friend come online. Each
+  sounds once.
 
 ## Credits
 
@@ -959,6 +1054,12 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
+- **Satellite images** use a separate public manifest. The full map and minimap share a one-minute
+  refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
+  the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
+  preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
+  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
+  tile reads separately when checking the imagery offline.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope
@@ -1068,8 +1169,8 @@ Expectations:
   `sent_gift`, `successful_gift`, `failed_gift`, `canceled_gift`, with `item` (the item's urn, not the token's), `sender`,
   `receiver` and `item_type` (`wearable` or `emote`, the picker's tab). The picker says what the gift is as it hands the
   token over; a transfer of a token it did not hand over reports nothing. Closing on the confirm step reports nothing.
-- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent, once
-  as the gift toast shows and once as the gift-received popup shows.
+- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent and
+  once as the gift-received popup shows; the gift toast plays `toastGift` once as it shows.
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
   `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.
