@@ -1593,8 +1593,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
   keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
   its 3D textures on a plane under one point light, floats and turns in the idle loop while
-  unlocked, rests while locked, and holds a spinner while its textures load. It is a WebGL2
-  canvas in the HUD, not an engine render. Three things differ. unity-explorer's preview takes
+  unlocked, rests while locked (and with reduced motion), and holds a spinner while its textures
+  load, a tiered badge's until its tiers arrive. It is a WebGL2 canvas in the HUD, not an engine
+  render as the passport's avatar is: one lit plane needs no scene, camera or cut-out of the
+  engine's, and the hero stays a plain part of the page on every host. The cost is the desktop
+  app, whose HUD browser runs with the GPU off and so always shows the flat picture. Three things
+  differ. unity-explorer's preview takes
   its ambient light and reflections from the world it renders in; here they are a fixed soft
   gradient, so a metallic badge can read brighter or darker. A locked badge there is its image at
   20% alpha; here it keeps the passport's locked style (grayscale, dimmed), so the hero matches the

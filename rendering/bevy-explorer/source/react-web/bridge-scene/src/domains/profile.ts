@@ -293,13 +293,16 @@ function toBadge(b: ApiBadge, locked: boolean): Badge {
     // Unity shows the latest tier's date where there is one, else the badge's own.
     unlockedAt: millis(p?.lastCompletedTierAt ?? b.completedAt),
     locked: locked || undefined,
-    progress
+    progress,
+    tiersPending: b.isTier === true || undefined
   }
 }
 
 async function withTiers(badge: Badge, b: ApiBadge): Promise<Badge> {
   const tierDefs = b.isTier ? await fetchTiers(b.id).catch(() => undefined) : undefined
-  if (tierDefs == null) return badge
+  // Settled either way: a badge whose tiers failed shows what it has.
+  const settled: Badge = { ...badge, tiersPending: undefined }
+  if (tierDefs == null) return settled
   const reached = new Map((b.progress?.achievedTiers ?? []).map((t) => [t.tierId, millis(t.completedAt)]))
   const tiers = tierDefs.map((t) => ({
     id: t.tierId,
@@ -309,7 +312,7 @@ async function withTiers(badge: Badge, b: ApiBadge): Promise<Badge> {
     textures3d: textures3d(t.assets),
     unlockedAt: reached.get(t.tierId)
   }))
-  return { ...badge, tiers }
+  return { ...settled, tiers }
 }
 
 type BadgesFetch = {

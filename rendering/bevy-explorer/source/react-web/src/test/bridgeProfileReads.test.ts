@@ -133,6 +133,19 @@ describe('bridge profile reads', () => {
     expect(second).toMatchObject({ profile: { badges: [{}, {}, { tiers: [{ textures3d: { baseColor: 'https://cdn/gold/basecolor.png' } }] }] } })
   })
 
+  it("marks a tiered badge's tiers as on their way until they come, or fail to", async () => {
+    const pending = (message: SceneToPage | undefined) =>
+      (message as { profile: { badges: Array<{ tiersPending?: boolean }> } }).profile.badges.map((b) => b.tiersPending)
+    const list = { data: { achieved: [{ id: 'plain', name: 'Plain' }, { id: 'pending', name: 'Pending', isTier: true }] } }
+    api.getJson.mockResolvedValueOnce(list).mockResolvedValueOnce({ data: { tiers: [{ tierId: 'gold', tierName: 'Gold' }] } })
+    const [first, second] = await read({ kind: 'getUserProfile', address: '0xabc', requestId: 4, extras: true })
+    expect(pending(first)).toEqual([undefined, true])
+    expect(pending(second)).toEqual([undefined, undefined])
+    api.getJson.mockResolvedValueOnce({ data: { achieved: [{ id: 'failing', name: 'Failing', isTier: true }] } }).mockRejectedValueOnce(new Error('down'))
+    const [, failed] = await read({ kind: 'getUserProfile', address: '0xabc', requestId: 5, extras: true })
+    expect(pending(failed)).toEqual([undefined])
+  })
+
   it("marks an official wallet on the passport's profile, and none on an engine without the read", async () => {
     const passport = async (): Promise<unknown> =>
       (await read({ kind: 'getUserProfile', address: '0xABC', requestId: 5, extras: true }))[0]

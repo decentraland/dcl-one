@@ -6,8 +6,8 @@
 // While unlocked it floats: a 3.98 s loop that rises 0.5 units and turns from -10° to 0° about
 // its vertical axis; locked, or with reduced motion, it rests at the loop's start. A spinner
 // holds its place while the textures load; the flat picture is only the fallback, where WebGL2
-// is missing or a texture fails (including one served without CORS).
-import { Spinner } from '@dcl/one-ui'
+// is missing, a texture fails (including one served without CORS) or the context is lost.
+import { Spinner, useMediaQuery } from '@dcl/one-ui'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { BadgeTextures3d } from '@explorer-core/engine/protocol'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
@@ -91,14 +91,17 @@ void main() {
   float w = after / (after - before);
   vec2 puv = mix(cur, cur + delta, clamp(w, 0.0, 1.0));
 
+  // The base colour is stored premultiplied, so filtering never blends in the black of its
+  // transparent texels; undo that, then decode its sRGB.
   vec4 base = textureGrad(baseColor, puv, dx, dy);
+  vec3 encoded = base.a > 0.0 ? clamp(base.rgb / base.a, 0.0, 1.0) : vec3(0.0);
+  vec3 albedo = mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)), step(0.04045, encoded));
   vec3 packed = textureGrad(hrm, puv, dx, dy).rgb;
   vec2 nxy = textureGrad(normalMap, puv, dx, dy).rg * 2.0 - 1.0;
   vec3 n = normalize(tangent * nxy.x + bitangent * nxy.y + normal * sqrt(max(0.0, 1.0 - dot(nxy, nxy))));
 
   float metallic = packed.b;
   float smoothness = 1.0 - packed.g;
-  vec3 albedo = base.rgb;
   float oneMinusReflectivity = 0.96 * (1.0 - metallic);
   vec3 diffuse = albedo * oneMinusReflectivity;
   vec3 specular = mix(vec3(0.04), albedo, metallic);
@@ -157,15 +160,15 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string): WebG
   return shader
 }
 
-function texture(gl: WebGL2RenderingContext, img: HTMLImageElement, srgb: boolean): WebGLTexture {
+function texture(gl: WebGL2RenderingContext, img: HTMLImageElement, premultiply: boolean): WebGLTexture {
   const tex = gl.createTexture()
   if (tex == null) throw new Error('no texture')
   gl.bindTexture(gl.TEXTURE_2D, tex)
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply)
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
   // Throws a SecurityError for a texture served without CORS: the caller keeps the picture.
-  gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img)
   gl.generateMipmap(gl.TEXTURE_2D)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
@@ -174,7 +177,7 @@ function texture(gl: WebGL2RenderingContext, img: HTMLImageElement, srgb: boolea
   return tex
 }
 
-type Renderer = { draw: (seconds: number) => void; dispose: () => void }
+type Renderer = { fit: () => void; draw: (seconds: number) => void; dispose: () => void }
 
 function createRenderer(canvas: HTMLCanvasElement, images: [HTMLImageElement, HTMLImageElement, HTMLImageElement]): Renderer {
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: true })
@@ -211,7 +214,7 @@ function createRenderer(canvas: HTMLCanvasElement, images: [HTMLImageElement, HT
   }
 
   return {
-    draw(seconds) {
+    fit() {
       // The drawn box, with the HUD's scale transform in it, in device pixels (at most 2 per CSS pixel).
       const box = canvas.getBoundingClientRect()
       const size = Math.round(Math.max(box.width, box.height) * Math.min(window.devicePixelRatio || 1, 2))
@@ -219,6 +222,8 @@ function createRenderer(canvas: HTMLCanvasElement, images: [HTMLImageElement, HT
         canvas.width = size
         canvas.height = size
       }
+    },
+    draw(seconds) {
       gl.viewport(0, 0, canvas.width, canvas.height)
       const { rise, turnDeg } = badgePose(seconds)
       // A left-handed turn about y: x' = x cos + z sin, z' = -x sin + z cos.
@@ -244,8 +249,6 @@ function createRenderer(canvas: HTMLCanvasElement, images: [HTMLImageElement, HT
   }
 }
 
-const reducedMotion = (): boolean => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-
 let webgl2: boolean | undefined
 /** Whether this page can draw the badge at all, asked once, before any texture is fetched. jsdom has no
  *  WebGL, and a browser with the GPU and software rendering turned off (the desktop app's) creates no context. */
@@ -258,10 +261,11 @@ function canDraw(): boolean {
   return webgl2
 }
 
-/** `children` is the flat picture, shown only where the model cannot be drawn. */
-export function BadgeModel({ textures, still, alt, children }: { textures: BadgeTextures3d; still: boolean; alt: string; children: React.ReactNode }): React.JSX.Element {
+/** `children` is the flat picture, shown only where the model cannot be drawn. `textures` undefined:
+ *  they are still on their way (a tiered badge's come with its tiers), so the spinner holds the place. */
+export function BadgeModel({ textures, still, alt, children }: { textures: BadgeTextures3d | undefined; still: boolean; alt: string; children: React.ReactNode }): React.JSX.Element {
   // A fresh canvas for each badge: a disposed one keeps its lost context and cannot draw again.
-  const key = `${textures.baseColor} ${textures.normal} ${textures.hrm} ${still}`
+  const key = textures == null ? '' : `${textures.baseColor} ${textures.normal} ${textures.hrm}`
   return (
     <ModelCanvas key={key} textures={textures} still={still} alt={alt}>
       {children}
@@ -269,27 +273,30 @@ export function BadgeModel({ textures, still, alt, children }: { textures: Badge
   )
 }
 
-function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextures3d; still: boolean; alt: string; children: React.ReactNode }): React.JSX.Element {
+function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextures3d | undefined; still: boolean; alt: string; children: React.ReactNode }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rendererRef = useRef<Renderer | undefined>(undefined)
   const [state, setState] = useState<'loading' | 'drawn' | 'failed'>(() => (canDraw() ? 'loading' : 'failed'))
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const { baseColor, normal, hrm } = textures ?? {}
 
   // Load the textures and build the renderer; drawing waits until the canvas is shown.
   useEffect(() => {
     const canvas = canvasRef.current
-    if (canvas == null || !canDraw()) return
+    if (canvas == null || baseColor == null || normal == null || hrm == null || !canDraw()) return
     let cancelled = false
     // A context the browser takes back (a GPU reset, too many contexts) draws nothing again: show the picture.
     const lost = (): void => { if (!cancelled) setState('failed') }
     canvas.addEventListener('webglcontextlost', lost)
-    Promise.all([loadImage(textures.baseColor), loadImage(textures.normal), loadImage(textures.hrm)])
+    Promise.all([loadImage(baseColor), loadImage(normal), loadImage(hrm)])
       .then((images) => {
         if (cancelled) return
         rendererRef.current = createRenderer(canvas, images)
         setState('drawn')
       })
-      .catch(() => {
-        // A texture that would not load, or a context that would not build: the flat picture stands in.
+      .catch((err: unknown) => {
+        // A texture that would not load, or a context or shader that would not build: the flat picture stands in.
+        console.warn('[badge model] showing the picture instead', err)
         canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
         if (!cancelled) setState('failed')
       })
@@ -299,7 +306,7 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
       rendererRef.current?.dispose()
       rendererRef.current = undefined
     }
-  }, [textures.baseColor, textures.normal, textures.hrm])
+  }, [baseColor, normal, hrm])
 
   // Draw once the canvas is shown, before it paints, so it is sized from its real box; draw again
   // whenever that box changes (resizing the canvas clears it), and every frame while it floats.
@@ -307,18 +314,23 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
     const canvas = canvasRef.current
     const renderer = rendererRef.current
     if (state !== 'drawn' || canvas == null || renderer == null) return
-    const moving = !still && !reducedMotion()
+    const moving = !still && !reducedMotion
     let seconds = 0
     let frame = 0
     const draw = (): void => renderer.draw(seconds)
-    draw()
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(draw)
+    // Measured only when the box can change: resizing the canvas clears it, so draw again at once.
+    const fit = (): void => {
+      renderer.fit()
+      draw()
+    }
+    fit()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(fit)
     observer?.observe(canvas)
     // The HUD's scale is a transform, which a ResizeObserver does not see, and it is written a frame
     // after the window's resize, so redraw once it has been applied. A change of the pixel ratio
     // alone leaves the scale as it is, and comes with a resize.
-    const unsubscribe = subscribeHudScale(draw)
-    window.addEventListener('resize', draw)
+    const unsubscribe = subscribeHudScale(fit)
+    window.addEventListener('resize', fit)
     if (moving) {
       const start = performance.now()
       const tick = (now: number): void => {
@@ -332,9 +344,9 @@ function ModelCanvas({ textures, still, alt, children }: { textures: BadgeTextur
       cancelAnimationFrame(frame)
       observer?.disconnect()
       unsubscribe()
-      window.removeEventListener('resize', draw)
+      window.removeEventListener('resize', fit)
     }
-  }, [state, still])
+  }, [state, still, reducedMotion])
 
   return (
     <>

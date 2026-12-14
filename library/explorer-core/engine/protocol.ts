@@ -739,6 +739,8 @@ export interface Badge {
   progress?: { done: number; target: number }
   /** Every tier in order, for tiered badges. */
   tiers?: BadgeTier[]
+  /** A tiered badge whose tiers come in a later copy of the profile: they are on their way. */
+  tiersPending?: boolean
 }
 
 export interface BadgeTier {

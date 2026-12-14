@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { badgePose, IDLE_LOOP_S } from '../features/profile/BadgeModel'
 import { ProfilePassport } from '../features/profile/ProfilePassport'
 import type { Profile } from '@explorer-core/engine/protocol'
+import { expectConsoleOutput } from '@explorer-core/test/console'
 
 const textures = { baseColor: 'https://x/basecolor.png', normal: 'https://x/normal.png', hrm: 'https://x/hrm.png' }
 
@@ -106,6 +107,7 @@ describe('badge model', () => {
   })
 
   it('waits with a spinner, not the picture, and falls back to the picture when a texture fails', async () => {
+    expectConsoleOutput('warn', [['[badge model] showing the picture instead', expect.any(Error)]])
     const { BadgeModel } = await freshModel(fakeGl())
     render(
       <BadgeModel textures={textures} still={false} alt="Citizen">
@@ -163,5 +165,46 @@ describe('badge model', () => {
     await act(async () => images.forEach((img) => img.onload?.()))
     await act(async () => container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost')))
     expect(screen.getByRole('img', { name: 'Citizen' })).toHaveAttribute('src', 'https://x/citizen.png')
+  })
+
+  it("holds the spinner for a tiered badge whose tiers are still on their way, fetching nothing", async () => {
+    await freshModel(fakeGl())
+    const { ProfilePassport: Passport } = await import('../features/profile/ProfilePassport')
+    const profile: Profile = {
+      address: '0xabc0000000000000000000000000000000000001',
+      name: 'tester',
+      hasClaimedName: false,
+      isGuest: false,
+      badges: [{ id: 'traveler', name: 'Traveler', image: 'https://x/traveler.png', unlockedAt: Date.UTC(2026, 9, 4), tiersPending: true }]
+    }
+    const { container } = render(<Passport profile={profile} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    const hero = container.querySelector('[data-badge-model]')
+    expect(hero?.parentElement?.querySelector('[role="status"]')).not.toBeNull()
+    expect(hero?.parentElement?.querySelector('img')).toBeNull()
+    expect(images).toHaveLength(0)
+  })
+
+  it('stops floating when reduced motion is turned on with the badge open', async () => {
+    const media = { matches: false, listeners: new Set<() => void>() }
+    vi.stubGlobal('matchMedia', () => ({
+      get matches() { return media.matches },
+      addEventListener: (_: string, l: () => void) => media.listeners.add(l),
+      removeEventListener: (_: string, l: () => void) => media.listeners.delete(l)
+    }))
+    const { BadgeModel } = await freshModel(fakeGl())
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(7)
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+    render(
+      <BadgeModel textures={textures} still={false} alt="Citizen">
+        <img src="https://x/citizen.png" alt="Citizen" />
+      </BadgeModel>
+    )
+    await act(async () => images.forEach((img) => img.onload?.()))
+    expect(raf).toHaveBeenCalledTimes(1)
+    media.matches = true
+    act(() => media.listeners.forEach((l) => l()))
+    expect(cancel).toHaveBeenCalledWith(7)
+    expect(raf).toHaveBeenCalledTimes(1)
   })
 })
