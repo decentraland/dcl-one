@@ -53,6 +53,9 @@ function renderPage(g: GalleryState, props: Partial<Parameters<typeof GalleryPag
   )
 }
 
+// The page's header band: the heading's own row.
+const header = (): HTMLElement => screen.getByRole('heading', { name: 'Gallery' }).parentElement as HTMLElement
+
 // A thumbnail answers clicks and hover once its image has loaded.
 async function loadThumbnails(): Promise<HTMLElement[]> {
   const buttons = await screen.findAllByRole('button', { name: 'Open photo' })
@@ -84,8 +87,67 @@ describe('GalleryPage', () => {
   })
 
   it('shows the empty state when the reel is empty', async () => {
-    renderPage(gallery([]))
+    const { container } = renderPage(gallery([]))
     expect(await screen.findByText('There are no photos yet')).toBeInTheDocument()
+    expect(screen.getByText('camera')).toBeInTheDocument()
+    // The picture is decoration: the title says it.
+    expect(container.querySelector('img[alt=""][width="100"]')).not.toBeNull()
+  })
+
+  it('shows the storage meter from the first frame, reading -/- over an empty bar until the reel answers', async () => {
+    let answer: (page: ReelPage) => void = () => {}
+    const g = gallery(photos, { fetchPage: vi.fn(() => new Promise<ReelPage>((resolve) => (answer = resolve))) })
+    renderPage(g)
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    const bar = screen.getByRole('progressbar', { name: 'Storage' })
+    expect(bar).toHaveAttribute('aria-valuenow', '0')
+    expect(bar).toHaveAttribute('aria-valuetext', 'Unknown')
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    await act(async () => answer({ ok: true, photos, total: 2, max: 500 }))
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(bar).toHaveAttribute('aria-valuenow', '2')
+    expect(bar).toHaveAttribute('aria-valuemax', '500')
+    expect(bar).toHaveAttribute('aria-valuetext', '2 of 500 photos')
+  })
+
+  it('keeps reading -/- when the service gives no limit', async () => {
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 0 })) }))
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+  })
+
+  it("warns that the storage is full only at the account's limit, with that limit in the text", async () => {
+    const full = 'Your Gallery is full: 2/2. Please download/delete some photos to restore Camera access.'
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 2 })) }))
+    const mark = await screen.findByRole('img', { name: full })
+    // The tip shows the sentence and leaves saying it to the mark's name.
+    const tip = within(header()).getByRole('tooltip')
+    expect(tip).toHaveTextContent(full)
+    expect(tip.firstElementChild).toHaveAttribute('aria-hidden', 'true')
+    expect(mark).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('counts the photos over a lowered limit in the storage-full text, as the meter does', async () => {
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 1 })) }))
+    expect(await screen.findByText('Storage 2/1 photos taken')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /^Your Gallery is full: 2\/1\./ })).toBeInTheDocument()
+  })
+
+  it('reads -/- with no warning while the first page has failed', async () => {
+    expectConsoleOutput('warn', [['[gallery] reel page failed', new Error('bridge gone')]])
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => Promise.reject(new Error('bridge gone'))) }))
+    expect(await screen.findByText("Your photos couldn't be loaded")).toBeInTheDocument()
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Storage' })).toHaveAttribute('aria-valuetext', 'Unknown')
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+  })
+
+  it('has no storage warning under the limit', async () => {
+    renderPage(gallery(photos))
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+    expect(within(header()).queryByRole('tooltip')).toBeNull()
   })
 
   it('reads the first page from offset 0, groups by month and shows storage usage', async () => {
@@ -319,6 +381,21 @@ describe('GalleryPage', () => {
       expect(decodeURIComponent(url)).toContain('Happening right now in @decentraland.\n\nCome hang out 👋')
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(url)
       open.mockRestore()
+    })
+
+    it('takes the storage warning down once a delete makes room', async () => {
+      const g = gallery(photos, {
+        fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 2 })),
+        remove: vi.fn(async () => ({ ok: true, current: 1, max: 2 }))
+      })
+      renderPage(g)
+      expect(await screen.findByRole('img', { name: /Your Gallery is full/ })).toBeInTheDocument()
+      const menu = await openMenu()
+      await userEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }))
+      await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
+      expect(await screen.findByText('Storage 1/2 photos taken')).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+      expect(within(header()).queryByRole('tooltip')).toBeNull()
     })
 
     it('Delete asks first, then deletes and drops the photo', async () => {
