@@ -261,8 +261,8 @@ impl DelayController {
     /// silence probe brings it, not by the pause that follows it. A join or a teleport measures
     /// nothing, since the player was not on its way there, and the next need is measured from it.
     /// So is a state that comes before its clock has an offset: there is nothing to tell how late
-    /// it is by. A state a delta brought with its own ([`SampleKind::Change`]) measures nothing
-    /// and nothing is measured from it: it arrived with that delta, however long before it is
+    /// it is by. A state a later message brought ([`SampleKind::Change`]) measures nothing and
+    /// nothing is measured from it: it arrived with that message, however long before it is
     /// stamped.
     ///
     /// [`ClockFloor`]: super::clock::ClockFloor

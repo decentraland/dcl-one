@@ -262,7 +262,7 @@ pub enum PulseSampleKind {
     /// is older than its arrival.
     Replay,
     /// The state of a scene-animation change a delta lists: stamped when the change was made,
-    /// before the delta that brought it, and read with it.
+    /// before the message that brought it, which is that delta or the key its clip waited for.
     Change,
 }
 
@@ -1708,8 +1708,12 @@ impl PulseDecoder {
     }
 
     /// The server named a scene file: the animation changes that waited for it go out, each as a
-    /// movement at the server tick and pose it was made at.
+    /// movement at the server tick and pose it was made at. A key with a hash the server registers
+    /// for no sender, empty or too long, is not held.
     fn on_scene_content_key(&mut self, key: pulse::SceneContentKey) -> Vec<PulseEvent> {
+        if !SceneContentIndices::can_register(&key.scene_hash, &key.content_hash) {
+            return Vec::new();
+        }
         self.hold_scene_content(key);
         let mut waiting: Vec<u32> = self
             .subjects

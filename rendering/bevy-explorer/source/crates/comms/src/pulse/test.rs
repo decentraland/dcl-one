@@ -2122,6 +2122,18 @@ fn key(id: u32, content: &str) -> pulse::ServerMessage {
     ))
 }
 
+/// The server registers no file with an empty hash or one over 512 bytes, so a key with one is
+/// not held.
+#[test]
+fn a_key_with_a_hash_no_sender_can_register_is_not_held() {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle(key(WALK, &"w".repeat(513)));
+    decoder.handle(key(RUN, ""));
+    assert!(decoder.scene_content.is_empty());
+    decoder.handle(key(WALK, &"w".repeat(512)));
+    assert!(decoder.scene_content.contains_key(&WALK));
+}
+
 /// A decoder holding the subject, told the keys of the scene's files.
 fn decoder_with_keys() -> PulseDecoder {
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());

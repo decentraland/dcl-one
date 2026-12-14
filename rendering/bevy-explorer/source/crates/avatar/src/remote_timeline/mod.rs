@@ -43,8 +43,8 @@ pub(crate) enum SampleKind {
     Join,
     /// A held delta applied once a full state supplied its baseline.
     Replay,
-    /// A state the delta after it brought with its own, stamped before it: a point of the path
-    /// that says nothing of when the stream's states arrive.
+    /// A state stamped before the message that brought it, a later delta or the key its clip
+    /// waited for: a point of the path that says nothing of when the stream's states arrive.
     Change,
 }
 
