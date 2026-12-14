@@ -19,6 +19,7 @@ import {
   ShopSavedItems,
   ShopThumbnailImage,
   useThumbnailPublicBase,
+  type ShopCollectionMosaicCell,
 } from "@dcl/one-ui";
 import { publicThumbnail } from "@web-core/thumbnail";
 import SuggestedForYouRow from "../../discovery/components/SuggestedForYouRow";
@@ -86,11 +87,15 @@ function useListPreviews(lists: readonly FavoriteList[]) {
   const thumbnailBase = useThumbnailPublicBase();
   const ids = useMemo(() => [...new Set(lists.flatMap((l) => l.previewOfItemIds.slice(0, 4)))], [lists]);
   const items = useQuery({ queryKey: ["favorite-list-previews", ids], queryFn: () => fetchCatalogByIds(ids, shopClient()), enabled: ids.length > 0, staleTime: 60_000 });
-  const thumbs = new Map((items.data ?? []).map((item) => [item.key.toLowerCase(), item.thumbnail]));
-  return (list: FavoriteList) =>
-    list.previewOfItemIds.slice(0, 4).map((id) => {
-      const thumbnail = thumbs.get(id.toLowerCase());
-      return thumbnail ? <ShopThumbnailImage key={id} src={publicThumbnail(thumbnail, 320, thumbnailBase)} fallbackSrc={thumbnail} alt="" loading="lazy" decoding="async" /> : null;
+  const found = new Map((items.data ?? []).map((item) => [item.key.toLowerCase(), item]));
+  // Only the items the catalogue returned with a picture: an item it no longer has, or has without one, leaves no
+  // blank cell, and a list with none of them draws the lists mark.
+  return (list: FavoriteList): ShopCollectionMosaicCell[] =>
+    list.previewOfItemIds.slice(0, 4).flatMap((id) => {
+      const item = found.get(id.toLowerCase());
+      if (!item?.thumbnail) return [];
+      const picture = <ShopThumbnailImage src={publicThumbnail(item.thumbnail, 320, thumbnailBase)} fallbackSrc={item.thumbnail} alt="" loading="lazy" decoding="async" />;
+      return [{ id, rarity: item.rarity, picture }];
     });
 }
 

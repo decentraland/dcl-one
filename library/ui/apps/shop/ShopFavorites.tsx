@@ -6,12 +6,13 @@
 import type { MouseEvent, MouseEventHandler, ReactNode } from 'react'
 import { Button } from '../../components/Button/Button'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
-import type { ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
+import { ShopCard, type ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { Tag } from '../../components/Tag/Tag'
 import { GeneralAdd, GeneralEntityList } from '../../foundations/icons/general'
 import { ShopCart } from '../../foundations/icons/shop'
+import { ShopCollectionMosaic, type ShopCollectionMosaicCell } from './ShopCollection'
 import { ShopSkeletonCards } from './ShopLoading'
 import { ShopLoadMore } from './ShopLoadMore'
 import styles from './ShopFavorites.module.css'
@@ -255,50 +256,40 @@ export type ShopFavoriteListCardData = {
   itemsCount: number
   /** The list's page. */
   href: string
-  /** Up to four of its items' pictures, in its order. Decorative: the card's text names the list. */
-  previews: readonly ReactNode[]
+  /**
+   * Up to four of its items' pictures, in its order, only those it can draw. Decorative: the card's text names the
+   * list. None draws the lists mark.
+   */
+  previews: readonly ShopCollectionMosaicCell[]
 }
 
-/** A list among the account's lists: up to four of its items above its name, privacy, count and description. */
+/**
+ * A list among the account's lists, as a catalogue card: up to four of its items in the collection mosaic (or the
+ * lists mark), its name linking to it, its privacy, count and description.
+ */
 export function ShopFavoriteListCard({
   list,
-  linkComponent: LinkComponent
+  linkComponent
 }: {
   list: ShopFavoriteListCardData
   linkComponent?: ShopCardLinkComponent
 }) {
-  const previews = list.previews.slice(0, 4)
-  const Link = LinkComponent ?? 'a'
   return (
-    <li className={styles.listCard} data-testid="shop-list-row">
-      <div className={styles.mosaic} data-tiles={previews.length > 1 ? 4 : previews.length} aria-hidden>
-        {previews.length === 0 ? (
-          <GeneralEntityList size={40} className={styles.mosaicEmpty} />
-        ) : previews.length === 1 ? (
-          <span className={styles.tile}>{previews[0]}</span>
-        ) : (
-          [0, 1, 2, 3].map((i) => (
-            <span key={i} className={styles.tile}>
-              {previews[i]}
-            </span>
-          ))
-        )}
-      </div>
-      <div className={styles.listInfo}>
-        <h2 className={styles.listName}>
-          <Link href={list.href} className={styles.listLink}>
-            {list.name}
-          </Link>
-        </h2>
-        <div className={styles.listMeta}>
+    <li className={styles.listItem} data-testid="shop-list-row">
+      <ShopCard
+        variant="catalogue"
+        name={list.name}
+        href={list.href}
+        linkComponent={linkComponent}
+        headingLevel={2}
+        artwork={list.previews.length ? <ShopCollectionMosaic cells={list.previews} /> : undefined}
+        placeholder={<GeneralEntityList size={40} />}
+        subtitle={
           <Tag variant={list.isPrivate ? 'private' : 'public'}>{list.isPrivate ? 'Private' : 'Shared'}</Tag>
-          <span className={styles.dot} aria-hidden>
-            ·
-          </span>
-          <span>{plural(list.itemsCount, 'item', 'items')}</span>
-        </div>
-        {list.description && <p className={styles.listDesc}>{list.description}</p>}
-      </div>
+        }
+        price={plural(list.itemsCount, 'item', 'items')}
+        footer={list.description ? <p className={styles.listDesc}>{list.description}</p> : undefined}
+      />
     </li>
   )
 }

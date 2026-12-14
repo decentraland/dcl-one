@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { BOOK } from "@shop/payment/fixtures";
 import { LISTS, list, MANA } from "@/features/shop/market/fixtures";
 import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
+import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
 import { fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
@@ -63,6 +64,35 @@ describe("My favorites", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create a list" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create list" }));
     expect(await screen.findByText("Give the list a name.")).toBeInTheDocument();
+  });
+
+  it("a list card draws only the previews the catalogue returns with a picture, each over its rarity", async () => {
+    const [seven, eight, nine] = [7, 8, 9].map((n) => `${BOOK.collection}-${n}`);
+    const shown = { ...LISTS[1]!, previewOfItemIds: [seven!, eight!, nine!] };
+    const none = { ...LISTS[2]!, previewOfItemIds: [eight!, nine!] };
+    // 7 comes back with a picture, 8 without one, and 9 not at all.
+    const pictures: FakeRoute = {
+      method: "GET",
+      path: /^\/v3\/catalog\/items$/,
+      reply: ({ url }) => ({
+        body: {
+          data: url.searchParams
+            .getAll("id")
+            .filter((id) => !id.endsWith("-9"))
+            .map((id) => catalogRow(id.split("-")[1]!, id.endsWith("-7") ? { thumbnail: "https://peer.example/t7.png", rarity: "epic" } : {})),
+          total: 2,
+        },
+      }),
+    };
+    mountShop({ path: "/shop/my-favorites?tab=lists", who: "web3", routes: [picks([]), pictures, { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: [LISTS[0]!, shown, none], total: 3 } } }) }] });
+    const rows = await screen.findAllByTestId("shop-list-row");
+    await waitFor(() => expect(within(rows[0]!).getAllByTestId("coll-thumb-cell")).toHaveLength(1));
+    const [cell] = within(rows[0]!).getAllByTestId("coll-thumb-cell");
+    const epic = document.createElement("span");
+    epic.style.backgroundImage = rarityMedia("epic");
+    expect(cell!.style.backgroundImage).toBe(epic.style.backgroundImage);
+    expect(cell!.querySelector("img")).not.toBeNull();
+    expect(within(rows[1]!).queryByTestId("coll-thumb-cell")).toBeNull();
   });
 
   it("a host without a query client: the Saved tab, then the Lists tab, each read through the page's own client", async () => {

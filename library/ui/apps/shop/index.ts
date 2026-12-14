@@ -61,6 +61,7 @@ export {
   ShopCollectionMosaic,
   ShopCreatorBadge
 } from './ShopCollection'
+export type { ShopCollectionMosaicCell } from './ShopCollection'
 export {
   listsCount,
   savedItemsCount,
