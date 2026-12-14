@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { assemble, COMPATIBILITY_DATE } from "./assemble.mts";
+import { assemble, COMPATIBILITY_DATE, DEFAULT_WORKER, wranglerConfig } from "./assemble.mts";
 import { previewData } from "./data.mts";
 
 function app(): { dir: string; write: (rel: string, body?: string | Buffer) => void } {
@@ -56,5 +56,19 @@ describe("assemble", () => {
     const { dir, write } = app();
     write("build/client/assets/video.mp4", Buffer.alloc(25 * 1024 * 1024 + 1));
     expect(() => assemble(dir, path.join(os.tmpdir(), `sites-preview-large-${process.pid}`))).toThrow("assets/video.mp4 is over");
+  });
+});
+
+describe("wranglerConfig", () => {
+  it("matches the configuration the upload job writes, which takes none from the build", () => {
+    const workflow = fs.readFileSync(new URL("../../../../.github/workflows/sites-preview.yml", import.meta.url), "utf8");
+    const written = workflow.match(/cat > wrangler\.toml <<EOF\n([\s\S]*?)\n\s*EOF\n/)?.[1];
+    expect(written).toBeDefined();
+    const config = written!
+      .split("\n")
+      .map((line) => line.replace(/^ {10}/, ""))
+      .join("\n")
+      .replace("$WORKER", DEFAULT_WORKER);
+    expect(`${config}\n`).toBe(wranglerConfig(DEFAULT_WORKER));
   });
 });

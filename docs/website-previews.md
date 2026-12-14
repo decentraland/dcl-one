@@ -16,6 +16,8 @@ The workflow runs on `pull_request`, so anyone who can push a branch can change 
 
 Turning `SITES_PREVIEW_ENABLED` off stops new previews; closing a pull request still removes its preview, so keep the token until the last one is gone.
 
+The upload job writes the Worker's configuration itself and takes only `worker.js` and `client` from the build, so the pull request's build cannot hand Wrangler a build command to run with the job's tokens.
+
 `SITES_PREVIEW_WORKER` names another Worker, and `SITES_PREVIEW_BACKEND` another node than `https://dcl.dev`. The Worker's own address keeps what was deployed there by hand: previews never change it.
 
 ## What a change to the website can break
