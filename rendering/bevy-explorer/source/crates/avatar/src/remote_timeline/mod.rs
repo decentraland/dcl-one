@@ -85,9 +85,18 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
-    /// Whether the sample may feed the clock floor and the delay statistics.
+    /// Whether the sample may feed the clock floor.
     fn feeds_statistics(&self) -> bool {
         self.kind == SampleKind::Delta
+    }
+
+    /// Whether the sample is of the regular stream or can stand in for a part of it that was
+    /// lost: its arrival is when the stream's next state came. A join or a teleport is neither.
+    fn continues_stream(&self) -> bool {
+        matches!(
+            self.kind,
+            SampleKind::Delta | SampleKind::ResyncReply | SampleKind::Replay | SampleKind::Full
+        )
     }
 }
 
