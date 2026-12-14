@@ -1265,6 +1265,14 @@ async fn checked_cursor_update(
     Ok(false)
 }
 
+// Both publication paths must fence the same cursor and completed fold.
+macro_rules! publication_eligible {
+    () => {
+        "indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
+         AND fold_through = $3 AND quarantine_reason IS NULL AND owner_generation = $4 AND chain_id = $5"
+    };
+}
+
 /// Sets `folded_block` to the block a completed fold covered, only on the
 /// row still at that block, with its whole history walked and not in
 /// quarantine; and, in the same transaction, writes what `ix` derives from
@@ -1277,19 +1285,50 @@ pub async fn mark_folded(
     owner: &Owner,
     block: i64,
 ) -> anyhow::Result<bool> {
-    let update = sqlx::query(
-        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) \
-         WHERE indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
-           AND fold_through = $3 AND quarantine_reason IS NULL AND owner_generation = $4 AND chain_id = $5",
-    )
+    if ix.cursor_only_publication() {
+        // Reuse only a standing publication visible to this owner in this
+        // statement's snapshot. Pending repairs and missing NFT order proof
+        // need the publication triggers even at the same height. Recheck the
+        // fence on the UPDATE itself after any concurrent row lock wait.
+        let published: bool = sqlx::query_scalar(concat!(
+            "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
+            publication_eligible!(),
+            " AND folded_block = $3
+              AND folded_at > timezone('UTC', now()) - interval '1 minute'
+              AND folded_at <= timezone('UTC', now())
+              AND NOT EXISTS (SELECT FROM shop.projection_write
+                              WHERE indexer = $1 AND network = $2 AND pending)
+              AND ($1 <> 'nft' OR EXISTS (SELECT FROM shop.projection_write
+                    WHERE indexer = $1 AND network = $2 AND projection = 'nft_order'))),
+             renewed AS (
+                UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now())
+                WHERE NOT EXISTS (SELECT FROM standing) AND ",
+            publication_eligible!(),
+            " RETURNING 1)
+             SELECT EXISTS (SELECT FROM standing) OR EXISTS (SELECT FROM renewed)"
+        ))
+        .bind(owner.indexer)
+        .bind(owner.net.db_name())
+        .bind(block)
+        .bind(owner.generation)
+        .bind(owner.chain_id)
+        .fetch_one(pool)
+        .await?;
+        if !published {
+            let mut conn = pool.acquire().await?;
+            owner.check(&mut conn).await?;
+        }
+        return Ok(published);
+    }
+    let update = sqlx::query(concat!(
+        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) WHERE ",
+        publication_eligible!()
+    ))
     .bind(owner.indexer)
     .bind(owner.net.db_name())
     .bind(block)
     .bind(owner.generation)
     .bind(owner.chain_id);
-    if ix.cursor_only_publication() {
-        return checked_cursor_update(pool, owner, update.execute(pool).await?).await;
-    }
     let mut tx = pool.begin().await?;
     let published = update.execute(&mut *tx).await?.rows_affected() == 1;
     if published
