@@ -11,7 +11,8 @@
 //! explorer fetches
 //! `{base}/bevy/manifest/{entityId}.json` once; it maps original content CIDs to the
 //! paths of their variants, `bevy/{prefix}/{name}`, whose prefix letter is the variant's class
-//! (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB). A content file read whose
+//! (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB, `a` a one-channel Ogg Vorbis
+//! audio clip). A content file read whose
 //! original CID has a variant of a class this client takes is answered with
 //! `{base}/{variantPath}` instead and cached under a digest of that url, never under the
 //! original's hash. abgen keeps a path's bytes fixed for the life of its generation, and the
@@ -22,8 +23,8 @@
 //! glTF loader as it is served: the loader decodes each embedded image through the same host
 //! KTX2 transcoder, which unwraps BC to DDS, so its textures stay BC in memory. Anything else,
 //! at any step, reads the original. A variant that fails to decode is marked bad for the
-//! session, its cached copy dropped, and its asset (a texture or a GLB) reloaded from the
-//! original. Manifests and variants are fetched in a single attempt with short timeouts: the
+//! session, its cached copy dropped, and its asset (a texture, a GLB or an audio clip) reloaded
+//! from the original. Manifests and variants are fetched in a single attempt with short timeouts: the
 //! original is their retry. An entity's files wait for its manifest for at most
 //! [`MANIFEST_DEADLINE`] from the request, or from the base settling if that came later, then
 //! read their originals.
@@ -31,17 +32,25 @@
 //! The formats taken are the [`SUPPORTED_FORMATS`] table: a manifest variant is loaded when its
 //! `kind`/`format` pair has a row whose file types, GPU needs and decoder this client has: BC
 //! KTX2 textures and `glb` models with BC KTX2 images everywhere, and on web `glb-br` models,
-//! the original `.glb` byte for byte. A `glb` variant is fetched at its own path everywhere:
+//! the original `.glb` byte for byte, and `ogg-mono` audio clips. A `glb` variant is fetched at
+//! its own path everywhere:
 //! its Brotli copy exists only when it is smaller, and the server sends it to a browser that
 //! accepts `br`. On web a `glb-br` variant is fetched as its Brotli copy (`{path}.br`, stored
 //! with `Content-Encoding: br`) which the browser decodes. Native leaves `glb-br` to a later
-//! change (it has no Brotli decoder on its http client), loading the original model.
+//! change (it has no Brotli decoder on its http client), loading the original model. An
+//! `ogg-mono` variant is an Ogg Vorbis downmix of an `.mp3`, `.ogg`, `.wav` or `.flac` clip to
+//! one channel, which the web audio host plays anyway (it averages left and right), so on web the
+//! engine decodes half the samples; native plays both channels and reads the original. The audio
+//! loaders probe the container from the bytes, so the Ogg variant decodes at the original's
+//! path. A clip read by content hash (`$scene_content`) has no content path and reads the
+//! original.
 //!
 //! Preview mode, local scenes (`b64-` ids) and entities served from a loopback or file content
 //! server never ask for a manifest; in preview mode that includes the wearables and emotes, so a
 //! preview always shows the deployed files.
 //!
-//! Each deployed texture or `.glb` an entity reads counts once under the entity's content type
+//! Each deployed texture, `.glb` or (on web) audio clip an entity reads counts once under the
+//! entity's content type
 //! (scene, wearable or emote), with variants off too, with whether a variant answered its latest
 //! read: a reload or a colliders-only load of the file replaces its outcome, and a variant that
 //! fails to load leaves it counted as its original. A `glb-br` read, including a failed `glb`'s
@@ -107,9 +116,13 @@ use crate::{
 /// image loader, which does too.
 const TEXTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "ktx2"];
 /// Every variant class the manifest names by a path's prefix letter, taken or not.
-const SCHEMA_FORMATS: [&str; 3] = ["ktx2-bc", "glb-br", "glb"];
+const SCHEMA_FORMATS: [&str; 4] = ["ktx2-bc", "glb-br", "glb", "ogg-mono"];
 /// Model paths a model variant stands in for: only a binary glTF, which is what it holds.
 const MODEL_EXTENSIONS: [&str; 1] = ["glb"];
+/// Audio paths an audio variant stands in for: the containers whose loaders probe the format
+/// from the bytes, so an Ogg variant decodes at any of them.
+#[cfg(target_arch = "wasm32")]
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg", "wav", "flac"];
 const RECENT_FALLBACKS: usize = 20;
 
 /// What a supported variant's bytes are handed to the loaders as.
@@ -126,6 +139,11 @@ pub enum Decoded {
     /// the original path as it is; the loader decodes each image through the host KTX2
     /// transcoder, which unwraps it to DDS (`ktx2::bc_ktx2_dds`).
     BcGlb,
+    /// An `ogg-mono` clip: Ogg Vorbis downmixed to one channel at the original's sample rate,
+    /// handed to the audio loader of the original path, which probes the container from the
+    /// bytes. Web only.
+    #[cfg(target_arch = "wasm32")]
+    MonoAudio,
 }
 
 /// A variant class this client takes: its `kind`/`format` (from the path's prefix letter), the
@@ -182,6 +200,18 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         needs_bc: false,
         decoded: Decoded::BrotliGlb,
     },
+    // web only: the web audio host plays every clip as one channel (it averages left and right),
+    // so a one-channel copy sounds the same, decodes half the samples and downloads smaller;
+    // native plays both channels and keeps the original
+    #[cfg(target_arch = "wasm32")]
+    SupportedFormat {
+        kind: "audio",
+        format: "ogg-mono",
+        extensions: AUDIO_EXTENSIONS,
+        without_extension: false,
+        needs_bc: false,
+        decoded: Decoded::MonoAudio,
+    },
 ];
 
 /// The row for a manifest variant's `kind`/`format`, if this client takes it.
@@ -207,6 +237,8 @@ pub fn taken_formats() -> String {
             #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => "Brotli, decoded by the browser",
             Decoded::BcGlb => "embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader",
+            #[cfg(target_arch = "wasm32")]
+            Decoded::MonoAudio => "one channel, for the web audio host",
         };
         match groups.iter_mut().find(|(_, group_how)| *group_how == how) {
             Some((formats, _)) => formats.push(row.format),
@@ -275,6 +307,7 @@ impl Variant {
             b't' => ("texture", "ktx2-bc"),
             b'm' => ("model", "glb-br"),
             b'g' => ("model", "glb"),
+            b'a' => ("audio", "ogg-mono"),
             _ => return None,
         };
         Some(Variant {
@@ -545,8 +578,8 @@ impl VariantEntityKind {
     }
 }
 
-/// An entity kind's reads of files a variant could stand in for (a texture or a `.glb`), and how
-/// many of them a variant answered.
+/// An entity kind's reads of files a variant could stand in for (a texture, a `.glb` or an audio
+/// clip), and how many of them a variant answered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VariantLoadCounts {
     pub load_count: u64,
@@ -948,7 +981,7 @@ impl BevyVariants {
 }
 
 /// What the loader reads for a variant (a BC texture's KTX2, a `glb` model or a `glb-br`
-/// model as served), and whether it came from the cache.
+/// model as served, an `ogg-mono` clip), and whether it came from the cache.
 pub(crate) struct VariantRead {
     pub(crate) bytes: Vec<u8>,
     pub(crate) cached: bool,
@@ -1335,6 +1368,8 @@ impl IpfsIo {
             Decoded::BcTexture | Decoded::BcGlb => format!("{base}/{}", variant.path),
             #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => format!("{base}/{}.br", variant.path),
+            #[cfg(target_arch = "wasm32")]
+            Decoded::MonoAudio => format!("{base}/{}", variant.path),
         };
         let key = CacheKey::Url(content_hash::url_cache_name(&url));
         let served = ServedVariant {
@@ -1391,33 +1426,40 @@ impl IpfsIo {
 
         // checks that need no decoding; a copy that fails them is dropped from the cache too,
         // so a later session does not read it again
-        let rejected = match decoded {
-            // the loaders unwrap the KTX2 (`ktx2::bc_ktx2_dds`), inside the asset load; here
-            // only its header is read, so a file that is not a BC KTX2 at all falls back
-            // before it reaches them
-            Decoded::BcTexture => ktx2::bc_format(&fetched)
-                .err()
-                .map(|reason| format!("invalid KTX2: {reason}")),
-            // the browser hands over the decoded bytes, which are the original `.glb` byte for
-            // byte: checked against the original's own content hash, a truncated or corrupt
-            // copy falls back here, and one that passes is the original, so a glTF loader
-            // failure on it is the original's own and needs no reload
-            #[cfg(target_arch = "wasm32")]
-            Decoded::BrotliGlb => {
-                (!content_hash::matches_content_hash(&original, &fetched)).then(|| {
-                    format!(
-                        "{} bytes from the Brotli copy are not the original `{original}`",
-                        fetched.len()
-                    )
-                })
-            }
-            // the glTF loader decodes each embedded KTX2 through the host transcoder, which
-            // unwraps BC to DDS inside the asset load; here only the GLB magic is read. An image
-            // that does not unwrap fails the `Gltf` load, which reloads the original
-            // (`fall_back_from_failed_variants::<Gltf>`)
-            Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
-                .then(|| "invalid glb variant: not a binary glTF".to_owned()),
-        };
+        let rejected =
+            match decoded {
+                // the loaders unwrap the KTX2 (`ktx2::bc_ktx2_dds`), inside the asset load; here
+                // only its header is read, so a file that is not a BC KTX2 at all falls back
+                // before it reaches them
+                Decoded::BcTexture => ktx2::bc_format(&fetched)
+                    .err()
+                    .map(|reason| format!("invalid KTX2: {reason}")),
+                // the browser hands over the decoded bytes, which are the original `.glb` byte for
+                // byte: checked against the original's own content hash, a truncated or corrupt
+                // copy falls back here, and one that passes is the original, so a glTF loader
+                // failure on it is the original's own and needs no reload
+                #[cfg(target_arch = "wasm32")]
+                Decoded::BrotliGlb => (!content_hash::matches_content_hash(&original, &fetched))
+                    .then(|| {
+                        format!(
+                            "{} bytes from the Brotli copy are not the original `{original}`",
+                            fetched.len()
+                        )
+                    }),
+                // the glTF loader decodes each embedded KTX2 through the host transcoder, which
+                // unwraps BC to DDS inside the asset load; here only the GLB magic is read. An image
+                // that does not unwrap fails the `Gltf` load, which reloads the original
+                // (`fall_back_from_failed_variants::<Gltf>`)
+                Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
+                    .then(|| "invalid glb variant: not a binary glTF".to_owned()),
+                // the audio loader decodes the Vorbis stream inside the asset load; here only the
+                // Ogg capture pattern is read. A stream that does not decode fails the
+                // `AudioSource` load, which reloads the original
+                // (`fall_back_from_failed_variants::<AudioSource>`)
+                #[cfg(target_arch = "wasm32")]
+                Decoded::MonoAudio => (!is_ogg(&fetched))
+                    .then(|| "invalid audio variant: not an Ogg stream".to_owned()),
+            };
         if let Some(reason) = rejected {
             self.forget_variant(&served.url).await;
             variants.fail(scene, file, Some(&variant), reason);
@@ -1477,7 +1519,8 @@ impl Plugin for BevyVariantsPlugin {
         app.add_plugins(debug_panel::BevyVariantsDebugPanelPlugin);
     }
 
-    /// After the asset plugins exist: an app without images or glTFs has nothing to fall back.
+    /// After the asset plugins exist: an app without images, glTFs or audio has nothing to fall
+    /// back.
     fn finish(&self, app: &mut App) {
         if app
             .world()
@@ -1487,6 +1530,16 @@ impl Plugin for BevyVariantsPlugin {
             app.add_systems(
                 Update,
                 fall_back_from_failed_variants::<Image>
+                    .after(crate::cache_heal::drop_failed_cached_entries),
+            );
+        }
+        if app
+            .world()
+            .contains_resource::<Events<AssetLoadFailedEvent<bevy_kira_audio::AudioSource>>>()
+        {
+            app.add_systems(
+                Update,
+                fall_back_from_failed_variants::<bevy_kira_audio::AudioSource>
                     .after(crate::cache_heal::drop_failed_cached_entries),
             );
         }
@@ -1536,6 +1589,12 @@ fn detect_gpu_formats(
     let _ = ipfs.bevy_variants.bc.set(bc);
 }
 
+/// Whether `bytes` begin an Ogg stream (the `OggS` capture pattern).
+#[cfg(any(test, target_arch = "wasm32"))]
+fn is_ogg(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"OggS")
+}
+
 /// An asset type a variant can fail to load as, and the variant formats whose failure reloads
 /// it from the original.
 trait VariantAsset: Asset {
@@ -1544,6 +1603,10 @@ trait VariantAsset: Asset {
 
 impl VariantAsset for Image {
     const FORMATS: &'static [&'static str] = &["ktx2-bc"];
+}
+
+impl VariantAsset for bevy_kira_audio::AudioSource {
+    const FORMATS: &'static [&'static str] = &["ogg-mono"];
 }
 
 /// Only `glb`: a `glb-br` variant is the original byte for byte, so a glTF loader failure on

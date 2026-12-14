@@ -27,7 +27,7 @@ impl Plugin for BevyVariantsDebugPanelPlugin {
                     ("Scene manifests", "manifests"),
                     ("Variants served (downloaded / from cache)", "served"),
                     (
-                        "Texture and model reads from a variant, by content type",
+                        "Texture, model and audio reads from a variant, by content type",
                         "loadsByKind",
                     ),
                     ("Variants served by format", "servedByFormat"),
@@ -110,7 +110,8 @@ pub(super) fn snapshot(variants: &BevyVariants) -> Value {
         (Base::On(..), Some(reason), _) => format!("off for this session: {reason}"),
         (Base::On(..), None, None) => "on, waiting for the renderer's texture formats".to_owned(),
         (Base::On(..), None, Some(false)) => {
-            "on, but the GPU has no BC textures: nothing is replaced".to_owned()
+            "on, but the GPU has no BC textures: only formats that need none are replaced"
+                .to_owned()
         }
         (Base::On(..), None, Some(true)) => "on".to_owned(),
     };
