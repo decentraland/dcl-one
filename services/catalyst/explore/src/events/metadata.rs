@@ -85,15 +85,19 @@ fn location_changed(raw: &Map<String, Value>, previous: &Map<String, Value>) -> 
         .any(|key| raw.get(*key) != previous.get(*key))
 }
 
-/// `createEvent.ts:209-224`: a world event's default poster is the events
-/// site's `images/event-default.jpg`; a land event's the estate or parcel
-/// map image.
+/// World events use the bundled default or the custom events site's poster.
+/// A land event uses its estate or parcel map image.
 pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> String {
     if raw.get("world").and_then(Value::as_bool) == Some(true) {
-        return format!(
+        let image = format!(
             "{}/images/event-default.jpg",
             events_base_url.trim_end_matches('/')
         );
+        return if crate::node_assets::is_legacy_event_default(&image) {
+            crate::node_assets::DEFAULT_EVENT_IMAGE.into()
+        } else {
+            image
+        };
     }
     match text(raw, "estate_id") {
         Some(estate_id) => format!("{LAND_URL}/estates/{estate_id}/map.png"),
@@ -466,6 +470,10 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
+        assert_eq!(
+            default_image(&world, EVENTS),
+            crate::node_assets::DEFAULT_EVENT_IMAGE
+        );
         assert_eq!(
             default_image(&world, "https://events.example.org/"),
             "https://events.example.org/images/event-default.jpg"

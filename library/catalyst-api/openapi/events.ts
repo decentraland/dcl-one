@@ -745,7 +745,7 @@ export interface components {
             trending?: boolean;
             /**
              * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event.
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. A custom `EVENTS_BASE_URL` supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
@@ -968,7 +968,7 @@ export interface components {
             trending?: boolean;
             /**
              * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event.
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. A custom `EVENTS_BASE_URL` supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
@@ -1038,7 +1038,7 @@ export interface components {
             trending?: boolean;
             /**
              * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event.
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. A custom `EVENTS_BASE_URL` supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
