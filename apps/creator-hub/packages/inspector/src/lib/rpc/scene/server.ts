@@ -52,7 +52,7 @@ import {
   toSceneSpawnPoint,
   type SceneJsonSpawnPoint,
 } from '../../data-layer/host/utils/component';
-import { markNextUpdateAsRollback } from '../../sdk/connect-stream';
+import { clearRollbackMark, markNextUpdateAsRollback } from '../../sdk/connect-stream';
 import { requireEntity, requireEntityName, resolveComponent } from './entity-args';
 import {
   applyCreateEntities,
@@ -438,7 +438,11 @@ export class SceneServer extends RPC<Method, Params, Result> {
           markNextUpdateAsRollback(engine);
           throw e;
         } finally {
-          await operations.dispatch();
+          try {
+            await operations.dispatch();
+          } finally {
+            clearRollbackMark(engine);
+          }
         }
       });
 

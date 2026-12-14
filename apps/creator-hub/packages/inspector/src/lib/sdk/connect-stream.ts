@@ -13,6 +13,11 @@ export function markNextUpdateAsRollback(engine: IEngine): void {
   for (const mark of rollbackMarks.get(engine) ?? []) mark.pending = true;
 }
 
+/** Withdraws a rollback flag that no update has carried. */
+export function clearRollbackMark(engine: IEngine): void {
+  for (const mark of rollbackMarks.get(engine) ?? []) mark.pending = false;
+}
+
 export function connectCrdtToEngine(
   engine: IEngine,
   dataLayerStream: DataLayerRpcClient['crdtStream'],

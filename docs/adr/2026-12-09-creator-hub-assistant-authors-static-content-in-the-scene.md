@@ -59,9 +59,11 @@ inspector release and a bump of that pin.
   `library/dcl-scene-authoring` for `dcl-scene-cli` builds.
 - **A rolled-back batch is marked, and only it may leave no undo step.** Should an entry still
   fail while the batch is applied, the inspector removes the entities it already added,
-  restores the root `Counter` (the asset-packs component that hands out component ids through
-  `getNextId`, which an entry's `Actions` advances), and flags the dispatch that carries the
-  rollback: the inspector's CRDT transport sets `rollback` on that `CrdtStreamMessage`. The data
+  restores the root `Counter` if it moved (the asset-packs component that hands out component
+  ids through `getNextId`, which an entry's `Actions` advances), and flags the dispatch that
+  carries the rollback: the inspector's CRDT transport sets `rollback` on that
+  `CrdtStreamMessage`. The flag is withdrawn when that dispatch ends, so a batch that failed
+  before changing anything sends nothing and leaves no flag on the next edit. The data
   layer marks the transaction that message forms, and the undo provider drops a marked
   transaction when none of its operations changes a value from the saved composite. Ordinary
   transactions are recorded as before, including an edit taken back within the composite's

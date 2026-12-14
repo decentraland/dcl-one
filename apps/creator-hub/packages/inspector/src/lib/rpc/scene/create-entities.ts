@@ -175,8 +175,12 @@ export function applyCreateEntities(
     }
   } catch (e) {
     for (const entity of [...created].reverse()) operations.removeEntity(entity);
-    if (counterValue) Counter.createOrReplace(engine.RootEntity, counterValue);
-    else if (Counter.has(engine.RootEntity)) Counter.deleteFrom(engine.RootEntity);
+    const counterNow = Counter.getOrNull(engine.RootEntity);
+    if (counterValue) {
+      if (counterNow?.value !== counterValue.value) {
+        Counter.createOrReplace(engine.RootEntity, counterValue);
+      }
+    } else if (counterNow) Counter.deleteFrom(engine.RootEntity);
     throw entryError(index, plan[index].name, e);
   }
   return created.map(entity => ({ entity: entity as number, name: Name.get(entity).value }));

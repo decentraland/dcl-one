@@ -334,6 +334,50 @@ describe('create_entities', () => {
     });
   });
 
+  describe('when a batch fails before changing anything and an ordinary edit follows', () => {
+    let toggle: number;
+    let toggleName: string | undefined;
+
+    const moveTo = async (x: number) => {
+      await host.request('set_component', {
+        entity: toggle,
+        component: 'Transform',
+        value: { position: { x, y: 0, z: 0 } },
+      });
+      await context.tick();
+    };
+
+    beforeEach(async () => {
+      toggle = (await host.request('create_entity', { name: 'Toggle' })).entity;
+      await context.tick();
+      toggleName = nameOf(toggle);
+      const { x } = components.Transform(context.inspectorEngine).get(toggle as Entity).position;
+      await moveTo(x + 3);
+
+      vi.spyOn(operations, 'addChild').mockImplementation(() => {
+        throw new Error('the engine refused it.');
+      });
+      await expect(
+        host.request('create_entities', { entities: [{ name: 'Lamp' }] }),
+      ).rejects.toThrow('Entry 0 ("Lamp"): the engine refused it. Nothing was created.');
+      await context.tick();
+      vi.mocked(operations.addChild).mockRestore();
+
+      await moveTo(x);
+      await settleAutosave();
+    });
+
+    it("should keep the edit's undo step", async () => {
+      await context.dataLayer.undo({});
+      await context.tick();
+      await context.dataLayer.undo({});
+      await context.tick();
+
+      expect(toggleName).toBeDefined();
+      expect(nameOf(toggle)).toBe(toggleName);
+    });
+  });
+
   describe('when the first entry references another entry', () => {
     it('should refuse it, as there is no earlier entry', async () => {
       await expect(
