@@ -31,24 +31,44 @@ impl ScanRange {
     }
 }
 
-/// What a logical pass may still spend on log reads, and whether its first
-/// window (which runs even over the budget, so every pass progresses) was
-/// already read. A member of a shared walk carries it into its fallback.
+/// Remaining allowance for log reads. A fresh Shop pass may exceed it
+/// on the first paid window. A strict pass must always stay within it.
+/// A member of a shared walk carries its allowance into its fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
-    pub remaining: usize,
-    pub first_window_used: bool,
+    remaining: usize,
+    first_window_used: bool,
 }
 
 impl Budget {
+    /// A pass that must be able to start its first read.
+    pub fn fresh(limit: usize) -> Self {
+        Self {
+            remaining: limit.max(1),
+            first_window_used: false,
+        }
+    }
+
+    /// A hard cap includes earlier work and never grants a free first read.
+    pub fn strict(limit: usize, spent: usize) -> Self {
+        Self {
+            remaining: limit.saturating_sub(spent),
+            first_window_used: true,
+        }
+    }
+
+    pub fn remaining(self) -> usize {
+        self.remaining
+    }
+
     /// Even empty filters need a remaining slot after the first paid read.
-    pub(in super::super) fn admits(self, estimate: usize) -> bool {
+    pub fn admits(self, estimate: usize) -> bool {
         !self.first_window_used || estimate.max(1) <= self.remaining
     }
 
     /// A solo walk pays the actual charge (possibly zero). A shared walk
     /// reserves each member's estimate before dispatch, even on fallback.
-    pub(in super::super) fn charge(&mut self, amount: usize) {
+    pub fn charge(&mut self, amount: usize) {
         self.remaining = self.remaining.saturating_sub(amount);
         self.first_window_used |= amount > 0;
     }
@@ -59,15 +79,23 @@ mod tests {
     use super::{Budget, ScanRange};
 
     #[test]
+    fn strict_budget_counts_earlier_work_and_never_overspends() {
+        let mut budget = Budget::strict(4, 3);
+        assert!(budget.admits(1));
+        assert!(!budget.admits(2));
+        budget.charge(1);
+        assert!(!budget.admits(0));
+        assert!(!Budget::strict(1, usize::MAX).admits(1));
+        assert!(Budget::fresh(1).admits(2));
+    }
+
+    #[test]
     fn fallback_never_replenishes_the_first_window_allowance() {
-        let mut budget = Budget {
-            remaining: 1,
-            first_window_used: false,
-        };
+        let mut budget = Budget::fresh(1);
         budget.charge(0);
         assert!(budget.admits(usize::MAX));
         budget.charge(usize::MAX);
-        assert_eq!(budget.remaining, 0);
+        assert_eq!(budget.remaining(), 0);
         assert!(!budget.admits(1));
         budget.charge(0);
         assert!(!budget.admits(0));
@@ -75,10 +103,7 @@ mod tests {
 
     #[test]
     fn paid_lanes_and_windows_leave_only_the_unspent_budget() {
-        let mut budget = Budget {
-            remaining: 5,
-            first_window_used: false,
-        };
+        let mut budget = Budget::fresh(5);
         budget.charge(2);
         assert!(budget.admits(3));
         assert!(!budget.admits(4));

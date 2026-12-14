@@ -547,7 +547,7 @@ pub async fn walk_together(
                 member,
                 owner,
                 out,
-                budget: Budget::fresh(settings),
+                budget: Budget::fresh(settings.requests_per_pass),
                 filter: None,
                 groups: Vec::new(),
             }),
@@ -806,7 +806,7 @@ pub async fn walk_together(
             MemberEnd::Walked {
                 close: reached.then_some(chain_walk::Close {
                     fold_since: w.fold_since,
-                    remaining: w.budget.remaining,
+                    remaining: w.budget.remaining(),
                     safe_head: safe,
                 }),
                 out: w.out,
