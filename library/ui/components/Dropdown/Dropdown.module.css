@@ -371,6 +371,17 @@
     height: 16px;
     margin-inline-start: calc(var(--dcl-space-4) - var(--dcl-space-8));
     fill: currentColor;
+    transition: transform 140ms ease;
+  }
+
+  .control[aria-expanded='true'] .secondaryChevron {
+    transform: rotate(180deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .secondaryChevron {
+      transition: none;
+    }
   }
 
   .root[data-variant='secondary'] .list {

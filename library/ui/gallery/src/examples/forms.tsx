@@ -1277,13 +1277,30 @@ export const formEntries: GalleryEntry[] = [
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
-        title: 'Disabled',
+        title: 'Disabled, nothing chosen and no placeholder',
         render: () => (
           <div className={layout.field}>
             <Dropdown
               label="Network"
               options={networks}
               value={null}
+              onChange={() => {}}
+              disabled
+            />
+          </div>
+        )
+      },
+      {
+        id: 'disabled-chosen',
+        title: 'Disabled, chosen (White)',
+        note: "Figma's White Disabled dropdown-trigger: the chosen value stays visible.",
+        render: () => (
+          <div className={layout.field}>
+            <Dropdown
+              variant="white"
+              label="Network"
+              options={networks}
+              value="ethereum"
               onChange={() => {}}
               disabled
             />
