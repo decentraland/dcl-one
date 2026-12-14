@@ -12,7 +12,7 @@ Identify exactly what can be switched off and what would break. Start with the d
 
 ## Trace the dependency
 
-Consult the [Production APIs inventory](../../../../docs/development.md#production-apis-in-use). Search beyond the listed hosts. Trace each affected operation from the caller to its data source. Include constants, generated URLs, environment defaults and explicit overrides. For Catalyst compare `NODE_POSTURE`, `tooling/dev.py` and the packaged configuration. Record the observed deployment separately, including any unknowns.
+Consult the [Production APIs inventory](../../../../docs/development.md#production-apis-in-use). Search beyond the listed hosts. Trace each affected operation from the caller to its data source. Include constants, generated URLs, environment defaults and explicit overrides. For Catalyst, compare the binary defaults with `NODE_POSTURE` unset, the selected posture in `services/catalyst/config/src/posture.rs` and the development settings in `tooling/dev.py`. Record the observed deployment separately, including any unknowns.
 
 | Question | Evidence to collect |
 | --- | --- |
@@ -38,12 +38,14 @@ Run applicable cases on an isolated stack. Use read-only observations for deploy
 
 1. Capture the original behavior. Use the actual operation through the public route and, where useful, compare the service directly. For images, GET and decode the body, check type and dimensions, and compare hashes when bytes must match. For APIs, compare the expected records, freshness and effects. A successful status can hide an HTML fallback.
 2. Test the candidate defaults with the target origin unreachable. Check the effective configuration because clearing an override may restore a remote default. Count attempted calls from clients, services and workers, verifying the observer with a control request. Start with empty caches and only the declared local inputs. Exercise a known item, a miss and relevant failure cases through the gateway. Blocked calls still count. A browser trace covers only the client.
-3. Repeat warm and after restart. Exercise the affected job or refresh cycle and check for delayed calls. Test explicit overrides separately. Confirm the packaged artifact behaves like the source checkout. If only a sample was checked, give its size and selection. If access or instrumentation is missing, mark the corresponding claim unverified.
+3. Repeat warm and after restart. Exercise the affected job or refresh cycle and check for delayed calls. Test explicit overrides separately. Compare the packaged artifact with the source checkout under the same settings. For Catalyst, test the binary built by `infra/packages/catalyst.nix`. If only a sample was checked, give its size and selection. If access or instrumentation is missing, mark the corresponding claim unverified.
 
 ## Return a scoped verdict
 
 For each operation and profile, report **safe to remove**, **still required** or **unverified** for each dependency. For example, badge links can use a verified mount while the catalog refresh still requires its source. State the rollback action and the next test or change for each open dependency.
 
-For removal, supply a PR-ready summary with before and after results, links pinned to the tested revision, reproducible checks, gaps and relevant tracker references. Identify any tracker items that must remain open. Follow the [reporting rules](../../AGENTS.md#rules) and keep raw captures private.
+For removal, supply a PR-ready summary with before and after results, links pinned to the tested revision, reproducible checks, gaps and relevant tracker references. Identify any tracker items that must remain open. Follow the [reporting rules](../../AGENTS.md#rules).
+
+In both modes, keep task reports and sanitized evidence in the ignored `.agent-work/` directory. Store raw captures privately outside the repository.
 
 For review, lead with blocking regressions, affected callers, file and line, reproduction and expected behavior. Report checks run and coverage gaps even when there are no findings. Recheck fixes and CI at the new head, flagging expected checks that did not run. Follow [PR merge verification](../../../../docs/pr-merge-verification.md) before any authorized merge. The role grants no permission to merge, deploy or disable a live origin.
