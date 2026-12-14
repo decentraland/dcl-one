@@ -651,6 +651,32 @@ describe("running a credits group through the state machine", () => {
     expect(await watchGroup(h.deps, statusOf(h))).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
   });
 
+  it.each([
+    ["no key", { key: undefined }],
+    ["no Credits IDs", { creditIds: undefined }],
+    ["Credits IDs that aren't a list", { creditIds: `0x${"a1".repeat(32)}` }],
+    ["an empty Credits ID", { creditIds: [""] }],
+    ["a Credits ID that isn't one", { creditIds: [42] }],
+  ])("a group restored with %s and no hash stays pending, with nothing read or changed; a whole one is still settled", async (_name, broken) => {
+    const h = await harness({
+      relay: "down",
+      handlers: {
+        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+      },
+    });
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "pending", txHash: null });
+    const read = () => h.shop.log.filter((r) => r.name === "userPurchases").length;
+    const before = read();
+    const dispatch = vi.spyOn(h.store, "dispatch");
+    expect(await watchGroup(h.deps, { ...statusOf(h), ...broken } as GroupProgress)).toEqual({ status: "pending", txHash: null });
+    expect(dispatch).not.toHaveBeenCalled();
+    dispatch.mockRestore();
+    expect(read()).toBe(before);
+    expect(statusOf(h).status).toBe("submitted");
+    expect(await watchGroup(h.deps, statusOf(h))).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+    expect(read()).toBe(before + 1);
+  });
+
   // Failures after a send, none carrying the relay's evidence that nothing was sent: a 500 from an
   // earlier version of this relay (the hash not recorded) or from a transactions-server after its
   // submission, an upstream's 502, and this relay's 504 for a send whose outcome it does not know.

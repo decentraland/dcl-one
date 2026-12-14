@@ -857,10 +857,15 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
     dispatchSafe(store, progress.keyId, { type: "confirmed", txHash: progress.txHash });
     return { status: "confirmed", txHash: progress.txHash };
   }
-  if (progress.key.method !== "credits" || progress.creditIds.length === 0) return { status: "pending", txHash: null };
+  // A restored record is stored data: with no key, or Credits IDs that aren't a list of IDs, nothing names what to look
+  // for, so it stays pending with nothing read or changed.
+  const restored: Partial<GroupProgress["key"]> | undefined = progress.key;
+  const ids: unknown = progress.creditIds;
+  const creditIds = Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && id.length > 0) ? (ids as string[]) : null;
+  if (!restored || restored.method !== "credits" || !creditIds) return { status: "pending", txHash: null };
   try {
     const { items } = await fetchUserPurchases(ctx.buyer, { all: true, first: 50 }, ctx.client);
-    const mine = items.filter((p) => progress.creditIds.includes(p.id));
+    const mine = items.filter((p) => creditIds.includes(p.id));
     const settled = mine.find((p) => p.status === "SETTLED");
     if (settled) {
       if (settled.txHash) dispatchSafe(store, progress.keyId, { type: "hash", txHash: settled.txHash });
