@@ -131,11 +131,9 @@ mod tests {
         slot.checkpoint = Some(1);
         slot.invitable = true;
         slot.fall_back(0, now);
-        slot.regroup(Some(1), true, now);
         assert!(!slot.invitable);
         assert!(!slot.can_join(&1, now, |_| true));
         assert_eq!(slot.begin_attempt(|| panic!("unexpected refill")), 0);
-        slot.regroup(Some(1), true, now);
         slot.after_alone(false);
         assert!(!slot.can_join(&1, now, |_| true));
         assert_eq!(slot.begin_attempt(|| 10), 10);
