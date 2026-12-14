@@ -382,8 +382,10 @@ class TokensReportTest(unittest.TestCase):
                   "const g = <div role={'tab'} />\n"
                   'const h = <div role="status" />\n'
                   'const i = <div data-role="tab" />\n'
-                  'const j = <Button /> <buttonish /> <div role="tabs" />\n')
-        self.assertEqual(ui_standards.control_count(source), 6)
+                  'const j = <Button /> <buttonish /> <div role="tabs" />\n'
+                  'const k = <div role="button" tabIndex={0} onClick={buy}>Buy</div>\n'
+                  'const l = <div contentEditable role="textbox" />\n')
+        self.assertEqual(ui_standards.control_count(source), 8)
 
     def test_control_path_skips_tests_fixtures_stories_and_other_files(self):
         root = ui_standards.CONTROL_PATHS[0]
@@ -878,6 +880,21 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         self.assertEqual(ui_standards.control_ceiling('HEAD'), [
             f'{root}: 2 raw controls, the base revision has 1; raw controls only go down'
             f' ({root}/detail/Notify.tsx: 1, the base revision 0)'])
+
+    def test_control_ceiling_counts_a_hand_built_button_or_text_field_in_a_new_file(self):
+        root = ui_standards.CONTROL_PATHS[0]
+        for name, source in (('Buy.tsx', '<div role="button" tabIndex={0} onClick={buy}>Buy</div>\n'),
+                             ('Note.tsx', '<div contentEditable role="textbox" />\n')):
+            with self.subTest(name=name):
+                shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
+                (shop / 'detail' / name).parent.mkdir(parents=True, exist_ok=True)
+                (shop / 'detail' / name).write_text(source)
+                self.git('add', '-A')
+                self.assertEqual(ui_standards.control_ceiling('HEAD'), [
+                    f'{root}: 2 raw controls, the ceiling is 1; build them from the @dcl/one-ui components instead'
+                    f' ({root}/detail/{name}: 1, the base revision 0)'])
+                self.git('rm', '-q', '--cached', str(shop / 'detail' / name))
+                (shop / 'detail' / name).unlink()
 
     def test_control_ceiling_lets_a_control_move_between_files(self):
         shop = self.shop({'market/Account.tsx': self.BUTTON, 'market/Sidebar.tsx': ''}, ceiling=1)
