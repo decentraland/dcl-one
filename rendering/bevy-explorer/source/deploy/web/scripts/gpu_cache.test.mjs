@@ -5,6 +5,7 @@ import { initGpuCache } from '../engine/gpu_cache.js';
 
 // Capture snapshots at the IndexedDB boundary, including the structured clone of the index.
 const writes = [];
+let onPut;
 function request(result) {
   const req = { result };
   queueMicrotask(() => req.onsuccess({ target: req }));
@@ -20,11 +21,14 @@ const db = {
           clear: () => request(),
           put(value, key) {
             writes.push({ name, key, value: structuredClone(value) });
+            onPut?.(name, tx);
           },
         };
       },
     };
-    setImmediate().then(() => tx.oncomplete?.());
+    setImmediate().then(() => {
+      if (!tx.held) tx.oncomplete?.();
+    });
     return tx;
   },
 };
@@ -42,7 +46,7 @@ globalThis.GPUAdapter = class {
   }
 };
 
-test('a burst persists one complete GPU index and the original descriptors', async () => {
+test('a burst persists one complete GPU index and the original descriptors', async t => {
   await initGpuCache('test', false);
   const device = await new GPUAdapter().requestDevice({});
   await setImmediate();
@@ -64,26 +68,50 @@ test('a burst persists one complete GPU index and the original descriptors', asy
   assert.deepEqual(shaders.map(w => JSON.parse(w.value)[0].code), ['first', 'second']);
   assert.deepEqual(index.get('shader'), new Set([...initialShaders, ...shaders.map(w => w.key)]));
 
-  // IndexedDB completes in setImmediate. Start a second burst after the
-  // first index has been cloned but before that transaction can finish.
+  // Start another burst as soon as IndexedDB clones the first index.
+  let second;
+  onPut = name => {
+    if (name !== 'requiredItems') return;
+    onPut = undefined;
+    second = device.createShaderModule({ code: 'fourth' });
+  };
   const first = device.createShaderModule({ code: 'third' });
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(writes.filter(w => w.name === 'requiredItems').length, 2);
-  const second = device.createShaderModule({ code: 'fourth' });
   await setImmediate();
   const snapshots = writes.filter(w => w.name === 'requiredItems').map(w => w.value.get('shader'));
   assert.equal(snapshots.length, 3);
   assert.deepEqual(snapshots[1], new Set([...snapshots[0], first.__gpu_hash]));
   assert.deepEqual(snapshots[2], new Set([...snapshots[1], second.__gpu_hash]));
 
+  // Hold both cache writes open until the GPU has signalled readiness.
+  const held = new Map();
+  onPut = (name, tx) => {
+    tx.held = true;
+    held.set(name, tx);
+  };
   globalThis.allowADummyPipeline();
   const asyncDescriptor = { label: 'async' };
   device.createRenderPipeline(asyncDescriptor);
   asyncDescriptor.label = 'changed';
-  await globalThis.waitForPipelines();
+  let ready = false;
+  globalThis.waitForPipelines().then(() => { ready = true; });
+  await setImmediate();
+  assert.equal(ready, true);
+  assert.deepEqual(new Set(held.keys()), new Set(['pipeline', 'requiredItems']));
   const pipelines = writes.filter(w => w.name === 'pipeline');
   assert.deepEqual(pipelines.map(w => JSON.parse(w.value)[0].label), ['sync', 'async']);
   const latest = writes.filter(w => w.name === 'requiredItems').at(-1).value;
   assert.deepEqual(latest.get('pipeline'), new Set(pipelines.map(w => w.key)));
+
+  // An abort can arrive without a preceding error event.
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (const tx of held.values()) {
+    tx.error = new DOMException('Quota exceeded', 'QuotaExceededError');
+    tx.onabort({ target: tx });
+  }
+  onPut = undefined;
+  await setImmediate();
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]).sort(), [
+    '[GPU Cache] failed to store pipeline',
+    '[GPU Cache] failed to store requiredItems',
+  ]);
 });

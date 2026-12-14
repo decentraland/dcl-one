@@ -111,11 +111,13 @@ async function fetchRequiredItems() {
 
 // A burst of new shaders and layouts changes one index. Share the write until
 // the next microtask, then allow new changes even while IndexedDB is busy.
-let pendingIndexWrite;
+let indexWriteScheduled = false;
 function scheduleIndexWrite() {
-  return pendingIndexWrite ??= Promise.resolve().then(() => {
-    pendingIndexWrite = undefined;
-    return storeRequiredItems();
+  if (indexWriteScheduled) return;
+  indexWriteScheduled = true;
+  queueMicrotask(() => {
+    indexWriteScheduled = false;
+    storeRequiredItems();
   });
 }
 
@@ -127,21 +129,28 @@ function persistItem(itemType, hash, jsonArgs) {
   if (requiredItems.has(hash)) return;
   requiredItems.add(hash);
   // Persist the exact snapshot we hashed, even if the caller reuses the descriptor.
-  return Promise.all([scheduleIndexWrite(), storeInstance(itemType, hash, jsonArgs)]);
+  scheduleIndexWrite();
+  storeCacheEntry(itemType, hash, jsonArgs);
 }
 
-async function storeRequiredItems() {
+function storeRequiredItems() {
+  storeCacheEntry("requiredItems", "it", requiredItemTypes);
+}
+
+// Cache persistence is best effort. Pipeline readiness only depends on GPU work.
+function storeCacheEntry(type, key, value) {
+  putEntry(type, key, value).catch((error) => {
+    console.warn(`[GPU Cache] failed to store ${type}`, error);
+  });
+}
+
+async function putEntry(type, key, value) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction("requiredItems", "readwrite");
-    tx.oncomplete = () => {
-      resolve();
-    };
-    tx.onerror = () => {
-      console.log("[GPU Cache] failed to store requiredItems");
-      reject(tx.error);
-    };
-    tx.objectStore("requiredItems").put(requiredItemTypes, "it");
+    const tx = db.transaction(type, "readwrite");
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = (event) => reject(tx.error ?? event.target.error);
+    tx.objectStore(type).put(value, key);
   });
 }
 
@@ -155,14 +164,8 @@ async function getConfig(key) {
   });
 }
 
-async function setConfig(key, value) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("deviceConfig", "readwrite");
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.objectStore("deviceConfig").put(value, key);
-  });
+function setConfig(key, value) {
+  return putEntry("deviceConfig", key, value);
 }
 
 async function fetchInstance(type, hash) {
@@ -180,21 +183,6 @@ async function fetchInstance(type, hash) {
     request.onerror = () => {
       reject("error");
     };
-  });
-}
-
-async function storeInstance(type, hash, jsonArgs) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(type, "readwrite");
-    tx.oncomplete = () => {
-      resolve();
-    };
-    tx.onerror = () => {
-      console.log("[GPU Cache] failed to store ${type} instance");
-      reject(tx.error);
-    };
-    tx.objectStore(type).put(jsonArgs, hash);
   });
 }
 
@@ -351,13 +339,13 @@ function patchWebgpuAdapter(fakeAsync) {
         globalThis.lastPipelineWasValidFlag = false;
         globalThis.pendingAsyncPipelineCount++;
 
-        const promise = device.createRenderPipelineAsync(args[0]).then(async (item) => {
+        device.createRenderPipelineAsync(args[0]).then((item) => {
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
           globalThis.pendingAsyncPipelineCount--;
 
-          await persistItem(itemType, hash, jsonArgs);
+          persistItem(itemType, hash, jsonArgs);
 
           if (globalThis.pendingAsyncPipelineCount === 0) {
             while (globalThis.wgpuResolveIdle.length > 0) {
@@ -365,9 +353,7 @@ function patchWebgpuAdapter(fakeAsync) {
             }
             globalThis.__setShaderCompiling?.(false);
           }
-
-          return item;
-        })
+        });
 
         return placeholderPipeline;
       }
