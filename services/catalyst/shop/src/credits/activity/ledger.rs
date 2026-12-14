@@ -29,7 +29,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
                 .bind(activation).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source NOT IN ('start','epoch','send')").execute(&mut *tx).await?;
             sqlx::query(
-                "UPDATE credits.shop_activity SET state='expired' WHERE live AND state='pending'",
+                "UPDATE credits.shop_activity SET state=CASE WHEN state='reserved' THEN 'uncertain' ELSE 'expired' END WHERE live AND state IN ('pending','reserved')",
             )
             .execute(&mut *tx)
             .await?;
@@ -46,6 +46,16 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
     .await?;
     tx.commit().await?;
     Ok(started)
+}
+
+// Acquire before any writer changes the epoch's state. A handoff takes
+// the exclusive lock and invalidates earlier work before reopening intake.
+pub(super) async fn fence(conn: &mut sqlx::PgConnection, s: &Settings) -> Result<()> {
+    if s.live {
+        let epoch:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE").fetch_one(conn).await?;
+        anyhow::ensure!(epoch == s.activation, "Shop activation changed");
+    }
+    Ok(())
 }
 
 #[derive(FromRow)]
@@ -80,8 +90,13 @@ pub(super) async fn unresolved(pool: &PgPool, e: &Event) -> Result<bool> {
 }
 
 pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> {
-    Ok(sqlx::query_scalar("WITH e AS MATERIALIZED (SELECT kind,data FROM credits.shop_activity
-            WHERE live=$1 AND NOT data?'orphan' AND occurred >= $2 AND occurred < $2 + 86400::bigint),
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let (omit, incomplete) = super::chain::recap_omissions(&mut tx, live, day).await?;
+    let mut result:Value=sqlx::query_scalar("WITH e AS MATERIALIZED (SELECT kind,data FROM credits.shop_activity
+            WHERE live=$1 AND identity<>ALL($3) AND NOT data?'orphan' AND occurred >= $2 AND occurred < $2 + 86400::bigint),
         assets AS (SELECT line->>'label' label,count(*) n FROM e
             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(data->'lines')='array' THEN data->'lines' END) line WHERE kind='sale' GROUP BY 1)
         SELECT jsonb_build_object('sales',count(*) FILTER(WHERE kind='sale'),
@@ -98,7 +113,10 @@ pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> 
         'reversals',count(*) FILTER(WHERE kind='pack_reversed'),
         'reversed',coalesce(sum((data->>'amount')::bigint) FILTER(WHERE kind='pack_reversed' AND lower(data->>'currency')='usd'),0),
         'items',(SELECT jsonb_object_agg(label,n) FROM assets WHERE label IS NOT NULL)) FROM e")
-        .bind(live).bind(day).fetch_one(pool).await?)
+        .bind(live).bind(day).bind(omit).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    result["incomplete"] = json!(incomplete);
+    Ok(result)
 }
 
 // The webhook's original event time is independent of retries and of the
@@ -128,6 +146,21 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
                     continue;
                 };
                 let date = closed.format("%Y-%m-%d").to_string();
+                // Retain the original operator report and its accounting basis
+                // separately from the activity channel's purchase counts.
+                admit(
+                    pool,
+                    s,
+                    &Event {
+                        identity: format!("daily_financial:{}", fact.dedupe_key),
+                        kind: "daily_financial".into(),
+                        occurred: fact.created,
+                        due: now,
+                        data,
+                        batch: None,
+                    },
+                )
+                .await?;
                 if day < start || date != fact.dedupe_key {
                     continue;
                 }
@@ -191,7 +224,10 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
         )
         .await?;
     }
+    let mut tx = pool.begin().await?;
+    fence(&mut tx, s).await?;
     sqlx::query("INSERT INTO credits.shop_activity_input(live,alert_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT DO NOTHING")
-        .bind(s.live).bind(processed).execute(pool).await?;
+        .bind(s.live).bind(processed).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }

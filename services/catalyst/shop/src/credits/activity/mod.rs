@@ -14,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 const FRESH: i64 = 900;
 const JOB: &str = "shop-activity";
@@ -42,7 +42,7 @@ impl Settings {
         origin: Option<String>,
         activity: Option<String>,
         ops: Option<String>,
-        file: Option<&Path>,
+        secret: Option<&str>,
         endpoints: [Option<String>; 2],
         manager: Option<String>,
     ) -> Result<Option<Arc<Self>>> {
@@ -96,10 +96,7 @@ impl Settings {
                             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())),
                 "expected two distinct Shop Slack channel IDs"
             );
-            let secret =
-                std::fs::read_to_string(file.context("missing SHOP_SLACK_BOT_TOKEN_FILE")?)
-                    .context("cannot read Shop bot token file")?;
-            let secret = secret.trim();
+            let secret = secret.context("missing SHOP_SLACK_BOT_TOKEN_FILE")?.trim();
             ensure!(
                 !secret.is_empty() && secret.bytes().all(|c| c.is_ascii_graphic()),
                 "invalid Shop Slack token file"
@@ -110,7 +107,7 @@ impl Settings {
         };
         Ok(Some(Arc::new(Self {
             live,
-            activation,
+            activation: if live { activation } else { 0 },
             window,
             site: url.origin().ascii_serialization(),
             channels,
@@ -170,16 +167,27 @@ async fn admit(pool: &PgPool, s: &Settings, e: &Event) -> Result<()> {
     let now = Utc::now().timestamp();
     let age = now - e.occurred;
     let stale = age >= FRESH;
-    let row=sqlx::query("INSERT INTO credits.shop_activity(identity,live,kind,occurred,due,data,state,observed)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-        ON CONFLICT (live,identity) DO UPDATE SET data=excluded.data||jsonb_build_object(
-            'sourceKind','both','window',credits.shop_activity.data->'window','width',credits.shop_activity.data->'width')
-          WHERE credits.shop_activity.state='pending' AND credits.shop_activity.batch IS NULL
-          AND credits.shop_activity.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both')")
+    let mut tx = pool.begin().await?;
+    ledger::fence(&mut tx, s).await?;
+    let lane = e.field("sourceKind");
+    // Observation flags are independent of the frozen presentation. A
+    // later lane can close the overlap without reopening a delivery.
+    let row=sqlx::query("INSERT INTO credits.shop_activity AS a
+        (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        ON CONFLICT (live,identity) DO UPDATE SET
+          saw_sale=a.saw_sale OR excluded.saw_sale, saw_raw=a.saw_raw OR excluded.saw_raw,
+          data=CASE WHEN a.state='pending' AND a.batch IS NULL AND NOT a.saw_sale AND excluded.saw_sale
+             THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
+             ELSE a.data END
+          WHERE a.epoch=excluded.epoch AND
+              ((NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
         .bind(e.due.min(e.occurred+FRESH-30)).bind(&e.data)
-        .bind(if stale{"expired"}else{"pending"}).bind(now)
-        .execute(pool).await?;
+        .bind(if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
+        .bind(matches!(lane,"sale"|"both")).bind(matches!(lane,"raw"|"both"))
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
     if row.rows_affected() == 1 {
         tracing::info!(
             live = s.live,
@@ -211,7 +219,7 @@ pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Set
                 let start = ledger::start(&pool, s.live, at, s.activation).await?;
                 let ledger = ledger::intake(&pool, &s, start, at).await;
                 // Dispatch already due work before potentially slow receipt reconciliation.
-                chain::resolve(&pool, s.live).await?;
+                chain::resolve(&pool, &s).await?;
                 let sent = delivery::dispatch(&pool, &s, &http).await?;
                 for (i, net) in [
                     crate::market::chain_walk::ChainNet::Ethereum,

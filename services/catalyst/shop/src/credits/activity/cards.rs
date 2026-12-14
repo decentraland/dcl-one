@@ -300,7 +300,12 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
                     cents(number("reversed"))
                 ),
                 format!(
-                    "Confirmed activity  ·  {} payments unclassified  ·  {} buyers unavailable",
+                    "{}  ·  {} payments unclassified  ·  {} buyers unavailable",
+                    if d["incomplete"] == true {
+                        "⚠️ Incomplete chain coverage"
+                    } else {
+                        "Confirmed activity"
+                    },
                     number("unknown"),
                     number("unknownBuyers")
                 ),
@@ -311,6 +316,10 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
 
 pub(super) fn render(s: &Settings, rows: &[Event]) -> Value {
     let head = &rows[0];
+    if head.kind == "daily_financial" {
+        return json!({"channel":s.channels[1],"text":super::super::daily_summary::message(&head.data),
+            "unfurl_links":false,"unfurl_media":false,"parse":"none"});
+    }
     let many = rows.len() > 1;
     let mut blocks = Vec::new();
     let mut fallback = String::new();

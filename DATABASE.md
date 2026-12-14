@@ -6325,7 +6325,8 @@ Slack. Keep the existing payment notifications active through the shadow
 comparison. Before activating the live owner, retire overlapping senders
 and drain old binaries. In live mode the credits webhook skips pack grants,
 reversals, settled sale lines, repeated expiry and daily summaries. It keeps
-the separate financial alarms. Won disputes produce a dedicated restoration
+the separate financial alarms. The activity job sends the original daily
+accounting report to the restricted channel separately from its public recap. Won disputes produce a dedicated restoration
 fact in the webhook transaction when Shop activity is enabled.
 
 The workload is sparse and can burst. Budget for tens of purchases a day,
@@ -6359,9 +6360,10 @@ holds at most five purchases. A partial index serves the next pending
 batch. The time index serves the daily recap, and a batch index serves
 outcome updates. A partial creation-time index on `credits.alerts` limits
 the payment scan to recent activity independently of webhook lease state.
-The reversal index on `credits.stripe_events` finds the original payment
-event even if the refund arrived before the grant. The transaction index
-on `shop.broker_purchases` excludes broker executors from buyer attribution.
+The reversal index on `credits.stripe_events` finds the earliest actionable provider
+event even if webhooks arrived out of order. The transaction index and the
+partial GIN index on released buy hashes in `shop.broker_purchases`
+exclude broker executors from buyer attribution during reconciliation.
 `credits.shop_activity_proof` records each observation with its cursor
 advance. Its due index allows independent receipt retries for up to a day.
 Proof after the dispatch deadline can contribute to the recap only.
@@ -6390,7 +6392,11 @@ busy deployments prebuild the same definitions concurrently before migration.
 Set `SHOP_SLACK_ACTIVATED_AT` to the same Unix second on all live replicas.
 For each handoff use a new timestamp within the past 15 minutes. Keep it
 unchanged across ordinary restarts. A new handoff expires pending live
-events and resets the scan positions. An older activation cannot reserve
+events and resets the scan positions. Old reservations become uncertain. Writers
+check the activation under a shared lock, and intake and retry work carries
+its original epoch. Each lane can record coverage of a purchase even
+after the card is frozen. The recap checks publication membership on a
+single snapshot and flags unavailable coverage. An older activation cannot reserve
 another post.
 
 ## Credits balance notifications

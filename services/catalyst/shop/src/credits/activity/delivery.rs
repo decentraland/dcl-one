@@ -60,12 +60,9 @@ pub(super) async fn reserve(
     verified: Option<&[String]>,
 ) -> Result<Vec<Event>> {
     let mut tx = pool.begin().await?;
+    super::ledger::fence(&mut tx, s).await?;
     let next:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source='send' FOR UPDATE")
         .bind(s.live).fetch_one(&mut *tx).await?;
-    if s.live {
-        let epoch:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR SHARE").fetch_one(&mut *tx).await?;
-        ensure!(epoch == s.activation, "Shop activation changed");
-    }
     if next > now {
         return Ok(vec![]);
     }
@@ -81,14 +78,14 @@ pub(super) async fn reserve(
     .execute(&mut *tx)
     .await?;
     let rows=sqlx::query_as::<_,Event>(
-        "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND state='pending' AND due<=$2 ORDER BY due,identity LIMIT 1)
+        "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2 ORDER BY due,identity LIMIT 1)
          SELECT a.identity,a.kind,a.occurred,a.due,a.data,a.batch FROM credits.shop_activity a,head h
-         WHERE a.live=$1 AND a.state='pending' AND a.due<=$2
+         WHERE a.live=$1 AND a.epoch=$3 AND a.state='pending' AND a.due<=$2
          AND (a.identity=h.identity OR (h.batch IS NOT NULL AND a.batch=h.batch)
             OR (h.batch IS NULL AND a.batch IS NULL AND h.kind='sale' AND a.kind='sale' AND a.data->>'window'=h.data->>'window'))
          ORDER BY a.occurred,a.data->>'network',(a.data->>'block')::bigint,
                   (a.data->>'index')::integer,a.identity LIMIT 5 FOR UPDATE OF a")
-        .bind(s.live).bind(now).fetch_all(&mut *tx).await?;
+        .bind(s.live).bind(now).bind(s.activation).fetch_all(&mut *tx).await?;
     if rows.is_empty() {
         tx.commit().await?;
         return Ok(rows);
@@ -127,12 +124,14 @@ pub(super) async fn reserve(
 
 pub(super) async fn finish(
     pool: &PgPool,
-    live: bool,
+    s: &Settings,
     batch: Uuid,
     now: i64,
     outcome: Outcome,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
+    super::ledger::fence(&mut tx, s).await?;
+    let live = s.live;
     let mut ts = None;
     let state = match outcome {
         Outcome::Shadow => "shadow",
@@ -174,8 +173,8 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
         )
         .await;
         if matches!(valid, Ok(Ok(Some(false)))) {
-            sqlx::query("UPDATE credits.shop_activity SET state='expired',data=CASE WHEN identity=$2 THEN data||'{\"orphan\":true}'::jsonb ELSE data END WHERE live=$1 AND state='pending' AND (identity=$2 OR batch=$3)")
-               .bind(s.live).bind(&row.identity).bind(row.batch).execute(pool).await?;
+            sqlx::query("UPDATE credits.shop_activity SET state='expired',data=CASE WHEN identity=$2 THEN data||'{\"orphan\":true}'::jsonb ELSE data END WHERE live=$1 AND state='pending' AND epoch=$4 AND (identity=$2 OR batch=$3)")
+               .bind(s.live).bind(&row.identity).bind(row.batch).bind(s.activation).execute(pool).await?;
             return Ok(0);
         }
         if !matches!(valid, Ok(Ok(Some(true)))) {
@@ -184,8 +183,8 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
                 venue = row.field("venue"),
                 "Shop batch awaiting canonical publication"
             );
-            sqlx::query("UPDATE credits.shop_activity SET due=$3 WHERE live=$1 AND state='pending' AND (identity=$2 OR batch=$4)")
-              .bind(s.live).bind(&row.identity).bind(now+60).bind(row.batch).execute(pool).await?;
+            sqlx::query("UPDATE credits.shop_activity SET due=$3 WHERE live=$1 AND state='pending' AND epoch=$5 AND (identity=$2 OR batch=$4)")
+              .bind(s.live).bind(&row.identity).bind(now+60).bind(row.batch).bind(s.activation).execute(pool).await?;
             return Ok(0);
         }
         verified.push(row.identity);
@@ -223,7 +222,7 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
     };
     finish(
         pool,
-        s.live,
+        s,
         head.batch.expect("reserved batch"),
         Utc::now().timestamp(),
         outcome,

@@ -1572,6 +1572,9 @@ CREATE TABLE credits.shop_activity_progress (
     PRIMARY KEY (live, source)
 );
 CREATE TABLE credits.shop_activity (
+    epoch bigint NOT NULL DEFAULT 0,
+    saw_sale boolean NOT NULL DEFAULT false,
+    saw_raw boolean NOT NULL DEFAULT false,
     live boolean NOT NULL,
     identity text NOT NULL,
     kind text NOT NULL,
@@ -1593,6 +1596,7 @@ CREATE INDEX alerts_activity_created ON credits.alerts (created_at,id)
 -- Intake positions and observations commit together. Only a verified
 -- canonical receipt can turn an observation into a dispatch identity.
 CREATE TABLE credits.shop_activity_proof (
+    epoch bigint NOT NULL,
     live boolean NOT NULL,
     network text NOT NULL,
     block_number bigint NOT NULL,

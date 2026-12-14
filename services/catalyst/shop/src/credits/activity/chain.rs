@@ -360,6 +360,7 @@ async fn enrich(
     if f.kind == "collection" {
         return Ok(format!("collection:{chain}:{}", f.venue));
     }
+    let mut matched = true;
     if f.kind == "trade" {
         let decoded = trade_events::decode_log(&logs[pos], f.block_time)?
             .context("missing Traded evidence")?;
@@ -367,6 +368,11 @@ async fn enrich(
             decoded.assets.as_ref() == Some(&f.facts["raw"]),
             "trade changed during scan"
         );
+        matched = decoded.hashed_signature.is_some()
+            && decoded.signer.is_some()
+            && f.facts["signature"] == json!(decoded.hashed_signature)
+            && f.facts["signer"] == json!(decoded.signer)
+            && f.facts["marketplace"] == decoded.marketplace_address;
         if f.facts["lines"].as_array().is_none_or(Vec::is_empty) {
             f.facts["lines"] = json!(raw_lines(&mut *pool.acquire().await?, net, f).await?);
         }
@@ -382,6 +388,9 @@ async fn enrich(
     let payer = f.facts["payer"].as_str();
     f.facts["direct"] = json!(payer.is_some() && payer == reply["result"]["from"].as_str());
     f.facts["paymentLeg"] = f.facts["payment"].take();
+    if !matched {
+        f.facts["settled"] = json!(false);
+    }
     funding(s, net, f, &logs);
     f.facts
         .as_object_mut()
@@ -464,10 +473,24 @@ pub(super) async fn scan(
         "wrong activity chain"
     );
     let tip = i64::try_from(rpc.finalized_header().await?.number)?;
+    let now = Utc::now().timestamp();
+    observe(pool, s, net, start, tip, now).await?;
+    prove(pool, s, net, rpc, now).await
+}
+
+async fn observe(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    start: i64,
+    tip: i64,
+    now: i64,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
+    super::ledger::fence(&mut tx, s).await?;
     let (sales, raw, collection, generation) = heights(&mut tx, net).await?;
     let mut positions = Vec::new();
     let mut events = BTreeMap::new();
@@ -494,10 +517,8 @@ pub(super) async fn scan(
             let k = (f.block_number, f.log_index);
             if lane == "raw" {
                 let lines = raw_lines(&mut tx, net, &f).await?;
-                if lines.is_empty() {
-                    tracing::debug!(network = net.db_name(), "unrelated trade or transfer");
-                    continue;
-                }
+                // The independent NFT writer can install a covering watch later.
+                // Keep undecided trades as proof work, outside the cursor.
                 if let Some(existing) = events.get_mut(&k) {
                     let existing: &mut Fact = existing;
                     ensure!(
@@ -517,15 +538,8 @@ pub(super) async fn scan(
         }
         positions.push((key, from, to));
     }
-    let now = Utc::now().timestamp();
     for (_, f) in events {
         if f.kind != "collection" && f.kind != "trade" && f.facts["payment"] != true {
-            continue;
-        }
-        if f.kind == "trade"
-            && f.facts["payment"] != true
-            && raw_lines(&mut tx, net, &f).await?.is_empty()
-        {
             continue;
         }
         tracing::info!(
@@ -535,12 +549,15 @@ pub(super) async fn scan(
             age = now - f.block_time,
             "Finalized Shop observation"
         );
-        sqlx::query("INSERT INTO credits.shop_activity_proof AS q(live,network,block_number,log_index,observed,due,fact)
-                VALUES($1,$2,$3,$4,$5,$5,$6)
-                ON CONFLICT(live,network,block_number,log_index) DO UPDATE SET fact=excluded.fact
-                WHERE q.fact->'facts'->>'sourceKind'='raw'")
+        sqlx::query("INSERT INTO credits.shop_activity_proof AS q(live,network,block_number,log_index,observed,due,fact,epoch)
+                VALUES($1,$2,$3,$4,$5,$5,$6,$7)
+                ON CONFLICT(live,network,block_number,log_index) DO UPDATE SET
+                fact=jsonb_set(CASE WHEN q.fact->'facts'->>'sourceKind'='raw' THEN excluded.fact ELSE q.fact END,
+                              '{facts,sourceKind}',to_jsonb('both'::text))
+                WHERE q.epoch=excluded.epoch AND q.fact->>'tx_hash'=excluded.fact->>'tx_hash'
+                  AND q.fact->'facts'->>'sourceKind'<>excluded.fact->'facts'->>'sourceKind'")
             .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now)
-            .bind(serde_json::to_value(f)?).execute(&mut *tx).await?;
+            .bind(serde_json::to_value(f)?).bind(s.activation).execute(&mut *tx).await?;
     }
     for (key, from, to) in positions {
         let written=sqlx::query("UPDATE credits.shop_activity_progress SET position=$4 WHERE live=$1 AND source=$2 AND position=$3")
@@ -548,7 +565,21 @@ pub(super) async fn scan(
         ensure!(written.rows_affected() == 1, "concurrent activity scan");
     }
     tx.commit().await?;
-    prove(pool, s, net, rpc, now).await
+    Ok(())
+}
+
+async fn trade_ready(conn: &mut sqlx::PgConnection, net: ChainNet, f: &mut Fact) -> Result<bool> {
+    if f.kind != "trade" || f.facts["payment"] == true {
+        return Ok(true);
+    }
+    let lines = raw_lines(conn, net, f).await?;
+    if lines.is_empty() {
+        return Ok(false);
+    }
+    if f.facts["lines"].as_array().is_none_or(Vec::is_empty) {
+        f.facts["lines"] = json!(lines);
+    }
+    Ok(true)
 }
 
 async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i64) -> Result<()> {
@@ -556,58 +587,136 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
     // transaction behind it, including after a cancelled worker pass.
     let pending = sqlx::query_scalar::<_, Value>(
         "SELECT fact FROM credits.shop_activity_proof
-        WHERE live=$1 AND network=$2 AND due<=$3 ORDER BY due,block_number,log_index LIMIT 32",
+        WHERE live=$1 AND network=$2 AND due<=$3 AND epoch=$4 ORDER BY due,block_number,log_index LIMIT 32",
     )
     .bind(s.live)
     .bind(net.db_name())
-    .bind(now)
+    .bind(now).bind(s.activation)
     .fetch_all(pool)
     .await?;
     for value in pending {
         let mut f: Fact = serde_json::from_value(value)?;
-        let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6")
-            .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(now).execute(pool).await?;
+        let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6 AND epoch=$7")
+            .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(now).bind(s.activation).execute(pool).await?;
         if claim.rows_affected() == 0 {
             continue;
         }
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(4),
-            enrich(pool, &mut f, net, s, rpc),
-        )
-        .await;
-        if let Ok(Ok(identity)) = result {
-            let sale = f.kind != "collection";
-            let due = if sale {
-                (now / s.window + 1) * s.window
-            } else {
-                now
-            };
-            f.facts["window"] = json!(due);
-            f.facts["width"] = json!(s.window);
-            let event = Event {
-                identity,
-                kind: if sale { "sale" } else { "collection" }.into(),
-                occurred: f.block_time,
-                due,
-                data: f.facts,
-                batch: None,
-            };
-            admit(pool, s, &event).await?;
-        } else {
-            tracing::warn!(
-                network = net.db_name(),
-                venue = f.kind,
-                age = now - f.block_time,
-                "Shop purchase proof unavailable"
-            );
-            if now - f.block_time < 86400 {
+        if !trade_ready(&mut *pool.acquire().await?, net, &mut f).await? {
+            if now - f.block_time < super::FRESH {
                 continue;
             }
+            tracing::debug!(
+                network = net.db_name(),
+                "trade without Shop coverage at expiry"
+            );
+        } else {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                enrich(pool, &mut f, net, s, rpc),
+            )
+            .await;
+            if let Ok(Ok(identity)) = result {
+                let sale = f.kind != "collection";
+                let due = if sale {
+                    (now / s.window + 1) * s.window
+                } else {
+                    now
+                };
+                f.facts["window"] = json!(due);
+                f.facts["width"] = json!(s.window);
+                let event = Event {
+                    identity,
+                    kind: if sale { "sale" } else { "collection" }.into(),
+                    occurred: f.block_time,
+                    due,
+                    data: f.facts,
+                    batch: None,
+                };
+                admit(pool, s, &event).await?;
+            } else {
+                tracing::warn!(
+                    network = net.db_name(),
+                    venue = f.kind,
+                    age = now - f.block_time,
+                    "Shop purchase proof unavailable"
+                );
+                if now - f.block_time < 86400 {
+                    continue;
+                }
+            }
         }
-        sqlx::query("DELETE FROM credits.shop_activity_proof WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due=$5")
-          .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).execute(pool).await?;
+        sqlx::query("DELETE FROM credits.shop_activity_proof WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due=$5 AND epoch=$6")
+          .bind(s.live).bind(net.db_name()).bind(f.block_number).bind(f.log_index).bind(now+60).bind(s.activation).execute(pool).await?;
     }
     Ok(())
+}
+
+// A delivery outcome is not evidence that a sale survived a rebuild.
+// Read the day's anchors and each network's admitted source on the same
+// snapshot. Reuse the intake filters, including the independent raw lane.
+pub(super) async fn recap_omissions(
+    conn: &mut sqlx::PgConnection,
+    live: bool,
+    day: i64,
+) -> Result<(Vec<String>, bool)> {
+    let mut omit = Vec::new();
+    let mut incomplete = false;
+    for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        let (sales, raw, collection, _) = heights(conn, net).await?;
+        // Only Polygon's first completion emits Complete. Ethereum's
+        // legacy collection walk cannot contribute this event.
+        incomplete |=
+            sales.is_none() || raw.is_none() || (net == ChainNet::Matic && collection.is_none());
+        let events = sqlx::query_as::<_, Event>(
+            "SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity
+            WHERE live=$1 AND occurred >= $2 AND occurred < $2 + 86400::bigint AND data?'block'
+            AND data->>'network'=$3 AND kind IN ('sale','collection') AND NOT data?'orphan'",
+        )
+        .bind(live)
+        .bind(day)
+        .bind(net.db_name())
+        .fetch_all(&mut *conn)
+        .await?;
+        for e in events {
+            let block = e.data["block"].as_i64().context("missing block")?;
+            let index = e.data["index"].as_i64().context("missing log")?;
+            let lanes = if e.kind == "collection" {
+                vec![("collection", collection)]
+            } else if e.field("venue") == "trade" {
+                vec![("sale", sales), ("raw", raw)]
+            } else {
+                vec![("sale", sales)]
+            };
+            let mut found = false;
+            for (lane, height) in lanes {
+                if height.is_none_or(|h| h < block) {
+                    incomplete = true;
+                    continue;
+                }
+                for mut f in rows(conn, net, block - 1, block, lane).await? {
+                    if i64::from(f.log_index) != index || f.kind != e.field("venue") {
+                        continue;
+                    }
+                    if f.kind == "collection" {
+                        found = f.venue == e.field("contract");
+                    } else if f.tx_hash == e.field("hash") {
+                        found = f.facts["payment"] == true
+                            || (f.kind == "trade" && trade_ready(conn, net, &mut f).await?);
+                    }
+                    if found {
+                        break;
+                    }
+                }
+                if found {
+                    break;
+                }
+            }
+            if !found {
+                omit.push(e.identity)
+            }
+        }
+    }
+    Ok((omit, incomplete))
 }
 
 // Recheck publication ownership and canonical block hash after waiting
@@ -649,10 +758,11 @@ pub(super) async fn current(
     Ok(Some(header.hash.eq_ignore_ascii_case(e.field("blockHash"))))
 }
 
-pub(super) async fn resolve(pool: &PgPool, live: bool) -> Result<()> {
+pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
+    let live = s.live;
     let pending=sqlx::query_as::<_,Event>("SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity
-        WHERE live=$1 AND state='pending' AND kind='sale' AND data?'funding' AND batch IS NULL ORDER BY due LIMIT 50")
-        .bind(live).fetch_all(pool).await?;
+        WHERE live=$1 AND epoch=$2 AND state='pending' AND kind='sale' AND data?'funding' AND batch IS NULL ORDER BY due LIMIT 50")
+        .bind(live).bind(s.activation).fetch_all(pool).await?;
     for e in pending {
         let funding = &e.data["funding"];
         let salts: Vec<_> = funding["salts"]
@@ -669,8 +779,9 @@ pub(super) async fn resolve(pool: &PgPool, live: bool) -> Result<()> {
             FROM credits.authorization_lines l
             WHERE l.authorization_id=ANY($1) AND l.sale_kind='primary_mint' AND l.asset_chain_id=137
                 AND ((l.trade_id IS NULL AND $8::text IS NULL) OR EXISTS (
-                    SELECT FROM shop.trades t WHERE t.id=CASE WHEN l.trade_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN l.trade_id::uuid END AND t.chain_id=137 AND
-                       (t.hashed_signature=$8 OR t.trade_digest=$8)))
+                    SELECT FROM shop.trades t LEFT JOIN shop.trade_chain_state d ON d.trade_id=t.id WHERE t.id=CASE WHEN l.trade_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN l.trade_id::uuid END AND t.chain_id=137 AND
+                       $8 IN (t.hashed_signature,d.digest) AND lower(t.network)='matic'
+                       AND lower(t.contract)=$9 AND t.signer=$10))
         )
         SELECT trim_scale(sum(s.debited_credits))::text
             FROM credits.usages u JOIN credits.usage_settlements s USING(chain_id,block_number,log_index)
@@ -682,7 +793,7 @@ pub(super) async fn resolve(pool: &PgPool, live: bool) -> Result<()> {
             AND EXISTS (SELECT FROM expected) AND NOT EXISTS ((TABLE expected EXCEPT ALL SELECT contract,item FROM authorized)
                UNION ALL (SELECT contract,item FROM authorized EXCEPT ALL TABLE expected))")
             .bind(salts).bind(e.field("hash")).bind(buyer).bind(e.data["block"].as_i64()).bind(funding["manager"].as_str())
-            .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).fetch_optional(pool).await?;
+            .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).bind(e.data["marketplace"].as_str()).bind(e.data["signer"].as_str()).fetch_optional(pool).await?;
         let Some(total) = total else { continue };
         let topup = funding["topup"].as_str().context("missing top-up")?;
         let (method, payment) = if topup == "0" {
@@ -694,8 +805,8 @@ pub(super) async fn resolve(pool: &PgPool, live: bool) -> Result<()> {
             )
         };
         let patch = json!({"method":method,"payment":payment,"address":buyer});
-        let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND identity=$2 AND state='pending' AND batch IS NULL")
-            .bind(live).bind(&e.identity).bind(patch).execute(pool).await?;
+        let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND epoch=$4 AND identity=$2 AND state='pending' AND batch IS NULL")
+            .bind(live).bind(&e.identity).bind(patch).bind(s.activation).execute(pool).await?;
         if updated.rows_affected() == 1 {
             super::cards::decorate(pool.clone(), live, e.identity, buyer.to_owned())
         }
@@ -796,5 +907,135 @@ mod tests {
         assert!(split(&log, &who).is_none());
         log.data = format!("0x{:064x}{:064x}", 40, 50);
         assert_eq!(split(&log, manager).unwrap().2, U256::ZERO);
+    }
+
+    #[tokio::test]
+    async fn a_trade_waits_for_a_later_watch_after_the_cursor_has_advanced() {
+        let Some(db) = crate::test_db::OwnDatabase::create("activity_watch").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let s = super::super::tests::config();
+        let at = Utc::now().timestamp();
+        let venue = trade_events::marketplaces(NET)[0].0;
+        let contract = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let hash = format!("0x{:064x}", 7);
+        let raw = json!({"sent":[{"assetType":"3","contractAddress":contract,"value":"1"}],
+          "received":[{"assetType":"3","contractAddress":"0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","value":"2"}]});
+        sqlx::query("INSERT INTO shop.trade_event(network,block_number,log_index,block_time,marketplace_address,kind,caller,hashed_signature,tx_hash,assets)
+          VALUES('matic',42,2,$1,$2,'traded',$3,$4,$4,$5)").bind(at).bind(venue).bind(contract).bind(&hash).bind(raw).execute(pool).await.unwrap();
+        sale_fold::test_support::publish(pool, NET, 42).await;
+        observe(pool, &s, NET, at - 10, 41, at).await.unwrap();
+        observe(pool, &s, NET, at - 10, 42, at).await.unwrap();
+        let load = || {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT fact FROM credits.shop_activity_proof WHERE network='matic'",
+            )
+            .fetch_one(pool)
+        };
+        let mut f: Fact = serde_json::from_value(load().await.unwrap()).unwrap();
+        assert!(
+            !trade_ready(&mut pool.acquire().await.unwrap(), NET, &mut f)
+                .await
+                .unwrap()
+        );
+        sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block) VALUES('matic',$1,41)").bind(contract).execute(pool).await.unwrap();
+        observe(pool, &s, NET, at - 10, 42, at + 10).await.unwrap();
+        let mut f: Fact = serde_json::from_value(load().await.unwrap()).unwrap();
+        assert!(
+            trade_ready(&mut pool.acquire().await.unwrap(), NET, &mut f)
+                .await
+                .unwrap()
+        );
+        assert_eq!(f.facts["lines"].as_array().unwrap().len(), 1);
+        f.facts["block"] = json!(42);
+        f.facts["index"] = json!(2);
+        f.facts["venue"] = json!("trade");
+        f.facts["network"] = json!("matic");
+        f.facts["hash"] = json!(hash);
+        let e = Event {
+            identity: format!("sale:137:{hash}:0"),
+            kind: "sale".into(),
+            occurred: at,
+            due: at,
+            data: f.facts,
+            batch: None,
+        };
+        for _ in 0..2 {
+            admit(pool, &s, &e).await.unwrap()
+        }
+        assert_eq!(
+            super::super::ledger::recap(pool, false, at - 20)
+                .await
+                .unwrap()["sales"],
+            1
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_released_name_buy_and_its_restoration_hide_the_executor() {
+        let Some(db) = crate::test_db::OwnDatabase::create("activity_broker").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let at = Utc::now().timestamp();
+        let net = ChainNet::Ethereum;
+        let s = super::super::tests::config();
+        let executor = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let venue = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let hash = format!("0x{:064x}", 3);
+        sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('ethereum',42,1,$1,$2,'name_fee',$3)")
+         .bind(&hash).bind(venue).bind(at).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.name_purchase VALUES($1,42,1,$2,$3,$1,100,'testname',$4)")
+            .bind(venue)
+            .bind(at)
+            .bind(executor)
+            .bind(&hash)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,settled) VALUES('ethereum',42,1,0,$1,100,$2,true)")
+         .bind(listings::mana_token(1)).bind(executor).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.broker_purchases(released_tx_hashes,collection,escrow_address,price_wei,chain_id,mode,status)
+         VALUES(ARRAY[$1],$2,$3,100,1,'name-mint','error')").bind(&hash).bind(venue).bind(executor).execute(pool).await.unwrap();
+        for restored in [false, true] {
+            if restored {
+                sqlx::query("UPDATE shop.broker_purchases SET tx_hash=$1,released_tx_hashes=NULL")
+                    .bind(&hash)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            let mut f = rows(&mut pool.acquire().await.unwrap(), net, 41, 42, "sale")
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(f.facts["payer"], executor);
+            assert_eq!(f.facts["broker"], true);
+            f.facts["direct"] = json!(true);
+            label_lines(net, &mut f);
+            funding(&s, net, &mut f, &[]);
+            let e = Event {
+                identity: format!("sale:1:{hash}:0"),
+                kind: "sale".into(),
+                occurred: at,
+                due: at,
+                data: f.facts,
+                batch: None,
+            };
+            let card = super::super::cards::render(&s, std::slice::from_ref(&e)).to_string();
+            assert!(card.contains("Buyer unavailable") && !card.contains(executor));
+            admit(pool, &s, &e).await.unwrap();
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credits.shop_activity")
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            1
+        );
+        db.drop().await;
     }
 }

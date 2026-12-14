@@ -68,7 +68,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
             non_empty(&config.shop.shop_slack_sites_origin),
             non_empty(&config.shop.shop_slack_activity_channel_id),
             non_empty(&config.shop.shop_slack_ops_channel_id),
-            config.shop.shop_slack_bot_token_file.as_deref(),
+            config.shop.shop_slack_bot_token.as_deref(),
             [
                 non_empty(&config.content.eth_rpc_url),
                 non_empty(&config.economy.rpc_endpoint_polygon),

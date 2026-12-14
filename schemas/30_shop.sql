@@ -17590,6 +17590,8 @@ CREATE UNIQUE INDEX broker_purchases_trade_sig_uidx
     ON shop.broker_purchases (trade_hashed_signature)
     WHERE trade_hashed_signature IS NOT NULL AND status NOT IN ('reverted', 'error');
 -- Recognize a broker executor by the buy transaction before attributing a sale.
+CREATE INDEX broker_activity_released ON shop.broker_purchases USING gin(released_tx_hashes)
+    WHERE released_tx_hashes IS NOT NULL;
 CREATE INDEX broker_activity_buy ON shop.broker_purchases(chain_id,tx_hash) WHERE tx_hash IS NOT NULL;
 -- The reconciler's bounded due set: WHERE status IN (...) ORDER BY id LIMIT 100.
 CREATE INDEX broker_purchases_unsettled_idx

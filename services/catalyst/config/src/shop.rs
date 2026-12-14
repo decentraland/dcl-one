@@ -607,8 +607,8 @@ pub struct ShopConfig {
     #[arg(long, env = "SHOP_SLACK_SITES_ORIGIN")]
     pub shop_slack_sites_origin: Option<String>,
     /// Read the bot token from the worker's secret mount only.
-    #[arg(long, env = "SHOP_SLACK_BOT_TOKEN_FILE", hide_env_values = true)]
-    pub shop_slack_bot_token_file: Option<std::path::PathBuf>,
+    #[arg(long, env = "SHOP_SLACK_BOT_TOKEN", hide_env_values = true)]
+    pub shop_slack_bot_token: Option<String>,
 
     /// The Slack incoming webhook the credits alerts are posted to (or
     /// `_FILE`), a public https URL; unset, each alert is logged at error.

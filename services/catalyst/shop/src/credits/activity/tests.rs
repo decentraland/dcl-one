@@ -199,7 +199,7 @@ async fn five_per_batch_with_a_crash_retry_refusal_and_no_shadow_promotion() {
     stale.occurred = at - 901;
     admit(pool, &s, &stale).await.unwrap();
     ledger::intake(pool, &s, at - 20, at).await.unwrap();
-    chain::resolve(pool, false).await.unwrap();
+    chain::resolve(pool, &s).await.unwrap();
     let (a, b) = tokio::join!(reserve(pool, &s, at), reserve(pool, &s, at));
     let mut first = a.unwrap();
     first.extend(b.unwrap());
@@ -216,7 +216,7 @@ async fn five_per_batch_with_a_crash_retry_refusal_and_no_shadow_promotion() {
         5
     );
     let batch = first[0].batch.unwrap();
-    delivery::finish(pool, false, batch, at, delivery::Outcome::Refused(45))
+    delivery::finish(pool, &s, batch, at, delivery::Outcome::Refused(45))
         .await
         .unwrap();
     assert!(reserve(pool, &s, at + 44).await.unwrap().is_empty());
@@ -228,7 +228,7 @@ async fn five_per_batch_with_a_crash_retry_refusal_and_no_shadow_promotion() {
     assert_eq!(rest.len(), 2);
     delivery::finish(
         pool,
-        false,
+        &s,
         rest[0].batch.unwrap(),
         at + 60,
         delivery::Outcome::Uncertain,
@@ -277,7 +277,7 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     sqlx::query("INSERT INTO credits.usages(chain_id,block_number,log_index,contract,tx_hash,sender,credit_id,salt,credit_value,credit_expires_at,value_wei)
         VALUES(137,123,1,$1,$2,$1,$3,$3,50,12345678,40)")
         .bind(ADDRESS).bind(&hash).bind(&salt).execute(pool).await.unwrap();
-    chain::resolve(pool, false).await.unwrap();
+    chain::resolve(pool, &s).await.unwrap();
     let method = || {
         sqlx::query_scalar::<_, String>(
             "SELECT data->>'method' FROM credits.shop_activity WHERE identity='purchase'",
@@ -292,7 +292,7 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
        VALUES($1,'v3','profile','profile-id',$2,now(),ARRAY[$1],now(),'[]')")
         .bind(ADDRESS).bind(json!({"v":{"avatars":[{"name":"Sky"}]}})).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO content.active_pointers(pointer,entity_id,entity_type) VALUES($1,'profile-id','profile')").bind(ADDRESS).execute(pool).await.unwrap();
-    chain::resolve(pool, false).await.unwrap();
+    chain::resolve(pool, &s).await.unwrap();
     assert_eq!(method().await.unwrap(), "unknown");
     sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at) VALUES($1,$2,500,40,'consumed',now())")
         .bind(&salt).bind(ADDRESS).execute(pool).await.unwrap();
@@ -302,15 +302,41 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     sqlx::query("INSERT INTO credits.authorization_lines(authorization_id,position,quoted_cents,charged_cents,sale_kind,asset_kind,asset_chain_id,asset_contract,asset_item_id,trade_id)
        VALUES($1,1,500,500,'primary_mint','wearable',137,$2,43,'unmatched')")
         .bind(&salt).bind(ADDRESS).execute(pool).await.unwrap();
-    chain::resolve(pool, false).await.unwrap();
+    chain::resolve(pool, &s).await.unwrap();
     assert_eq!(method().await.unwrap(), "unknown");
     sqlx::query("DELETE FROM credits.authorization_lines WHERE authorization_id=$1 AND position=1")
         .bind(&salt)
         .execute(pool)
         .await
         .unwrap();
-    chain::resolve(pool, false).await.unwrap();
-    assert_eq!(method().await.unwrap(), "Credits + MANA");
+    // Older signatures can be matched only by the verified chain-state digest.
+    let venue = "0xcccccccccccccccccccccccccccccccccccccccc";
+    let digest = format!("0x{:064x}", 11);
+    let id=sqlx::query_scalar::<_,uuid::Uuid>("INSERT INTO shop.trades(network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since,contract)
+         VALUES('matic',137,'example','legacy','{}',$1,'public_item_order',now(),now(),$2) RETURNING id")
+         .bind(ADDRESS).bind(venue).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.trade_chain_state(trade_id,network,digest,status,folded_block) VALUES($1,'matic',$2,'sold',123)")
+        .bind(id).bind(&digest).execute(pool).await.unwrap();
+    sqlx::query("UPDATE credits.authorization_lines SET trade_id=$1 WHERE authorization_id=$2")
+        .bind(id.to_string())
+        .bind(&salt)
+        .execute(pool)
+        .await
+        .unwrap();
+    for (signer, marketplace, signature, expected) in [
+        (venue, venue, digest.as_str(), "unknown"),
+        (ADDRESS, ADDRESS, &digest, "unknown"),
+        (ADDRESS, venue, "wrong", "unknown"),
+        (ADDRESS, venue, &digest, "Credits + MANA"),
+    ] {
+        sqlx::query("UPDATE credits.shop_activity SET data=data||$1 WHERE identity='purchase'")
+            .bind(json!({"signer":signer,"marketplace":marketplace,"signature":signature}))
+            .execute(pool)
+            .await
+            .unwrap();
+        chain::resolve(pool, &s).await.unwrap();
+        assert_eq!(method().await.unwrap(), expected);
+    }
     sqlx::query("SELECT 1").execute(pool).await.unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
     cards::decorate(pool.clone(), false, "purchase".into(), ADDRESS.into());
@@ -489,7 +515,7 @@ async fn refused_batches_keep_source_order_and_expire_as_one() {
     assert_eq!(first[0].identity, "z");
     delivery::finish(
         pool,
-        false,
+        &s,
         first[0].batch.unwrap(),
         at,
         delivery::Outcome::Refused(120),
@@ -501,5 +527,262 @@ async fn refused_batches_keep_source_order_and_expire_as_one() {
         ledger::recap(pool, false, at - 800).await.unwrap()["sales"],
         2
     );
+    db.drop().await;
+}
+
+fn simulated_live(at: i64) -> Arc<Settings> {
+    let mut s = config();
+    let settings = Arc::get_mut(&mut s).unwrap();
+    settings.activation = at;
+    settings.live = true;
+    settings.channels = ["activity".into(), "ops".into()];
+    s
+}
+
+#[tokio::test]
+async fn handoff_fences_a_paused_intake_and_a_late_rate_limit() {
+    let Some(db) = OwnDatabase::create("activity_pause").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let old = simulated_live(at - 10);
+    let new = simulated_live(at);
+    handoff(pool, &old, at).await.unwrap();
+    let mut pack = event("grant", at - 6);
+    pack.kind = "pack_credited".into();
+    admit(pool, &old, &pack).await.unwrap();
+    let id = reserve(pool, &old, at - 2).await.unwrap()[0].batch.unwrap();
+    handoff(pool, &new, at).await.unwrap();
+    assert!(
+        delivery::finish(pool, &old, id, at, delivery::Outcome::Refused(1))
+            .await
+            .is_err()
+    );
+    assert!(admit(pool, &old, &event("paused", at - 5)).await.is_err());
+    assert!(ledger::intake(pool, &old, at - 10, at).await.is_err());
+    admit(pool, &new, &pack).await.unwrap();
+    assert!(reserve(pool, &new, at + 10).await.unwrap().is_empty());
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM credits.shop_activity WHERE live")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(states, ["uncertain"]);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn dispute_uses_the_first_actionable_provider_time_in_both_arrival_orders() {
+    let Some(db) = OwnDatabase::create("activity_dispute").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let s = simulated_live(at - 10);
+    let start = handoff(pool, &s, at).await.unwrap();
+    for (id, reverse, inquiry) in [
+        ("early", false, false),
+        ("late", true, false),
+        ("inquiry", true, true),
+    ] {
+        for created in [true, false] {
+            let kind = if created {
+                "charge.dispute.created"
+            } else {
+                "charge.dispute.funds_withdrawn"
+            };
+            let status = if inquiry && created {
+                "warning_needs_response"
+            } else {
+                "needs_response"
+            };
+            let proof = json!({"created":if created{at-100}else{at-2},"livemode":true,"data":{"object":{"payment_intent":id,"id":id,"status":status,"amount":500}}});
+            sqlx::query("INSERT INTO credits.stripe_events(event_id,type,payload,received_at,processed_at) VALUES($1,$2,$3,now()-$4::bigint*interval '1 second',now())")
+        .bind(format!("{id}-{created}")).bind(kind).bind(proof).bind(i64::from(created!=reverse)).execute(pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO credits.alerts(kind,dedupe_key,payload) VALUES('pack_reversed',$1,$2)",
+        )
+        .bind(id)
+        .bind(json!({"activityKey":id,"reason":"chargeback","paymentIntent":id,"disputeId":id}))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    ledger::intake(pool, &s, start, at + 1).await.unwrap();
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT identity,occurred FROM credits.shop_activity WHERE live")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("pack_reversed:inquiry".to_string(), at - 2)]);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn the_operator_gets_the_financial_report_separately_from_the_public_recap() {
+    let Some(db) = OwnDatabase::create("activity_report").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let day = at.div_euclid(86400) * 86400 - 86400;
+    let date = chrono::DateTime::from_timestamp(day, 0)
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string();
+    let s = simulated_live(day - 30);
+    let start = handoff(pool, &s, day - 30).await.unwrap();
+    let report = json!({"day":date,"integrity":{"expired":18}});
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload) VALUES('daily_summary',$1,$2)",
+    )
+    .bind(&date)
+    .bind(&report)
+    .execute(pool)
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        ledger::intake(pool, &s, start, at + 2).await.unwrap();
+    }
+    let rows = sqlx::query_as::<_, Event>(
+        "SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity ORDER BY kind",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    let ops = cards::render(&s, &rows[..1]);
+    let public = cards::render(&s, &rows[1..]);
+    assert_eq!(ops["channel"], "ops");
+    assert_eq!(ops["text"], super::super::daily_summary::message(&report));
+    assert!(ops.to_string().contains("expired unused"));
+    assert_eq!(public["channel"], "activity");
+    assert!(!public.to_string().contains("expired unused"));
+    assert!(public.to_string().contains("Incomplete chain coverage"));
+    // The operator must still get a fresh report during the first partial
+    // day, before this activation has a complete day of activity to share.
+    let shadow = config();
+    ledger::start(pool, false, at - 60, 0).await.unwrap();
+    ledger::intake(pool, &shadow, at - 60, at + 2)
+        .await
+        .unwrap();
+    let partial: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM credits.shop_activity WHERE NOT live")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(partial, ["daily_financial"]);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn either_lane_can_arrive_after_freezing_without_reopening_the_post() {
+    let Some(db) = OwnDatabase::create("activity_overlap").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    ledger::start(pool, false, at - 30, 0).await.unwrap();
+    for (i, (a, b)) in [("raw", "sale"), ("sale", "raw"), ("both", "both")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut e = event(a, at);
+        e.data["sourceKind"] = json!(a);
+        admit(pool, &s, &e).await.unwrap();
+        let now = at + i64::try_from(i).unwrap() * 10;
+        let group = reserve(pool, &s, now).await.unwrap();
+        assert_eq!(group.len(), 1);
+        delivery::finish(
+            pool,
+            &s,
+            group[0].batch.unwrap(),
+            now,
+            delivery::Outcome::Shadow,
+        )
+        .await
+        .unwrap();
+        e.data["sourceKind"] = json!(b);
+        admit(pool, &s, &e).await.unwrap();
+        assert!(reserve(pool, &s, now + 3).await.unwrap().is_empty());
+    }
+    let n:i64=sqlx::query_scalar("SELECT count(*) FROM credits.shop_activity WHERE saw_sale AND saw_raw AND state='shadow' AND data->>'sourceKind'=identity").fetch_one(pool).await.unwrap();
+    assert_eq!(n, 3);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn recap_excludes_a_removed_sale_and_counts_a_missed_delivery() {
+    let Some(db) = OwnDatabase::create("activity_canonical").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let s = config();
+    inspect_sql(pool, at).await;
+    sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,payer,settled)
+ SELECT 'matic',120,i,0,$1,100,$1,true FROM generate_series(1,2) i").bind(ADDRESS).execute(pool).await.unwrap();
+    for (i, venue) in [(1, "order"), (2, "bid")] {
+        let mut e = event(venue, at - 1000);
+        e.data["block"] = json!(120);
+        e.data["venue"] = json!(venue);
+        e.data["index"] = json!(i);
+        e.data["hash"] = json!(format!("0x{:048x}{i:016x}", 120));
+        admit(pool, &s, &e).await.unwrap();
+    }
+    let day = at - 1100;
+    assert_eq!(
+        ledger::recap(pool, false, day).await.unwrap()["incomplete"],
+        true
+    );
+    test_support::publish(pool, ChainNet::Matic, 120).await;
+    assert_eq!(ledger::recap(pool, false, day).await.unwrap()["sales"], 2);
+    sqlx::query("DELETE FROM shop.sale_execution WHERE network='matic' AND block_number=120 AND log_index=1").execute(pool).await.unwrap();
+    test_support::publish(pool, ChainNet::Matic, 120).await;
+    assert_eq!(ledger::recap(pool, false, day).await.unwrap()["sales"], 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_empty_recap_needs_both_trade_and_sale_publications_and_polygon_completions() {
+    let Some(db) = OwnDatabase::create("activity_empty_day").await else {
+        return;
+    };
+    let pool = &db.pool;
+    for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        test_support::publish(pool, net, 42).await;
+    }
+    sqlx::query("INSERT INTO shop.chain_cursor (indexer,network,chain_id,start_block,last_block,last_block_hash,full_history,folded_block,folded_at)
+      VALUES($1,'matic',137,1,42,'0x'||repeat('0',64),true,42,timezone('UTC', now()))")
+      .bind(crate::market::chain_walk::INDEXER_COLLECTIONS).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.collection_projection(network,owned_at,projected_through) VALUES('matic',now(),42)").execute(pool).await.unwrap();
+    let incomplete =
+        || async { ledger::recap(pool, false, 0).await.unwrap()["incomplete"].clone() };
+    assert_eq!(incomplete().await, false);
+    sqlx::query("UPDATE shop.collection_projection SET owned_at=NULL WHERE network='matic'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(incomplete().await, true);
+    sqlx::query("UPDATE shop.collection_projection SET owned_at=now() WHERE network='matic'")
+        .execute(pool)
+        .await
+        .unwrap();
+    for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        sqlx::query("DELETE FROM shop.sale_publication WHERE network=$1")
+            .bind(net.db_name())
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(incomplete().await, true);
+        test_support::publish(pool, net, 42).await;
+        sqlx::query("UPDATE shop.chain_cursor SET folded_at=NULL WHERE indexer='trade_events' AND network=$1").bind(net.db_name()).execute(pool).await.unwrap();
+        assert_eq!(incomplete().await, true);
+        test_support::publish(pool, net, 42).await;
+        assert_eq!(incomplete().await, false);
+    }
     db.drop().await;
 }

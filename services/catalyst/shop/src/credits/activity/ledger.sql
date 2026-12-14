@@ -11,7 +11,9 @@ LEFT JOIN LATERAL (
          OR (a.payload->>'reason'='chargeback' AND r.type<>'charge.refunded'
             AND coalesce(r.payload->'data'->'object'->>'status','') NOT LIKE 'warning%'
             AND r.payload->'data'->'object'->>'id'=a.payload->>'disputeId'))
-    ORDER BY r.received_at,r.event_id LIMIT 1
+      AND r.payload->>'created' ~ '^[0-9]{1,12}$'
+      AND (NOT $2 OR r.payload->'livemode'='true'::jsonb)
+    ORDER BY (r.payload->>'created')::bigint,r.event_id LIMIT 1
 ) original ON true
 LEFT JOIN credits.stripe_events s ON s.event_id=CASE WHEN a.kind='pack_reversed' THEN original.event_id ELSE a.payload->>'stripeEvent' END
 WHERE a.kind IN ('pack_credited','pack_reversed','dispute_won','repeated_expiry','daily_summary')
