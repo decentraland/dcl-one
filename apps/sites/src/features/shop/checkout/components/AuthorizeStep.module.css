@@ -20,13 +20,19 @@
   text-align: center;
 }
 
-/* MANA's mark before its name, on the text's line. */
+/*
+ * MANA's mark before its name, on the text's line: the box takes its baseline from its words (so they sit on the line's),
+ * and the mark centres on them by itself. No vertical-align nudge, which moves the words too.
+ */
 .mana {
   display: inline-flex;
   gap: var(--dcl-space-4);
-  align-items: center;
-  vertical-align: -0.15em;
+  align-items: baseline;
   white-space: nowrap;
+}
+
+.mana > svg {
+  align-self: center;
 }
 
 .box {
