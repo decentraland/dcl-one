@@ -193,11 +193,15 @@ describe('createShellDialogHost', () => {
     expect(focus.mock.calls.at(-1)).toEqual([])
   })
 
-  it('hides nothing when it never showed, and gives no focus back twice', () => {
+  it('hides nothing when it never showed, and gives no focus back twice', async () => {
     const restoreFocus = vi.fn()
     const host = createShellDialogHost(restoreFocus)
     host.hide()
     expect(restoreFocus).not.toHaveBeenCalled()
+    await act(async () => host.show((quiet) => dialog('a', { quiet })))
+    act(() => host.hide())
+    act(() => host.hide())
+    expect(restoreFocus).toHaveBeenCalledOnce()
   })
 })
 

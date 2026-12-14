@@ -7,6 +7,8 @@ import {
   Button,
   ConnectionStatus,
   CountBadge,
+  CurrencyTip,
+  CurrencyTips,
   EventEntry,
   eventEntryBadge,
   FriendEntry,
@@ -43,6 +45,7 @@ import {
   MaskIcon,
   ScrollThumb,
   type ScrollThumbProps,
+  ShopCredits,
   StarWalletIcon,
   textClasses
 } from '@dcl/one-ui'
@@ -1347,6 +1350,47 @@ export const feedbackEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'CurrencyTip',
+    group: 'Feedback',
+    summary:
+      "A currency mark's name on hover, drawn only under a host's CurrencyTips; the pointer opens it, never focus.",
+    components: ['CurrencyTip', 'CurrencyTips'],
+    examples: [
+      {
+        id: 'hover',
+        title: 'Credits and MANA on each network, named on hover under CurrencyTips',
+        render: () => (
+          <CurrencyTips chains={{ ethereum: 1, polygon: 137 }}>
+            <div className={layout.row}>
+              <ManaAmount amount="1,250.50" />
+              <ManaAmount amount="1,250.50" network="polygon" />
+              <span className={layout.row}>
+                <CurrencyTip currency="credits">
+                  {(ref) => <ShopCredits ref={ref} size={20} aria-hidden="true" />}
+                </CurrencyTip>
+                <span>1,250 Credits</span>
+              </span>
+            </div>
+          </CurrencyTips>
+        )
+      },
+      {
+        id: 'off',
+        title: 'Off below CurrencyTips on={false}, as inside a card: the marks draw no tip',
+        render: () => (
+          <CurrencyTips chains={{ ethereum: 1, polygon: 137 }}>
+            <CurrencyTips on={false}>
+              <div className={layout.row}>
+                <ManaAmount amount="12.00" />
+                <ManaAmount amount="12.00" network="polygon" />
+              </div>
+            </CurrencyTips>
+          </CurrencyTips>
+        )
+      }
+    ]
+  },
+  {
     name: 'RarityTag',
     group: 'Feedback',
     summary: 'A static rarity label with optional minted and total supply.',
@@ -1517,6 +1561,24 @@ export const feedbackEntries: GalleryEntry[] = [
               action={<a href="#credits">Learn more</a>}
             >
               You will need to buy 95 Credits to purchase this NAME.
+            </Alert>
+          </div>
+        )
+      },
+      {
+        id: 'control',
+        title: 'With a button at its end',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              control={
+                <Button size="sm" variant="secondary">
+                  Buy ETH
+                </Button>
+              }
+            >
+              You need more ETH for the new fee.
             </Alert>
           </div>
         )

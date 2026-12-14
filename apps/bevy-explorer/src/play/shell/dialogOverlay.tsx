@@ -28,8 +28,10 @@ function tabStops(root: HTMLElement | null): HTMLElement[] {
   for (const el of all) if (radio(el) && (el.checked || !stop.has(el.name))) stop.set(el.name, el)
   return all.filter((el) => !radio(el) || stop.get(el.name) === el)
 }
-/** The buttons a step's first focus goes to (a scrolling row or a field may come before them, and is reached by Tab). */
+/** The buttons a step's first focus goes to (a scrolling row or a field may come before them, and is reached by Tab):
+ *  its actions' first (ShopModal's row), before a close-button or an avatar's STOP drawn above them. */
 const BUTTONS = 'button:not([disabled])'
+const ACTION = `[data-dialog-actions] ${BUTTONS}`
 
 export interface ShellDialogProps {
   /** Names the dialog for assistive technology; the panel draws its own visible heading. */
@@ -48,9 +50,10 @@ export interface ShellDialogProps {
   children: ReactNode
 }
 
-/** A step's first focus: its first enabled button, else its first control, else the stage. */
+/** A step's first focus: its actions' first enabled button, else its first enabled button, else its first control,
+ *  else the stage. */
 function firstFocus(stage: HTMLElement | null): HTMLElement | null {
-  return stage?.querySelector<HTMLElement>(BUTTONS) ?? stage?.querySelector<HTMLElement>(FOCUSABLE) ?? stage
+  return stage?.querySelector<HTMLElement>(ACTION) ?? stage?.querySelector<HTMLElement>(BUTTONS) ?? stage?.querySelector<HTMLElement>(FOCUSABLE) ?? stage
 }
 
 export function ShellDialog({ title, step, view, quiet, onEscape, onOutside, children }: ShellDialogProps): React.JSX.Element {
@@ -105,6 +108,7 @@ export function ShellDialog({ title, step, view, quiet, onEscape, onOutside, chi
       layout="bare"
       title={title}
       className={styles.overlay}
+      data-shell-dialog=""
       onClose={() => onEscape?.()}
       dismissible={onEscape !== undefined}
       closeOnBackdrop={false}
@@ -112,17 +116,22 @@ export function ShellDialog({ title, step, view, quiet, onEscape, onOutside, chi
       quietFocus={quiet}
       onKeyDown={onKeyDown}
     >
-      <div className={styles.scrim} aria-hidden="true" onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={pointerCancel} onClick={pressOutside} />
-      <div
-        ref={ref}
-        className={styles.stage}
-        tabIndex={-1}
-        onPointerDown={pointerDown}
-        onPointerUp={pointerUp}
-        onPointerCancel={pointerCancel}
-        onClick={pressOutside}
-      >
-        {children}
+      {/* What a window through the dialog (the purchase dialog's avatar, shop/purchaseAvatar) is cut out of: the scrim
+          and the card. The dialog itself stays whole over the page, so a press in the window lands on it, never on
+          the page under it. */}
+      <div className={styles.layers} data-shell-dialog-layers="">
+        <div className={styles.scrim} aria-hidden="true" onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={pointerCancel} onClick={pressOutside} />
+        <div
+          ref={ref}
+          className={styles.stage}
+          tabIndex={-1}
+          onPointerDown={pointerDown}
+          onPointerUp={pointerUp}
+          onPointerCancel={pointerCancel}
+          onClick={pressOutside}
+        >
+          {children}
+        </div>
       </div>
     </Modal>
   )

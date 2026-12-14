@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
+import { InsideModalProvider, ModalPortalContext } from '../Tooltip/ModalPortalContext'
 import { ModalActions, ModalBackdrop, ModalCard, ModalShell, ModalTitle } from './ModalCard'
 
 describe('ModalCard', () => {
@@ -64,13 +64,11 @@ describe('when a ModalCard has the explorer look', () => {
 })
 
 describe('when a ModalCard is inside the shared Modal', () => {
-  const inside = { portal: null, register: () => () => {} }
-
   it('should be a named group, the shared dialog being the modal one', () => {
     render(
-      <ModalPortalContext.Provider value={inside}>
+      <InsideModalProvider value>
         <ModalCard ariaLabel="Send Gift to Alice">body</ModalCard>
-      </ModalPortalContext.Provider>
+      </InsideModalProvider>
     )
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Send Gift to Alice' })).not.toHaveAttribute('aria-modal')
@@ -78,15 +76,26 @@ describe('when a ModalCard is inside the shared Modal', () => {
 
   it('should keep an alert dialog an alert dialog, without aria-modal', () => {
     render(
-      <ModalPortalContext.Provider value={inside}>
+      <InsideModalProvider value>
         <ModalCard ariaLabel="Something Went Wrong" role="alertdialog">
           body
         </ModalCard>
-      </ModalPortalContext.Provider>
+      </InsideModalProvider>
     )
     expect(screen.getByRole('alertdialog', { name: 'Something Went Wrong' })).not.toHaveAttribute(
       'aria-modal'
     )
+  })
+})
+
+describe('when a ModalCard is inside an overlay layer other than Modal', () => {
+  it('should stay a modal dialog, the layer having no dialog of its own', () => {
+    render(
+      <ModalPortalContext.Provider value={{ portal: null, register: () => () => {} }}>
+        <ModalCard ariaLabel="Plain">body</ModalCard>
+      </ModalPortalContext.Provider>
+    )
+    expect(screen.getByRole('dialog', { name: 'Plain' })).toHaveAttribute('aria-modal', 'true')
   })
 })
 

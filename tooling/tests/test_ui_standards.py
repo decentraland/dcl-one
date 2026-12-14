@@ -152,6 +152,30 @@ class UiStandardsTest(unittest.TestCase):
             "import { helper } from '../../../../../library/ui/vite-helpers.ts'\n")),
             ['../../../../../library/ui/vite-helpers.ts'])
 
+    def test_relative_shared_imports_allow_only_the_capture_runner_and_its_data(self):
+        driver = 'apps/sites/src/captures/run.ts'
+        self.assertEqual(ui_standards.relative_shared_imports(driver, (
+            'import { capture } from "../../../../library/ui/captures/runner.ts"\n'
+            'import { parseCaptureArgs } from "../../../../library/ui/captures/options.ts"\n'
+            'import type { CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts"\n')), [])
+        self.assertEqual(ui_standards.relative_shared_imports(driver, (
+            'import { uiTarget } from "../../../../library/ui/captures/capture.ts"\n'
+            'import { capture } from "../../../../library/ui/captures/runner"\n'
+            'import { VIEWS } from "../../../../library/ui/captures/views.tsx"\n')),
+            ['../../../../library/ui/captures/capture.ts', '../../../../library/ui/captures/runner',
+             '../../../../library/ui/captures/views.tsx'])
+
+    def test_relative_shared_imports_allow_the_capture_runner_only_in_the_sites_capture_tooling(self):
+        runner = 'import { capture } from "../../../../library/ui/captures/runner.ts"\n'
+        self.assertEqual(ui_standards.relative_shared_imports('apps/sites/src/captures/run.ts', runner), [])
+        # The same specifier, from the same depth, in the app itself or in a folder whose name starts alike.
+        for production in ('apps/sites/src/web/Example.tsx', 'apps/sites/src/captures-old/run.ts'):
+            self.assertEqual(ui_standards.relative_shared_imports(production, runner),
+                             ['../../../../library/ui/captures/runner.ts'], production)
+        self.assertEqual(ui_standards.relative_shared_imports('apps/creator-hub/src/app/flows.ts', (
+            'import type { CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts"\n')),
+            ['../../../../library/ui/captures/flow.ts'])
+
     def test_relative_shared_imports_resolve_against_the_file(self):
         specifier = 'import { x } from "../../library/ui/index.ts"\n'
         self.assertEqual(ui_standards.relative_shared_imports('apps/sites/check.mts', specifier),
@@ -513,6 +537,25 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         self.assertEqual(len(issues), 3, issues)
         for text in ('.cta.active sets background', '.cta sets border-top-color', '.cta sets -webkit-box-shadow'):
             self.assertTrue(any(text in issue for issue in issues), text)
+
+    def test_shared_control_paint_covers_the_tokens_the_controls_paint_from(self):
+        self.bind_cta()
+        (self.path / 'Home.module.css').write_text(
+            '.cta { --dcl-primary-primary: hotpink; --dcl-transparencies-white-10: red; --dcl-action-primary: red;\n'
+            '  --download-hover: red; --split-fill: red; --frame-ring: red; --dcl-system-red-dark-2: red;\n'
+            '  --unrelated-gap: 4px }\n')
+        issues = ui_standards.check('HEAD')
+        self.assertEqual(len(issues), 7, issues)
+        for prop in ('--dcl-primary-primary', '--dcl-transparencies-white-10', '--dcl-action-primary',
+                     '--download-hover', '--split-fill', '--frame-ring', '--dcl-system-red-dark-2'):
+            self.assertTrue(any(f'.cta sets {prop}' in issue for issue in issues), prop)
+
+    def test_shared_control_paint_keeps_a_comma_before_nested_parentheses_inside_one_selector(self):
+        self.assertEqual(ui_standards.split_selectors('.cta:where(:hover, :not(.x)), .b[data-x="a,b"]'),
+                         ['.cta:where(:hover, :not(.x))', '.b[data-x="a,b"]'])
+        self.assertEqual(ui_standards.split_selectors(r'.w-\(x, .cta:hover'), [r'.w-\(x', '.cta:hover'])
+        self.assertEqual(ui_standards.control_paint('.cta:where(:hover, :not(.x)) { background: red }', 'cta'),
+                         {('.cta:where(:hover, :not(.x))', 'background')})
 
     def test_shared_control_aliases_and_library_root_imports(self):
         (self.path / 'Home.module.css').write_text('.cta { color: red }\n')

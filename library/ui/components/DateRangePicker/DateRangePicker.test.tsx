@@ -318,13 +318,16 @@ describe('DateRangeDropdown', () => {
     cancel.mockClear()
     user = userEvent.setup()
     render(
-      <DateRangeDropdown
-        triggerLabel="Last 7 days"
-        value={{ start: '2026-10-04', end: '2026-10-10' }}
-        locale="en-US"
-        onApply={vi.fn()}
-        onCancel={cancel}
-      />
+      <>
+        <DateRangeDropdown
+          triggerLabel="Last 7 days"
+          value={{ start: '2026-10-04', end: '2026-10-10' }}
+          locale="en-US"
+          onApply={vi.fn()}
+          onCancel={cancel}
+        />
+        <button type="button">After</button>
+      </>
     )
     await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
   })
@@ -339,6 +342,26 @@ describe('DateRangeDropdown', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Last 7 days' })).toHaveFocus()
     expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('should close on an outside press without cancelling or returning focus to the trigger', async () => {
+    await user.pointer({ keys: '[MouseLeft>]', target: document.body })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Last 7 days' })).not.toHaveFocus()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('should close when tabbing past Apply and leave focus on the next control', async () => {
+    act(() => screen.getByRole('button', { name: 'Apply' }).focus())
+    await user.tab()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('should stay open while the focus moves inside it', async () => {
+    await user.tab()
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
   })
 
   it('should give the focus back to the trigger on Cancel', async () => {
