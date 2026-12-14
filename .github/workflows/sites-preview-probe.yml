@@ -1,0 +1,74 @@
+name: Website preview probe
+
+# Temporary: checks that a token limited to the preview Worker can upload and remove a pull request's preview.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sites-preview-probe.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      WRANGLER: wrangler@4.173.1
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+      NAME: pr-${{ github.event.pull_request.number }}-probe
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Write a minimal worker with files and Node modules
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe/public" && cd "$RUNNER_TEMP/probe"
+          echo "file ok" > public/file.txt
+          cat > worker.js <<'JS'
+          import { Buffer } from "node:buffer";
+          export default {
+            async fetch(request, env) {
+              if (new URL(request.url).pathname === "/file.txt") return env.ASSETS.fetch(request);
+              return new Response(Buffer.from("worker ok").toString());
+            },
+          };
+          JS
+          cat > wrangler.toml <<'TOML'
+          name = "dcl-one-sites-preview"
+          main = "worker.js"
+          compatibility_date = "2026-09-01"
+          compatibility_flags = ["nodejs_compat"]
+          preview_urls = true
+          [assets]
+          directory = "public"
+          binding = "ASSETS"
+          run_worker_first = true
+          TOML
+      - name: Upload a preview with the limited token
+        id: upload
+        working-directory: ${{ runner.temp }}/probe
+        run: |
+          corepack pnpm@12.21.0 dlx "$WRANGLER" preview --help | head -40
+          corepack pnpm@12.21.0 dlx "$WRANGLER" preview --name "$NAME" 2>&1 | tee "$RUNNER_TEMP/upload.log"
+          url=$(grep -oE "https://$NAME-[a-z0-9.-]+\.workers\.dev" "$RUNNER_TEMP/upload.log" | head -n 1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Open the preview
+        run: |
+          for _ in $(seq 1 12); do curl -fsS "$URL/" > /dev/null && break; sleep 5; done
+          curl -fsS "$URL/" | tee /dev/stderr | grep -q "worker ok"
+          curl -fsS "$URL/file.txt" | tee /dev/stderr | grep -q "file ok"
+          curl -fsS -o /dev/null -w "production: %{http_code}\n" "${URL/$NAME-/}/"
+        env:
+          URL: ${{ steps.upload.outputs.url }}
+      - name: Remove the preview
+        if: always() && steps.upload.outcome != 'skipped'
+        working-directory: ${{ runner.temp }}/probe
+        run: corepack pnpm@12.21.0 dlx "$WRANGLER" preview delete --name "$NAME"
