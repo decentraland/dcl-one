@@ -1351,10 +1351,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["avatars"][0]["avatar"]["wearables"],
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
-            format!("{hat}:11"),
-            TP_URN
+            format!("{hat}:11")
         ]),
-        "the v1 item needs no check: {body}"
+        "the profile omits third-party wearables when the ownership check fails: {body}"
     );
 
     let (status, body) = get(&state, &format!("/lambdas/users/{OWNER}/lands")).await;
