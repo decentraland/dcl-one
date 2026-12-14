@@ -1334,6 +1334,24 @@ describe('the in-world purchase with MANA', () => {
       expect(w.relay.posts).toHaveLength(0)
     })
 
+    it.each([
+      ['a refusal it marked as not sent', { message: 'Transaction rejected by the relay' }, "The authorization didn't go through. Try again."],
+      ['a limit it reached', { error: 'quota_reached', quota: 30, message: 'Transaction rejected by the relay: quota reached' }, /^You've used all 30 fee-free transactions this account gets in 24 hours\./]
+    ] as const)('reads %s on a split’s exact approve as the relay’s, though its words say “rejected”', async (_what, refuseBody, says) => {
+      on()
+      const w = world()
+      splitShop(w)
+      Object.assign(w.relay.state, { mode: 'refuse', refuseStatus: 429, refuseBody })
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed' }))
+      expect((p.shown.at(-1)!.view as { message: string }).message).toMatch(says)
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_sendTransaction')).toEqual([])
+      expect(relayedTo(w)).toEqual([MANA])
+    })
+
     it('hands off no sale when another item\'s split started after the approval, checked again under the approval\'s lock', async () => {
       on()
       const w = world()
