@@ -54,6 +54,13 @@ const focused = () =>
 const isOpen = (root: string) => page.evaluate<boolean>(`document.querySelector(${JSON.stringify(root)}) !== null`);
 const closes = () => page.evaluate<string | null>("document.documentElement.dataset.closed ?? null");
 
+/** Presses Tab (or Shift+Tab), as a keyboard does: focus moves, and the page fires its focus events. */
+async function tab(shift = false) {
+  const key = { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 };
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
 describe.each(HOSTS)("a currency tip in the $overlay overlay", ({ overlay, root, mark, name }) => {
   it("draws one tip, above the overlay and beside its mark", async () => {
     await visit(overlay);
@@ -155,13 +162,6 @@ describe("a cart drawer whose focused line is removed", () => {
     expect(await closes()).toBe("1");
   }, 30_000);
 
-  /** Presses Tab (or Shift+Tab), as a keyboard does: focus moves, and the page fires its focus events. */
-  async function tab(shift = false) {
-    const key = { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 };
-    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
-    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
-  }
-
   it("leaves focus on Close when a line it has left goes", async () => {
     await visit("drawer", "lines=2");
     expect(await focused()).toBe("button Close");
@@ -183,6 +183,68 @@ describe("a cart drawer whose focused line is removed", () => {
     await page.evaluate(`(document.querySelector(${JSON.stringify(remove("Shoe"))}).click(), true)`);
     await gone("Shoe");
     expect(await focused()).toBe("button Remove Rainbow Hat");
+  }, 30_000);
+});
+
+describe("a cart drawer whose focused stepper reaches its limit", () => {
+  const drawer = HOSTS[3]!;
+  const step = (which: "Decrease" | "Increase") => `[data-testid=cart-drawer] button[aria-label='${which} quantity of Mint Cap']`;
+  const disabled = (selector: string) => page.until(`document.querySelector(${JSON.stringify(selector)})?.disabled === true`);
+
+  /** Two tips dismissed in a row with no click or typing between them, each leaving the drawer open; then it closes once. */
+  async function tipsFirstThenTheDrawer() {
+    for (let round = 1; round <= 2; round++) {
+      const { tips } = await hoverMark(page, drawer.mark);
+      expect(tips, `round ${round}`).toEqual(["Credits"]);
+      await pressEscape(page);
+      expect(await visibleTips(page), `round ${round}`).toEqual([]);
+      expect(await isOpen(drawer.root), `round ${round}`).toBe(true);
+      expect(await closes(), `round ${round}`).toBe(null);
+    }
+    await leaveMarks(page);
+    await pressEscape(page);
+    await page.until("document.documentElement.dataset.closed !== undefined");
+    expect(await closes()).toBe("1");
+    expect(await isOpen(drawer.root)).toBe(false);
+  }
+
+  it("moves focus to Increase when Decrease reaches one copy", async () => {
+    await visit("drawer", "lines=mint");
+    await page.press(await page.center(step("Decrease")));
+    await disabled(step("Decrease"));
+    expect(await focused()).toBe("button Increase quantity of Mint Cap");
+    await tipsFirstThenTheDrawer();
+  }, 30_000);
+
+  it("moves focus to Decrease when Increase reaches the stock", async () => {
+    await visit("drawer", "lines=mint");
+    await page.press(await page.center(step("Increase")));
+    await disabled(step("Increase"));
+    expect(await focused()).toBe("button Decrease quantity of Mint Cap");
+    await tipsFirstThenTheDrawer();
+  }, 30_000);
+
+  it("moves focus to the line's Remove when both steppers are at their limits", async () => {
+    // Two copies against a stock of one: Increase starts disabled, and Decrease reaches one.
+    await visit("drawer", "lines=mint&cap=1");
+    await page.press(await page.center(step("Decrease")));
+    await disabled(step("Decrease"));
+    expect(await focused()).toBe("button Remove Mint Cap");
+    await tipsFirstThenTheDrawer();
+  }, 30_000);
+
+  it("leaves focus where it moved when a stepper it has left reaches its limit", async () => {
+    await visit("drawer", "lines=mint");
+    await tab();
+    expect(await focused()).toBe("button Decrease quantity of Mint Cap");
+    await tab();
+    expect(await focused()).toBe("button Increase quantity of Mint Cap");
+    await tab();
+    expect(await focused()).toBe("button Remove Mint Cap");
+    // The last stepper focus left reaches the stock with no press, as another tab's cart change would.
+    await page.evaluate(`(document.querySelector(${JSON.stringify(step("Increase"))}).click(), true)`);
+    await disabled(step("Increase"));
+    expect(await focused()).toBe("button Remove Mint Cap");
   }, 30_000);
 });
 

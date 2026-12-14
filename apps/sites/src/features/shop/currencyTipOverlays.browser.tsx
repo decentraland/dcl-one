@@ -18,7 +18,7 @@ import { makeSession, Providers } from "../creators/components/CollectionDetailP
 // The overlays that draw currency marks outside the shared Modal, each the real one with its real marks, under the
 // Sites' provider on a test build's chains: the checkout shell (`checkout`, `busy=1` while a purchase runs), the
 // Creators modal (`creators`, `locked=1` while a submit runs), the Creators sale dialog's own shell (`sale`) and the
-// cart drawer (`drawer`, a modal <dialog>; `lines=2` gives it two removable lines). The state the test saves in sessionStorage (`fixture`) picks one; the page
+// cart drawer (`drawer`, a modal <dialog>; `lines=2` gives it two removable lines, `lines=mint` one with a stepper). The state the test saves in sessionStorage (`fixture`) picks one; the page
 // writes it on <html> once drawn, and `data-closed` once the overlay asked to close. No request leaves the page: each
 // is refused and kept in `window.requests`.
 document.body.style.margin = "0";
@@ -124,13 +124,36 @@ const LINES = [
   { id: "hat", name: "Rainbow Hat", quantity: 1, price: 12, flap: null },
 ];
 
+// With `lines=mint`, one primary mint whose copies step between 1 and its stock (`qty`, 2 by default; `cap`, 3).
+const MINT = { id: "mint", name: "Mint Cap", price: 7, flap: null };
+
 function Drawer() {
   const [open, setOpen] = useState(true);
-  const [ids, setIds] = useState(options.get("lines") === "2" ? ["shoe", "hat"] : ["hat"]);
-  const lines = LINES.filter((line) => ids.includes(line.id)).map((line) => ({
-    ...line,
-    remove: () => setIds((current) => current.filter((id) => id !== line.id)),
-  }));
+  const mint = options.get("lines") === "mint";
+  const [ids, setIds] = useState(mint ? ["mint"] : options.get("lines") === "2" ? ["shoe", "hat"] : ["hat"]);
+  const cap = Number(options.get("cap") ?? 3);
+  const [quantity, setQuantity] = useState(Number(options.get("qty") ?? 2));
+  const lines = [
+    ...LINES.filter((line) => ids.includes(line.id)).map((line) => ({
+      ...line,
+      remove: () => setIds((current) => current.filter((id) => id !== line.id)),
+    })),
+    ...(mint && ids.includes(MINT.id)
+      ? [
+          {
+            ...MINT,
+            quantity,
+            price: MINT.price * quantity,
+            stepper: {
+              atStockCap: quantity >= cap,
+              increase: () => setQuantity((n) => Math.min(cap, n + 1)),
+              decrease: () => setQuantity((n) => Math.max(1, n - 1)),
+            },
+            remove: () => setIds([]),
+          },
+        ]
+      : []),
+  ];
   return (
     <MemoryRouter initialEntries={["/shop/items"]}>
       <ShopCartDrawer

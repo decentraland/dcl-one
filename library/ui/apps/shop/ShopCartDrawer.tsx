@@ -121,6 +121,7 @@ function DrawerLine({
                 onClick={stepper.decrease}
                 disabled={quantity <= 1}
                 aria-label={`Decrease quantity of ${line.name}`}
+                data-line-step
               >
                 <Minus />
               </button>
@@ -131,6 +132,7 @@ function DrawerLine({
                 onClick={stepper.increase}
                 disabled={stepper.atStockCap}
                 aria-label={`Increase quantity of ${line.name}`}
+                data-line-step
               >
                 <Plus />
               </button>
@@ -236,20 +238,33 @@ export function ShopCartDrawer({
     setDialog(element)
   }, [])
 
-  // The line holding focus (null once focus moves anywhere else: Close, another overlay), and the lines shown at the
-  // last commit, in order. A focused element that leaves the document fires no focusin, so the record outlives it.
+  // The line holding focus and the control in it (null once focus moves anywhere else: Close, another overlay), and the
+  // lines shown at the last commit, in order. A focused element that leaves the document, or turns disabled, fires no
+  // focusin, so the record outlives it.
   const focusedLine = useRef<string | null>(null)
+  const focusedControl = useRef<HTMLElement | null>(null)
   const shownLines = useRef<string[]>([])
-  // A line that leaves while it holds focus takes focus with it to the page, where a keyboard user is lost and Escape
-  // reaches the dialog only as a cancel the browser may not let it refuse. Focus goes to the next line's Remove, else
-  // the previous one's, else Close.
+  // A line that leaves while it holds focus, or a stepper that reaches its limit while focused, takes focus with it to
+  // the page, where a keyboard user is lost and Escape reaches the dialog only as a cancel the browser may not let it
+  // refuse. Focus goes to the line's other stepper, else its Remove; for a line that left, to the next line's Remove,
+  // else the previous one's, else Close.
   useLayoutEffect(() => {
     const dialog = dialogRef.current
     const previous = shownLines.current
     const shown = dialog ? lineIds(dialog) : []
     shownLines.current = shown
     const gone = focusedLine.current
-    if (!dialog || gone === null || shown.includes(gone)) return
+    if (!dialog || gone === null) return
+    if (shown.includes(gone)) {
+      const control = focusedControl.current as HTMLButtonElement | null
+      if (!control?.disabled || !control.hasAttribute('data-line-step')) return
+      const li = control.closest<HTMLElement>('[data-line-id]')
+      const other = [...(li?.querySelectorAll<HTMLButtonElement>('[data-line-step]') ?? [])].find(
+        (step) => step !== control && !step.disabled
+      )
+      ;(other ?? li?.querySelector<HTMLElement>('[data-line-remove]'))?.focus()
+      return
+    }
     focusedLine.current = null
     const at = previous.indexOf(gone)
     const survivor =
@@ -271,8 +286,9 @@ export function ShopCartDrawer({
   useEffect(() => {
     if (!mounted) return
     const track = (event: FocusEvent) => {
-      const target = event.target as Element | null
+      const target = event.target as HTMLElement | null
       focusedLine.current = target?.closest<HTMLElement>('[data-line-id]')?.dataset.lineId ?? null
+      focusedControl.current = focusedLine.current === null ? null : target
     }
     document.addEventListener('focusin', track)
     return () => document.removeEventListener('focusin', track)
