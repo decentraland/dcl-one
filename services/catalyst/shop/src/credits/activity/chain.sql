@@ -22,12 +22,12 @@ CROSS JOIN LATERAL (
     SELECT bool_and(a.kind='mint') mint,
         jsonb_agg(jsonb_build_object('contract',a.contract_address,'token',a.token_id::text,'item',a.item_id::text,
             'name',i.name,'collection',c.name,'category',coalesce(k.category,shop.sale_item_category(i.item_type)),
-            'ordinal',a.ordinal,'recipient',a.buyer) ORDER BY a.ordinal) lines
-    FROM (SELECT a.ordinal,a.contract_address,a.item_id,a.token_id,a.buyer,a.kind,a.network,a.block_number,a.log_index
+            'ordinal',a.ordinal,'recipient',a.beneficiary,'deliveredTo',a.buyer) ORDER BY a.ordinal) lines
+    FROM (SELECT a.ordinal,a.contract_address,a.item_id,a.token_id,a.beneficiary,a.buyer,a.kind,a.network,a.block_number,a.log_index
           FROM shop.sale_asset a
           WHERE (a.network,a.block_number,a.log_index)=(e.network,e.block_number,e.log_index) AND e.kind<>'store'
           UNION ALL
-          SELECT l.ordinal,l.contract_address,l.item_id,a.token_id,l.beneficiary,'mint',e.network,e.block_number,e.log_index
+          SELECT l.ordinal,l.contract_address,l.item_id,a.token_id,l.beneficiary,coalesce(a.buyer,l.beneficiary),'mint',e.network,e.block_number,e.log_index
           FROM shop.verified_store_sale_line l LEFT JOIN shop.sale_asset a ON
           (a.network,a.block_number,a.log_index,a.ordinal)=(e.network,e.block_number,e.log_index,l.ordinal)
           WHERE e.kind='store' AND (l.block_number,l.bought_log,l.tx_hash)=(e.block_number,e.log_index,e.tx_hash)) a

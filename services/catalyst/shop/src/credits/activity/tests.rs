@@ -1691,6 +1691,9 @@ async fn fresh_admitted_repaired_purchase_dispatches_once() {
         "header_first",
         "publication_first",
         "transient",
+        "expired",
+        "checkout",
+        "checkout_late",
         "replaced",
         "bad_order",
         "bad_bid",
@@ -1774,6 +1777,23 @@ async fn replay_order(case: &'static str) {
             .execute(pool)
             .await
             .unwrap();
+        if matches!(case, "checkout" | "checkout_late") {
+            if n == 41 && case == "checkout_late" {
+                chain::observe(pool, &s, net, at - 20, 45, at)
+                    .await
+                    .unwrap();
+            }
+            // The checkout provider receives the item first. Only the
+            // delivered buyer changes when the fold sees its later transfer.
+            sqlx::query("UPDATE shop.sale_asset SET buyer=$1")
+                .bind(ADDRESS)
+                .execute(pool)
+                .await
+                .unwrap();
+            if n == 41 && case == "checkout_late" {
+                test_support::publish(pool, net, 45).await;
+            }
+        }
         if bid {
             sqlx::query("UPDATE shop.sale_execution SET kind='bid'")
                 .execute(pool)
@@ -1821,6 +1841,36 @@ async fn replay_order(case: &'static str) {
                 .unwrap();
             stale = delivery::reserve(pool, &s, at, None).await.unwrap();
             assert_eq!(stale.len(), 1);
+            if case == "expired" {
+                let day = at.div_euclid(86400) * 86400;
+                assert_eq!(ledger::recap(pool, false, day).await.unwrap()["sales"], 1);
+                height.store(77, Ordering::SeqCst);
+                assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+                assert!(
+                    delivery::reserve(pool, &s, at + FRESH + 1, None)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
+                assert_eq!(ledger::recap(pool, false, day).await.unwrap()["sales"], 0);
+                height.store(41, Ordering::SeqCst);
+                // Advance the scheduled header check without waiting a tick.
+                sqlx::query("UPDATE credits.shop_activity SET due=0 WHERE state='expired'")
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                for _ in 0..2 {
+                    chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
+                    assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);
+                }
+                assert_eq!(ledger::recap(pool, false, day).await.unwrap()["sales"], 1);
+                let recovered:bool=sqlx::query_scalar("SELECT state='expired' AND batch IS NULL AND NOT canonical?'pendingHeader' FROM credits.shop_activity").fetch_one(pool).await.unwrap();
+                assert!(recovered);
+                server.abort();
+                db.drop().await;
+                return;
+            }
             if matches!(case, "header_first" | "transient" | "publication_first") {
                 if case == "publication_first" {
                     test_support::publish(pool, net, 45).await;
@@ -1865,6 +1915,10 @@ async fn replay_order(case: &'static str) {
     assert_eq!(before.1["block"], 41);
     assert_eq!(before.1["address"], buyer);
     assert_eq!(before.1["method"], "MANA");
+    if matches!(case, "checkout" | "checkout_late") {
+        assert_eq!(before.1["lines"][0]["recipient"], buyer);
+        assert_eq!(before.1["lines"][0]["deliveredTo"], ADDRESS);
+    }
     test_support::publish(pool, net, 45).await;
     chain::scan(pool, &s, net, &rpc, at - 20).await.unwrap();
     assert_eq!(delivery::dispatch(pool, &s, &http).await.unwrap(), 0);

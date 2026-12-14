@@ -437,6 +437,20 @@ struct ProofReads {
     receipts: BTreeMap<String, Option<Value>>,
 }
 
+impl ProofReads {
+    async fn header(
+        &mut self,
+        rpc: &Rpc<'_>,
+        number: u64,
+    ) -> Option<&crate::chain_index::rpc::BlockHeader> {
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.headers.entry(number) {
+            let saved = slot.insert(None);
+            *saved = rpc.block_header(number).await.ok();
+        }
+        self.headers[&number].as_ref()
+    }
+}
+
 async fn enrich(
     pool: &PgPool,
     f: &mut Fact,
@@ -461,12 +475,10 @@ async fn enrich(
             .and_then(|l| l.transaction_hash)
             .context("missing completion hash")?;
     }
-    if let std::collections::btree_map::Entry::Vacant(slot) = reads.headers.entry(number) {
-        let saved = slot.insert(None);
-        *saved = rpc.block_header(number).await.ok();
-    }
-    let header = reads.headers[&number]
-        .as_ref()
+    let header = reads
+        .header(rpc, number)
+        .await
+        .cloned()
         .context("missing activity header")?;
     ensure!(
         header.timestamp == f.block_time,
@@ -1006,6 +1018,59 @@ async fn trade_ready(conn: &mut sqlx::PgConnection, net: ChainNet, f: &mut Fact)
     Ok(true)
 }
 
+// Expiry ends delivery, not the evidence needed by a daily recap. A
+// transient header error needs no new publication to recover. Only the
+// identical proof may be cleared, and no path here changes dispatch state.
+async fn recover_headers(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    rpc: &Rpc<'_>,
+    now: i64,
+    reads: &mut ProofReads,
+) -> Result<()> {
+    let pending = sqlx::query_as::<_, (String, Value)>(
+        "SELECT identity,canonical FROM credits.shop_activity
+        WHERE live=$1 AND epoch=$2 AND data->>'network'=$3 AND due<=$4 AND canonical_time>=$5
+          AND kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader'
+        ORDER BY due,identity LIMIT 2",
+    )
+    .bind(s.live)
+    .bind(s.activation)
+    .bind(net.db_name())
+    .bind(now)
+    .bind(now.div_euclid(86400) * 86400 - 86400)
+    .fetch_all(pool)
+    .await?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let (sale, raw, _, generation) = heights(&mut tx, net).await?;
+    tx.commit().await?;
+    for (id, proof) in pending {
+        let block = proof["block"].as_i64().context("missing expired block")?;
+        let through = if proof["sourceKind"] == "raw" {
+            raw
+        } else {
+            sale
+        };
+        let published = through.is_some_and(|h| h >= block)
+            && (!proof["generation"].is_string() || proof["generation"] == json!(generation));
+        let valid = published
+            && matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2),reads.header(rpc,u64::try_from(block)?)).await,
+            Ok(Some(h)) if proof["blockTime"]==h.timestamp && proof["blockHash"].as_str().is_some_and(|v|h.hash.eq_ignore_ascii_case(v)));
+        sqlx::query("UPDATE credits.shop_activity SET canonical=CASE WHEN $5 THEN canonical-'pendingHeader' ELSE canonical END,
+                due=$6 WHERE live=$1 AND epoch=$2 AND identity=$3 AND canonical=$4 AND state='expired' AND batch IS NULL AND due<=$7")
+            .bind(s.live).bind(s.activation).bind(id).bind(proof).bind(valid).bind(now+10).bind(now).execute(pool).await?;
+    }
+    Ok(())
+}
+
 async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i64) -> Result<()> {
     // Defer each attempt separately. A slow receipt cannot hold the next
     // transaction behind it, including after a cancelled worker pass.
@@ -1019,6 +1084,7 @@ async fn prove(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>, now: i
     .fetch_all(pool)
     .await?;
     let mut reads = ProofReads::default();
+    recover_headers(pool, s, net, rpc, now, &mut reads).await?;
     for value in pending {
         let mut f: Fact = serde_json::from_value(value.clone())?;
         let claim=sqlx::query("UPDATE credits.shop_activity_proof SET due=$5 WHERE live=$1 AND network=$2 AND block_number=$3 AND log_index=$4 AND due<=$6 AND epoch=$7 AND fact=$8")

@@ -6431,6 +6431,12 @@ payload match in the receipt. If dispatch sees a header change before
 the next publication, an unreserved purchase waits for a new check under
 its original age limit. The recap omits it and flags coverage as incomplete
 while its header check is pending. A repaired proof wakes the pending row.
+A partial index limits rechecks to expired sales still waiting on a
+header. Each network scan rechecks at most two of these in the current
+and previous UTC days, independently of delivery eligibility. A matching
+header restores recap coverage only. Receipt verification uses the
+original venue beneficiary. The final recipient after checkout forwarding
+is kept separately from that beneficiary and the payer.
 Each Traded log must also match the published caller. Repeated rejection leaves a cleared row unchanged. Store
 matching uses the original Bought ordinals, item, recipient and price of
 each verified Shop line, independent of later settlement fields. Historical

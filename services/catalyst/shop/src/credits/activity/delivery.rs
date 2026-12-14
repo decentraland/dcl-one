@@ -81,7 +81,8 @@ pub(super) async fn reserve(
     }
     // A refused batch can be retried only while every member is eligible.
     sqlx::query(
-        "UPDATE credits.shop_activity SET state='expired'
+        "UPDATE credits.shop_activity SET state='expired',
+            due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
          WHERE live=$1 AND state='pending' AND (occurred <= $2 OR batch IN
            (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
               AND batch IS NOT NULL AND occurred <= $2))",
