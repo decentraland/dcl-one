@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
+storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
+`mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
+tier-1, in `library/ui/apps/hud/test`: `hosted/gallery.page.test.tsx`, `reelGrid.test.tsx`.
+
 **Updating baselines** (only when the change is intentional):
 ```bash
 pnpm run test:visual:update      # regenerates the PNGs
@@ -304,7 +309,13 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       on the hint too) and the wheel zooms toward the pointer, both only inside the window; outside
       it the dialog scrolls as before. An emote plays at once, with STOP (then PLAY) at the window's
       foot and the hint just above it, each on its own rounded see-through pill with the avatar showing
-      right around it (no dark box behind either). A passport opened over the dialog takes the avatar and the window
+      right around it (no dark box behind either). In a dialog taller than the screen, its scroll area
+      cuts the window as it cuts the card: only the part in view is opened and painted (the pills
+      too), with a straight edge where it is cut, its own corners still round, and the avatar still
+      framed in the whole window. Past that edge the window is the scrim's: STOP shows no hover and no
+      hand there, and a fresh press there, or one on STOP let go there, is not STOP's (a press there
+      is outside the card); a drag that started in view keeps turning the avatar past the edge.
+      A passport opened over the dialog takes the avatar and the window
       closes, empty; once the passport closes the avatar is drawn anew at the whole body and the
       wheel starts over. A passport open under the dialog shows its picture until the dialog closes,
       then gets its avatar back, its spinner up until the engine draws it anew. STOP / PLAY shows a
@@ -314,8 +325,8 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       the engine within 15 seconds (the app's deadline; the shell gives up after 20 if the app itself
       never answers, its frame reloaded), leaves the window closed and empty; the purchase still
       works. Covered by `apps/bevy-explorer/src/play/test/purchaseAvatar.test.tsx` and
-      `apps/bevy-explorer/src/play/test/browser/purchaseAvatar.browser.test.ts` (the cut, real presses,
-      drags, the wheel, STOP's focus ring, Enter and its focus handed to CANCEL in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
+      `apps/bevy-explorer/src/play/test/browser/purchaseAvatar.browser.test.ts` (the cut, the scroll
+      cut, real presses, drags, the wheel, STOP's focus ring, Enter and its focus handed to CANCEL in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
       and `passportAvatar.test.tsx` (the stage shared with the passport). No visual baseline: the dialog
       is drawn by the `/play` shell, not by `?mock=1`; the browser test checks its paint instead (what is
       under the window shows at the corners of STOP's and the hint's boxes, at HUD scales 1 and 0.75).
@@ -447,6 +458,18 @@ from HUD-side key matching. The rules:
   arrow in the HUD's other arrow-key widgets (`lib/arrowKeys.ts`: the lobby's profile menu, radio
   groups) already does; it still resolves no HUD action twice. Menu code adds no
   other key, and a host with cancel layers never handles Escape in the DOM.
+- **A pointer press keeps no focus; a keyboard press keeps it** (`library/ui/apps/hud/lib/pressedWith.ts`).
+  The HUD sits over the game, so the key after a click is the game's: a tab, a menu button or a
+  switch row the pointer pressed lets the focus go (`releasePointerFocus`), or Chrome would ring it
+  and Space or Enter would press it again. A keyboard press, or a screen reader's (a click with no
+  click count, `detail` 0), keeps the focus and moves it into what it opens: a menu's first row,
+  which gives it back to its button when the menu closes with the focus inside. Tell the two apart
+  with `pressedWith`, never a `detail` check of your own. A new tab, menu or popover follows this
+  rule: the HUD's `Tabs`, `KebabMenu` and `ContextMenu` (with its `Submenu` and switch rows) already
+  do, as do the Gallery's and the passport's photo options (§ Gallery) and the map's Share menu
+  (§ Map), which take the focus only when the keyboard opened them. A focus that falls to the page
+  this way inside a popup is still the popup's: Tab from there enters the top popup
+  (`lib/useFocusTrap.ts`).
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
   `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
   forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
@@ -853,6 +876,13 @@ Expectations:
   mock bridge's reels.
 - **Failures**: a failed first page shows an error with RETRY, never the empty reel; a failed later
   page ends the grid with a RETRY row, and paging waits for it instead of asking on every scroll.
+- **The header** is a 68px band of 50% black, darker than the other menu pages' band. The storage
+  meter is there from the first frame: `Storage -/- photos taken` over an empty bar until the reel
+  answers with a limit, then the counts over the shared `ProgressBar` (240x10, named `Storage`, with
+  `N of M photos` as its value text). At the limit a warning mark shows right of the bar; the
+  pointer on it shows why (the shared HUD `Tooltip`), and the mark is an image named by the same
+  sentence. The first read shows the 60px `chase` `Spinner`. An empty reel shows the shared
+  `EmptyState` with the picture on the page's centre and the title and the line under it.
 - **The grid** (`ReelGrid`) mounts only the rows near the viewport; it reports what is on screen only
   once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:201,
   no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
@@ -904,8 +934,22 @@ Expectations:
   deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused) and `mockphotos=<n>` (the reel's
   size, up to 1000).
+- **Notices** (`reelToast`, and the batch's own delete and download notices): each replaced in place.
+  While the full Gallery page is open a notice's centre sits on the middle of the header band (104px
+  down); while a photo is open, 44px under the top of the photo and on the photo's middle, which is
+  240px left of the screen's while the info panel is shown. The surface on top says where
+  (`placeReelToasts`, read against the popup order when the notice shows): the lobby's compact Gallery
+  and the passport's Photos tab name none, and a passport or a dialog over the Gallery or over an
+  opened photo hides the place under it, so those notices join the stack at the top of the screen
+  (`ToastOptions.at`, `design/Toast.tsx`). Notices placed on one row stack under its first, 8px apart,
+  as the stack at the top does. A notice already up stays where it was shown, and one that changes
+  place keeps its element, so it is not announced again.
+- **The opened photo's info panel** opens as it was last left, shown or hidden, until the page
+  reloads (`photoInfoPanel.ts`).
 - Tests: in `library/ui/apps/hud/test/`, `hosted/gallery.test.tsx` (the session calls),
   `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions, selecting),
+  `photoDetail.test.tsx` (the opened photo), `toastHost.test.tsx` (placed notices and their rows),
+  `reelActions.test.ts` (whose place a notice takes),
   `profile.passport.test.tsx` (passport photos), `reelGrid.test.tsx` (rows, virtualization, menu
   placement, selection mode), `reelList.test.tsx` (batch removal and Select all), `reelBatch.test.ts`
   (the batch delete and zip download) and `zipStore.test.ts` (the zip writer);
@@ -1099,6 +1143,12 @@ Expectations:
   `library/ui/apps/hud/test/hosted/map.page.test.tsx`,
   `hosted/home.session.test.tsx`, `hosted/placeDetail.test.tsx`, `mapEventInfo.test.tsx`, `mapPins.test.tsx`; here,
   `src/test/bridgePlaces.test.ts` and `bridgeEvents.test.ts`. Visual baseline: `panel-map`.
+- **Share menu** (`features/map/panel/ShareMenu.tsx`, the place panel, its event rows and the event
+  panel): Share on X and Copy Link. While open it is a cancel layer, so Cancel closes it wherever the
+  focus is, and it handles no DOM key of its own (§7). From the keyboard (Enter or Space on Share,
+  also while it is open) the focus moves to Share on X; closing it with the focus inside, by Cancel
+  or a row, gives the focus back to Share. A pointer click leaves no focus. Tests:
+  `library/ui/apps/hud/test/hosted/map.page.test.tsx`.
 
 ## Donate
 
