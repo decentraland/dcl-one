@@ -110,10 +110,10 @@ describe("Download success", () => {
       const user = userEvent.setup();
       show();
       await user.click(
-        screen.getByRole("button", { name: "Change language: English" }),
+        screen.getByRole("combobox", { name: "Change language: English" }),
       );
       await user.click(screen.getByRole("option", { name: "Español" }));
-      await screen.findByRole("button", { name: "Cambiar idioma: Español" });
+      await screen.findByRole("combobox", { name: "Cambiar idioma: Español" });
       expect(screen.getByRole("link", { name: "Política de privacidad" }).getAttribute("href")).toBe("/privacy");
       expect(screen.getByRole("link", { name: "Términos de uso" }).getAttribute("href")).toBe("/terms");
       expect(screen.getByRole("link", { name: "Política de contenido" }).getAttribute("href")).toBe("/content");
