@@ -1195,6 +1195,14 @@
           "kind": "regular"
         },
         {
+          "name": "allowance.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "allowance.ts",
+          "kind": "regular"
+        },
+        {
           "name": "api.test.ts",
           "kind": "regular"
         },
@@ -22716,7 +22724,7 @@
     },
     {
       "path": "library/ui/components/Stepper/Stepper.module.css",
-      "sha256": "8a82395ca6cefb10c000d1bab8055a34dfbe3d779c22ef2407f2e297e44045e6"
+      "sha256": "58581e7fa13da3c5389f96dd4d43dee249a4059be3fa578b0e6f0d90bda47e75"
     },
     {
       "path": "library/ui/components/Stepper/Stepper.tsx",
