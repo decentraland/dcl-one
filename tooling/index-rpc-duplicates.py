@@ -20,8 +20,15 @@ def records(lines):
             continue
         try:
             event, _ = json.JSONDecoder().raw_decode(line.strip())
-            if not marked and isinstance(event, dict) and event.get("kind") not in ("attempt", "accepted"):
-                continue
+        except ValueError as err:
+            if marked:
+                raise ValueError(f"Invalid observation at line {number}") from err
+            continue
+        if not marked and not (
+                isinstance(event, dict) and event.get("kind") in ("attempt", "accepted")
+                and {"scope", "replica", "filter", "seq"} <= event.keys()):
+            continue
+        try:
             if not isinstance(event, dict) or event["kind"] not in ("attempt", "accepted"):
                 raise ValueError
             keys = ["seq", "first", "last", "at_ms"]
@@ -47,6 +54,8 @@ def records(lines):
                        for k in ("replica", "network", "scope")):
                 raise ValueError
         except (ValueError, KeyError, TypeError) as err:
+            if not marked:
+                continue
             raise ValueError(f"Invalid observation at line {number}") from err
         yield event
 
@@ -84,15 +93,20 @@ def summarize(events, ttl_ms):
                 retry, failed = item["ordinal"] > 1, item["logs"] is None
                 stats["retries"] += retry
                 stats["failed_attempts"] += failed
-                if retry or failed:
+                if failed:
                     continue
-                stats["successful_first_attempts"] += 1
+                stats["successful_first_attempts"] += not retry
             else:
                 stats["accepted_windows"] += 1
             key = (item["kind"], item["filter"], item.get("chain_id"), item.get("branch"))
             recent = history[key]
             while recent and item["at_ms"] - recent[0]["at_ms"] > ttl_ms:
                 recent.popleft()
+            # A successful retry can supply an earlier result, but is never
+            # itself counted against the first-attempt denominator.
+            if attempt and retry:
+                recent.append(item)
+                continue
             same = overlap = False
             for other in reversed(recent):
                 local = process(other) == process(item)

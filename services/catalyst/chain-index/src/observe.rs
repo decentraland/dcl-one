@@ -38,6 +38,11 @@ pub fn observe_log_reads(scope: &str, replica: &str) -> anyhow::Result<()> {
             "RPC observation requires scope and replica labels of 1–64 ASCII letters, digits, underscores or hyphens"
         );
     }
+    if !tracing::enabled!(tracing::Level::INFO) {
+        tracing::warn!(
+            "RPC observation enabled but info logs for catalyst_chain_index::observe are disabled"
+        );
+    }
     let (scope, replica) = (scope.to_owned(), replica.to_owned());
     let (tx, mut rx) = mpsc::channel::<Event>(1024);
     std::thread::Builder::new()
@@ -45,6 +50,10 @@ pub fn observe_log_reads(scope: &str, replica: &str) -> anyhow::Result<()> {
         .spawn(move || {
             let boot = now_ms();
             for (sequence, event) in std::iter::from_fn(|| rx.blocking_recv()).enumerate() {
+                if !tracing::enabled!(tracing::Level::INFO) {
+                    DROPS.handle(["filtered"]).increment(1);
+                    continue;
+                }
                 tracing::info!(
                     "index_rpc_observation {}",
                     event.record(&scope, &replica, boot, sequence)
@@ -137,46 +146,73 @@ fn now_ms() -> u64 {
     .unwrap_or_default()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Omission {
+    Unsupported,
+    Oversized,
+}
+
+impl Omission {
+    fn count(self) {
+        let reason = match self {
+            Self::Unsupported => "unsupported",
+            Self::Oversized => "oversized",
+        };
+        DROPS.handle([reason]).increment(1);
+    }
+}
+
 // Bound hashing and sorting work independently of response size. Length
 // prefixes keep adjacent topic positions distinct. Alternatives commute.
 fn alternatives<'a>(
     hash: &mut Sha256,
     remaining: &mut usize,
     values: impl Iterator<Item = Option<&'a str>>,
-) -> Option<()> {
+) -> Result<(), Omission> {
     let mut keys = Vec::new();
     for value in values {
-        let value = value?;
-        *remaining = remaining.checked_sub(1)?;
+        let value = value.ok_or(Omission::Unsupported)?;
+        *remaining = remaining.checked_sub(1).ok_or(Omission::Oversized)?;
         if value.len() > 66 {
-            return None;
+            return Err(Omission::Oversized);
         }
         keys.push(value.to_ascii_lowercase());
     }
     keys.sort_unstable();
     keys.dedup();
-    hash.update(u32::try_from(keys.len()).ok()?.to_be_bytes());
+    hash.update(
+        u32::try_from(keys.len())
+            .map_err(|_| Omission::Oversized)?
+            .to_be_bytes(),
+    );
     for key in keys {
-        hash.update([u8::try_from(key.len()).ok()?]);
+        hash.update([u8::try_from(key.len()).map_err(|_| Omission::Oversized)?]);
         hash.update(key);
     }
-    Some(())
+    Ok(())
 }
 
 fn fingerprint<'a>(
     remaining: &mut usize,
     addresses: impl Iterator<Item = Option<&'a str>>,
     topics: &Value,
-) -> Option<Key> {
+) -> Result<Key, Omission> {
     let mut hash = Sha256::new();
     alternatives(&mut hash, remaining, addresses)?;
-    let positions = topics.as_array()?;
+    let positions = match topics {
+        Value::Null => &[][..],
+        Value::Array(items) => items.as_slice(),
+        _ => return Err(Omission::Unsupported),
+    };
     if positions.len() > 4 {
-        return None;
+        return Err(Omission::Oversized);
     }
     for t in positions {
         match t {
+            // Even trailing wildcards require a topic at this position.
+            // Keep arity consistent with portal::Filter::matches.
             Value::Null => hash.update([0]),
+            Value::Array(items) if items.is_empty() => hash.update([0]),
             Value::Array(items) => {
                 hash.update([1]);
                 alternatives(&mut hash, remaining, items.iter().map(Value::as_str))?;
@@ -187,12 +223,13 @@ fn fingerprint<'a>(
             }
         }
     }
-    Some(hash.finalize().into())
+    Ok(hash.finalize().into())
 }
 
-fn request_key(address: &Value, topics: &Value) -> Option<Key> {
+fn request_key(address: &Value, topics: &Value) -> Result<Key, Omission> {
     let mut remaining = 1024;
     match address {
+        Value::Null => fingerprint(&mut remaining, std::iter::empty(), topics),
         Value::Array(items) => fingerprint(&mut remaining, items.iter().map(Value::as_str), topics),
         _ => fingerprint(&mut remaining, std::iter::once(address.as_str()), topics),
     }
@@ -206,10 +243,7 @@ pub(crate) struct Read {
 pub(crate) fn begin(rpc: &Rpc<'_>, address: &Value, topics: &Value) -> Option<Read> {
     SINK.get()?;
     let labels = rpc.observation_labels()?;
-    let Some(filter) = request_key(address, topics) else {
-        DROPS.handle(["oversized"]).increment(1);
-        return None;
-    };
+    let filter = request_key(address, topics).map_err(Omission::count).ok()?;
     Some(Read { labels, filter })
 }
 
@@ -264,11 +298,15 @@ impl Drop for Attempt<'_> {
     }
 }
 
-fn window_key(read: &AcceptedView<'_>) -> Option<Key> {
-    if read.groups.is_empty() || read.groups.len() > 128 || read.reached_hash.len() != 66 {
-        return None;
+fn window_key(read: &AcceptedView<'_>) -> Result<Key, Omission> {
+    if read.reached_hash.len() != 66 {
+        return Err(Omission::Unsupported);
     }
-    let mut remaining = 1024;
+    if read.groups.len() > 128 {
+        return Err(Omission::Oversized);
+    }
+    // An accepted window can span many individually chunked requests.
+    let mut remaining = 16_384;
     let mut groups = Vec::with_capacity(read.groups.len());
     for g in read.groups {
         groups.push(fingerprint(
@@ -282,7 +320,7 @@ fn window_key(read: &AcceptedView<'_>) -> Option<Key> {
     for group in groups {
         hash.update(group);
     }
-    Some(hash.finalize().into())
+    Ok(hash.finalize().into())
 }
 
 pub(crate) fn accepted(rpc: &Rpc<'_>, read: &AcceptedView<'_>) {
@@ -292,8 +330,10 @@ pub(crate) fn accepted(rpc: &Rpc<'_>, read: &AcceptedView<'_>) {
     let Some(labels) = rpc.observation_labels() else {
         return;
     };
-    let Some(filter) = window_key(read) else {
-        DROPS.handle(["oversized"]).increment(1);
+    if read.groups.is_empty() {
+        return;
+    }
+    let Some(filter) = window_key(read).map_err(Omission::count).ok() else {
         return;
     };
     send(Event {
@@ -332,7 +372,7 @@ mod tests {
     #[test]
     fn keys_ignore_case_and_set_order_but_keep_topic_positions() {
         let key = request_key(&json!(["0xBB", "0xAA"]), &json!([["AB", "CD"], null]));
-        assert!(key.is_some());
+        assert!(key.is_ok());
         assert_eq!(
             key,
             request_key(
@@ -348,7 +388,27 @@ mod tests {
             key,
             request_key(&json!("0xaa"), &json!([["cd", "ab"], null]))
         );
-        assert!(request_key(&json!(vec!["a"; 1025]), &json!([])).is_none());
+        assert_eq!(
+            request_key(&json!(vec!["a"; 1025]), &json!([])),
+            Err(Omission::Oversized)
+        );
+        assert_eq!(
+            request_key(&json!([1]), &json!([])),
+            Err(Omission::Unsupported)
+        );
+        assert_eq!(
+            request_key(&Value::Null, &json!(true)),
+            Err(Omission::Unsupported)
+        );
+    }
+
+    #[test]
+    fn equivalent_wildcards_keep_the_minimum_topic_count() {
+        let key = |topics| request_key(&Value::Null, &topics).unwrap();
+        assert_eq!(key(json!(null)), key(json!([])));
+        assert_eq!(key(json!([[]])), key(json!([null])));
+        assert_ne!(key(json!([])), key(json!([null])));
+        assert_ne!(key(json!(["T"])), key(json!(["T", null])));
     }
 
     #[test]
@@ -399,6 +459,8 @@ mod tests {
         groups.swap(0, 1);
         assert_eq!(first, key(&groups));
         groups[0].topics = json!(["x"]);
+        assert_ne!(first, key(&groups));
+        groups[0].addresses = (0..2048).map(|n| format!("0x{n:040x}")).collect();
         assert_ne!(first, key(&groups));
     }
 }

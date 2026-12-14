@@ -62,6 +62,22 @@ class TestDuplicateReads(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(tool["records"](['index_rpc_observation {}']))
 
+    def test_timestamped_markers_with_unrelated_fragments(self):
+        lines = ["{ not json }", "{", '{"kind":"attempt"}',
+                 "2026-12-14T00:00:00Z INFO catalyst_chain_index::observe: "
+                 "index_rpc_observation " + json.dumps(event(0))]
+        self.assertEqual(list(tool["records"](lines + [json.dumps(event(2, ordinal=0))])), [event(0)])
+        with self.assertRaisesRegex(ValueError, "line 5"):
+            list(tool["records"](lines + ["index_rpc_observation {"]))
+
+    def test_successful_retry_can_match_at_ttl_boundary_only_once_per_request(self):
+        row = analyze(event(0, ordinal=2), event(1, "b", at_ms=100),
+                      event(2, "c", at_ms=100))[0]
+        self.assertEqual(row["successful_first_attempts"], 2)
+        self.assertEqual(row["cross_replica_exact"], 2)
+        self.assertEqual(analyze(event(0, ordinal=2, logs=None),
+                                 event(1, "b"))[0]["cross_replica_exact"], 0)
+
     def test_reused_replica_or_missing_capture_fails(self):
         with self.assertRaises(ValueError):
             analyze(event(1), event(1, logs=4))
