@@ -49,11 +49,11 @@ default branch together (docs/adr/2026-11-24-library-ui-single-source.md).
 `--control-ceiling` is the same check for the raw controls of the app code under
 CONTROL_PATHS (the web Shop, which builds its controls from @dcl/one-ui): it
 counts each `<button>`, `<input>`, `<select>` and `<textarea>` element and each
-hand-built ARIA widget role (button, textbox, dialog, tabs, switch, listbox, tooltip
-and the like)
-in the tracked component files, tests aside, and fails when a path's total is
-above what tooling/ui-control-ceiling.json records or above its total at the base
-revision, and when that file records a higher ceiling than the base revision's.
+hand-built ARIA widget role (button, textbox, dialog, tab, tablist, tabpanel,
+switch, listbox, tooltip and the like) in the tracked component files, tests
+aside, and fails when a path's total is above what tooling/ui-control-ceiling.json
+records or above its total at the base revision, and when that file records a
+higher ceiling than the base revision's, even if the current total fits under it.
 A failure names the files that gained raw controls. Moving a control between
 files passes. After removing raw controls, `--write-control-ceiling` records the
 current totals; it refuses one above the recorded or the base ceiling. The count
@@ -998,9 +998,9 @@ CONTROL_PATHS = ('apps/sites/src/features/shop',)
 CONTROL_TEST = re.compile(r'\.(?:test|spec|stories|browser)\.[jt]sx$')
 # A raw form element: JSX names the tag right after `<`, so a comparison such as `i < input.length` is not one.
 RAW_CONTROL = re.compile(r'<(?:button|input|select|textarea)(?=[\s/>])')
-# A hand-built ARIA widget: a role that a @dcl/one-ui component (Button, InputField, Modal, Tabs, Switch, Dropdown,
-# Radio, Checkbox, Tooltip, SearchBar, Slider) provides. Live regions and landmarks (status, alert, group, region) are
-# not widgets.
+# A hand-built ARIA widget: a role a @dcl/one-ui component provides, such as Button, InputWebCreatorTools, WebTextarea,
+# SearchBar, Modal, Tabs, Switch, Dropdown (a selection), Radio, Checkbox, Tooltip or Slider. A menu role may have no
+# one replacement. Live regions and landmarks (status, alert, group, region) are not widgets.
 WIDGET_ROLE = re.compile(
     r'(?<![\w-])role\s*=\s*\{?\s*([\'"`])(?:alertdialog|button|checkbox|combobox|dialog|listbox|menu|menuitem|'
     r'menuitemcheckbox|menuitemradio|option|radio|radiogroup|searchbox|slider|switch|tab|tablist|tabpanel|textbox|'

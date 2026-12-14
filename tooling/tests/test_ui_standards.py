@@ -1,6 +1,7 @@
 import json
 import importlib.util
 import posixpath
+import re
 import subprocess
 import sys
 import tempfile
@@ -410,6 +411,14 @@ class TokensReportTest(unittest.TestCase):
                     'const t = `a // b`; const d = <div role="switch" />\n'
                     "const e = <div role={'listbox'} />\n")
         self.assertEqual(ui_standards.control_count(literals), 4)
+
+    def test_control_count_roles_are_the_ones_the_standard_lists(self):
+        # docs/ui-standards.md names the widget roles the count reads; the two lists change together.
+        counted = set(re.search(r'\(\?:([a-z|]+)\)\\1', ui_standards.WIDGET_ROLE.pattern).group(1).split('|'))
+        doc = (ui_standards.ROOT / 'docs' / 'ui-standards.md').read_text(encoding='utf-8')
+        bullet = next(line for line in doc.splitlines() if '--control-ceiling`, the same check' in line)
+        listed = set(re.findall(r'`([a-z]+)`', re.search(r'hand-built widget role \(([^)]*)\)', bullet).group(1)))
+        self.assertEqual(listed, counted)
 
     def test_control_path_skips_tests_fixtures_stories_and_other_files(self):
         root = ui_standards.CONTROL_PATHS[0]
