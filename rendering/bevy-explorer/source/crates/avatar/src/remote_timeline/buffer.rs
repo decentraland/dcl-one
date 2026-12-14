@@ -176,6 +176,23 @@ impl SampleBuffer {
         let index = self
             .entries
             .partition_point(|e| e.sample.server_secs <= sample.server_secs - DUPLICATE_SECS);
+        if sample.kind == SampleKind::Change {
+            // A change states where the body was and how it moved. The rest of its pose is the
+            // later state's, which may have left the ground or landed since: the change keeps
+            // the movement state of the state it follows, so it steps nothing of its own.
+            let same_tick = self
+                .entries
+                .get(index)
+                .filter(|e| e.sample.server_secs < sample.server_secs + DUPLICATE_SECS);
+            let before = same_tick.or_else(|| self.entries.get(index.checked_sub(1)?));
+            if let Some(before) = before.map(|e| e.sample.pose) {
+                let pose = &mut entry.sample.pose;
+                pose.grounded = before.grounded;
+                pose.jump_count = before.jump_count;
+                pose.announced = before.announced;
+                pose.movement_blend = before.movement_blend;
+            }
+        }
         let outcome = if let Some(kept) = self
             .entries
             .get(index)
@@ -446,6 +463,45 @@ pub(super) mod tests {
         assert_eq!(buffer.insert(emote), Inserted::Duplicate);
         assert_eq!(times(&buffer), [0.1, 0.2002, 0.3]);
         assert!((buffer.points()[1].yaw - 1.0).abs() < 1e-6);
+    }
+
+    /// The state of a clip change comes filled from the state its delta leads to, which has left
+    /// the ground since. It keeps the movement state of the state before it, so the take-off
+    /// lies between it and the delta's own state, and the change's position and velocity stand.
+    #[test]
+    fn a_change_keeps_the_movement_state_of_the_state_before_it() {
+        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let ground = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X, true);
+        let jumped = Pose {
+            jump_count: 1,
+            announced: Announced::Jump,
+            movement_blend: Some(3.0),
+            ..moving(Vec3::new(0.1, 0.4, 0.0), Vec3::new(1.0, 5.0, 0.0), false)
+        };
+        buffer.insert(sample(10.0, SampleKind::Delta, ground(0.0)));
+        buffer.insert(sample(10.1, SampleKind::Delta, jumped));
+        let change = Pose {
+            position: Vec3::new(0.02, 0.0, 0.0),
+            velocity: Some(Vec3::X),
+            ..jumped
+        };
+        assert_eq!(
+            buffer.insert(sample(10.02, SampleKind::Change, change)),
+            Inserted::Reordered
+        );
+
+        let [before, changed, after] = buffer.points() else {
+            panic!("{:?}", buffer.points());
+        };
+        assert_eq!(changed.position, change.position);
+        assert_eq!(changed.velocity, Some(Vec3::X));
+        assert_eq!(
+            (changed.grounded, changed.jump_count, changed.announced),
+            (before.grounded, before.jump_count, before.announced)
+        );
+        assert_eq!(changed.movement_blend, before.movement_blend);
+        assert!(!after.grounded);
+        assert_eq!(after.jump_count, 1);
     }
 
     /// The later state of one tick replaces the earlier, a full state or a delta alike.

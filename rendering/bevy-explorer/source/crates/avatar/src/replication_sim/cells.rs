@@ -464,7 +464,14 @@ fn print_cell(
     net: &Net,
     runs: &[(u64, Frames)],
 ) -> (Metrics, String) {
-    let m = measure_cell(scenario, net, runs, || CurrentReceiver::new(SOURCE_WALLET));
+    let m = measure_cell(scenario, net, runs, || {
+        let receiver = CurrentReceiver::new(SOURCE_WALLET);
+        if scenario.clips_over_pulse {
+            receiver.with_pulse_clips()
+        } else {
+            receiver
+        }
+    });
     let bar = bar(net);
     let mut missed = misses(&m, bar, 0.0);
     missed.sort_by_key(|(miss, _, _)| *miss);
@@ -591,6 +598,15 @@ cells! {
     jog_scene_n5_pulse_late: Scenario::jog_start_stop(true), Net::N5_PULSE_LATE => [Latency(175.0), ClipMismatch(4.48), WeightsP95(0.688), ClipOffset(222.2)];
     jog_scene_n6: Scenario::jog_start_stop(true), Net::N6 => [ClipOffset(208.3)];
 
+    jog_scene_pulse_clean: Scenario::jog_start_stop(true).over_pulse(), Net::N0 => [Latency(185.0), ClipOffset(66.7)];
+    jog_scene_pulse_n1: Scenario::jog_start_stop(true).over_pulse(), Net::N1 => [Latency(160.0), ClipOffset(83.3)];
+    jog_scene_pulse_n2: Scenario::jog_start_stop(true).over_pulse(), Net::N2 => [WeightsP95(0.625), ClipOffset(83.3)];
+    jog_scene_pulse_n3: Scenario::jog_start_stop(true).over_pulse(), Net::N3 => [Latency(190.0), WeightsP95(0.417), ClipOffset(266.7)];
+    jog_scene_pulse_n4: Scenario::jog_start_stop(true).over_pulse(), Net::N4 => [Latency(200.0), PosP95(207.5)];
+    jog_scene_pulse_n5_livekit_late: Scenario::jog_start_stop(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0), ClipOffset(83.3)];
+    jog_scene_pulse_n5_pulse_late: Scenario::jog_start_stop(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(175.0), ClipOffset(66.7)];
+    jog_scene_pulse_n6: Scenario::jog_start_stop(true).over_pulse(), Net::N6 => [Latency(175.0), PosP95(75.2), ClipOffset(100.0)];
+
     start_after_standing_clean: Scenario::start_after_standing(), Net::N0 => [Latency(185.0), WeightsP95(0.375), ClipOffset(333.3), MissedChanges(1.0)];
     start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency(160.0), WeightsP95(0.375), ClipOffset(333.3), MissedChanges(2.0)];
     start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [Latency(180.0), ClipMismatch(10.1), WeightsP95(0.583), ClipOffset(300.0), MissedChanges(1.0)];
@@ -638,6 +654,12 @@ cells! {
     jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [Peak(13.9), WeightsP95(0.479), ClipOffset(145.8)];
     jump_running_scene_n5_livekit_late: Scenario::jump_running(true), Net::N5_LIVEKIT_LATE => [Latency(160.0), WeightsP95(0.500), ClipOffset(133.3)];
     jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [Latency(170.0), ClipMismatch(13.2), WeightsP95(1.00), ClipOffset(233.3)];
+
+    jump_running_scene_pulse_clean: Scenario::jump_running(true).over_pulse(), Net::N0 => [Latency(180.0), ClipOffset(66.7)];
+    jump_running_scene_pulse_n1: Scenario::jump_running(true).over_pulse(), Net::N1 => [Latency(160.0), ClipOffset(83.3)];
+    jump_running_scene_pulse_n2: Scenario::jump_running(true).over_pulse(), Net::N2 => [Latency(175.0), WeightsP95(0.625)];
+    jump_running_scene_pulse_n5_livekit_late: Scenario::jump_running(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0), ClipOffset(83.3)];
+    jump_running_scene_pulse_n5_pulse_late: Scenario::jump_running(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(170.0), WeightsP95(0.333), ClipOffset(66.7)];
 
     double_jump_clean: Scenario::double_jump(), Net::N0 => [Latency(170.0), Peak(15.3), Jerks(1.0), WeightsP95(0.444), ClipOffset(69.4)];
     double_jump_n1: Scenario::double_jump(), Net::N1 => [Latency(170.0), Peak(9.00), Jerks(3.0), WeightsP95(0.375), ClipOffset(66.7)];
