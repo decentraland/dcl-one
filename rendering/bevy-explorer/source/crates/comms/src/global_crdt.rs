@@ -14,7 +14,8 @@ use common::{
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay, EMOTE_TRANSITION_SECONDS,
+        PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
 };
@@ -38,6 +39,7 @@ use dcl_types::{
 
 use crate::{
     chat_reaction::{canonical_message_id, received_emoji, ChatReactionEvent},
+    pulse::PulseReceipt,
     scene_rooms::SceneRooms,
     scene_topics::SceneTopicRouter,
     Transport, TransportType,
@@ -192,6 +194,8 @@ pub enum PlayerMessage {
         /// Server tick in seconds. `f64`, and carried beside the `rfc4::Movement` rather than in
         /// its proto `float` timestamp, which is too narrow for an absolute millisecond tick.
         timestamp: f64,
+        /// How and when the state came in; `None` from a source that does not say.
+        receipt: Option<PulseReceipt>,
     },
     /// Pulse-decoded emote start, delivered natively for the same reason as
     /// [`PlayerMessage::Movement`]: an rfc4 `PlayerEmote` on a byte transport is a duplicate to be
@@ -226,11 +230,13 @@ impl std::fmt::Debug for PlayerMessage {
                 movement,
                 teleport,
                 timestamp,
+                receipt,
             } => f
                 .debug_struct("Movement")
                 .field("movement", movement)
                 .field("teleport", teleport)
                 .field("timestamp", timestamp)
+                .field("receipt", receipt)
                 .finish(),
             Self::EmoteStart {
                 urn,
@@ -333,6 +339,11 @@ impl GlobalCrdtState {
             realm_bounds: (IVec2::MAX, IVec2::MIN),
             localizers: Default::default(),
         }
+    }
+
+    /// The entity of the player with `address` in this context.
+    pub fn player(&self, address: &Address) -> Option<Entity> {
+        self.lookup.get_by_left(address).copied()
     }
 }
 
@@ -569,6 +580,19 @@ impl ForeignPlayer {
             .try_insert(PlayerAddress(address));
     }
 
+    /// Whether the local user may see the player's avatar, the Max Avatars cap aside: not blocked
+    /// or banned, not hidden by a scene's modifier area, and on a Pulse transport that still
+    /// exists. The player's visibility and the cap's count both ask it, so a player hidden for
+    /// one of these never takes a slot from one that would show.
+    pub fn is_shown_apart_from_cap(
+        &self,
+        moderated: bool,
+        modifiers: &PlayerModifiers,
+        transports: &Query<&Transport>,
+    ) -> bool {
+        !moderated && !modifiers.hide && self.has_pulse_transport(transports)
+    }
+
     /// Whether the player belongs to a Pulse transport that still exists.
     pub fn has_pulse_transport(&self, transports: &Query<&Transport>) -> bool {
         self.transports.iter().any(|&entity| {
@@ -599,12 +623,19 @@ pub struct NearbyPanning {
     pub strength: f32,
 }
 
+impl NearbyPanning {
+    /// How far a voice at one side is moved from the centre, 0 to 1. Measured from the player,
+    /// anyone beside you is fully to one side at any distance, and at 1 the far ear would hear
+    /// nothing.
+    pub const DEFAULT_STRENGTH: f32 = 0.75;
+}
+
 impl Default for NearbyPanning {
     fn default() -> Self {
         Self {
             spatialize: true,
             smooth: false,
-            strength: 1.0,
+            strength: Self::DEFAULT_STRENGTH,
         }
     }
 }
@@ -659,14 +690,12 @@ impl LocalAudioSource {
 
 /// A positional update for a foreign player from the Pulse-decoded movement stream. Position only;
 /// scene-driven animation travels separately as [`PlayerSceneAnimEvent`].
-#[derive(Event)]
+#[derive(Event, Clone)]
 pub struct PlayerPositionEvent {
     pub player: Entity,
-    /// Local receive time (`time.elapsed_secs_f64()`) — drives the interpolation catch-up window.
-    pub time: f64,
     /// The source clock for this update, in seconds: the Pulse server tick, or the sender's own
-    /// clock on the LiveKit path. Only ever compared against a previous value from the same
-    /// source, to reject reordered/duplicate packets.
+    /// clock on the LiveKit path. Remote avatar playback orders the states of one source by it and
+    /// plays them on it.
     ///
     /// `f64` because a Pulse tick is absolute milliseconds (~2.4e9). In `f32` that has a 256ms
     /// quantum, so consecutive deltas collapse onto one value and the strictly-newer gate drops
@@ -677,23 +706,39 @@ pub struct PlayerPositionEvent {
     pub rotation: DclQuat,
     pub velocity: Vec3,
     pub grounded: Option<bool>,
-    /// MoveKind inferred from the packet, first match wins:
-    ///   - `glide_state` is `OPENING_PROP` or `GLIDING`, or `CLOSING_PROP` in the air → `Glide`
-    ///   - `jump_count >= 2` → `DoubleJump`
-    ///   - `jump_count == 1`, `is_jumping` or `is_long_jump` → `Jump`
-    ///
-    /// `None` means no movement-state indicator — the velocity fallback picks. Drives `jump_time`
-    /// and the matching emote (DoubleJump / Glide) on foreign avatars; a Jump after DoubleJump or
-    /// Glide continues the fall (see `foreign_dynamics::apply_remote_move_kind`).
-    pub remote_move_kind: Option<MoveKind>,
+    /// The sender's jump count as sent: 1 after a jump until the ground, 2 in an air jump or a
+    /// glide. Some senders keep it on the ground after landing.
+    pub jump_count: u32,
+    pub glide_state: rfc4::movement::GlideState,
+    /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
+    pub jumping: bool,
+    /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
+    /// On Pulse's far tier it is the value of the last nearer state.
+    pub movement_blend: f32,
     /// This update is a discontinuous reposition, such as a Pulse `TeleportPerformed` or the
     /// first snapshot for a newly observed join. The avatar snaps to this position.
     pub teleport: bool,
     /// Per-axis ± box the true position lies within (the position quantization half-step). `ZERO`
-    /// for precise sources (LiveKit, full-state snapshots); set only by the Pulse delta receiver,
-    /// where position arrives quantized. `foreign_dynamics` dead-reckons inside this box instead of
-    /// snapping to `translation`, so a slowly-moving peer doesn't jitter on the quantization grid.
+    /// for precise sources (LiveKit); set by the Pulse receiver on every state, where position
+    /// arrives quantized. Remote avatar playback resolves the position inside this
+    /// box instead of taking `translation`, so a slowly-moving peer doesn't jitter on the grid.
     pub precision: Vec3,
+    /// For a Pulse state: its kind, sequence and clock epoch, and when the transport read it.
+    /// `None` from a source that does not say; playback then reads `timestamp` as the sender's
+    /// own clock and the frame's real time as the receive time.
+    pub receipt: Option<PulseReceipt>,
+}
+
+impl PlayerPositionEvent {
+    /// The movement state this update announces (see [`remote_move_kind`]).
+    pub fn move_kind(&self) -> Option<MoveKind> {
+        remote_move_kind(
+            self.glide_state,
+            self.jump_count,
+            self.jumping,
+            self.grounded.unwrap_or(true),
+        )
+    }
 }
 
 /// Scene-driven animation state for a foreign player, decoded from the standalone
@@ -795,21 +840,30 @@ fn prune_player_map<V>(
     }
 }
 
-/// The movement state a movement packet announces, `None` when it announces none.
+/// The movement state a movement packet announces, `None` when it announces none; first match
+/// wins:
+///   - `glide_state` is `OPENING_PROP` or `GLIDING`, or `CLOSING_PROP` in the air → `Glide`
+///   - `jump_count >= 2` in the air → `DoubleJump`
+///   - `jump_count == 1`, `is_jumping` or `is_long_jump` → `Jump`
+///
+/// Remote avatar playback applies it when its playhead reaches the packet: it drives the
+/// take-off and the matching clip (DoubleJump / Glide); a Jump after DoubleJump or Glide continues
+/// the fall.
 pub(crate) fn remote_move_kind(
     glide_state: rfc4::movement::GlideState,
-    jump_count: i32,
+    jump_count: u32,
     jumping: bool,
     grounded: bool,
 ) -> Option<MoveKind> {
     use rfc4::movement::GlideState::{ClosingProp, Gliding, OpeningProp};
     // Glide is checked before DoubleJump because senders keep `jump_count` at its last value
     // (usually 2) through the whole glide, closing included, so the DoubleJump-first ordering
-    // would mask the glide. A glider closing on the ground is the landing, not a glide.
+    // would mask the glide. A glider closing on the ground is the landing, not a glide, and a
+    // count some senders keep on the ground after an air jump is no air jump.
     match (glide_state, jump_count, jumping) {
         (OpeningProp | Gliding, _, _) => Some(MoveKind::Glide),
         (ClosingProp, _, _) if !grounded => Some(MoveKind::Glide),
-        (_, c, _) if c >= 2 => Some(MoveKind::DoubleJump),
+        (_, c, _) if c >= 2 && !grounded => Some(MoveKind::DoubleJump),
         (_, 1, _) | (_, _, true) => Some(MoveKind::Jump),
         _ => None,
     }
@@ -823,27 +877,16 @@ fn apply_foreign_movement(
     m: &rfc4::Movement,
     entity: Entity,
     scene_id: SceneEntityId,
-    now: f64,
     timestamp: f64,
     teleport: bool,
+    receipt: Option<PulseReceipt>,
     commands: &mut Commands,
     state: &mut GlobalCrdtState,
     position_events: &mut EventWriter<PlayerPositionEvent>,
 ) {
     debug!("movement data: {m:?}");
-    commands.entity(entity).try_insert((
-        HeadSync {
-            yaw_deg: m.head_yaw,
-            pitch_deg: m.head_pitch,
-            yaw_enabled: m.head_ik_yaw_enabled,
-            pitch_enabled: m.head_ik_pitch_enabled,
-        },
-        PointAtSync {
-            target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
-            is_pointing: m.is_pointing_at,
-        },
-    ));
-    let event = position_event(m, entity, now, timestamp, teleport);
+    commands.entity(entity).try_insert(movement_sync(m));
+    let event = position_event(m, entity, timestamp, teleport, receipt);
     let dcl_transform = DclTransformAndParent {
         translation: event.translation,
         rotation: event.rotation,
@@ -859,14 +902,31 @@ fn apply_foreign_movement(
     position_events.write(event);
 }
 
+/// The head and pointing a foreign player's [`rfc4::Movement`] sets on its avatar, inserted from
+/// every movement as it arrives.
+pub fn movement_sync(m: &rfc4::Movement) -> (HeadSync, PointAtSync) {
+    (
+        HeadSync {
+            yaw_deg: m.head_yaw,
+            pitch_deg: m.head_pitch,
+            yaw_enabled: m.head_ik_yaw_enabled,
+            pitch_enabled: m.head_ik_pitch_enabled,
+        },
+        PointAtSync {
+            target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
+            is_pointing: m.is_pointing_at,
+        },
+    )
+}
+
 /// The [`PlayerPositionEvent`] a foreign player's [`rfc4::Movement`] gives `foreign_dynamics`:
-/// `now` is the local receive time and `timestamp` the source clock, in seconds (see the event).
+/// `timestamp` is the source clock, in seconds (see the event).
 pub fn position_event(
     m: &rfc4::Movement,
     player: Entity,
-    now: f64,
     timestamp: f64,
     teleport: bool,
+    receipt: Option<PulseReceipt>,
 ) -> PlayerPositionEvent {
     let pos = Vec3::new(m.position_x, m.position_y, -m.position_z);
     let vel = Vec3::new(m.velocity_x, m.velocity_y, -m.velocity_z);
@@ -874,13 +934,7 @@ pub fn position_event(
     // SceneDrivenAnimation packet and is applied in `foreign_dynamics`, so the
     // transform other clients read (and this CRDT entry) stays the bare yaw.
     let rot = Quat::from_rotation_y(-m.rotation_y / 360.0 * TAU);
-    let remote_move_kind = remote_move_kind(
-        m.glide_state(),
-        m.jump_count,
-        m.is_jumping || m.is_long_jump,
-        m.is_grounded,
-    );
-    // Set only by the Pulse delta receiver; absent (→ ZERO, exact) for LiveKit and full-state.
+    // Set for every Pulse state; absent (→ ZERO, exact) for LiveKit.
     // A symmetric ± box, so the z-axis negation above doesn't affect it.
     let precision = m
         .position_precision
@@ -889,15 +943,18 @@ pub fn position_event(
         .unwrap_or(Vec3::ZERO);
     PlayerPositionEvent {
         player,
-        time: now,
         timestamp,
         translation: DclTranslation::from_bevy_translation(pos),
         rotation: DclQuat::from_bevy_quat(rot),
         velocity: vel,
         grounded: Some(m.is_grounded),
-        remote_move_kind,
+        jump_count: m.jump_count.max(0) as u32,
+        glide_state: m.glide_state(),
+        jumping: m.is_jumping || m.is_long_jump,
+        movement_blend: m.movement_blend_value,
         teleport,
         precision,
+        receipt,
     }
 }
 
@@ -1142,13 +1199,14 @@ pub fn process_transport_updates(
                             movement,
                             teleport,
                             timestamp,
+                            receipt,
                         } => apply_foreign_movement(
                             &movement,
                             entity,
                             scene_id,
-                            time.elapsed_secs_f64(),
                             timestamp,
                             teleport,
+                            receipt,
                             &mut commands,
                             &mut state,
                             &mut position_events,
@@ -1765,6 +1823,23 @@ pub fn acceptable_emote_urn(urn: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A speaker fully to one side is placed at three quarters of the way, not the edge, by
+    /// default, and a full-strength setting still reaches the edge.
+    #[test]
+    fn voices_pan_at_three_quarter_strength_by_default() {
+        let settings = NearbyPanning::default();
+        assert_eq!(settings.strength, 0.75);
+        let mut pan = VoicePan::default();
+        assert_eq!(pan.update(1.0, &settings, 0.0), 0.875);
+        assert_eq!(pan.update(0.0, &settings, 0.0), 0.125);
+        assert_eq!(pan.update(0.5, &settings, 0.0), 0.5);
+        let full = NearbyPanning {
+            strength: 1.0,
+            ..Default::default()
+        };
+        assert_eq!(pan.update(1.0, &full, 0.0), 1.0);
+    }
+
     #[derive(Resource, Default)]
     struct Doomed(Option<String>);
 
@@ -1836,6 +1911,25 @@ mod tests {
         assert_eq!(kind(ClosingProp, 2, false), Some(MoveKind::Glide));
         // closing it on landing is the landing
         assert_eq!(remote_move_kind(ClosingProp, 0, false, true), None);
+    }
+
+    /// Some senders keep the jump count of an air jump after they land. On the ground it is no
+    /// air jump, while a count that goes from 0 to 2 within one tick, in the air, still is.
+    #[test]
+    fn a_jump_count_of_two_on_the_ground_is_no_double_jump() {
+        use rfc4::movement::GlideState::PropClosed;
+        for count in [2, 3] {
+            assert_eq!(remote_move_kind(PropClosed, count, false, true), None);
+            assert_eq!(
+                remote_move_kind(PropClosed, count, false, false),
+                Some(MoveKind::DoubleJump)
+            );
+        }
+        // a jump announced on the ground stays a jump: its clip may start before the feet leave
+        assert_eq!(
+            remote_move_kind(PropClosed, 1, false, true),
+            Some(MoveKind::Jump)
+        );
     }
 
     #[test]
@@ -2681,6 +2775,58 @@ mod tests {
         assert_eq!(raised[0].sender, player);
         // its bounds are the reader's to enforce: the event carries what the peer sent
         assert_eq!(raised[0].reaction, reaction);
+    }
+
+    /// A Pulse state reaches `foreign_dynamics` with the receipt the decoder gave it: the time the
+    /// transport read it, not the time of the frame that applies it. Its gait blend rides along.
+    #[test]
+    fn a_pulse_movement_keeps_the_time_the_transport_read_it() {
+        use bevy::platform::time::Instant;
+        use std::time::Duration;
+
+        let (mut app, context) = presence_app();
+        let transport = spawn_transport(&mut app, context);
+        let startup = Instant::now();
+        let receipt = PulseReceipt {
+            kind: crate::pulse::PulseSampleKind::ResyncReply,
+            seq: 6,
+            clock_epoch: 2,
+            received_at: startup + Duration::from_millis(1250),
+        };
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .try_send(
+                PlayerUpdate {
+                    transport_id: transport,
+                    message: PlayerMessage::Movement {
+                        movement: Box::new(rfc4::Movement {
+                            movement_blend_value: 2.5,
+                            ..Default::default()
+                        }),
+                        teleport: false,
+                        timestamp: 3.0,
+                        receipt: Some(receipt),
+                    },
+                    address: Address::repeat_byte(0xab),
+                }
+                .into(),
+            )
+            .unwrap();
+        app.update();
+
+        let events = app
+            .world()
+            .resource::<Events<PlayerPositionEvent>>()
+            .iter_current_update_events()
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].receipt, Some(receipt));
+        assert_eq!(events[0].movement_blend, 2.5);
+        // on the scale `Time<Real>` counts its elapsed time on
+        let real = Time::<bevy::time::Real>::new(startup);
+        assert_eq!(receipt.received_secs(&real), 1.25);
     }
 
     /// A room member that sends no data stays present on the room it joined, and avatar state
