@@ -3299,6 +3299,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             reader: svc.reader(),
             locks: svc.locks(),
             grantLockHeld: true,
+            // The relay's setting this purchase reads (its rail's): with the relay off, no exact approve goes or goes again.
+            gasless: rail.gasless,
             // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's
             // lock: a CANCEL meanwhile leaves no grant, and neither does a split of this item held by another purchase or
             // another item's split that may still spend the allowance (an exact approve would take its MANA from under it).
