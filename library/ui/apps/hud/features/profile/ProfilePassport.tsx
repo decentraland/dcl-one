@@ -7,11 +7,12 @@
 
 import {
   Button,
-  CloseButton,
   CopyFeedback,
   DclLogo,
   EmptyState,
   FriendCTA,
+  GeneralCloseThick,
+  GeneralExternalLink,
   GeneralLink,
   MaskIcon,
   ProgressBar,
@@ -23,13 +24,18 @@ import {
   type FriendCTALabels
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Avatar, BlockUserIcon, Check, Chip, ColorPicker, ContextMenu, ControlButton, Copy, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
+import { Avatar, BlockUserIcon, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, ReportFlag, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
 import giftIcon from '../../assets/gifting/gift.png'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import callIcon from '../../assets/voice/call.png'
+import chatIcon from '../../assets/passport/chat.png'
+import colorIcon from '../../assets/passport/color.png'
+import copyIcon from '../../assets/passport/copy.png'
+import emptyCreationsIcon from '../../assets/passport/empty-creations.png'
+import emptyPhotosIcon from '../../assets/passport/empty-photos.png'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { track } from '@explorer-core/lib/analytics'
-import { fetchCreations, inWorldShopItem, marketplaceUrl, type CreationItem, type Creations } from '@explorer-core/features/shop/shopApi'
+import { fetchCatalogItemsByUrn, fetchCreations, inWorldShopItem, marketplaceUrl, type CreationItem, type Creations } from '@explorer-core/features/shop/shopApi'
 import { nativeProfileImage } from '@hud-host'
 import { useRetriedPicture } from '../../design/Avatar'
 import { CategoryIcon } from '../backpack/categoryIcons'
@@ -93,13 +99,13 @@ const FRIEND_LABELS: Partial<FriendCTALabels> = {
 const ACCEPT_LABELS: Partial<FriendCTALabels> = { ...FRIEND_LABELS, add: 'ACCEPT FRIEND' }
 
 // The shared copy control says the result to assistive technology; the notice beside the button is the passport's.
-function CopyButton({ value, label, copied }: { value: string; label: string; copied: string }): React.JSX.Element {
+function CopyButton({ value, label, copied }: { value: string; label: 'name' | 'address'; copied: string }): React.JSX.Element {
   return (
     <CopyFeedback value={value} showTooltip={false} durationMs={COPIED_MS} copiedLabel={copied}>
       {(copy, state) => (
         <>
-          <button type="button" className={styles.copy} title={`Copy ${label}`} onClick={copy}>
-            <Copy size={17} strokeWidth={1.7} />
+          <button type="button" className={label === 'address' ? `${styles.copy} ${styles.copyAddress}` : styles.copy} title={`Copy ${label}`} onClick={copy}>
+            <MaskIcon src={copyIcon} size={17} />
           </button>
           {state === 'copied' && (
             <span className={styles.copied} aria-hidden="true">
@@ -289,43 +295,104 @@ function defaultTier(badge: Badge): string | undefined {
   return (reached != null && reached.length > 0 ? reached[reached.length - 1] : badge.tiers?.[0])?.id
 }
 
-// Read-only item tiles, 6 per row like unity-explorer's passport, drawn with the Shop's own card (ShopCard),
-// so an item looks the same here as in the Shop. No equip affordance (this is someone else's passport, or a
-// view-only summary of your own): hovering or focusing a card swaps its rarity and price for its SHOP
-// action, inside the card. SHOP opens the item in the in-world Shop where this host has one, else its shop
-// page. The page link is resolved by the bridge (it needs the item's on-chain contract + item id); items
-// with no listing — base wearables and emotes — simply have no action.
+// Read-only item tiles, 6 per row, drawn with the Shop's card in its tile look (ShopCard). No equip
+// affordance (this is someone else's passport, or a view-only summary of your own). A card whose item has
+// a listing lifts on hover or focus and shows, under it, BUY with its Credits price and a link to its page
+// while it is on primary sale (the card then wears the ON SALE ribbon), else VIEW. Where this host has an
+// in-world Shop that lists the item, picking the card and VIEW open the item there (in Wearables or Emotes),
+// and BUY opens its purchase right over the passport where the host can buy there, else opens it in the Shop
+// too; elsewhere BUY and VIEW are its page. The page link is resolved by the bridge (it needs the item's
+// on-chain contract + item id); items with no listing, base wearables and emotes, have no action and do not
+// lift, and an equipped one of them still plays on the avatar when picked.
 type EquippedTile = {
   key: string
   name?: string
   thumbnail?: string
   rarity?: string
   categoryIcon: React.ReactNode
-  /** A Credits price (a creation on primary sale). */
+  /** On primary sale: BUY and the ribbon. */
+  onSale?: boolean
+  /** Its Credits price while on sale. */
   credits?: number
-  shop?: { label: string } & ({ open: () => void } | { url: string })
+  /** Where it is sold: its page, the in-world Shop on it where the host offers that, and its purchase over the
+   *  passport where the host can buy there. */
+  shop?: { url: string; open?: () => void; buy?: (input: 'pointer' | 'keyboard') => void }
   /** What picking the card does (an equipped emote's plays it on the avatar), and its name. */
   pick?: { run: () => void; label: string }
 }
 
-/** Opens an item (its urn) in the in-world Shop: its panel beside the Shop, tried on. */
-type ShopItemOpener = (urn: string) => void
+/** Which of the Shop's catalogues an item is in. */
+type ItemKind = 'wearable' | 'emote'
+/** Opens an item (its urn) in the in-world Shop: its panel beside Wearables or Emotes, tried on. */
+type ShopItemOpener = (urn: string, kind: ItemKind) => void
+/** Opens an item's purchase (its urn) over the passport; `input` is how BUY was pressed. */
+type ShopItemBuyer = (urn: string, kind: ItemKind, input: 'pointer' | 'keyboard') => void
 
-// A tile's SHOP: the in-world Shop on the item where the host offers it and lists the item (a Polygon
-// collection item), else the item's page. Only where the item has a listing to point at.
-const shopAction = (urn: string, url: string | undefined, onShopItem?: ShopItemOpener, label = 'Shop'): EquippedTile['shop'] =>
-  url == null ? undefined : onShopItem != null && inWorldShopItem(urn) ? { label, open: () => onShopItem(urn) } : { label, url }
+/** What the passport's Shop actions reach: the in-world Shop, and the purchase over the passport. Either may be absent. */
+type ShopActions = { open?: ShopItemOpener; buy?: ShopItemBuyer }
 
-const wearableTile = (w: Wearable, onShopItem?: ShopItemOpener): EquippedTile => ({
+// Where a tile's item is sold: the in-world Shop on the item where the host offers it and lists the item (a
+// Polygon collection item), its purchase over the passport where the host can buy there too, and the item's
+// page. Only where the item has a listing to point at.
+const shopAction = (urn: string, kind: ItemKind, url: string | undefined, actions: ShopActions): EquippedTile['shop'] => {
+  if (url == null) return undefined
+  const { open, buy } = actions
+  if (open == null || !inWorldShopItem(urn)) return { url }
+  return { url, open: () => open(urn, kind), ...(buy != null ? { buy: (input: 'pointer' | 'keyboard') => buy(urn, kind, input) } : {}) }
+}
+
+/** How a button was pressed: a pointer click counts its clicks; Enter or Space on a focused button counts none. */
+const pressedWith = (e: { detail: number }): 'pointer' | 'keyboard' => (e.detail === 0 ? 'keyboard' : 'pointer')
+
+/** An item's primary sale as the catalogue lists it. */
+type ItemSale = { credits?: number }
+
+/** A tile's sale fields: on sale, and the price when it has one in Credits. */
+const saleOf = (item: Pick<CreationItem, 'isOnSale' | 'priceCredits'>): ItemSale | undefined =>
+  item.isOnSale ? { credits: (item.priceCredits ?? 0) > 0 ? item.priceCredits : undefined } : undefined
+
+const NO_SALES: ReadonlyMap<string, ItemSale> = new Map()
+
+/** Which of these items (lower-case urns) are on primary sale, from one catalogue request per set. Empty while
+ *  it loads and when it fails, so a card stays VIEW; a failure that is not this hook's own abort is logged. */
+function useItemSales(urns: string[]): ReadonlyMap<string, ItemSale> {
+  const key = urns.join(',')
+  const [read, setRead] = useState<{ key: string; sales: ReadonlyMap<string, ItemSale> }>()
+  useEffect(() => {
+    if (key === '') return
+    const ctl = new AbortController()
+    fetchCatalogItemsByUrn(key.split(','), ctl.signal).then(
+      (rows) => {
+        // A reply that lands after the set changed belongs to the old request.
+        if (ctl.signal.aborted) return
+        const sales = new Map<string, ItemSale>()
+        for (const row of rows) {
+          const sale = saleOf(row)
+          if (sale != null) sales.set(row.urn.toLowerCase(), sale)
+        }
+        setRead({ key, sales })
+      },
+      (e: unknown) => {
+        if (!ctl.signal.aborted) console.warn('[passport] sale state of the equipped items not read', e)
+      }
+    )
+    return () => ctl.abort()
+  }, [key])
+  return read?.key === key ? read.sales : NO_SALES
+}
+
+const wearableTile = (w: Wearable, actions: ShopActions, sale?: ItemSale): EquippedTile => ({
   key: w.urn,
   thumbnail: w.thumbnail ?? catalystThumbUrl(w.urn),
   name: w.name,
   rarity: w.rarity,
-  shop: shopAction(w.urn, w.shopUrl, onShopItem),
+  shop: shopAction(w.urn, 'wearable', w.shopUrl, actions),
+  onSale: sale != null,
+  credits: sale?.credits,
   categoryIcon: <CategoryIcon category={w.category} size={15} />
 })
 
-const emoteTile = (e: Emote, onPlay?: (urn: string) => void, onShopItem?: ShopItemOpener): EquippedTile => {
+const emoteTile = (e: Emote, onPlay: ((urn: string) => void) | undefined, actions: ShopActions, sale?: ItemSale): EquippedTile => {
   const tile = {
     // Keyed by slot too: the same emote can sit in more than one wheel slot (the equipped set is
     // deduped, the wheel isn't), and a duplicate key drops the second tile.
@@ -333,10 +400,45 @@ const emoteTile = (e: Emote, onPlay?: (urn: string) => void, onShopItem?: ShopIt
     thumbnail: e.thumbnail ?? catalystThumbUrl(e.urn),
     name: e.name,
     rarity: e.rarity,
-    shop: shopAction(e.urn, e.shopUrl, onShopItem),
+    shop: shopAction(e.urn, 'emote', e.shopUrl, actions),
+    onSale: sale != null,
+    credits: sale?.credits,
     categoryIcon: <Icon name="emotes" size={15} />
   }
   return onPlay != null ? { ...tile, pick: { run: () => onPlay(e.urn), label: `Play ${e.name}` } } : tile
+}
+
+/** A tile's actions: BUY and the link to its page while it is on sale, else VIEW. BUY buys over the passport where
+ *  the host can, else opens the item in the Shop like VIEW. Where the host has no in-world Shop for the item, BUY is a
+ *  link to that page too: the pair stays, so a card on sale reads the same on every host. */
+function TileActions({ tile, shop }: { tile: EquippedTile; shop: NonNullable<EquippedTile['shop']> }): React.JSX.Element {
+  const onSale = tile.onSale === true
+  const label = onSale ? 'Buy' : 'View'
+  const variant = onSale ? 'primary' : 'secondary'
+  const { buy, open } = shop
+  return (
+    <>
+      {onSale && buy != null ? (
+        <Button appearance="hud" variant={variant} size="card" onClick={(e) => buy(pressedWith(e))}>
+          {label}
+        </Button>
+      ) : open != null ? (
+        <Button appearance="hud" variant={variant} size="card" onClick={open}>
+          {label}
+        </Button>
+      ) : (
+        <Button appearance="hud" variant={variant} size="card" href={shop.url} target="_blank" rel="noopener">
+          {label}
+          {!onSale && <GeneralExternalLink size={20} aria-hidden="true" />}
+        </Button>
+      )}
+      {onSale && (
+        <Button appearance="hud" variant="secondary" size="cardIcon" href={shop.url} target="_blank" rel="noopener" aria-label={`Open ${tile.name ?? 'the item'} on the web`}>
+          <GeneralExternalLink size={20} aria-hidden="true" />
+        </Button>
+      )}
+    </>
+  )
 }
 
 function EquippedRow({ tiles }: { tiles: EquippedTile[] }): React.JSX.Element {
@@ -345,49 +447,44 @@ function EquippedRow({ tiles }: { tiles: EquippedTile[] }): React.JSX.Element {
       {tiles.map((t) => (
         <ShopCard
           key={t.key}
+          variant="tile"
           name={t.name ?? ''}
           image={t.thumbnail}
           rarity={t.rarity ?? 'base'}
           categoryIcon={t.categoryIcon}
-          price={t.credits != null ? <ShopCardPrice kind="credits" amount={String(t.credits)} /> : undefined}
-          onSelect={t.pick?.run}
-          selectLabel={t.pick?.label}
+          ribbon={t.shop != null && t.onSale === true ? 'On sale' : undefined}
+          price={t.shop != null && t.onSale === true && t.credits != null ? <ShopCardPrice kind="credits" coin amount={String(t.credits)} /> : undefined}
+          onSelect={t.shop?.open ?? t.pick?.run}
+          selectLabel={t.shop?.open != null ? `Open ${t.name ?? 'the item'} in the Shop` : t.pick?.label}
           headingLevel={3}
-          actions={
-            t.shop == null ? undefined : 'open' in t.shop ? (
-              <Button appearance="hud" size="sm" onClick={t.shop.open}>
-                {t.shop.label}
-              </Button>
-            ) : (
-              <Button appearance="hud" size="sm" href={t.shop.url} target="_blank" rel="noopener">
-                {t.shop.label}
-              </Button>
-            )
-          }
+          actions={t.shop == null ? undefined : <TileActions tile={t} shop={t.shop} />}
         />
       ))}
     </div>
   )
 }
 
-// The Creations tab's tiles, after unity-explorer's CreationsDetailsPassportModuleController: an item
-// on primary sale offers Buy with its Credits price, any other item View. Both open the item in the
-// in-world Shop where the host has one, else its shop page.
-const creationTile = (item: CreationItem, emote: boolean, onShopItem?: ShopItemOpener): EquippedTile => ({
-  key: item.urn || item.id,
-  thumbnail: item.thumbnail,
-  name: item.name,
-  rarity: item.rarity,
-  shop: shopAction(item.urn, item.url ? marketplaceUrl(item) : undefined, onShopItem, item.isOnSale ? 'Buy' : 'View'),
-  credits: item.isOnSale && (item.priceCredits ?? 0) > 0 ? item.priceCredits : undefined,
-  categoryIcon: emote ? <Icon name="emotes" size={15} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={15} />
-})
+// The Creations tab's tiles: an item on primary sale offers BUY with its Credits price, any other item
+// VIEW. Both open the item in the in-world Shop where the host has one, else its shop page.
+const creationTile = (item: CreationItem, emote: boolean, actions: ShopActions): EquippedTile => {
+  const sale = saleOf(item)
+  return {
+    key: item.urn || item.id,
+    thumbnail: item.thumbnail,
+    name: item.name,
+    rarity: item.rarity,
+    shop: shopAction(item.urn, emote ? 'emote' : 'wearable', item.url ? marketplaceUrl(item) : undefined, actions),
+    onSale: sale != null,
+    credits: sale?.credits,
+    categoryIcon: emote ? <Icon name="emotes" size={15} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={15} />
+  }
+}
 
 type CreationsLoad = { status: 'loading' } | { status: 'ready'; creations: Creations } | { status: 'error' }
 
 /** The Creations tab. Mounted only while the tab is open, so each visit loads afresh, like
  *  unity-explorer's passport. */
-function CreationsSection({ address, onShopItem }: { address: string; onShopItem?: ShopItemOpener }): React.JSX.Element {
+function CreationsSection({ address, actions }: { address: string; actions: ShopActions }): React.JSX.Element {
   const [load, setLoad] = useState<CreationsLoad>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -429,30 +526,22 @@ function CreationsSection({ address, onShopItem }: { address: string; onShopItem
   if (wearables.length === 0 && emotes.length === 0) {
     return (
       <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
-        <EmptyState
-          size="lg"
-          icon={
-            <span className={styles.emptyIcon}>
-              <Search size={34} />
-            </span>
-          }
-          title="There are no creations to show yet"
-        />
+        <EmptyState size="lg" className={`${styles.empty} ${styles.emptyCreations}`} icon={<MaskIcon src={emptyCreationsIcon} size={70} />} title="There are no creations to show yet" />
       </section>
     )
   }
   return (
-    <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow}`}>
+    <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow} ${styles.creationsCard}`}>
       {wearables.length > 0 && (
         <>
-          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables:</h2>
-          <EquippedRow tiles={wearables.map((w) => creationTile(w, false, onShopItem))} />
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables</h2>
+          <EquippedRow tiles={wearables.map((w) => creationTile(w, false, actions))} />
         </>
       )}
       {emotes.length > 0 && (
         <>
-          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Emotes:</h2>
-          <EquippedRow tiles={emotes.map((e) => creationTile(e, true, onShopItem))} />
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Emotes</h2>
+          <EquippedRow tiles={emotes.map((e) => creationTile(e, true, actions))} />
         </>
       )}
     </section>
@@ -499,7 +588,8 @@ export function ProfilePassport({
   avatar,
   avatarPending = false,
   onPlayEmote,
-  onShopItem
+  onShopItem,
+  onBuyItem
 }: {
   profile: Profile
   /** Relationship of the local user to this profile — drives the header friendship button. */
@@ -544,10 +634,14 @@ export function ProfilePassport({
   avatarPending?: boolean
   /** Makes the equipped emotes' tiles buttons that play them. */
   onPlayEmote?: (urn: string) => void
-  /** Opens an item in the in-world Shop (its panel beside the Shop, tried on): the tiles' SHOP does it
-   *  instead of linking to the item's page. Absent where the host has no in-world Shop. */
+  /** Opens an item in the in-world Shop (its panel beside Wearables or Emotes, tried on): picking a tile and its VIEW
+   *  do it instead of linking to the item's page. Absent where the host has no in-world Shop. */
   onShopItem?: ShopItemOpener
+  /** Opens an item's purchase over the passport: a tile's BUY does it, where the in-world Shop lists the item. Absent
+   *  where the host can't buy there, and BUY opens the item in the Shop instead. */
+  onBuyItem?: ShopItemBuyer
 }): React.JSX.Element {
+  const shopActions: ShopActions = { open: onShopItem, buy: onBuyItem }
   const [tab, setTab] = useState<Tab>(initialTab)
   const badgesReported = useRef(false)
   useEffect(() => {
@@ -737,6 +831,9 @@ export function ProfilePassport({
   const hasEmotes = (profile.equippedEmotes?.length ?? 0) > 0
   const hasEquipped = hasWearables || hasEmotes
   const hasOverview = hasBadges || hasAbout || hasEquipped
+  // The equipped items that have a listing: the catalogue says which of them are on sale.
+  const listedUrns = [...wearables, ...(profile.equippedEmotes ?? [])].filter((item) => item.shopUrl != null).map((item) => item.urn.toLowerCase())
+  const sales = useItemSales([...new Set(listedUrns)].sort())
 
   const showsBadge = tab === 'badges' && selectedBadge != null
   // the live avatar is hidden on the Badges tab, badge picked or not
@@ -780,9 +877,8 @@ export function ProfilePassport({
               {!claimed && tag && <span className={styles.tag}>{tag}</span>}
               {claimed && <VerifiedBadge size={16} />}
               {profile.official === true && (
-                <span className={styles.official}>
+                <span className={styles.official} role="img" aria-label="DCL Foundation" title="DCL Foundation">
                   <DclLogo size={16} />
-                  DCL Foundation
                 </span>
               )}
               <CopyButton value={claimed ? base : profile.name} label="name" copied="Name copied!" />
@@ -802,14 +898,27 @@ export function ProfilePassport({
               {/* A claimed name's colour, as unity-explorer offers it: own passport only, since an
                   unclaimed name always shows its derived colour. */}
               {canEdit && claimed && (
-                <ColorPicker label="Name color" value={nameColor} presets={NAME_COLOR_PRESETS} hueOnly swatch onChange={editing.pickNameColor} />
+                <span className={styles.nameColor}>
+                  <ColorPicker
+                    label="Name color"
+                    value={nameColor}
+                    presets={NAME_COLOR_PRESETS}
+                    hueOnly
+                    onChange={editing.pickNameColor}
+                    trigger={(button) => (
+                      <ControlButton className={styles.squareBtn} aria-pressed={undefined} {...button}>
+                        <MaskIcon src={colorIcon} size={20} />
+                      </ControlButton>
+                    )}
+                  />
+                </span>
               )}
             </div>
             <div className={styles.addrRow}>
               <span className={styles.addr}>{shortWallet(profile.address)}</span>
               <CopyButton value={profile.address} label="address" copied="User ID copied!" />
             </div>
-            {!isSelf && <MutualFriends list={mutuals} size={20} className={styles.mutual} />}
+            {!isSelf && <MutualFriends list={mutuals} size={20} countFirst className={styles.mutual} />}
           </div>
           <div className={styles.headActions}>
             {/* Tips open below: the panel clips at its top edge, which a tip above these buttons would cross. */}
@@ -824,7 +933,7 @@ export function ProfilePassport({
             {canTalk && onMessage != null && (
               <Tooltip appearance="hud" label="Chat" side="bottom">
                 <ControlButton className={styles.headIconBtn} aria-label="Chat" aria-pressed={undefined} onClick={() => onMessage(profile.address)}>
-                  <Message size={24} lines />
+                  <MaskIcon src={chatIcon} size={24} />
                 </ControlButton>
               </Tooltip>
             )}
@@ -856,7 +965,9 @@ export function ProfilePassport({
                 )}
               </div>
             )}
-            <CloseButton variant="filled" className={styles.close} onClick={onClose} />
+            <ControlButton className={`${styles.headIconBtn} ${styles.close}`} aria-label="Close" aria-pressed={undefined} onClick={onClose}>
+              <GeneralCloseThick size={30} className={styles.closeIcon} aria-hidden="true" />
+            </ControlButton>
           </div>
         </header>
 
@@ -952,10 +1063,15 @@ export function ProfilePassport({
                 </section>
                 )}
                 {hasEquipped && (
-                  <section className={styles.card}>
+                  <section className={`${styles.card} ${styles.equippedCard}`}>
                     {/* One grid, wearables then emotes. */}
                     <h2 className={styles.cardTitle}>Equipped Items</h2>
-                    <EquippedRow tiles={[...wearables.map((w) => wearableTile(w, onShopItem)), ...(profile.equippedEmotes ?? []).map((e) => emoteTile(e, avatarReady && showsAvatar ? onPlayEmote : undefined, onShopItem))]} />
+                    <EquippedRow
+                      tiles={[
+                        ...wearables.map((w) => wearableTile(w, shopActions, sales.get(w.urn.toLowerCase()))),
+                        ...(profile.equippedEmotes ?? []).map((e) => emoteTile(e, avatarReady && showsAvatar ? onPlayEmote : undefined, shopActions, sales.get(e.urn.toLowerCase())))
+                      ]}
+                    />
                   </section>
                 )}
                 {hasBadges && (
@@ -1016,11 +1132,8 @@ export function ProfilePassport({
                   <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
                     <EmptyState
                       size="lg"
-                      icon={
-                        <span className={`${styles.emptyIcon} ${styles.emptyIconLg}`}>
-                          <Icon name="gallery" size={44} />
-                        </span>
-                      }
+                      className={`${styles.empty} ${styles.emptyPhotos}`}
+                      icon={<MaskIcon src={emptyPhotosIcon} size={90} />}
                       title="No photos here yet!"
                       subtitle={isSelf ? '✨ Set your photos as public to make them visible in your Profile & Communities ✨' : undefined}
                     />
@@ -1031,7 +1144,7 @@ export function ProfilePassport({
 
             {/* Keyed on the lowercased address: the passport opens with the address it was given, then
                 switches to the stored profile's lowercase one, which is the same creator. */}
-            {tab === 'creations' && <CreationsSection key={profile.address.toLowerCase()} address={profile.address.toLowerCase()} onShopItem={onShopItem} />}
+            {tab === 'creations' && <CreationsSection key={profile.address.toLowerCase()} address={profile.address.toLowerCase()} actions={shopActions} />}
           </div>
           <ScrollThumb target={scroller} className={styles.thumb} />
           </div>
