@@ -188,15 +188,22 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
   // card re-centring) neither drops a drag under way nor the wheel waiting for its frame.
   const where = useRef(rect)
   where.current = rect
+  // And its part in view, the only part a hand reaches: the avatar is still placed, and zoomed toward the pointer, in the
+  // whole window.
+  const seen = useRef(view)
+  seen.current = view
   const measured = rect != null
   useEffect(() => {
     const root = self.current?.closest<HTMLElement>('[data-shell-dialog]')
     if (state !== 'ready' || !measured || root == null) return
+    // On the overlay itself, in the window's part in view. A pointer the overlay holds (a drag) lands on it wherever it
+    // is, past the scroll area's edge too, so where it is is read, not only what it landed on; none of it in view, nowhere.
     const inside = (e: MouseEvent): boolean => {
-      const at = where.current
+      const at = seen.current
       return at != null && e.target === root && e.clientX >= at.x && e.clientX < at.x + at.width && e.clientY >= at.y && e.clientY < at.y + at.height
     }
-    // On STOP's paint, which stands in the window, where only the overlay is there to take a press.
+    // On STOP's paint, which stands in the window, where only the overlay is there to take a press. Its box is the whole
+    // pill's: the part past the cut is read by `inside`.
     const onStop = (e: MouseEvent): boolean => {
       const box = paint.current?.getBoundingClientRect()
       return box != null && e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom
@@ -221,7 +228,7 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
       if (pending.frame === 0) pending.frame = requestAnimationFrame(flush)
     }
     const grab = (e: PointerEvent): void => {
-      const stop = drag == null && onStop(e)
+      const stop = drag == null && inside(e) && onStop(e)
       setHover(stop)
       root.style.cursor = drag != null ? 'grabbing' : stop ? 'pointer' : inside(e) ? 'grab' : ''
     }
@@ -251,7 +258,7 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
     const up = (e: PointerEvent): void => {
       if (pressing === e.pointerId) {
         pressing = null
-        if (onStop(e)) button.current?.click()
+        if (inside(e) && onStop(e)) button.current?.click()
         return
       }
       if (drag?.pointer !== e.pointerId) return

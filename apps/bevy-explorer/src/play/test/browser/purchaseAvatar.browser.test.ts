@@ -347,6 +347,72 @@ describe("the purchase dialog's avatar window in a dialog that scrolls", () => {
     expect(await evaluate<Array<{ dx: number }>>("window.hands.reduce((total, h) => total + h.dx, 0)")).toBe(30);
   });
 
+  it("takes STOP only in its part in view: past the edge no hover, no hand, no press let go there; a drag under way keeps on", async () => {
+    await scrollTo(0);
+    const before = await playButton();
+    // The scroll area's edge through STOP's middle.
+    await scrollTo(before.y + before.height / 2 - (await area()).bottom);
+    const a = await area();
+    const stop = await stopPaint();
+    expect(stop.y).toBeLessThan(a.bottom - 6);
+    expect(stop.y + stop.height).toBeGreaterThan(a.bottom + 6);
+    const shown = { x: stop.x + stop.width / 2, y: a.bottom - 6 };
+    const hidden = { x: shown.x, y: a.bottom + 6 };
+    const hovered = () => evaluate<boolean>(`(${STOP_PAINT}).hasAttribute('data-hover')`);
+    const cursor = () => evaluate<string>("document.querySelector('[data-shell-dialog]').style.cursor");
+    const mouse = async (type: string, at: { x: number; y: number }, buttons = 0) => {
+      await page.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" && buttons === 0 ? "none" : "left", buttons, clickCount: 1 });
+      await frames();
+    };
+    // What a pointer the overlay holds gives: the event lands on the overlay itself, wherever the pointer is.
+    const onOverlay = async (type: string, at: { x: number; y: number }) => {
+      await evaluate(`document.querySelector('[data-shell-dialog]').dispatchEvent(new PointerEvent('${type}', { clientX: ${at.x}, clientY: ${at.y}, pointerId: 7, button: 0, buttons: ${type === "pointerdown" ? 1 : 0}, bubbles: true, cancelable: true }))`);
+      await frames();
+    };
+    const closes = await evaluate<number>("window.closes");
+    const playing = await evaluate<boolean>("window.playing");
+
+    // In view, STOP's: lit, with the hand. Past the edge, the scrim's: neither.
+    await mouse("mouseMoved", shown);
+    expect(await hovered()).toBe(true);
+    expect(await cursor()).toBe("pointer");
+    await mouse("mouseMoved", hidden);
+    expect(await hovered()).toBe(false);
+    expect(await cursor()).toBe("");
+    // A press in view, let go past the edge, isn't STOP's.
+    await mouse("mouseMoved", shown);
+    await mouse("mousePressed", shown, 1);
+    await mouse("mouseMoved", hidden, 1);
+    await mouse("mouseReleased", hidden);
+    expect(await evaluate("window.playing")).toBe(playing);
+    // Nor on the overlay itself there: where the pointer is decides, not only what it landed on.
+    await mouse("mouseMoved", shown);
+    expect(await hovered()).toBe(true);
+    await onOverlay("pointermove", hidden);
+    expect(await hovered()).toBe(false);
+    await onOverlay("pointerdown", shown);
+    await onOverlay("pointerup", hidden);
+    expect(await evaluate("window.playing")).toBe(playing);
+    // A press in view is STOP's, once; and once more, back.
+    await press(shown.x, shown.y);
+    expect(await evaluate("window.playing")).toBe(!playing);
+    await press(shown.x, shown.y);
+    expect(await evaluate("window.playing")).toBe(playing);
+
+    // A drag that starts in view turns the avatar past the edge too, as it does past the window's.
+    const w = await avatarWindow();
+    await evaluate("window.hands = []");
+    const from = { x: w.x + 40, y: a.bottom - 10 };
+    await mouse("mouseMoved", from);
+    await mouse("mousePressed", from, 1);
+    for (let step = 1; step <= 3; step++) await mouse("mouseMoved", { x: from.x + step * 10, y: from.y + step * 10 }, 1);
+    await mouse("mouseReleased", { x: from.x + 30, y: from.y + 30 });
+    expect(await evaluate<number>("window.hands.reduce((total, h) => total + h.dx, 0)")).toBe(30);
+    expect(await evaluate("window.closes")).toBe(closes);
+    expect(await evaluate("window.appPresses")).toBe(0);
+    await scrollTo(0);
+  });
+
   it("follows the scroll: scrolled past the window's top, the cut is there, and the app still frames the whole window", async () => {
     const before = await avatarWindow();
     const a = await area();
