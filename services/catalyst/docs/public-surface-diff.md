@@ -55,14 +55,15 @@ python services/catalyst/scripts/public-surface-diff.py --head <head SHA> \
 
 - `--base` defaults to the merge base of `origin/main` (`--base-ref`) and the head: what the PR
   would be applied onto.
-- The script makes a detached worktree per revision under `--work` (keep the path short on
-  Windows), builds `catalyst` in each (`cargo build -p catalyst --bin catalyst`; later runs
+- The script makes a detached worktree per revision under `--work` (default `.agent-work/public-surface-diff/work`; keep the path short on
+  Windows; a stale registration is pruned), builds `catalyst` in each (`cargo build -p catalyst --bin catalyst`; later runs
   reuse the binary stored for that SHA, `--rebuild` forces a build), starts `nats-server` and a
   PostgreSQL container (`postgres:18` on a tmpfs), applies the schema, and runs `catalyst serve`
   for the base, the head and the base a second time.
-- `python -I services/catalyst/scripts/public_surface_diff_test.py` checks the offline parts (wire
-  encoding, normalization) and needs nothing installed.
-- It stays on the machine: every process binds `127.0.0.1`, and nothing connects to a deployed
+- `python -I tooling/tests/test_public_surface_diff.py` checks the offline parts (wire encoding,
+  normalization, the comparison verdicts); `tooling/tests` runs it in CI.
+- It stays on the machine: every listener is published on `127.0.0.1` only (inside the Linux containers the API listens on
+  all interfaces of its own namespace), and nothing connects to a deployed
   or shared environment.
 - `--expect-metrics` is a regex the new metric family names must match; a family that does not
   match makes the row differ.
@@ -102,6 +103,12 @@ python services/catalyst/scripts/public-surface-diff.py --linux-container --head
 - Expected result for a PR that adds metrics: the same series plus the families `--expect-metrics`
   matches. Anything else (a removed series, a changed value or HELP line) is a difference.
 
+The script drives only the routes listed in its `HTTP_SURFACES` and the checks above. A route added
+to `stats/http.rs` or `serve_routes.rs` is not captured until it is added to that list, and
+`VOLATILE_*` and the changed-file markers are hand-kept lists: a PR that changes routes or
+normalized fields updates them. The images are floating tags (`rust:1.99.1`, `nats:2.10-alpine`,
+`postgres:18`); both sides of a run use whatever was pulled, so a run is comparable with itself.
+
 ## The input
 
 A producer thread plays Pulse on the bus (`archipelago.statistics.snapshots.v1`): one snapshot,
@@ -116,17 +123,20 @@ fixture lists at the top of the script.
 ## Normalization
 
 Only volatile fields are replaced, and the run prints every one it used (also
-`normalized-fields.txt` in the capture folder): the `date` header, listener ports in bodies,
-the `content-length` of a body that held a port, the body fields in `VOLATILE_KEYS` (clock values
-and snapshot ids), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
+`normalized-fields.txt` in the capture folder): the `date`, `x-request-id`, `x-trace-id` and `traceparent` headers, listener ports in bodies and
+header values (`:<port>` not followed by a digit), the `content-length` of a body that was
+rewritten (a port or a volatile value changed its length), the body fields in `VOLATILE_KEYS` (clock values
+and snapshot ids; the replacement keeps the value's type, `<volatile:int>`), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
 named above.
 Presence tables are compared as the rows of the latest complete collector pass, without ids and
 timestamps, because the number of passes differs between runs.
 
-A normalization that hides a real difference would be the failure of the method, so the base is
-captured twice and the two captures must match after normalizing. If they do not, the script
-names the surfaces and exits 1: add the field to the lists (and say so in the PR) or fix the
-fixture.
+The base is captured twice and the two captures must match after normalizing. That catches a
+field that varies between runs and is not listed; it does not catch a rule that also hides a
+change only the head makes (a listed key whose meaning changes). Read the lists above against
+the diff: a PR that touches a listed field needs its own check of it. If the two base captures
+differ, the script names the surfaces and exits 1: add the field to the lists (and say so in the
+PR) or fix the fixture.
 
 ## Reading the result
 
@@ -139,7 +149,7 @@ fixture.
 - A row that differs is a finding. Read `diff.txt`, decide whether the change is intended, and
   either fix it or mark the row intended with the reference that rules it (an ADR, or the PR's
   stated change). Do not widen the normalization to make a row pass.
-- Exit status 1 means the base was not equal to itself, 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, or a scrape that failed on one side only), 0 that every difference is an expected addition.
+- Exit status 1 means the base was not equal to itself, 3 that the script crashed (no result), 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, a scrape that failed on one side only, a request that failed, or in Linux mode a scrape that failed on both), 0 that every difference is an expected addition.
 - Check the "Notes" the script prints for files it does not drive.
 
 ## The PR description table

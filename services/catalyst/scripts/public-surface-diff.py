@@ -378,28 +378,41 @@ def normalize(capture, ports, used):
             used.add(f"header `{key}`")
             value = "<volatile>"
         for port in ports:
-            if f":{port}" in value:
+            if re.search(rf":{port}(?!\d)", value):
                 used.add("listener port")
-                value = value.replace(f":{port}", ":<port>")
+                value = re.sub(rf":{port}(?!\d)", ":<port>", value)
         headers.append(f"{key}: {value}")
     text = capture["body"].decode("utf-8", "replace")
+    resized = False
     for port in ports:
-        if f":{port}" in text:
+        if re.search(rf":{port}(?!\d)", text):
             used.add("listener port")
-            text = text.replace(f":{port}", ":<port>")
-            # the digits of a port change the length of the body
-            headers = [h if not h.startswith("content-length:") else "content-length: <port-dependent>" for h in headers]
+            text = re.sub(rf":{port}(?!\d)", ":<port>", text)
+            resized = True  # the digits of a port change the length of the body
     try:
-        text = json.dumps(scrub_json(json.loads(text), used), sort_keys=True, indent=1)
+        parsed = json.loads(text)
+        scrubbed = scrub_json(parsed, used)
+        # a replaced value can change the length of the body too
+        resized = resized or json.dumps(parsed, separators=(",", ":")) != json.dumps(scrubbed, separators=(",", ":")) and \
+            len(json.dumps(parsed, separators=(",", ":"))) != len(json.dumps(scrubbed, separators=(",", ":")))
+        text = json.dumps(scrubbed, sort_keys=True, indent=1)
     except ValueError:
         pass
+    if resized:
+        used.add("header `content-length` (when the body was rewritten)")
+        headers = [h if not h.startswith("content-length:") else "content-length: <body-length-dependent>" for h in headers]
     return headers, text
 
 
+# `XFamily::new("name"`, and the helpers `counter("name"`, `gauge("name"` and `histogram("name"`.
+DECLARATION = re.compile(
+    r'(?:(?:Counter|Gauge|Histogram)Family(?:<\d+>)?::new|\b(?:counter|gauge|histogram))\(\s*"([a-z0-9_]+)"')
+
+
 def declared_families(tree):
-    """Metric family names declared in the sources of a checkout: `XFamily::new("name", ...)`."""
+    """Metric family names declared in the sources of a checkout (see DECLARATION)."""
     names = set()
-    pattern = re.compile(r'(?:Counter|Gauge|Histogram)Family(?:<\d+>)?::new\(\s*"([a-z0-9_]+)"')
+    pattern = DECLARATION
     for path in (tree / "services" / "catalyst").rglob("*.rs"):
         if "target" in path.parts:
             continue
@@ -442,7 +455,7 @@ def build(worktree, sha, store, args):
         return binary
     print(f"  cargo build -p catalyst --bin catalyst at {sha[:12]} (first build is slow)")
     cargo = ["cargo", "build", "-p", "catalyst", "--bin", "catalyst", "-j", str(args.jobs)]
-    run(cargo, cwd=worktree / "services" / "catalyst")
+    run(cargo, cwd=worktree / "services" / "catalyst", env=dict(os.environ, DCL_ONE_ROOT=str(worktree)))
     target = Path(os.environ.get("CARGO_TARGET_DIR") or worktree / "services" / "catalyst" / "target")
     built = target / "debug" / f"catalyst{EXE}"
     if not built.exists():  # a workspace-level target
@@ -463,8 +476,12 @@ def build_linux(worktree, sha, store, args):
     target.mkdir(parents=True, exist_ok=True)
     cargo_home.mkdir(parents=True, exist_ok=True)
     print(f"  cargo build in {args.linux_image} at {sha[:12]} (first build is slow)")
-    run(["docker", "run", "--rm", "-v", f"{worktree}:/src:ro", "-v", f"{target}:/target", "-v", f"{cargo_home}:/cargo",
-         "-e", "CARGO_HOME=/cargo", "-e", "CARGO_TARGET_DIR=/target", "-e", "CARGO_INCREMENTAL=0", "-w", "/src/services/catalyst",
+    # Each revision is mounted at a path of its own: cargo judges a path package fresh by file times, so two
+    # revisions at one path would let the second reuse the first one's build.
+    src = f"/src/{sha[:12]}"
+    run(["docker", "run", "--rm", "-v", f"{worktree}:{src}:ro", "-v", f"{target}:/target", "-v", f"{cargo_home}:/cargo",
+         "-e", "CARGO_HOME=/cargo", "-e", "CARGO_TARGET_DIR=/target", "-e", "CARGO_INCREMENTAL=0",
+         "-e", f"DCL_ONE_ROOT={src}", "-w", f"{src}/services/catalyst",
          args.linux_image, "cargo", "build", "-p", "catalyst", "--bin", "catalyst", "-j", str(args.jobs)],
         env=dict(os.environ, MSYS_NO_PATHCONV="1"))
     shutil.copy2(target / "debug" / "catalyst", binary)
@@ -475,6 +492,7 @@ def ensure_worktree(sha, work):
     path = work / sha[:12]
     if (path / ".git").exists():
         return path
+    run(["git", "-C", str(ROOT), "worktree", "prune"])
     run(["git", "-C", str(ROOT), "-c", "core.longpaths=true", "worktree", "add", "--quiet", "--detach", str(path), sha],
         stdout=subprocess.DEVNULL)
     return path
@@ -556,14 +574,14 @@ def capture_side(label, binary, services, args, out):
             # NODE_POSTURE=journey reaches no host but loopback, so NATS, PostgreSQL and serve of one side
             # share the network namespace of the NATS container, which publishes the API and bus ports.
             nats_name = f"psd-nats-{suffix}"
+            containers.append(nats_name)
             run(["docker", "run", "-d", "--name", nats_name, "-p", f"127.0.0.1:{nats_port}:4222",
                  "-p", f"127.0.0.1:{api}:{api}", args.nats_image], stdout=subprocess.DEVNULL)
-            containers.append(nats_name)
             pg_name = f"psd-pg-{suffix}"
+            containers.append(pg_name)
             run(["docker", "run", "-d", "--name", pg_name, "--network", f"container:{nats_name}",
                  "--tmpfs", "/var/lib/postgresql", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", args.pg_image,
                  "-c", "fsync=off", "-c", "max_connections=300"], stdout=subprocess.DEVNULL)
-            containers.append(pg_name)
             wait_pg(pg_name)
             services.container = pg_name
         else:
@@ -727,6 +745,7 @@ TIMING_FAMILIES = re.compile(r"^(dcl_job_runs_total|dcl_content_server_snapshot_
 
 def normalize_metrics(text, used):
     lines = []
+    histograms = {m.group(1) for m in re.finditer(r"^# TYPE (\S+) histogram$", text, re.M)}
     for line in text.splitlines():
         if line and not line.startswith("#"):
             name, _, value = line.rpartition(" ")
@@ -734,7 +753,10 @@ def normalize_metrics(text, used):
             if TIMING_FAMILIES.search(bare):
                 used.add("metric series: periodic-job run and snapshot-generation families (which jobs have run yet)")
                 continue
+            histogram_part = re.sub(r"_(sum|count|bucket)$", "", bare) in histograms and bare not in histograms
             for rule, pattern in VOLATILE_METRICS:
+                if rule.startswith("histogram") and not histogram_part:
+                    continue
                 if pattern.search(bare):
                     used.add(f"metric values: {rule}")
                     line = f"{name} <volatile>"
@@ -766,9 +788,11 @@ ABSENT = ([], "<absent>", {"status": "absent", "body": b""})
 METRICS = "GET /metrics (series)"
 
 
-def metrics_row(b, h, expect):
+def metrics_row(b, h, expect, require=False):
     """(before, after, same, note, added series) for the scrape of the base and of the head."""
     ok_b, ok_h = b[2]["status"] == 200, h[2]["status"] == 200
+    if not ok_b and not ok_h and require:
+        return (f"{b[2]['status']}", f"{h[2]['status']}", False, "the scrape failed on both sides", [])
     if not ok_b and not ok_h:
         return ("not captured", "not captured", "n/a",
                 f"scrape not captured ({b[2]['status']}/{h[2]['status']}); see the declared families row", [])
@@ -796,7 +820,7 @@ def metrics_row(b, h, expect):
     return f"{len(before)} series", f"{len(after)} series", same, note, series_added
 
 
-def compare_surfaces(norm, expect_metrics=""):
+def compare_surfaces(norm, expect_metrics="", require_metrics=False):
     """Rows (surface, before, after, same, note), the differing surfaces and those where the base is not
     equal to itself, over the union of surfaces any side captured: one captured by a side only differs."""
     names = list(dict.fromkeys(n for label in ("base", "head", "base2") for n in norm.get(label, {})))
@@ -807,11 +831,13 @@ def compare_surfaces(norm, expect_metrics=""):
             noisy.append(name)
         same, note = (b[0], b[1]) == (h[0], h[1]), ""
         if name == METRICS and b is not ABSENT and h is not ABSENT:
-            before, after, same, note, metrics_added = metrics_row(b, h, expect_metrics)
+            before, after, same, note, metrics_added = metrics_row(b, h, expect_metrics, require_metrics)
             rows.append((name, before, after, same, note))
         else:
             if b is ABSENT or h is ABSENT:
                 note = "captured on one side only"
+            elif any(str(x[2]["status"]).startswith("error") for x in (b, h)):
+                same, note = False, "the request failed"
             rows.append((name, summary(*b), summary(*h), same, note))
         if same is not True and same != "n/a":
             differences.append(name)
@@ -848,7 +874,7 @@ def main():
         ["git", "-C", str(ROOT), "merge-base", args.base_ref, head], capture_output=True, text=True, check=True).stdout.strip()
     out = Path(args.out) / f"{base[:12]}..{head[:12]}"
     out.mkdir(parents=True, exist_ok=True)
-    work = Path(args.work or Path(tempfile.gettempdir()) / "psd")
+    work = Path(args.work or ROOT / ".agent-work" / "public-surface-diff" / "work")
     work.mkdir(parents=True, exist_ok=True)
     args.linux_target = args.linux_target or str(work / "cargo-target-linux")
     args.linux_cargo_home = args.linux_cargo_home or str(work / "cargo-home-linux")
@@ -897,7 +923,7 @@ def main():
     for label, raw in raws.items():
         norm[label], u = normalized(raw, ports)
         used |= u
-    rows, differences, noisy, metrics_added = compare_surfaces(norm, args.expect_metrics)
+    rows, differences, noisy, metrics_added = compare_surfaces(norm, args.expect_metrics, args.linux_container)
     (out / "metrics-added.txt").write_text("\n".join(metrics_added) + "\n")
     scraped = any(r[0] == "GET /metrics (series)" and r[3] != "n/a" for r in rows)
     before_f, after_f = declared_families(trees[base]), declared_families(trees[head])
@@ -946,4 +972,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:  # a crash is not "the base differs from itself"
+        import traceback
+        traceback.print_exc()
+        sys.exit(3)

@@ -1,4 +1,4 @@
-"""Offline checks of the pure parts of public-surface-diff.py: python -I services/catalyst/scripts/public_surface_diff_test.py"""
+"""Offline checks of the pure parts of services/catalyst/scripts/public-surface-diff.py."""
 import importlib.util
 import json
 import struct
@@ -6,7 +6,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("psd", Path(__file__).with_name("public-surface-diff.py"))
+spec = importlib.util.spec_from_file_location("psd", Path(__file__).resolve().parents[2] / "services/catalyst/scripts/public-surface-diff.py")
 psd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(psd)
 
@@ -57,7 +57,7 @@ class Normalization(unittest.TestCase):
 
     def test_metric_values_are_replaced_only_by_rule(self):
         used = set()
-        text = "# TYPE a counter\na_total 3\nprocess_cpu_seconds_total 9\nh_seconds_sum 1.5\nh_seconds_bucket{le=\"1\"} 2\n"
+        text = "# TYPE a counter\n# TYPE h_seconds histogram\na_total 3\nprocess_cpu_seconds_total 9\nh_seconds_sum 1.5\nh_seconds_bucket{le=\"1\"} 2\n"
         out = psd.normalize_metrics(text, used).splitlines()
         self.assertIn("a_total 3", out)
         self.assertIn("process_cpu_seconds_total <volatile>", out)
@@ -128,6 +128,32 @@ class Comparison(unittest.TestCase):
 
     def test_no_scrape_on_either_side_is_not_captured(self):
         self.assertEqual(self.row("", base_status=0, head_status=0, base="")[0], "n/a")
+
+    def test_a_scrape_failing_on_both_sides_differs_when_it_is_required(self):
+        out = psd.compare_surfaces(sides({psd.METRICS: metrics("", 0)}, {psd.METRICS: metrics("", 0)}), "", True)
+        self.assertEqual(out[1], [psd.METRICS])
+
+    def test_a_failed_request_on_both_sides_is_a_difference(self):
+        failed = ([], "status error: OSError\n", {"status": "error: OSError", "body": b""})
+        self.assertEqual(psd.compare_surfaces(sides({"GET /a": failed}, {"GET /a": failed}))[1], ["GET /a"])
+
+    def test_counter_named_count_keeps_its_value_but_histogram_count_does_not(self):
+        text = "# TYPE x_count counter\nx_count 3\n# TYPE h histogram\nh_count 3\nh_sum 1\n"
+        out = psd.normalize_metrics(text, set()).splitlines()
+        self.assertIn("x_count 3", out)
+        self.assertIn("h_count <volatile>", out)
+
+    def test_port_boundary_and_content_length(self):
+        used = set()
+        capture = {"status": 200, "headers": [("content-length", "10")], "body": b'{"a":"h:4512","b":"h:45123"}'}
+        headers, body = psd.normalize(capture, [4512], used)
+        self.assertIn("h:<port>", body)
+        self.assertIn("h:45123", body)
+        self.assertEqual(headers, ["content-length: <body-length-dependent>"])
+
+    def test_declared_families_include_helper_declarations(self):
+        text = 'CounterFamily::new(\n "a_total"\n) counter("b_total", "h") histogram(\n"c_seconds"'
+        self.assertEqual(set(psd.DECLARATION.findall(text)), {"a_total", "b_total", "c_seconds"})
 
 
 if __name__ == "__main__":
