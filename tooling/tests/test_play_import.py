@@ -1938,6 +1938,7 @@ class PlayImportTests(unittest.TestCase):
                 run(id=60, status='in_progress', conclusion=None), finished]}), \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
+                patch.object(play, 'different_bindings', return_value=False), \
                 patch.object(play, 'inputs_at', return_value='main'), \
                 patch.object(contract, 'inputs', return_value='ours'), \
                 patch.object(play, 'download_run', side_effect=[None, self.build]) as download, \

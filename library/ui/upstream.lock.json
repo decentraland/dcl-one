@@ -4501,7 +4501,7 @@
           "deviation": "capture-removed"
         },
         "library/ui/figma/test/workflows.test.ts": {
-          "sha256": "c95c270dc1c3c79f8f924b8836ee57f0e89692c881b7110666012bca75667b91",
+          "sha256": "9a7ae8b7f3d53154d37db51f5106401ba5007f6afc0e5cfaa3f37cffac491d57",
           "fds": null,
           "deviation": [
             "capture-removed",
