@@ -393,14 +393,14 @@ mod tests {
     #[test]
     fn a_bounded_landing_under_way_places_the_player_itself() {
         let (mut app, player) = holding(Vec3::new(8.0, 0.0, -8.0));
-        app.world_mut().entity_mut(player).insert(OutOfWorld {
-            spawn_point: Some("door".to_owned()),
-        });
+        app.world_mut()
+            .entity_mut(player)
+            .insert(OutOfWorld::at_spawn_point(Some("door".to_owned())));
         let off = Vec3::new(40.0, 0.0, -8.0);
         place(&mut app, player, off, Vec3::ZERO);
         let world = app.world();
         assert_eq!(world.get::<Transform>(player).unwrap().translation, off);
         let landing = world.get::<OutOfWorld>(player).unwrap();
-        assert_eq!(landing.spawn_point.as_deref(), Some("door"));
+        assert_eq!(landing.spawn_point().map(String::as_str), Some("door"));
     }
 }
