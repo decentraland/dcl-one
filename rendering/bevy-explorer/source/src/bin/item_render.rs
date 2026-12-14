@@ -47,15 +47,17 @@
 //! absolute; or `{"id", "ok": false, "error", "retryable", "ms", "frames"}`. `retryable` is false
 //! when the job or the item is at fault (a bad job, a file that is missing or does not parse, no
 //! representation for a body shape, an item that draws nothing) and true when another run may pass
-//! (the realm failed to answer, a download failed, the deadline or the frame cap passed). `id` is
-//! null for a line that has none.
+//! (the realm failed to answer, a download failed, the deadline or the frame cap passed, the
+//! item's frame did not settle). `id` is null for a line that has none.
 //!
 //! `--job` exits 0 when the job succeeds, 2 when the job or the item is at fault, 1 otherwise.
 //!
 //! Every frame advances the clock by 1/60 s, whatever it took, so poses, emotes and spring bones
 //! come out the same on a fast and a slow machine. Each moment is held `--settle-frames` frames
 //! before it is drawn, which lets spring bones come to rest. The cameras render only on the frame
-//! of their pictures. The lens, light and picture are `avatar_render`'s: orthographic, flat ambient
+//! of their pictures. The pictures are framed by a wide probe of the subject, read back until two
+//! readbacks in a row measure the same bounds, and failed as retryable when none do within 60
+//! frames. The lens, light and picture are `avatar_render`'s: orthographic, flat ambient
 //! light, rendered four times as large and shrunk in linear light.
 
 #[path = "avatar_render/picture.rs"]
@@ -130,6 +132,8 @@ const AVATAR_CENTRE_Y: f32 = 0.9;
 const PROBE_FRAME: f32 = 6.0;
 const PROBE_CENTRE_Y: f32 = 1.0;
 const PROBE_SIDE: u32 = 1024;
+/// How long, from its first readback request, a probe may take to read the same boxes twice.
+const PROBE_FRAMES: u32 = 60;
 const FIT_MARGIN: f32 = 1.3;
 const MIN_FIT_FRAME: f32 = 0.05;
 const READBACK_FRAMES: u32 = 60;
@@ -457,6 +461,45 @@ fn within_avatar_frame(centre: Vec3, frame: f32) -> bool {
         && centre.y + half <= AVATAR_CENTRE_Y + AVATAR_FRAME / 2.0
 }
 
+/// Each probe camera's opaque box, front then side.
+type ProbeBoxes = [Option<[u32; 4]>; 2];
+
+/// The shots' centre and frame once two readbacks in a row measure the same boxes, `Ok(None)` to
+/// read again: one readback can be of a frame that has not drawn everything yet.
+fn settled_frame(
+    previous: Option<ProbeBoxes>,
+    current: ProbeBoxes,
+    frames: u32,
+    hide_body: bool,
+    rights: [Vec3; 2],
+) -> Result<Option<(Vec3, f32)>, Failure> {
+    if previous != Some(current) {
+        if frames >= PROBE_FRAMES {
+            return Err(Failure::retry("the item's frame did not settle"));
+        }
+        return Ok(None);
+    }
+    let default = (Vec3::Y * AVATAR_CENTRE_Y, AVATAR_FRAME);
+    match current {
+        [Some(front), Some(side)] => {
+            let (centre, size) = fit(
+                box_metres(front, PROBE_SIDE, PROBE_FRAME),
+                box_metres(side, PROBE_SIDE, PROBE_FRAME),
+                Vec3::Y * PROBE_CENTRE_Y,
+                rights[0],
+                rights[1],
+            );
+            if hide_body || !within_avatar_frame(centre, size) {
+                Ok(Some((centre, size)))
+            } else {
+                Ok(Some(default))
+            }
+        }
+        _ if hide_body => Err(Failure::input("the item draws nothing on its own")),
+        _ => Ok(Some(default)),
+    }
+}
+
 fn eye(centre: Vec3, yaw_degrees: f32) -> Transform {
     let eye =
         centre + Quat::from_rotation_y(yaw_degrees.to_radians()) * Vec3::NEG_Z * CAMERA_DISTANCE;
@@ -494,10 +537,22 @@ struct Readbacks(Arc<Mutex<Vec<(usize, Result<Vec<u8>, String>)>>>);
 
 enum Stage {
     Load,
-    Hold { time: usize, until: u32 },
-    Arm { time: usize },
-    Probe { asked_at: u32 },
-    Capture { time: usize, asked_at: u32 },
+    Hold {
+        time: usize,
+        until: u32,
+    },
+    Arm {
+        time: usize,
+    },
+    Probe {
+        first: u32,
+        asked_at: u32,
+        last: Option<ProbeBoxes>,
+    },
+    Capture {
+        time: usize,
+        asked_at: u32,
+    },
 }
 
 struct Shot {
@@ -1082,7 +1137,11 @@ fn step(
             };
             request(commands, &unit.readbacks, &targets);
             unit.stage = if probe {
-                Stage::Probe { asked_at: frame }
+                Stage::Probe {
+                    first: frame,
+                    asked_at: frame,
+                    last: None,
+                }
             } else {
                 Stage::Capture {
                     time,
@@ -1090,43 +1149,39 @@ fn step(
                 }
             };
         }
-        Stage::Probe { asked_at } => {
+        Stage::Probe {
+            first,
+            asked_at,
+            last,
+        } => {
             let Some(renders) =
                 take_readbacks(&unit.readbacks, unit.probes.len(), asked_at, frame)?
             else {
                 return Ok(false);
             };
-            let mut measured = Vec::new();
-            for (ix, render) in renders.iter().enumerate() {
-                let (camera, _, transform) = &unit.probes[ix];
+            let boxes = [
+                opaque_box(&renders[0], PROBE_SIDE),
+                opaque_box(&renders[1], PROBE_SIDE),
+            ];
+            let rights = [*unit.probes[0].2.right(), *unit.probes[1].2.right()];
+            let Some((centre, frame_size)) =
+                settled_frame(last, boxes, frame - first, job.hide_body, rights)?
+            else {
+                let targets: Vec<Handle<Image>> =
+                    unit.probes.iter().map(|(_, t, _)| t.clone()).collect();
+                request(commands, &unit.readbacks, &targets);
+                unit.stage = Stage::Probe {
+                    first,
+                    asked_at: frame,
+                    last: Some(boxes),
+                };
+                return Ok(false);
+            };
+            for (camera, ..) in &unit.probes {
                 if let Ok((mut camera, ..)) = stage3d.cameras.get_mut(*camera) {
                     camera.is_active = false;
                 }
-                measured.push(
-                    opaque_box(render, PROBE_SIDE)
-                        .map(|b| (box_metres(b, PROBE_SIDE, PROBE_FRAME), transform.right())),
-                );
             }
-            let (centre, frame_size) = match (&measured[0], &measured[1]) {
-                (Some((front, front_right)), Some((side, side_right))) => {
-                    let (centre, size) = fit(
-                        *front,
-                        *side,
-                        Vec3::Y * PROBE_CENTRE_Y,
-                        **front_right,
-                        **side_right,
-                    );
-                    if job.hide_body || !within_avatar_frame(centre, size) {
-                        (centre, size)
-                    } else {
-                        (Vec3::Y * AVATAR_CENTRE_Y, AVATAR_FRAME)
-                    }
-                }
-                _ if job.hide_body => {
-                    return Err(Failure::input("the item draws nothing on its own"));
-                }
-                _ => (Vec3::Y * AVATAR_CENTRE_Y, AVATAR_FRAME),
-            };
             for shot in &unit.shots {
                 if let Ok((_, mut transform, mut projection)) = stage3d.cameras.get_mut(shot.camera)
                 {
@@ -1538,6 +1593,41 @@ mod tests {
         "representations": [{"bodyShapes": ["urn:decentraland:off-chain:base-avatars:BaseMale"],
         "mainFile": "male/a.glb", "contents": [{"key": "male/a.glb", "url": "file:///items/male/a%20b.glb"}],
         "overrideHides": [], "overrideReplaces": []}]}}"#;
+
+    #[test]
+    fn a_probe_frames_the_shots_only_once_two_readbacks_agree() {
+        let rights = [
+            *eye(Vec3::ZERO, 0.0).right(),
+            *eye(Vec3::ZERO, 90.0).right(),
+        ];
+        let full: ProbeBoxes = [Some([480, 300, 560, 520]); 2];
+        let empty: ProbeBoxes = [None; 2];
+        let settle = |previous, current, frames, hide_body| {
+            settled_frame(previous, current, frames, hide_body, rights)
+        };
+
+        assert_eq!(settle(None, full, 0, true), Ok(None));
+        assert_eq!(settle(Some(empty), full, 2, true), Ok(None));
+        assert_eq!(settle(Some(empty), full, 2, false), Ok(None));
+
+        let (centre, size) = settle(Some(full), full, 4, true).unwrap().unwrap();
+        assert!(size < AVATAR_FRAME, "{size}");
+        assert!(centre.y > PROBE_CENTRE_Y, "{centre}");
+
+        assert_eq!(
+            settle(Some(empty), empty, 4, true),
+            Err(Failure::input("the item draws nothing on its own"))
+        );
+        assert_eq!(
+            settle(Some(empty), empty, 4, false),
+            Ok(Some((Vec3::Y * AVATAR_CENTRE_Y, AVATAR_FRAME)))
+        );
+
+        let other: ProbeBoxes = [Some([470, 300, 560, 520]); 2];
+        assert_eq!(settle(Some(other), full, PROBE_FRAMES - 1, true), Ok(None));
+        let unsettled = settle(Some(other), full, PROBE_FRAMES, true).unwrap_err();
+        assert!(unsettled.retryable, "{unsettled:?}");
+    }
 
     #[test]
     fn a_local_wearable_becomes_an_entity_definition_with_its_files() {
