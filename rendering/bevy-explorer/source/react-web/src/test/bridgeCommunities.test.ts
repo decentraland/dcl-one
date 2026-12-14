@@ -315,6 +315,24 @@ describe('bridge community card places', () => {
     expect(h.sent.some((s) => s.kind === 'communityActionFailed')).toBe(false)
   })
 
+  it('names a failed read after a delete, so the card offers to read again', async () => {
+    serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: undefined, [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+    const h = fakeCtx()
+    await h.req({ kind: 'removeCommunityPlace', id: 'c1', placeId: 'land-1' })
+    expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+    expect(h.sent.some((s) => s.kind === 'communityActionFailed')).toBe(false)
+    expect(logged()).toEqual(['[communities] detail after remove place failed'])
+  })
+
+  it('names a failed read after an update that set the places', async () => {
+    serve({ [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+    const h = fakeCtx()
+    await h.req({ kind: 'updateCommunity', id: 'c1', placeIds: ['land-1'] })
+    expect(h.sent).toContainEqual({ kind: 'communitySaveResult', mode: 'update', id: 'c1' })
+    expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+    expect(logged()).toContain('[communities] detail after update failed')
+  })
+
   it('says on the card when the delete fails', async () => {
     serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: new Error('HTTP 403') })
     const h = fakeCtx()

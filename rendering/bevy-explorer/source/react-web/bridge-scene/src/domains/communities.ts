@@ -788,6 +788,14 @@ export function registerCommunities(ctx: Ctx): void {
     ctx.send(result)
     await refreshLists()
   })
+  // always answered, a failed read with `failed`, so the card offers to read its places again
+  const sendDetail = async (id: string, what: string): Promise<void> => {
+    const read = await detail(id).catch((e: unknown) => {
+      console.error(`[communities] ${what} failed`, e)
+      return undefined
+    })
+    ctx.send({ kind: 'communityDetail', id, places: read?.places ?? [], ...(read == null ? { failed: true } : {}) })
+  }
   ctx.on('updateCommunity', async (msg) => {
     // unity-explorer's update: a multipart PUT with only the fields that changed, and the picture
     // as a `thumbnail.png` file part when a new one was chosen.
@@ -815,13 +823,7 @@ export function registerCommunities(ctx: Ctx): void {
     // the card, the browse list and My Communities all show the saved values
     await sendOne(msg.id)
     // the card stays open behind the form: its Places tab shows the places just saved
-    if (msg.placeIds != null) {
-      const fresh = await detail(msg.id).catch((e: unknown) => {
-        console.error('[communities] detail after update failed', e)
-        return undefined
-      })
-      if (fresh != null) ctx.send({ kind: 'communityDetail', id: msg.id, ...fresh })
-    }
+    if (msg.placeIds != null) await sendDetail(msg.id, 'detail after update')
     await refreshLists()
   })
   // Every write reports a rejection to the page (the modal shows it) and then re-reads the
@@ -1046,8 +1048,7 @@ export function registerCommunities(ctx: Ctx): void {
         }
       )
     if (!removed) return
-    const fresh = await detail(msg.id).catch(() => undefined)
-    if (fresh != null) ctx.send({ kind: 'communityDetail', id: msg.id, ...fresh })
+    await sendDetail(msg.id, 'detail after remove place')
   })
   // The card's member menu, as unity-explorer's MembersListController: promote and demote set the
   // member's role, a transfer sets it to owner (the service makes the old owner a moderator), a
@@ -1197,14 +1198,7 @@ export function registerCommunities(ctx: Ctx): void {
     // a switch that failed keeps the value the toggle had
     ctx.send({ kind: 'communityNotifications', id: msg.id, subscribed: done ? msg.subscribed : !msg.subscribed })
   })
-  ctx.on('getCommunityDetail', async (msg) => {
-    // a failed read is named, so the card does not show it as a community with no places
-    const read = await detail(msg.id).catch((e: unknown) => {
-      console.error('[communities] places failed', e)
-      return undefined
-    })
-    ctx.send({ kind: 'communityDetail', id: msg.id, places: read?.places ?? [], ...(read == null ? { failed: true } : {}) })
-  })
+  ctx.on('getCommunityDetail', (msg) => sendDetail(msg.id, 'places'))
   // always answered, a failed read with `failed`, so the card's list leaves its loading state
   ctx.on('getCommunityEvents', async (msg) => {
     try {
