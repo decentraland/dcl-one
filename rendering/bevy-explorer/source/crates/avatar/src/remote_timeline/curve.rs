@@ -57,10 +57,8 @@ const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the sender's recent speed (see
 /// [`closing_cap`]), so the avatar catching its path is drawn at most 1.7 times the sender's
 /// speed, path and offset together ([`drawn_cap`]): a walk caught up at that pace still reads as
-/// the sender's walk hurried, while a faster one reads as a different motion. Valve's
-/// `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed, and snap
-/// past a few metres instead. A start after a gap runs the path the gap hid within the same 1.7
-/// times (`buffer::start_secs`).
+/// the sender's walk hurried, while a faster one reads as a different motion. A start after a
+/// gap runs the path the gap hid within the same 1.7 times (`buffer::start_secs`).
 pub(super) const CLOSING_SHARE: f64 = 0.7;
 /// How fast a correction closes, m/s, for a sender that stands: by its packets it moves slower
 /// than [`REST_SPEED`], the speed the buffer reads a sample at rest below, so 1.7 times its speed
@@ -1402,7 +1400,7 @@ mod tests {
     }
 
     fn buffer_of(samples: impl IntoIterator<Item = (f64, Pose)>) -> SampleBuffer {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for (s, pose) in samples {
             buffer.insert(sample(s, SampleKind::Delta, pose));
         }
@@ -1451,7 +1449,7 @@ mod tests {
         let launch = Vec3::new(3.0, JUMP_SPEED, -1.0);
         for edge in MODES {
             for quantized in [false, true] {
-                let mut buffer = SampleBuffer::new(Tier::Near);
+                let mut buffer = SampleBuffer::new(Tier::Mid);
                 for k in 1..=8 {
                     let s = 0.1 * k as f64;
                     let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
@@ -2130,7 +2128,7 @@ mod tests {
             kind,
         ) in cases
         {
-            let mut buffer = SampleBuffer::new(Tier::Near);
+            let mut buffer = SampleBuffer::new(Tier::Mid);
             let travel = 0.5 * (first.x + slow.x) * s as f32;
             let first = pose(0.0, first, first_grounded, 1, first_announced);
             buffer.insert(sample(0.0, SampleKind::Delta, first));
@@ -2549,7 +2547,7 @@ mod tests {
 
     #[test]
     fn a_discontinuity_holds_and_then_snaps() {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let here = Vec3::new(1.0, 0.0, 1.0);
         let there = Vec3::new(41.0, 0.0, 1.0);
         let nearby = Vec3::new(43.0, 0.0, 1.0);
@@ -2613,7 +2611,7 @@ mod tests {
         until: f64,
         ground: Option<f32>,
     ) -> Vec<(f64, RenderedPose)> {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
         let dt = 1.0 / f64::from(fps);
@@ -2726,7 +2724,7 @@ mod tests {
                 ..a
             })
             .collect();
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut kept = PoseSampler::new(EdgeMode::default());
         let mut switched = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
@@ -3038,7 +3036,7 @@ mod tests {
         // The same jump, its buffer pruned as the receiver prunes
         // it, 0.6 s behind the playhead: the avatar rises on to its apex and holds its height
         // there, whatever becomes of the points it stood on.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         for arrival in jump_cut_off(10.0) {
             if arrival.r < 1.0 {
                 buffer.insert(arrival.sample);
@@ -3241,7 +3239,7 @@ mod tests {
         samples: &[(f64, Pose)],
         camera: impl Fn(Vec3) -> bool,
     ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let asked = std::cell::Cell::new(0);
@@ -3451,7 +3449,7 @@ mod tests {
     /// the buffer pruned 0.6 s behind it as the playback prunes it. Returns the frames and the
     /// snaps.
     fn play_pruned(samples: &[(f64, Pose)]) -> (Vec<(f64, RenderedPose)>, u64) {
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let dt: f64 = 1.0 / 60.0;
@@ -3534,7 +3532,7 @@ mod tests {
         // and pruned behind it: every frame draws with the speeds of the buffer as it stands, the
         // carry's included, and the carry shows in them once a whole run has it.
         let samples = walk_on_platform(|s| 10.0 * (s - 3.0).max(0.0) as f32);
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let dt: f64 = 1.0 / 60.0;
@@ -3772,7 +3770,7 @@ mod tests {
             })
             .collect();
         arrivals.sort_by(|a, b| a.r.total_cmp(&b.r));
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 120.0;
         let mut pending = arrivals.iter().peekable();
@@ -3846,7 +3844,7 @@ mod tests {
         // 12 m further at a jog. The playhead jumps past the teleport onto that path: the pose
         // stood at the teleport already, so the way to the path is a correction run over, not
         // a snap.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         buffer.insert(sample(
             0.0,
             SampleKind::Teleport,
@@ -3869,7 +3867,7 @@ mod tests {
 
         // A teleport that arrives ahead of the playhead older than every kept point is the first
         // one, which the path holds before it: the pose snaps to it as it arrives.
-        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut buffer = SampleBuffer::new(Tier::Mid);
         buffer.insert(sample(
             1.0,
             SampleKind::Delta,

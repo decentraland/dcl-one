@@ -108,7 +108,7 @@ export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:di
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
  * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
  * last, Right opens a row's list and Left closes it. Those keys go no further, their keyups included, even where one
- * does nothing, so the Explorer HUD's engine page never forwards them as camera keys (react-web/review.md, section 7).
+ * does nothing, so a host that forwards the page's keys elsewhere never receives them.
  */
 export function ContextMenu({
   items,
@@ -306,12 +306,15 @@ function ToggleItem({
     item.onChange?.(next)
   }
   const name = typeof item.label === 'string' ? item.label : undefined
+  // A label that is not a string names the row from its own span, so nothing else in the row joins the name.
+  const labelId = useId()
   return (
     <div
       className={styles.item}
       role="menuitemcheckbox"
       aria-checked={on}
       aria-label={name}
+      aria-labelledby={name === undefined ? labelId : undefined}
       aria-disabled={item.disabled === true || undefined}
       tabIndex={tabIndex}
       data-menu-row={index}
@@ -340,11 +343,13 @@ function ToggleItem({
       }}
     >
       {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
-      <span className={styles.label}>{item.label}</span>
+      <span className={styles.label} id={labelId}>
+        {item.label}
+      </span>
       {/* The row is the control (a menuitemcheckbox, whose children are presentational): the switch only shows its
           state. Inert, it takes no focus or click, which lands on the row, and hidden, it is no second control. */}
       <span className={styles.toggleMark} aria-hidden="true" inert>
-        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? 'Toggle'} labelHidden tabIndex={-1} disabled={item.disabled} />
+        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? ''} labelHidden tabIndex={-1} disabled={item.disabled} />
       </span>
     </div>
   )
@@ -387,7 +392,7 @@ function clipEdges(element: HTMLElement): { right: number; bottom: number } {
 /**
  * A menu row that opens a list beside it, on hover, click or Right. A click from the keyboard or a screen reader, and
  * Right, also move the focus to the list's first item, and Left gives it back to the row as the list closes; a pointer
- * click leaves the focus on neither, so a later key press (in the Explorer HUD, the game's) rings nothing. The list
+ * click leaves the focus on neither, so a later key press rings nothing. The list
  * opens to the right and down, and flips left or up where that side has no room.
  */
 export function Submenu({
@@ -481,6 +486,8 @@ export function Submenu({
         onClick={(event) => {
           if (pressedWith(event) === 'keyboard') return openFromKeyboard()
           fromKeyboard.current = false
+          // The blur comes before the open: the wrapper's blur handler closes the list in the same batch, and this
+          // later open is the one that stands.
           event.currentTarget.blur()
           setOpen(true)
         }}

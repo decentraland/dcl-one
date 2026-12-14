@@ -110,7 +110,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.social.notifications_cdn_url.clone(),
+        notifications_cdn_url: config.stored_notification_icon_base().into(),
     })
     .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
 }
@@ -222,7 +222,7 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
         },
         min_login_days: config.social.referral_min_login_days,
         profile_url: config.social.referral_profile_url.clone(),
-        cdn_url: config.social.notifications_cdn_url.clone(),
+        cdn_url: config.stored_notification_icon_base().into(),
         reward_server_url: config.social.referral_reward_server_url.clone(),
         reward_keys: [
             (
@@ -320,6 +320,24 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
 mod tests {
     use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn notification_writers_keep_local_icons_relative() {
+        use crate::shared::notifications::DEFAULT_CDN_URL;
+
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example.org"),
+        ])
+        .unwrap();
+        assert_eq!(
+            super::credits_settings(&config)
+                .unwrap()
+                .notifications_cdn_url,
+            DEFAULT_CDN_URL
+        );
+        assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
+    }
 
     #[test]
     fn strict_generators_protect_independent_storage_bindings() {
@@ -483,6 +501,40 @@ mod tests {
                 (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
                 (Ok(_), None) => {}
                 (result, expected) => panic!("{:?}, expected {expected:?}", result.map(|_| ())),
+            }
+        }
+    }
+
+    #[test]
+    fn a_leased_connector_role_is_for_a_leased_primary_with_a_broker() {
+        for (primary, leases, broker, expected) in [
+            (
+                "false",
+                "true",
+                "nats://localhost",
+                Some("FLEET_JOBS_ENABLED"),
+            ),
+            (
+                "true",
+                "false",
+                "nats://localhost",
+                Some("JOB_LEASES_ENABLED"),
+            ),
+            ("true", "true", "  ", Some("NATS_URL")),
+            ("true", "true", "nats://localhost", None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", primary),
+                ("CONNECTOR_ROLE_LEASED", "true"),
+                ("JOB_LEASES_ENABLED", leases),
+                ("NATS_URL", broker),
+            ])
+            .unwrap();
+            match (config.validate_serve_messaging(), expected) {
+                (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
+                (Ok(()), None) => {}
+                (result, expected) => panic!("{result:?}, expected {expected:?}"),
             }
         }
     }

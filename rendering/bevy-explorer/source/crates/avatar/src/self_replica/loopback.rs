@@ -482,7 +482,7 @@ mod tests {
             states,
             [
                 (PulseSampleKind::Join, 5.0, Some("Walk".to_owned())),
-                (PulseSampleKind::Replay, 65.0, Some("Run".to_owned())),
+                (PulseSampleKind::Change, 65.0, Some("Run".to_owned())),
                 (PulseSampleKind::Delta, 85.0, None),
             ]
         );
@@ -549,7 +549,7 @@ mod tests {
                     Some(("Walk".to_owned(), Vec::new()))
                 ),
                 (
-                    PulseSampleKind::Replay,
+                    PulseSampleKind::Change,
                     65.0,
                     0.2,
                     Some(("Run".to_owned(), vec!["Splash".to_owned()]))

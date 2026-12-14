@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 
 use bevy::{
     ecs::entity::EntityHashMap,
+    math::DVec3,
     platform::collections::HashSet,
     prelude::*,
     render::primitives::{Frustum, Sphere},
@@ -426,9 +427,46 @@ pub(crate) struct RemoteTimeline {
     /// [`slide_remote_run_ons`]: what the avatar's capsule ran into along it moved it there. Zero
     /// with nothing in its way, or off a run-on.
     blocked: Vec3,
-    /// The buffer's revision whose whole run-on was swept and met nothing: it is not swept again.
-    clear_run_on: Option<u64>,
+    /// The last sweep of the run-on, which later frames of the same run-on go by.
+    swept: Option<SweptRunOn>,
 }
+
+/// What [`slide_remote_run_ons`] found when it swept an avatar's run-on.
+struct SweptRunOn {
+    /// Where the run-on swept starts and how far it runs. One that starts and runs the same is
+    /// the same run-on, whatever else of the path changed.
+    from: Vec3,
+    whole: Vec3,
+    /// `None` when the whole run-on met nothing.
+    blocked: Option<BlockedRunOn>,
+}
+
+impl SweptRunOn {
+    /// Whether this is the sweep of `run_on`, and of no later one that starts and runs the same:
+    /// that one has not run as far as this was last swept to.
+    fn is_of(&self, run_on: &RunOn) -> bool {
+        let swept_to = self
+            .blocked
+            .as_ref()
+            .and_then(|blocked| blocked.last)
+            .map_or(0.0, |(swept_to, _)| swept_to.length_squared());
+        self.from == run_on.from
+            && self.whole == run_on.whole
+            && run_on.so_far.length_squared() >= swept_to
+    }
+}
+
+/// A run-on that meets something on its way.
+struct BlockedRunOn {
+    /// The colliders the capsule starts in, by scene: they are not in its way.
+    started_in: EntityHashMap<HashSet<ColliderId>>,
+    /// How far the run-on had run when it was last swept, and how far off its path the capsule
+    /// had got by then. The next sweep goes on from there.
+    last: Option<(Vec3, Vec3)>,
+}
+
+/// A run-on that meets something is swept again once it has run this much further, m.
+const RESWEEP_DISTANCE: f32 = 0.001;
 
 impl RemoteTimeline {
     /// A new avatar's playback.
@@ -446,7 +484,7 @@ impl RemoteTimeline {
             states: StateSampler::default(),
             locomotion: None,
             blocked: Vec3::ZERO,
-            clear_run_on: None,
+            swept: None,
         }
     }
 
@@ -515,9 +553,7 @@ impl RemoteTimeline {
             pulse_clock.floor.observe(&sample);
             &pulse_clock.floor
         };
-        let theta = clock
-            .theta_for(&sample)
-            .unwrap_or(sample.received_secs - sample.server_secs);
+        let theta = clock.theta_for(&sample);
 
         let tier = self.cadence.tier();
         self.cadence.observe(&sample);
@@ -680,6 +716,7 @@ fn sample_kind(kind: PulseSampleKind) -> SampleKind {
         PulseSampleKind::Teleport => SampleKind::Teleport,
         PulseSampleKind::Join => SampleKind::Join,
         PulseSampleKind::Replay => SampleKind::Replay,
+        PulseSampleKind::Change => SampleKind::Change,
     }
 }
 
@@ -963,44 +1000,117 @@ fn advance_remote_playheads(
     }
 }
 
+/// The most sweeps [`slide_remote_run_ons`] makes in a frame, over every avatar.
+const SWEEPS_PER_FRAME: usize = 5;
+
 /// Moves each remote avatar's run-on past its newest state through the scenes' colliders, by
 /// the rules the local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule
 /// gets to. A run-on is first swept whole. One that meets nothing is not swept again, so an
-/// avatar costs one sweep for each state it runs past; one that meets something is moved along
-/// as far as it has run, every frame. A collider the capsule starts in is not in its way: a
-/// position off the wire can be inside the floor its sender stands on.
+/// avatar costs one sweep for each state it runs past. One that meets something is moved frame
+/// by frame as the local player is: from where its capsule got to, by what the run-on has run
+/// since, once in each frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted.
+/// What it meets turns that frame's move and not the rest of the run-on. A collider the capsule
+/// starts in is not in its way: a position off the wire can be inside the floor its sender
+/// stands on.
+///
+/// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most, for the run-ons that have run furthest
+/// since their last sweep: all it has run, for one not swept whole yet. A run-on that waits to
+/// be swept whole is drawn with nothing in its way, and one that waits to be moved on is drawn
+/// as far off its path as it last was; its next sweep moves it by all it has run since.
 fn slide_remote_run_ons(
-    mut timelines: Query<&mut RemoteTimeline>,
+    mut timelines: Query<(Entity, &mut RemoteTimeline)>,
     mut scenes: Query<(Entity, &mut SceneColliderData)>,
 ) {
-    for mut timeline in timelines.iter_mut() {
+    // How far off the straight run `by` from `from` the capsule ends; `None` when nothing is in
+    // its way.
+    fn slide(
+        scenes: &mut Query<(Entity, &mut SceneColliderData)>,
+        from: DVec3,
+        by: Vec3,
+        started_in: &EntityHashMap<HashSet<ColliderId>>,
+    ) -> Option<Vec3> {
+        let (end, _, sweeps) = slide_avatar(scenes, from, by.as_dvec3(), 1.0, |scene| {
+            started_in.get(&scene).into_iter().flatten().collect()
+        });
+        (sweeps > 1).then(|| (end - from).as_vec3() - by)
+    }
+    // The avatars whose run-on waits for a sweep, each with how far it has run since its last.
+    let mut waiting = Vec::new();
+    for (avatar, timeline) in timelines.iter_mut() {
+        let timeline = timeline.into_inner();
         timeline.blocked = Vec3::ZERO;
         let Some(run_on) = timeline.run_on() else {
             continue;
         };
-        let revision = timeline.buffer.revision();
-        if timeline.clear_run_on == Some(revision) {
+        let Some(swept) = timeline.swept.as_ref().filter(|swept| swept.is_of(&run_on)) else {
+            waiting.push((run_on.so_far.length(), avatar));
             continue;
-        }
-        let from = run_on.from.as_dvec3();
-        let started_in: EntityHashMap<HashSet<ColliderId>> = scenes
-            .iter_mut()
-            .filter(|(_, colliders)| colliders.reaches_avatar(from))
-            .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
-            .filter(|(_, overlapped)| !overlapped.is_empty())
-            .collect();
-        // How far off the straight run `by` the capsule ends; `None` when nothing is in its way.
-        let mut slide = |by: Vec3| {
-            let (end, _, sweeps) = slide_avatar(&mut scenes, from, by.as_dvec3(), 1.0, |scene| {
-                started_in.get(&scene).into_iter().flatten().collect()
-            });
-            (sweeps > 1).then(|| (end - from).as_vec3() - by)
         };
-        if slide(run_on.whole).is_none() {
-            timeline.clear_run_on = Some(revision);
+        let Some(blocked) = &swept.blocked else {
             continue;
+        };
+        let (swept_to, off) = blocked.last.unwrap_or_default();
+        timeline.blocked = off;
+        let further = run_on.so_far.distance(swept_to);
+        if blocked.last.is_none() || further >= RESWEEP_DISTANCE {
+            waiting.push((further, avatar));
         }
-        timeline.blocked = slide(run_on.so_far).unwrap_or_default();
+    }
+    waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut sweeps = SWEEPS_PER_FRAME;
+    for (_, avatar) in waiting {
+        if sweeps == 0 {
+            break;
+        }
+        let Ok((_, timeline)) = timelines.get_mut(avatar) else {
+            continue;
+        };
+        let timeline = timeline.into_inner();
+        let Some(run_on) = timeline.run_on() else {
+            continue;
+        };
+        let from = run_on.from.as_dvec3();
+        let swept = match &mut timeline.swept {
+            Some(swept) if swept.is_of(&run_on) => swept,
+            swept => {
+                sweeps -= 1;
+                let started_in: EntityHashMap<HashSet<ColliderId>> = scenes
+                    .iter_mut()
+                    .filter(|(_, colliders)| colliders.reaches_avatar(from))
+                    .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
+                    .filter(|(_, overlapped)| !overlapped.is_empty())
+                    .collect();
+                let blocked = slide(&mut scenes, from, run_on.whole, &started_in)
+                    .is_some()
+                    .then_some(BlockedRunOn {
+                        started_in,
+                        last: None,
+                    });
+                swept.insert(SweptRunOn {
+                    from: run_on.from,
+                    whole: run_on.whole,
+                    blocked,
+                })
+            }
+        };
+        // One just found to meet something is moved on in the same frame, while the frame has a
+        // sweep left for it.
+        let Some(blocked) = swept.blocked.as_mut().filter(|_| sweeps > 0) else {
+            continue;
+        };
+        sweeps -= 1;
+        let (swept_to, off) = blocked.last.unwrap_or_default();
+        let at = from + (swept_to + off).as_dvec3();
+        let turned = slide(
+            &mut scenes,
+            at,
+            run_on.so_far - swept_to,
+            &blocked.started_in,
+        )
+        .unwrap_or_default();
+        blocked.last = Some((run_on.so_far, off + turned));
+        timeline.blocked = off + turned;
     }
 }
 
@@ -1514,21 +1624,10 @@ mod tests {
     /// A reconnect whose first state is a plain delta, not a teleport, on a server whose clock
     /// runs where the old one did: the avatar eases from where the old connection left it to the
     /// new state instead of jumping there, even when the new path's buffer has seen as few
-    /// changes as the old one. With a set delay the playhead does not jump either; an avatar
-    /// without a measured delay yet is drawn at the new state, and eased there all the same.
+    /// changes as the old one. The playhead does not jump either.
     #[test]
     fn a_new_clock_epoch_without_a_teleport_eases_the_avatar_over() {
-        for measured in [true, false] {
-            a_new_clock_epoch_eases_the_avatar_over(measured);
-        }
-    }
-
-    fn a_new_clock_epoch_eases_the_avatar_over(measured: bool) {
         let (mut app, avatar) = app_with_avatar(FRAME);
-        app.world_mut()
-            .resource_mut::<RemotePlayback>()
-            .delay
-            .measured = measured;
         let standing = event(avatar, SERVER_AHEAD + 0.5, 0.0, 0.0);
         let mut first = feed(vec![pulse(&app, standing, PulseSampleKind::Delta, 0, 0.52)]);
         while real_now(&app) < 1.5 {
@@ -1544,7 +1643,7 @@ mod tests {
         while real_now(&app) < 3.0 {
             frame(&mut app, &mut second);
             let timeline = timeline(&app, avatar);
-            assert!(measured || !timeline.step.unwrap().hard_reset);
+            assert!(!timeline.step.unwrap().hard_reset);
             assert!(timeline.buffer.revision() > revision);
             let x = rendered_x(&app, avatar);
             assert!(
@@ -1567,11 +1666,6 @@ mod tests {
     #[test]
     fn an_avatar_first_heard_in_a_settled_session_starts_on_its_offset() {
         let (mut app, walker) = app_with_avatar(FRAME);
-        // A set delay: a measured one draws an avatar at its first state, whatever the offset.
-        app.world_mut()
-            .resource_mut::<RemotePlayback>()
-            .delay
-            .measured = false;
         let newcomer = app
             .world_mut()
             .spawn((ForeignAvatar, Transform::default()))
@@ -1635,15 +1729,20 @@ mod tests {
             .collect()
     }
 
-    /// Where [`walker`] is drawn a second past its last state, among `boxes`.
+    /// How far along x [`walker`] is drawn a second past its last state, among `boxes`.
     fn walker_ends_at(boxes: &[(Vec3, Vec3)]) -> f32 {
+        walker_drawn_at(boxes).x
+    }
+
+    /// Where [`walker`] is drawn a second past its last state, among `boxes`.
+    fn walker_drawn_at(boxes: &[(Vec3, Vec3)]) -> Vec3 {
         let (mut app, avatar) = app_among(boxes);
         let mut feed = feed(walker(&app, avatar));
         until_first_state(&mut app, avatar, &mut feed);
         while real_now(&app) < 2.9 {
             frame(&mut app, &mut feed);
         }
-        rendered_x(&app, avatar)
+        app.world().get::<Transform>(avatar).unwrap().translation
     }
 
     /// A wall across the walker's way, its near face at x 4.5.
@@ -1662,6 +1761,104 @@ mod tests {
             (stopped - reach).abs() < 0.01,
             "{stopped} m against {reach}"
         );
+    }
+
+    /// A kerb lower than the capsule's round end does not stop a run-on, as it does not stop the
+    /// local player: each frame's move is turned up it, and the avatar runs on along its top. Its
+    /// near face is 0.6 m past the walker's last state.
+    #[test]
+    fn a_run_on_climbs_a_kerb_in_its_way() {
+        let free = walker_ends_at(&[]);
+        for top in [0.02, 0.05, 0.1] {
+            let kerb = (Vec3::new(4.7, top - 0.5, 0.0), Vec3::new(0.5, 0.5, 3.0));
+            let drawn = walker_drawn_at(&[kerb]);
+            assert!(
+                (drawn.y - top).abs() < 2e-3,
+                "kerb {top} m: drawn {} m up",
+                drawn.y
+            );
+            assert!(
+                free - drawn.x < 0.1,
+                "kerb {top} m: {} m of {free} m",
+                drawn.x
+            );
+        }
+    }
+
+    /// A state that arrives behind the newest one changes the path and not the run-on past it:
+    /// an avatar that has climbed a kerb stays on it, where a run-on swept again from its start
+    /// in one move would be turned off it.
+    #[test]
+    fn a_state_behind_the_newest_leaves_a_run_on_where_it_got_to() {
+        let top = 0.1;
+        let kerb = (Vec3::new(4.7, top - 0.5, 0.0), Vec3::new(0.5, 0.5, 3.0));
+        let (mut app, avatar) = app_among(&[kerb]);
+        let mut states = walker(&app, avatar);
+        // between the walker's last two states, read while its run-on climbs the kerb
+        let late = event(avatar, WALKER_FROM + 0.85, 3.4, 4.0);
+        states.push(pulse(&app, late, PulseSampleKind::Delta, 0, 2.3));
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        while real_now(&app) < 2.25 {
+            frame(&mut app, &mut feed);
+        }
+        let revision = timeline(&app, avatar).buffer.revision();
+        while real_now(&app) < 2.9 {
+            frame(&mut app, &mut feed);
+        }
+        assert!(feed.is_empty());
+        assert!(timeline(&app, avatar).buffer.revision() > revision);
+        let drawn = app.world().get::<Transform>(avatar).unwrap().translation;
+        assert!((drawn.y - top).abs() < 2e-3, "drawn {} m up", drawn.y);
+        assert!(drawn.x > 4.3, "drawn at {} m", drawn.x);
+    }
+
+    /// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most. Twelve walkers reach the wall in the
+    /// same frame: five a frame are stopped at it, the ones that wait their turn run a few
+    /// centimetres on, and all of them end against it.
+    #[test]
+    fn a_crowd_of_run_ons_is_swept_a_few_a_frame() {
+        let (mut app, first) = app_among(&[WALL]);
+        let mut avatars = vec![first];
+        for _ in 1..12 {
+            let avatar = app.world_mut().spawn((ForeignAvatar, Transform::default()));
+            avatars.push(avatar.id());
+        }
+        let mut states: Vec<_> = avatars
+            .iter()
+            .flat_map(|avatar| walker(&app, *avatar))
+            .collect();
+        states.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut feed = feed(states);
+        until_first_state(&mut app, first, &mut feed);
+
+        let reach = 4.5 - common::dynamics::PLAYER_COLLIDER_RADIUS;
+        let stopped = |app: &App| {
+            avatars
+                .iter()
+                .filter(|avatar| timeline(app, **avatar).blocked != Vec3::ZERO)
+                .count()
+        };
+        let mut frames = 0;
+        while real_now(&app) < 3.4 {
+            let before = stopped(&app);
+            frame(&mut app, &mut feed);
+            let newly = stopped(&app).saturating_sub(before);
+            assert!(newly <= SWEEPS_PER_FRAME, "{newly} stopped in a frame");
+            frames += usize::from(newly > 0);
+            for avatar in &avatars {
+                let x = rendered_x(&app, *avatar);
+                assert!(
+                    x < reach + 0.1,
+                    "drawn at {x} m, the wall stops it at {reach}"
+                );
+            }
+        }
+        assert!(frames >= 3, "all were stopped in {frames} frames");
+        for avatar in &avatars {
+            let x = rendered_x(&app, *avatar);
+            assert!((x - reach).abs() < 0.01, "{x} m against {reach}");
+        }
     }
 
     /// A position off the wire can be inside the floor its sender stands on. The floor is then
@@ -2046,7 +2243,7 @@ mod tests {
                 };
                 let frame = FRAME.as_secs_f64();
                 if changes {
-                    timeline.ingest(state(s - 0.03, SampleKind::Replay), frame, &mut clock);
+                    timeline.ingest(state(s - 0.03, SampleKind::Change), frame, &mut clock);
                 }
                 timeline.ingest(state(s, SampleKind::Delta), frame, &mut clock);
             }

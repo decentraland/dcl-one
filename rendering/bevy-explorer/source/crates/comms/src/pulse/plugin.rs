@@ -623,9 +623,8 @@ struct PulseOutbox(mpsc::Receiver<NetworkMessage>);
 /// nothing has come since. Pulse drops inputs that change nothing, so a still player sends nothing,
 /// and a lost delta that stopped the player looks the same. The playback raises one every frame
 /// while the silence lasts; [`send_silence_probes`] sends one `Resync` for a silence when the
-/// decoder lets it ([`PulseDecoder::probe_at`]), within [`SilenceProbeBudget`]. A probe raised
-/// after the send in a frame goes in the next one, unless a newer state has ended its silence by
-/// then.
+/// decoder lets it ([`PulseDecoder::probe_at`]), within [`SilenceProbeBudget`], at the end of the
+/// frame that raised it.
 #[derive(Event, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SilenceProbe {
     pub address: Address,
@@ -635,8 +634,8 @@ pub struct SilenceProbe {
 
 /// Silence probes the client sends a second on average, in bursts of up to this many after a
 /// quiet spell, so a burst and the refill after it can put up to about twice this many into one
-/// second: the server does not limit resync requests, so the client does. A probe over the limit is dropped, and the playback raises it
-/// again the next frame while its silence lasts.
+/// second: the server does not limit resync requests, so the client does. A probe over the limit
+/// is dropped, and the playback raises it again the next frame while its silence lasts.
 pub(crate) const SILENCE_PROBES_PER_SECOND: usize = 10;
 
 /// The client's silence probes, paced on the frame clock as the teleports and emotes are.
@@ -682,8 +681,6 @@ impl Plugin for PulsePlugin {
                 .after(crate::process_realm_change),
         );
         send_at_end_of_frame(app);
-        // After the pump, so a probe sees what came in this frame.
-        app.add_systems(Update, send_silence_probes.after(pump_pulse));
         // Only a server listens, so only a server pays for keeping the listener's routing in step
         // with its scenes — a client has no server contexts to route to and would sweep every
         // entity definition it loads for nothing. Latched by the headless binary before the app
@@ -974,6 +971,8 @@ fn send_at_end_of_frame(app: &mut App) {
             (
                 pulse_teleport_on_local_move,
                 pulse_teleport_on_grid_reentry.after(pulse_teleport_on_local_move),
+                // after all of `Update`: the probes this frame raised, at what it received
+                send_silence_probes,
             )
                 .in_set(PostUpdateSets::Broadcast),
             drain_pulse_outbox.after(PostUpdateSets::Broadcast),

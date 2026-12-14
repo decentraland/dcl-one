@@ -2,6 +2,8 @@
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { decodeFunctionData, type Hex } from "viem";
+import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { newCheckout } from "@shop/cart/machine";
 import { partitionCart } from "@shop/cart/partition";
@@ -12,7 +14,7 @@ import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
-import { batchAuthorization, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeLocks, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -20,6 +22,7 @@ import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
+import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 
 function renderCart(s: DemoScenario, tweak?: (demo: ReturnType<typeof createDemo>) => void) {
   const demo = createDemo(s);
@@ -154,13 +157,53 @@ describe("the cart page", () => {
 
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
-    expect(screen.getByTestId("authorize-step").textContent).toContain("OffChainMarketplaceV3");
+    // The contract the step names is the marketplace the resale settles on: by the name a person reads, linked to its address.
+    expect(screen.getByTestId("authorize-step-contract").textContent).toBe("Decentraland Marketplace");
+    expect(screen.getByTestId("authorize-step-contract").getAttribute("href")).toBe(`https://polygonscan.com/address/${BOOK.marketplace.contract}`);
     await act(async () => fireEvent.click(approve));
     await screen.findByText("SUCCESS PAGE");
     expect(demo.cart.getSnapshot().lines).toEqual([]);
     expect(demo.cart.getSnapshot().checkout).toBeNull();
     const auth = demo.shop.log.find((r) => r.name === "authorizeCreditBatch")!;
     expect((auth.body as { items: { usdPriceCents: number }[] }).items).toEqual([{ usdPriceCents: 115, contractAddress: BOOK.collection, itemId: "7" }]);
+  });
+
+  it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {
+    onTestFinished(marketplaceOn());
+    // A Polygon resale on an Amoy deployment: the relay runs Amoy only, so the buyer's wallet approves and buys.
+    (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { settlementChainId: 80002 };
+    onTestFinished(() => void delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__);
+    // The direct approval runs under the browser's Web Locks, which jsdom has none of.
+    Object.defineProperty(navigator, "locks", { value: createFakeLocks(), configurable: true });
+    onTestFinished(() => void Reflect.deleteProperty(navigator, "locks"));
+    const { demo } = renderCart({ session: "web3", lines: [MIXED![1]!] }, (demo) => {
+      // What the wallet sends mines: an approve sets the allowance it names.
+      const request = demo.wallet.request.bind(demo.wallet);
+      demo.wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction") {
+          const tx = (args.params as [{ data: Hex }])[0];
+          if (tx.data.startsWith("0x095ea7b3")) {
+            const [spender, amount] = decodeFunctionData({ abi: ERC20_ABI, data: tx.data }).args as [string, bigint];
+            demo.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${spender.toLowerCase()}`, amount);
+          }
+          demo.chain.receipts.set(String(answer).toLowerCase(), "success");
+        }
+        return answer;
+      };
+    });
+    await clickWhenEnabled(confirmButton);
+    const approve = await screen.findByTestId("authorize-step-action");
+    // The resale's price is set in US dollars: 2 MANA now, and up to 2% more at settlement.
+    expect(screen.getByTestId("authorize-step").textContent).toContain("spend up to 2.04 MANA from your wallet");
+    expect(screen.getByTestId("authorize-step-pegged")).toBeTruthy();
+    await act(async () => fireEvent.click(approve));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    const [grant, sale] = demo.wallet.sent;
+    expect(decodeFunctionData({ abi: ERC20_ABI, data: grant!.data })).toMatchObject({ functionName: "approve", args: [expect.stringMatching(/^0x/), 2_040_000_000_000_000_000n] });
+    expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: sale!.data }).functionName).toBe("accept");
+    expect(demo.wallet.sent).toHaveLength(2);
+    expect(demo.relay.posts).toHaveLength(0);
   });
 
   describe("a cart that changes while the wallet signs", () => {
@@ -1726,4 +1769,69 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("total-credits")).toBeNull();
     await walletSettled();
   });
+});
+
+describe("an email account's cart, signed through its in-app wallet only against what the buyer confirmed", () => {
+  // The in-app wallet signs through its bound entry, which refuses any purchase call the confirmed lines don't hold. So a
+  // purchase that completes here was held to the intent Confirm or Resume built, and one built from the wrong groups,
+  // or none, would sign nothing.
+  const bind = (d: ReturnType<typeof createDemo>) => {
+    const signBound = vi.fn(async () => `0x${"11".repeat(64)}1b`);
+    registerBoundSigner(d.wallet, signBound);
+    return signBound;
+  };
+  const purchaseSignedByWallet = (d: ReturnType<typeof createDemo>) => d.wallet.requests.some((r) => r.method === "eth_signTypedData_v4");
+
+  it("Confirm: the cart's lines, signed through the bound entry", async () => {
+    let signBound = vi.fn();
+    const { demo } = renderCart({ session: "web2", lines: [MIXED![0]!] }, (d) => (signBound = bind(d)));
+    await clickWhenEnabled(confirmButton);
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(purchaseSignedByWallet(demo)).toBe(false);
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  for (const session of ["web3", "web2"] as const) {
+    it(`a mint re-priced since the review, paid with Credits, stops at settlement before any wallet is asked (${session})`, async () => {
+      // The store asks 2.4 MANA for the Hat its Credits offer was quoted at 2.3 MANA for.
+      const store = vi.fn(async () => ({ priceWei: (2_400n * 10n ** 15n).toString(), available: 10 }));
+      let signBound = vi.fn();
+      const { demo } = renderCart({ session, lines: [MIXED![0]!], resolvers: { store } }, (d) => {
+        if (session === "web2") signBound = bind(d);
+      });
+      await clickWhenEnabled(confirmButton);
+      await waitFor(() => expect(store).toHaveBeenCalled());
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+      expect(signBound).not.toHaveBeenCalled();
+      expect(purchaseSignedByWallet(demo)).toBe(false);
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+  }
+
+  it("Resume: the interrupted checkout's own groups, which a fresh confirmation could not pay", async () => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const demo = createDemo({
+      session: "web2",
+      lines: [
+        { offer: (s) => storeMint(s, "wearable", 7n), name: "Hat 7", method: "mana" },
+        { offer: (s) => storeMint(s, "wearable", 8n), name: "Hat 8", method: "mana" },
+      ],
+      checkout: (_lines, cart) => {
+        const [seven] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: seven, offer: storeMint(session, "wearable", 7n) }], session, { manaBalance: 10n ** 21n as never });
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    // 2.3 MANA covers mint 7 alone: the cart's two mints can't be confirmed, and the interrupted one can be resumed.
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 23n * 10n ** 17n);
+    const signBound = bind(demo);
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    await clickWhenEnabled(() => screen.getByRole("button", { name: "Resume" }));
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }).catch(() => null);
+    if (approve) await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Hat 8"]), { timeout: 8000 });
+    expect(signBound).toHaveBeenCalledTimes(1);
+  }, 20_000);
 });

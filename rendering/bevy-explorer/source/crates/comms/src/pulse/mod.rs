@@ -261,6 +261,9 @@ pub enum PulseSampleKind {
     /// A held delta applied once a full state or a resync reply supplied its baseline: its tick
     /// is older than its arrival.
     Replay,
+    /// The state of a scene-animation change a delta lists: stamped when the change was made,
+    /// before the delta that brought it, and read with it.
+    Change,
 }
 
 /// How and when a Pulse movement state came in, for the receiver's playback clock. Kept beside
@@ -1694,8 +1697,7 @@ impl PulseDecoder {
                 realm: realm.clone(),
                 teleport: false,
                 timestamp: self.tick_secs(tick),
-                // Stamped before the update that brought it, as a replayed state is.
-                receipt: self.receipt(PulseSampleKind::Replay, seq, self.received_at),
+                receipt: self.receipt(PulseSampleKind::Change, seq, self.received_at),
             });
         }
         let rider = rest
