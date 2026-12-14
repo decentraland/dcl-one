@@ -3729,6 +3729,10 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
         "SELECT folded_at FROM shop.chain_cursor WHERE indexer='nft' AND network='ethereum' AND folded_block=last_block"
     ).fetch_one(&db.pool)
     };
+    // A fresh standing publication is reusable. Make renewal due so this
+    // assertion still proves it commits before the archive starts.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '61 seconds' WHERE indexer='nft' AND network='ethereum'")
+        .execute(&db.pool).await.unwrap();
     let before = published_at().await.unwrap();
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *chain.gate_at.lock() = Some((first + 1, gate.clone()));
@@ -5064,6 +5068,16 @@ async fn the_object_pass_installs_nft_order_proof_for_an_existing_cursor() {
         !proof().await,
         "the old publication cannot certify order rows"
     );
+    // Even a fresh same-height cursor needs a write if upgrade proof is missing.
+    assert!(
+        chain_walk::mark_folded(pool, &index, &owner, block)
+            .await
+            .unwrap()
+    );
+    assert!(proof().await);
+    sqlx::query("DELETE FROM shop.projection_write WHERE indexer='nft' AND network='matic' AND projection='nft_order'")
+        .execute(pool).await.unwrap();
+    assert!(!proof().await);
     // An older binary's same-height publication establishes proof for the
     // empty order projection. No application code writes the proof row.
     sqlx::query(
