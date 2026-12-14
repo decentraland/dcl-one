@@ -238,13 +238,13 @@ pub(in super::super) async fn activity_owns(
     if kind == alerts::PURCHASE_SETTLED {
         let coverage: Option<Option<bool>> = sqlx::query_scalar(
             "WITH prior AS (
-                SELECT coalesce(data->'settlementSalts',data#>'{funding,salts}') salts
+                SELECT epoch,coalesce(data->'settlementSalts',data#>'{funding,salts}') salts
                 FROM credits.shop_activity WHERE live AND kind='sale'
-                AND data->>'network'=$1 AND data->>'hash'=$2 AND epoch<>$4
+                AND data->>'network'=$1 AND data->>'hash'=$2
                 AND state IN ('sent','uncertain','reserved')
              )
              SELECT CASE WHEN bool_or(salts ? $3) THEN true
-                         WHEN $3 IS NOT NULL AND bool_and(CASE WHEN jsonb_typeof(salts)='array'
+                         WHEN $3 IS NOT NULL AND bool_and(epoch=$4 OR CASE WHEN jsonb_typeof(salts)='array'
                              THEN jsonb_array_length(salts)>0 ELSE false END) THEN false
                     END FROM prior HAVING count(*)>0",
         )
@@ -258,7 +258,12 @@ pub(in super::super) async fn activity_owns(
         .bind(start)
         .fetch_optional(&mut *pool)
         .await?;
-        if let Some(covered) = coverage {
+        // An exclusion from a retired card never assigns the current
+        // sender's payment to the webhook. While live, the usage block
+        // below decides ownership even before the current card arrives.
+        if let Some(covered) = coverage
+            && (start < 0 || covered != Some(false))
+        {
             if covered.is_none() {
                 tracing::warn!(
                     id,

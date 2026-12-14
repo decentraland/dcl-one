@@ -6444,8 +6444,9 @@ writer with Shop off or in shadow and check that the financial queue
 drains once. Check late payments against prior decisions, private
 reports by identity and settlements by the indexed network and
 transaction hash plus the authorization salt frozen at reservation.
-Each distinct salt outside a fully identified prior dispatch retains
-its own alarm. An older receipt with no frozen evidence holds an
+A salt absent from a prior dispatch still follows the usage block
+time while a live sender owns the feed. A matching frozen salt in
+any epoch prevents a duplicate. Missing evidence on an old receipt holds an
 ambiguous alert for manual reconciliation under the 24-hour limit.
 No sender may infer a safe retry from a missing reply.
 

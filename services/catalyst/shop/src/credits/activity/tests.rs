@@ -2698,6 +2698,84 @@ async fn handback(pool: &PgPool, expected: i64) -> Result<()> {
 }
 
 #[tokio::test]
+async fn retired_card_cannot_release_an_active_settlement_before_or_after_dispatch() {
+    let Some(db) = OwnDatabase::create("active_salts").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let (url, calls, task) = delivery_probe(false).await;
+    let http = Outbound::for_tests();
+    let hash = format!("0x{}", "cb".repeat(32));
+    let salt = |n: i32| format!("0x{n:064x}");
+    let retired = simulated_live(at - 100);
+    handoff(pool, &retired, at).await.unwrap();
+    let mut previous = event("retired", at - 90);
+    previous.data["hash"] = json!(hash);
+    previous.data["funding"] = json!({"salts":[salt(1)]});
+    admit(pool, &retired, &previous).await.unwrap();
+    let batch = reserve(pool, &retired, at - 80).await.unwrap()[0]
+        .batch
+        .unwrap();
+    delivery::finish(
+        pool,
+        &retired,
+        batch,
+        at - 80,
+        delivery::Outcome::Sent("first".into()),
+    )
+    .await
+    .unwrap();
+    handback(pool, at - 100).await.unwrap();
+
+    let mut active = simulated_live(at - 50);
+    Arc::get_mut(&mut active).unwrap().test_endpoint = Some(url.clone());
+    handoff(pool, &active, at).await.unwrap();
+    let mut current = event("current", at - 40);
+    current.data["hash"] = json!(hash);
+    current.data["funding"] = json!({"salts":[salt(2),salt(3)]});
+    admit(pool, &active, &current).await.unwrap();
+    let sender =
+        alerts::Delivery::new(Some(url), "", http.clone()).with_activity(Some(active.clone()));
+    let credits = super::super::Credits::new(pool.clone());
+    let now = chrono::DateTime::from_timestamp(at + 10, 0)
+        .unwrap()
+        .naive_utc();
+    for n in [2, 3] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at)
+            VALUES($1,$2,500,40,'consumed',now())",
+        )
+        .bind(salt(n))
+        .bind(ADDRESS)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        settled_usage(&mut tx, &hash, &salt(n), n, at - 40).await;
+        alerts::record_purchase_settled(&mut tx, &salt(n), 137, &hash, "0", false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let result = sender.run_pass(&credits, now).await.unwrap();
+        assert_eq!((result.sent, result.skipped), (0, 1));
+        if n == 2 {
+            assert_eq!(delivery::dispatch(pool, &active, &http).await.unwrap(), 1);
+        }
+    }
+    assert_eq!(*calls.lock().unwrap(), [1, 0]);
+    task.abort();
+    db.drop().await;
+}
+
+async fn settled_usage(conn: &mut sqlx::PgConnection, hash: &str, salt: &str, index: i32, at: i64) {
+    sqlx::query("INSERT INTO credits.usages(chain_id,block_number,log_index,contract,tx_hash,sender,
+        credit_id,salt,credit_value,credit_expires_at,value_wei,block_time)
+        VALUES(137,123,$1,$2,$3,$2,$4,$4,50,12345678,40,to_timestamp($5::bigint) AT TIME ZONE 'UTC')")
+        .bind(index).bind(ADDRESS).bind(hash).bind(salt).bind(at).execute(conn).await.unwrap();
+}
+
+#[tokio::test]
 async fn late_settlements_follow_frozen_salts_through_handback_and_reactivation() {
     let Some(db) = OwnDatabase::create("shop_salts").await else {
         return;
@@ -2765,6 +2843,9 @@ async fn late_settlements_follow_frozen_salts_through_handback_and_reactivation(
         .execute(&mut *tx)
         .await
         .unwrap();
+        if n == 4 {
+            settled_usage(&mut tx, &hash, &salt(n), 4, at - 10).await;
+        }
         alerts::record_purchase_settled(
             &mut tx,
             &salt(n),
