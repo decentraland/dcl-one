@@ -59,7 +59,7 @@ import type {
 import type { CommunityEvents, CommunityMemberSectionRead, CommunityMembers, CommunityPhotos, CommunityPosts } from '../session/useEngineSession'
 import { Announcements } from './Announcements'
 import { LoadMore } from './LoadMore'
-import { EventActionButtons, EventImage } from '../events/EventCard'
+import { EventActionButtons, EventImage, OpenButton } from '../events/EventCard'
 import { openEventDetail } from '../events/EventDetail'
 import { eventTimeText } from '../events/eventFormat'
 import { useEventActions } from '../events/useEventActions'
@@ -356,8 +356,7 @@ function EventRow({ event, onTravelled }: { event: EventData; onTravelled: () =>
 function EventRowFace({ event, actions, onOpen }: { event: EventData; actions?: React.ReactNode; onOpen?: () => void }): React.JSX.Element {
   return (
     <article className={`${styles.event} ${actions != null ? styles.eventActionable : ''}`.trim()} aria-label={event.name}>
-      {/* the shared Button's clear variant draws a hover fill, which this row must not show */}
-      {onOpen != null && <button type="button" className={styles.eventOpen} aria-label={`Event: ${event.name}`} onClick={onOpen} />}
+      {onOpen != null && <OpenButton event={event} onOpen={onOpen} className={styles.eventOpen} />}
       <div className={styles.eventThumb}>
         <EventImage src={event.image} className={styles.eventImage} />
         {event.live && <LiveMark online={event.connected_addresses.length} />}

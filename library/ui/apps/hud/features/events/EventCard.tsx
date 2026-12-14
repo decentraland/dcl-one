@@ -232,8 +232,9 @@ function CommunityThumb({ src }: { src: string }): React.JSX.Element {
 
 const cardState = (event: EventData): string => (event.live ? styles.live : event.attending ? styles.reminded : '')
 
-function OpenButton({ event, onOpen }: { event: EventData; onOpen: () => void }): React.JSX.Element {
-  return <button type="button" className={styles.open} aria-label={`Event: ${event.name}`} onClick={onOpen} />
+/** The press that opens an event's detail, over its whole card or row; it draws no fill of its own. */
+export function OpenButton({ event, onOpen, className = '' }: { event: EventData; onOpen: () => void; className?: string }): React.JSX.Element {
+  return <button type="button" className={`${styles.open} ${className}`.trim()} aria-label={`Event: ${event.name}`} onClick={onOpen} />
 }
 
 

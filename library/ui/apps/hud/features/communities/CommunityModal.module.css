@@ -470,18 +470,7 @@
   cursor: pointer;
 }
 .eventOpen {
-  position: absolute;
-  inset: 0;
   z-index: 1;
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
-}
-.eventOpen:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
-  border-radius: var(--r-sm);
 }
 .eventThumb {
   position: relative;
