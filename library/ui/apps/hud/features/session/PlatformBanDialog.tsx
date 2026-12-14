@@ -5,8 +5,10 @@
 import { useEffect, useState } from 'react'
 import { isNativeHud, siteUrl } from '@hud-host'
 import type { PlatformBanNotice } from '@explorer-core/engine/generated'
-import { Button, ModalShell, openPopup } from '../../design'
+import { track } from '@explorer-core/lib/analytics'
+import { ModalShell, openPopup } from '../../design'
 import type { SessionPhase } from './useEngineSession'
+import { Button } from '@dcl/one-ui'
 
 export const PLATFORM_BAN_TITLE = "You're banned from Decentraland"
 
@@ -49,7 +51,7 @@ function BanLines({ ban }: { ban: PlatformBanNotice }): React.JSX.Element {
   )
 }
 
-const helpUrl = (): string => siteUrl('/help/')
+export const helpUrl = (): string => siteUrl('/help/')
 
 const openHelpPage = (): void => {
   window.open(helpUrl(), '_blank', 'noopener')
@@ -74,11 +76,14 @@ export function openPlatformBanDialog(
         actionsAlign="center"
         actions={
           <>
-            <Button variant="secondary" onClick={openSupport}>
+            <Button appearance="hud" variant="secondary" onClick={() => {
+              track('open_support')
+              openSupport()
+            }}>
               Contact Support
             </Button>
             {signOut != null ? (
-              <Button
+              <Button appearance="hud"
                 onClick={() => {
                   close()
                   signOut()
@@ -87,7 +92,7 @@ export function openPlatformBanDialog(
                 Sign Out
               </Button>
             ) : (
-              <Button onClick={dismiss}>OK</Button>
+              <Button appearance="hud" onClick={dismiss}>OK</Button>
             )}
           </>
         }
@@ -103,18 +108,19 @@ export function openPlatformBanDialog(
 const NO_RECORD: PlatformBanNotice = { banned: true, reason: '', customMessage: null, expiresAt: null }
 
 /** Opens the platform-ban notices. Blocking once a ban is known before the first world entry since
- *  sign-in, and kept open until sign-out or a not-banned notice; dismissible after a refused travel
- *  otherwise. A refused travel under the blocking notice is dismissed at once; nothing opens over
- *  sign-in. */
+ *  sign-in, or `confirmed` by a re-check the player asked for, and kept open until sign-out or a
+ *  not-banned notice; dismissible after a refused travel otherwise. A refused travel under the
+ *  blocking notice is dismissed at once; nothing opens over sign-in. */
 export function usePlatformBanNotices(input: {
   phase: SessionPhase
   notice: PlatformBanNotice | null
   travelRefused: boolean
   dismissTravelRefused: () => void
+  confirmed?: boolean
   signOut: () => void
   openExternalUrl: (url: string) => Promise<boolean>
 }): void {
-  const { phase, notice, travelRefused } = input
+  const { phase, notice, travelRefused, confirmed = false } = input
   // the native HUD opens the help page through `openExternalUrl`
   const openSupport = isNativeHud() ? () => void input.openExternalUrl(helpUrl()) : undefined
   // tells an in-world travel's `entering` from the first entry since sign-in
@@ -127,8 +133,8 @@ export function usePlatformBanNotices(input: {
   const [held, setHeld] = useState(false)
   useEffect(() => {
     if (notice == null || phase === 'login') setHeld(false)
-    else if (beforeWorld) setHeld(true)
-  }, [notice, phase, beforeWorld])
+    else if (beforeWorld || confirmed) setHeld(true)
+  }, [notice, phase, beforeWorld, confirmed])
   const blocking = notice != null && phase !== 'login' && (beforeWorld || held)
   const blockingKey = blocking ? JSON.stringify(notice) : null
   useEffect(() => {

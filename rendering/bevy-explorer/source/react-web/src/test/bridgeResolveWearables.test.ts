@@ -61,3 +61,69 @@ describe('resolveWearables when the lambdas request fails', () => {
     expect((await resolveEquippedSet(['urn:a'])).map((w) => w.urn)).toEqual(['urn:a'])
   })
 })
+
+describe('fetchWearablesPage', () => {
+  beforeEach(() => {
+    getJson.mockReset()
+  })
+
+  const element = (urn: string, metadata: Record<string, unknown>) => ({
+    urn,
+    name: urn,
+    rarity: 'epic',
+    category: 'hat',
+    entity: { metadata, content: [] }
+  })
+
+  it("carries each item's description from its entity", async () => {
+    const { fetchWearablesPage } = await load()
+    getJson.mockResolvedValueOnce({
+      elements: [element('urn:a', { description: 'Keeps the sun off.' }), element('urn:b', {})],
+      totalAmount: 2
+    })
+    const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
+    expect(page.items.map((w) => [w.urn, w.description])).toEqual([['urn:a', 'Keeps the sun off.'], ['urn:b', undefined]])
+  })
+
+  it.each([42, null, { text: 'Hat' }, ['Hat']])('leaves out a description that is not text (%j)', async (description) => {
+    const { fetchWearablesPage } = await load()
+    getJson.mockResolvedValueOnce({ elements: [element('urn:a', { description })], totalAmount: 1 })
+    const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
+    expect(page.items[0].description).toBeUndefined()
+  })
+
+  describe('when a base wearable carries its English name in i18n', () => {
+    it('should name the item by it, not by its id', async () => {
+      const { fetchWearablesPage } = await load()
+      const i18n = [{ code: 'es', text: 'Suéter de Lana Holgado' }, { code: 'en', text: 'Baggy Pullover' }]
+      getJson.mockResolvedValueOnce({ elements: [{ ...element('urn:a', { i18n }), name: 'baggy_pullover' }], totalAmount: 1 })
+      const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
+      expect(page.items[0].name).toBe('Baggy Pullover')
+    })
+  })
+
+  describe('when an item has no English i18n entry', () => {
+    it('should keep its name', async () => {
+      const { fetchWearablesPage } = await load()
+      const i18n = [{ code: 'es', text: 'Sombrero' }, { code: 'en', text: 42 }]
+      getJson.mockResolvedValueOnce({ elements: [{ ...element('urn:a', { i18n }), name: 'Hat' }], totalAmount: 1 })
+      const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
+      expect(page.items[0].name).toBe('Hat')
+    })
+  })
+})
+
+describe('resolveWearables', () => {
+  beforeEach(() => {
+    getJson.mockReset()
+  })
+
+  describe('when a base wearable carries its English name in i18n', () => {
+    it('should name the item by it, not by its id', async () => {
+      const { resolveWearables } = await load()
+      getJson.mockResolvedValueOnce(answer({ ...def('urn:a', 'baggy_pullover'), i18n: [{ code: 'en', text: 'Baggy Pullover' }] }))
+      const list = await resolveWearables(['urn:a'])
+      expect(list.map((w) => w.name)).toEqual(['Baggy Pullover'])
+    })
+  })
+})

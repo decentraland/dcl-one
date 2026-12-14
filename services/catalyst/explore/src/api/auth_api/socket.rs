@@ -21,6 +21,23 @@ use super::{
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::cors::{decentraland_cors, is_decentraland_origin};
 
+const SESSIONS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
+    "dcl_auth_socketio_sessions_total",
+    "Auth Socket.IO namespace sessions opened.",
+    None,
+    &[],
+);
+const EVENTS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "dcl_auth_socketio_events_total",
+    "Inbound auth Socket.IO events handled.",
+    None,
+    &["event"],
+);
+
+/// Socket.IO exposes namespace and application callbacks for both Engine.IO
+/// polling and WebSocket clients.
+pub const SOCKET_FAMILIES: &[dcl_metrics::Descriptor] = &[SESSIONS.descriptor, EVENTS.descriptor];
+
 const PATH: &str = "/auth-api/socket.io/";
 const PUSH_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -55,43 +72,55 @@ impl SocketBindings {
         let now = now_micros();
         self.0
             .retain(|_, binding| binding.expiration >= now && binding.socket.connected());
-        let ids: Vec<_> = self.0.iter().map(|entry| entry.key().clone()).collect();
+        let ids: Vec<_> = self
+            .0
+            .iter()
+            .map(|entry| (entry.key().clone(), !entry.validation_sent))
+            .collect();
         if ids.is_empty() {
             return Ok(());
         }
-        let ready: Vec<(String, i16, bool, String)> = sqlx::query_as(
+        for page in ids.chunks(256) {
+            let (ids, validation): (Vec<_>, Vec<_>) = page
+                .iter()
+                .map(|(id, wanted)| (id.as_str(), *wanted))
+                .unzip();
+            let ready: Vec<(String, i16, bool, String)> = sqlx::query_as(
             "SELECT request_id, code, requires_validation, status
              FROM explore_api.auth_requests
-             WHERE request_id = ANY($1) AND expiration >= $2
-               AND (requires_validation OR status <> 'pending')",
+             JOIN unnest($1::text[], $3::boolean[]) AS bound(id, wants_validation) ON request_id=bound.id
+             WHERE expiration >= $2
+               AND ((requires_validation AND bound.wants_validation) OR status <> 'pending')",
         )
         .bind(&ids)
         .bind(naive(now))
+        .bind(validation)
         .fetch_all(&state.pool)
         .await?;
 
-        for (id, code, needs_validation, status) in ready {
-            if status == "fulfilled" {
-                self.0.remove(&id);
-                continue;
-            }
-            let Some(mut binding) = self.0.get_mut(&id) else {
-                continue;
-            };
-            if needs_validation && !binding.validation_sent {
-                binding.validation_sent = binding
-                    .socket
-                    .emit(
-                        "request-validation-status",
-                        &json!({ "requestId": id, "code": code }),
-                    )
-                    .is_ok();
-            }
-            if status == "signed" {
-                let socket = binding.socket.clone();
-                drop(binding);
-                if let Err(error) = self.deliver_outcome(state, &id, &socket).await {
-                    tracing::warn!(%error, "auth relay socket outcome delivery failed");
+            for (id, code, needs_validation, status) in ready {
+                if status == "fulfilled" {
+                    self.0.remove(&id);
+                    continue;
+                }
+                let Some(mut binding) = self.0.get_mut(&id) else {
+                    continue;
+                };
+                if needs_validation && !binding.validation_sent {
+                    binding.validation_sent = binding
+                        .socket
+                        .emit(
+                            "request-validation-status",
+                            &json!({ "requestId": id, "code": code }),
+                        )
+                        .is_ok();
+                }
+                if status == "signed" {
+                    let socket = binding.socket.clone();
+                    drop(binding);
+                    if let Err(error) = self.deliver_outcome(state, &id, &socket).await {
+                        tracing::warn!(%error, "auth relay socket outcome delivery failed");
+                    }
                 }
             }
         }
@@ -189,23 +218,45 @@ fn metadata(socket: &SocketRef) -> (Option<Extension<ConnectInfo<SocketAddr>>>, 
     )
 }
 
+/// The client source of the socket's connecting request, for the node's
+/// budget of contract-wallet checks (`eip1654_budget`): socketioxide runs each
+/// event outside that request's scope, so an event's checks are charged to it
+/// here.
+fn client_source(
+    state: &AppState,
+    peer: Option<&Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    crate::shared::client_ip::distinct_client_ip(
+        headers,
+        peer.map(|Extension(ConnectInfo(peer))| *peer),
+        &state.settings.trusted_proxy_cidrs,
+    )
+}
+
 fn bad_message(ack: AckSender) {
     let _ = ack.send(&json!({ "error": "Invalid request body" }));
 }
 
 fn register(socket: SocketRef, state: AppState) {
+    SESSIONS.handle([]).increment(1);
     let create_state = state.clone();
     socket.on(
         "request",
         move |socket: SocketRef, TryData(body): TryData<CreateRequestBody>, ack: AckSender| {
             let state = create_state.clone();
             async move {
+                EVENTS.handle(["request"]).increment(1);
                 let Ok(body) = body else {
                     return bad_message(ack);
                 };
                 let (peer, headers) = metadata(&socket);
-                let response =
-                    create_request(State(state.clone()), peer, headers, RelayJson(body)).await;
+                let source = client_source(&state, peer.as_ref(), &headers);
+                let response = crate::shared::eip1654_budget::with_source(source, async {
+                    crate::shared::eip1654_budget::debug_assert_scoped("the auth socket's request");
+                    create_request(State(state.clone()), peer, headers, RelayJson(body)).await
+                })
+                .await;
                 if response.status() != StatusCode::CREATED {
                     return ack_response(ack, response).await;
                 }
@@ -233,6 +284,7 @@ fn register(socket: SocketRef, state: AppState) {
         move |TryData(data): TryData<RequestId>, ack: AckSender| {
             let state = recover_state.clone();
             async move {
+                EVENTS.handle(["recover"]).increment(1);
                 let Ok(data) = data else {
                     return bad_message(ack);
                 };
@@ -251,6 +303,7 @@ fn register(socket: SocketRef, state: AppState) {
         move |TryData(data): TryData<RequestId>, ack: AckSender| {
             let state = validation_state.clone();
             async move {
+                EVENTS.handle(["request-validation-status"]).increment(1);
                 let Ok(data) = data else {
                     return bad_message(ack);
                 };
@@ -268,12 +321,14 @@ fn register(socket: SocketRef, state: AppState) {
         move |socket: SocketRef, TryData(data): TryData<SocketOutcome>, ack: AckSender| {
             let state = state.clone();
             async move {
+                EVENTS.handle(["outcome"]).increment(1);
                 let Ok(data) = data else {
                     return bad_message(ack);
                 };
                 let (peer, headers) = metadata(&socket);
-                ack_response(
-                    ack,
+                let source = client_source(&state, peer.as_ref(), &headers);
+                let response = crate::shared::eip1654_budget::with_source(source, async {
+                    crate::shared::eip1654_budget::debug_assert_scoped("the auth socket's outcome");
                     submit_outcome(
                         State(state),
                         peer,
@@ -281,9 +336,10 @@ fn register(socket: SocketRef, state: AppState) {
                         Path(data.request_id.to_string()),
                         RelayJson(data.outcome),
                     )
-                    .await,
-                )
+                    .await
+                })
                 .await;
+                ack_response(ack, response).await;
             }
         },
     );

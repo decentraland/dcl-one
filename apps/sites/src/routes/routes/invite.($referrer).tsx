@@ -1,25 +1,30 @@
 import { useEffect, useRef } from "react";
-import { data, useSearchParams } from "react-router";
-
-import LdInviteReferralView from "@ui/landings/pages/LdInviteReferralView";
+import { data } from "react-router";
 
 import { loadInviteReferral } from "@/data/lib/catalyst/landings/referral.server";
+import { dappsFlags } from "@/data/lib/feature-flags.server";
 import { ETH_ADDRESS_RE } from "@/data/lib/catalyst/format/address";
-import type { ReferrerVM, ReferralState } from "@/data/lib/catalyst/landings/referral";
+import type { ReferrerVM } from "@/data/lib/catalyst/landings/referral";
 import { sidLoader } from "@/core/lib/telemetry/page-loader";
 import { track } from "@/core/lib/telemetry/track";
 
 import { faceUrl } from "@/features/social/community/view";
+import { InvitePage } from "@/pages/invite/InvitePage";
 
-import { DEFAULT_SOCIAL_DESCRIPTION, DEFAULT_SOCIAL_TITLE, absoluteImage, absoluteUrl, publicBase, socialMeta } from "../lib/social-meta";
+import {
+  DEFAULT_SOCIAL_DESCRIPTION,
+  DEFAULT_SOCIAL_TITLE,
+  SOCIAL_LOGO,
+  absoluteImage,
+  absoluteUrl,
+  publicBase,
+  socialMeta,
+} from "../lib/social-meta";
 import type { Route } from "./+types/invite.($referrer)";
 import type { StoryId } from "@/core/lib/telemetry/story-id";
 
 const STORY: StoryId = "landings/invite-referral";
-
-type Step = "view" | "download" | "rewards" | "faqs";
-
-const parseStep = (raw: string | null): Step => (raw === "download" || raw === "rewards" || raw === "faqs" ? raw : "view");
+const INVITE_DIRECT_DOWNLOAD_FLAG = "dapps-invite-direct-download";
 
 // The card names the referrer when the node knows the name, with their face as a small image.
 export function meta({ loaderData, matches, location }: Route.MetaArgs) {
@@ -34,58 +39,46 @@ export function meta({ loaderData, matches, location }: Route.MetaArgs) {
     image: absoluteImage(base, faceUrl(referrer?.face256)),
     smallImage: true,
     url: absoluteUrl(base, path),
+    extra: [{ property: "og:logo", content: SOCIAL_LOGO }],
   });
 }
 
 export async function loader({ request, context, params }: Route.LoaderArgs) {
-  const url = new URL(request.url);
   const referrerParam = params.referrer?.trim() ?? "";
-  const step = parseStep(url.searchParams.get("step"));
 
   const { sid, wrap } = sidLoader(request, context);
 
   // An invite is someone's: no referrer, or one that names no wallet, is not a page.
   if (!referrerParam) throw data(null, { status: 404, statusText: "Not Found" });
+  const flags = dappsFlags();
   // A lookup that fails keeps the page, without a referrer; the log is what shows the node could not answer.
   const load = await loadInviteReferral(referrerParam, request.signal).catch((err: unknown) => {
     if (!request.signal.aborted) console.error(`[invite] referrer lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
   if (load && !load.referrer.address) throw data(null, { status: 404, statusText: "Not Found" });
+  const inviteDirectDownload = (await flags)[INVITE_DIRECT_DOWNLOAD_FLAG] === true;
   return wrap({
     sid,
-    step,
     referrerParam,
     referrer: load?.referrer ?? null,
-    referral: load?.referral ?? null,
+    directDownload: inviteDirectDownload,
   });
 }
 
 export default function InviteReferral({ loaderData }: Route.ComponentProps) {
-  const { sid, step, referrerParam, referrer, referral } = loaderData;
-  const [, setSearchParams] = useSearchParams();
-  const hasReferrer = Boolean(referrerParam);
-  useInviteTelemetry(sid, step, hasReferrer, referrer, referral);
+  const { sid, referrerParam, referrer, directDownload } = loaderData;
+  useInviteTelemetry(sid, Boolean(referrerParam), referrer);
   return (
-    <LdInviteReferralView
-      step={step}
-      handle={referrer?.name ?? null}
+    <InvitePage
+      referrerName={referrer?.name ?? null}
       referrerAddress={referrer?.address ?? null}
-      referrerHasClaimedName={referrer?.hasClaimedName ?? false}
-      invitedUsersAccepted={referral?.invitedUsersAccepted ?? 0}
-      onStep={(s) =>
-        setSearchParams((prev) => {
-          const next = new URLSearchParams(prev);
-          if (s === "view") next.delete("step");
-          else next.set("step", s);
-          return next;
-        }, { preventScrollReset: false })
-      }
+      directDownload={directDownload}
     />
   );
 }
 
-function useInviteTelemetry(sid: string, step: Step, hasReferrer: boolean, referrer: ReferrerVM | null, referral: ReferralState | null) {
+function useInviteTelemetry(sid: string, hasReferrer: boolean, referrer: ReferrerVM | null) {
   const viewed = useRef(false);
   useEffect(() => {
     if (viewed.current) return;
@@ -103,11 +96,4 @@ function useInviteTelemetry(sid: string, step: Step, hasReferrer: boolean, refer
       { sid, story: STORY },
     );
   }, [sid, hasReferrer, referrer]);
-
-  const rewardsFired = useRef(false);
-  useEffect(() => {
-    if (step !== "rewards" || rewardsFired.current || !referral) return;
-    rewardsFired.current = true;
-    track("lp_invite_rewards_viewed", { accepted: referral.invitedUsersAccepted, current_tier: referral.currentTier }, { sid, story: STORY });
-  }, [sid, step, referral]);
 }

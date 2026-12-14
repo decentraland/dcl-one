@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cx } from '/@/lib/cx';
-import { ChevronRightIcon } from '@ui/atoms/icons-material';
-import Checkbox from '@ui/atoms/Checkbox';
-import Radio from '@ui/atoms/Radio';
-import Text from '@ui/atoms/Text';
-import Tooltip from '@ui/atoms/Tooltip';
+import { ChevronRightIcon } from '/@/atoms/icons-material';
+import Checkbox from '/@/atoms/Checkbox';
+import Radio from '/@/atoms/Radio';
+import Text from '/@/atoms/Text';
+import { Tooltip } from '@dcl/one-ui';
 
 import { scene } from '#preload';
 

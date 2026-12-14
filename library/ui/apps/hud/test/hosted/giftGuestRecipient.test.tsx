@@ -10,7 +10,7 @@ import { resetPopups } from '../../design'
 import { fakeSession } from '../harness'
 
 let canGift = true
-const host: HostGifting = { available: async () => canGift, pending: async () => [], open: vi.fn(async () => undefined), onSent: () => () => undefined }
+const host: HostGifting = { available: async () => canGift, pending: async () => [], open: vi.fn(async () => undefined), onSent: () => () => undefined, onTransfer: () => () => undefined }
 vi.mock('@hud-host', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   get gifting() {
@@ -38,7 +38,7 @@ describe('Gift for a guest recipient', () => {
         <ProfileCard userId={GUEST} x={0} y={0} onClose={vi.fn()} />
       </SessionProvider>
     )
-    expect(await screen.findByRole('button', { name: 'Gift' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Gift' })).toBeTruthy()
   })
 
   it("is in a guest's passport options", async () => {
@@ -67,6 +67,6 @@ describe('Gift for a guest recipient', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(screen.queryByRole('button', { name: 'Gift' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Gift' })).toBeNull()
   })
 })

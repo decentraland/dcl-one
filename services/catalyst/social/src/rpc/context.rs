@@ -4,7 +4,7 @@
 //! topology of Pulse islands and World presence.
 
 use crate::comms::gatekeeper::voice::rooms::VoiceRooms;
-use crate::rpc::db::Db;
+use crate::rpc::db::{Db, VoiceNotification};
 use crate::rpc::limits::{Admission, FriendshipMutationLimiter, Protocol};
 use crate::rpc::profiles::Profiles;
 use crate::rpc::proto::v2::{
@@ -13,6 +13,7 @@ use crate::rpc::proto::v2::{
 };
 use crate::rpc::pubsub::{PubSub, SocialEvent};
 use crate::shared::rpc::ws::SocketClose;
+use anyhow::Context as _;
 use dashmap::DashMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -123,24 +124,25 @@ impl Drop for OpenSocket {
         if sockets.remove(&self.id).is_none() {
             return;
         }
-        metrics::gauge!("ws_active_connections").set(sockets.len() as f64);
+        dcl_metrics::gauge!("ws_active_connections")
+            .set(crate::casts::approx_len_f64(sockets.len()));
         let count = &self.ctx.0.socket_counts[match self.protocol {
             Protocol::Rpc => 0,
             Protocol::Stream => 1,
         }];
-        metrics::gauge!("ws_active_connections_by_protocol", "protocol" => self.protocol.label())
-            .set((count.fetch_sub(1, Ordering::Relaxed) - 1) as f64);
+        dcl_metrics::gauge!("ws_active_connections_by_protocol", "protocol" => self.protocol.label())
+            .set(crate::casts::approx_len_f64(count.fetch_sub(1, Ordering::Relaxed) - 1));
         drop(sockets);
         let protocol = self.protocol.label();
         if matches!(self.protocol, Protocol::Rpc) {
             let code =
                 super::metrics::ws_close_code_label(self.close.observed_code().unwrap_or(1006));
-            metrics::counter!("ws_close_codes", "code" => code).increment(1);
+            dcl_metrics::counter!("ws_close_codes", "code" => code).increment(1);
         }
-        metrics::histogram!("ws_connection_duration_seconds")
+        dcl_metrics::histogram!("ws_connection_duration_seconds")
             .record(self.opened.elapsed().as_secs_f64());
         super::metrics::log("ws-pool", "debug");
-        metrics::histogram!("ws_connection_duration_seconds_by_protocol", "protocol" => protocol)
+        dcl_metrics::histogram!("ws_connection_duration_seconds_by_protocol", "protocol" => protocol)
             .record(self.opened.elapsed().as_secs_f64());
     }
 }
@@ -224,7 +226,7 @@ impl Context {
         let close = Arc::new(SocketClose::default());
         let mut sockets = self.0.sockets.lock();
         if max.is_some_and(|max| sockets.len() >= max) {
-            metrics::counter!("ws_connections_rejected").increment(1);
+            dcl_metrics::counter!("ws_connections_rejected").increment(1);
             return None;
         }
         let id = self.0.next_socket.fetch_add(1, Ordering::Relaxed);
@@ -233,9 +235,12 @@ impl Context {
             Protocol::Rpc => 0,
             Protocol::Stream => 1,
         }];
-        metrics::gauge!("ws_active_connections_by_protocol", "protocol" => protocol.label())
-            .set((count.fetch_add(1, Ordering::Relaxed) + 1) as f64);
-        metrics::gauge!("ws_active_connections").set(sockets.len() as f64);
+        dcl_metrics::gauge!("ws_active_connections_by_protocol", "protocol" => protocol.label())
+            .set(crate::casts::approx_len_f64(
+                count.fetch_add(1, Ordering::Relaxed) + 1,
+            ));
+        dcl_metrics::gauge!("ws_active_connections")
+            .set(crate::casts::approx_len_f64(sockets.len()));
         drop(sockets);
         super::metrics::log("ws-pool", "debug");
         Some(OpenSocket {
@@ -316,9 +321,11 @@ impl Context {
     }
 
     pub(crate) fn report_subscriber_metrics(&self) {
-        metrics::gauge!("subscribers_local_count").set(self.0.presence.len() as f64);
-        metrics::gauge!("subscribers_generators_count")
-            .set(self.0.pubsub.active_generators() as f64);
+        dcl_metrics::gauge!("subscribers_local_count")
+            .set(crate::casts::approx_len_f64(self.0.presence.len()));
+        dcl_metrics::gauge!("subscribers_generators_count").set(crate::casts::approx_len_f64(
+            self.0.pubsub.active_generators(),
+        ));
     }
 
     pub fn online_count(&self) -> usize {
@@ -501,64 +508,90 @@ impl Context {
 
     /// Shared scope survives restart. Each page is bounded; a generation compare-and-clear
     /// retires notification metadata only, without claiming atomicity with media teardown.
-    pub async fn poll_community_voice_notifications(&self) {
-        if let Err(error) = self.db().expire_social_event_payloads().await {
-            tracing::warn!(%error, "social event payload expiry failed");
+    pub async fn poll_community_voice_notifications(&self) -> anyhow::Result<()> {
+        let mut failures = 0;
+        let mut first = None;
+        let mut record = |error: anyhow::Error| {
+            tracing::warn!(error = %format!("{error:#}"), "community voice notification sweep failed");
+            failures += 1;
+            first.get_or_insert(error);
+        };
+        if let Err(error) = self
+            .db()
+            .expire_social_event_payloads()
+            .await
+            .context("expire social event payloads")
+        {
+            record(error);
         }
         let mut after = String::new();
         loop {
-            let page = match self.db().voice_notifications_page(&after).await {
+            let page = match self
+                .db()
+                .voice_notifications_page(&after)
+                .await
+                .context("read community voice notification page")
+            {
                 Ok(page) => page,
                 Err(error) => {
-                    tracing::warn!(%error, "voice notification poll failed");
-                    return;
+                    record(error);
+                    break;
                 }
             };
             for entry in &page {
                 after.clone_from(&entry.raw_community);
-                if !entry.fresh {
-                    let _ = self.db().clear_voice_notification(entry).await;
-                    continue;
-                }
-                match self
-                    .voice()
-                    .community_voice_chat_active(entry.community)
+                if let Err(error) = self
+                    .poll_community_voice_notification(entry)
                     .await
+                    .with_context(|| {
+                        format!("poll community voice notification {}", entry.raw_community)
+                    })
                 {
-                    Ok(true) => {
-                        let _ = self.db().refresh_voice_notification(entry).await;
-                    }
-                    Ok(false) => {
-                        if self
-                            .db()
-                            .clear_voice_notification(entry)
-                            .await
-                            .unwrap_or(false)
-                            && self
-                                .db()
-                                .voice_generation_is(&entry.raw_community, None)
-                                .await
-                                .unwrap_or(false)
-                        {
-                            self.pubsub()
-                                .community_voice(
-                                    self.db().pool(),
-                                    entry.community,
-                                    crate::rpc::pubsub::community_voice_ended(&entry.raw_community),
-                                    entry.scope == super::fanout::Scope::All,
-                                    None,
-                                )
-                                .await;
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error, "voice status poll failed"),
+                    record(error);
                 }
             }
             if page.len() < 64 {
-                return;
+                break;
             }
             tokio::task::yield_now().await;
         }
+        if let Some(error) = first {
+            anyhow::bail!("{failures} community voice sweep failure(s); first: {error:#}");
+        }
+        Ok(())
+    }
+
+    async fn poll_community_voice_notification(
+        &self,
+        entry: &VoiceNotification,
+    ) -> anyhow::Result<()> {
+        if !entry.fresh {
+            self.db().clear_voice_notification(entry).await?;
+            return Ok(());
+        }
+        if self
+            .voice()
+            .community_voice_chat_active(entry.community)
+            .await?
+        {
+            self.db().refresh_voice_notification(entry).await?;
+        } else if self.db().clear_voice_notification(entry).await?
+            && self
+                .db()
+                .voice_generation_is(&entry.raw_community, None)
+                .await?
+        {
+            self.pubsub()
+                .community_voice(
+                    self.db().pool(),
+                    entry.community,
+                    crate::rpc::pubsub::community_voice_ended(&entry.raw_community),
+                    entry.scope == super::fanout::Scope::All,
+                    None,
+                )
+                .await;
+        }
+        Ok(())
     }
 
     /// Administrative broadcasts also cannot publish a status contrary to current topology.
@@ -631,7 +664,7 @@ impl Context {
                 .db
                 .connectivity_friends_page(&address, &cursor.friend_after, true)
                 .await?;
-            if !friends.is_empty() {
+            if let Some(last) = friends.last() {
                 // Upstream's live loop skips a connectivity update whose
                 // wallet the registry holds no profile for.
                 let Some(mut profile) = self.0.profiles.existing_friend_profile(&address).await
@@ -662,7 +695,7 @@ impl Context {
                         return Ok((cursor, false));
                     }
                 }
-                cursor.friend_after = friends.last().unwrap().clone();
+                cursor.friend_after = last.clone();
             }
             cursor.friends_done = friends.len() < 256;
             return Ok((cursor, false));
@@ -905,11 +938,9 @@ mod tests {
     }
     #[tokio::test]
     async fn socket_and_subscriber_metrics_follow_source_owned_lifecycle_counts() {
-        let recorder = crate::comms::metrics::prometheus_builder()
-            .unwrap()
-            .build_recorder();
+        let recorder = crate::rpc::metrics_builder().unwrap().build_recorder();
         let handle = recorder.handle();
-        let _recording = metrics::set_default_local_recorder(&recorder);
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let ctx = Context::new(
             VoiceSettings::default(),
             Db::new(crate::rpc::tests::closed_pool()),
@@ -985,11 +1016,9 @@ mod tests {
 
     #[tokio::test]
     async fn socket_drops_bound_client_close_codes_and_keep_mixed_protocol_counts() {
-        let recorder = crate::comms::metrics::prometheus_builder()
-            .unwrap()
-            .build_recorder();
+        let recorder = crate::rpc::metrics_builder().unwrap().build_recorder();
         let handle = recorder.handle();
-        let _recording = metrics::set_default_local_recorder(&recorder);
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let ctx = Context::new(
             VoiceSettings::default(),
             Db::new(crate::rpc::tests::closed_pool()),

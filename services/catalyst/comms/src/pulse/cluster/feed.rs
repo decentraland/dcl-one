@@ -5,11 +5,12 @@
 //! on a broker, so a stalled or absent one never slows a tracker pass, and none returns an
 //! error the caller has to handle.
 
+use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::protocol::bus::cluster::ClusterChange;
+use crate::protocol::bus::statistics::Member;
 use crate::protocol::bus::topology::ISLANDS_SUBJECT;
 use crate::protocol::pulse::decentraland::common::Position;
 use crate::protocol::pulse::decentraland::kernel::comms::v3::{IslandData, IslandStatusMessage};
@@ -52,6 +53,13 @@ pub trait ClusterFeedPublisher: Send + Sync {
     /// by this server while belonging to no cluster.
     fn publish_topology(&self, pass: &ClusterPass, active_peers: u32);
 
+    /// The native members of a member pass: every wallet with a live native session, with its
+    /// current position. Independent of clustering; the member pass drives it on its own timer.
+    /// Publishers that carry no statistics stream take nothing.
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        let _ = (taken_at_ms, members);
+    }
+
     /// Commits a completed pass before deriving broker hints from its complete recovery plans.
     fn replace_assignments(
         &self,
@@ -87,21 +95,27 @@ pub struct RecordingClusterFeed {
     changes: Mutex<Vec<RecordedChange>>,
     topologies: Mutex<Vec<Vec<(String, usize)>>>,
     active_peers: Mutex<Vec<u32>>,
+    members: Mutex<Vec<(i64, Vec<Member>)>>,
     current: std::sync::Arc<CurrentAssignments>,
     control: Mutex<ControlSnapshot>,
 }
 
 impl RecordingClusterFeed {
+    /// Every member pass handed over: its time and its members.
+    pub fn member_passes(&self) -> Vec<(i64, Vec<Member>)> {
+        self.members.lock().clone()
+    }
+
     pub fn changes(&self) -> Vec<RecordedChange> {
-        self.changes.lock().unwrap().clone()
+        self.changes.lock().clone()
     }
 
     pub fn topologies(&self) -> Vec<Vec<(String, usize)>> {
-        self.topologies.lock().unwrap().clone()
+        self.topologies.lock().clone()
     }
 
     pub fn active_peers(&self) -> Vec<u32> {
-        self.active_peers.lock().unwrap().clone()
+        self.active_peers.lock().clone()
     }
 
     pub fn current(&self, wallet: &str, session: &str) -> Option<PeerClusterSnapshot> {
@@ -109,13 +123,13 @@ impl RecordingClusterFeed {
     }
 
     pub fn clear(&self) {
-        self.changes.lock().unwrap().clear();
-        self.topologies.lock().unwrap().clear();
-        self.active_peers.lock().unwrap().clear();
+        self.changes.lock().clear();
+        self.topologies.lock().clear();
+        self.active_peers.lock().clear();
     }
 
     pub fn set_control_snapshot(&self, snapshot: ControlSnapshot) {
-        *self.control.lock().unwrap() = snapshot;
+        *self.control.lock() = snapshot;
     }
 }
 
@@ -124,7 +138,7 @@ impl ClusterFeedPublisher for RecordingClusterFeed {
         Some(self.current.clone())
     }
     fn control_snapshot(&self) -> ControlSnapshot {
-        self.control.lock().unwrap().clone()
+        self.control.lock().clone()
     }
     fn replace_assignments(
         &self,
@@ -142,7 +156,7 @@ impl ClusterFeedPublisher for RecordingClusterFeed {
         realm: &str,
         session: &ClusterSession,
     ) {
-        self.changes.lock().unwrap().push(RecordedChange {
+        self.changes.lock().push(RecordedChange {
             wallet: wallet.to_string(),
             cluster_id: cluster_id.to_string(),
             realm: realm.to_string(),
@@ -150,9 +164,13 @@ impl ClusterFeedPublisher for RecordingClusterFeed {
         });
     }
 
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        self.members.lock().push((taken_at_ms, members));
+    }
+
     fn publish_topology(&self, pass: &ClusterPass, active_peers: u32) {
-        self.active_peers.lock().unwrap().push(active_peers);
-        self.topologies.lock().unwrap().push(
+        self.active_peers.lock().push(active_peers);
+        self.topologies.lock().push(
             pass.clusters
                 .iter()
                 .map(|c| (c.id.clone(), c.count))
@@ -434,17 +452,14 @@ mod tests {
     #[test]
     fn retry_admission_serializes_with_a_fresh_producer() {
         let outbox = std::sync::Arc::new(Mutex::new(ClusterOutbox::new(2)));
-        outbox.lock().unwrap().queue_change("first".into(), vec![1]);
+        outbox.lock().queue_change("first".into(), vec![1]);
         let producer = outbox.clone();
         std::thread::spawn(move || {
-            producer
-                .lock()
-                .unwrap()
-                .queue_change("fresh".into(), vec![2]);
+            producer.lock().queue_change("fresh".into(), vec![2]);
         })
         .join()
         .unwrap();
-        let mut queue = outbox.lock().unwrap();
+        let mut queue = outbox.lock();
         assert_eq!(queue.try_queue_retry("retained".into(), vec![3]), None);
         assert_eq!(queue.try_dequeue_next(), Some(("first".into(), vec![1])));
         assert_eq!(

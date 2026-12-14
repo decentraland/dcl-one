@@ -50,8 +50,11 @@ export const ENDPOINTS = {
   collections: mk("GET", "/v1/collections"),
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
+  topOwners: mk("GET", "/v1/owners/top"),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
+  salesRoyalties: mk("GET", "/v1/sales/royalties"),
+  manaUsdRates: mk("GET", "/v1/rates/mana-usd"),
   activity: mk("GET", "/v1/activity", "signed"),
   prices: mk("GET", "/v1/prices"),
   trendings: mk("GET", "/v1/trendings"),
@@ -115,6 +118,7 @@ export const ENDPOINTS = {
   authorizeCreditBatch: e("POST", "/v1/credit-authorizations/batch", "/credits/credits/authorize/batch", "signed"),
   cancelCreditAuthorizations: e("POST", "/v1/credit-authorizations/cancel", "/credits/credits/authorize/cancel", "signed"),
   reportCreditSubmission: e("POST", "/v1/credit-authorizations/submitted", "/credits/credits/authorize/submitted", "signed"),
+  creditAuthorizationCharge: e("GET", "/v1/credit-authorizations/{salt}", "/credits/credits/authorize/{salt}", "signed"),
   authorizePublication: e("POST", "/v1/credit-authorizations/publication", "/credits/credits/authorize-publication", "signed"),
 
   manaTopup: e("POST", "/v1/credit-topups/mana", "/credits/topup/mana", "signed"),
@@ -127,12 +131,6 @@ export const ENDPOINTS = {
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),
   iapVerify: e("POST", "/v1/iap/verify", "/credits/credits/iap/verify", "signed"),
 
-  cart: e("GET", "/v1/cart", "/credits/cart", "signed"),
-  addCartItem: e("POST", "/v1/cart/items", "/credits/cart/items", "signed"),
-  removeCartItem: e("DELETE", "/v1/cart/items/{collection}/{itemId}", "/credits/cart/items/{collection}/{itemId}", "signed"),
-  createCheckout: e("POST", "/v1/checkouts", "/credits/checkout", "signed"),
-  checkout: e("GET", "/v1/checkouts/{id}", "/credits/checkout/{id}", "signed"),
-
   outfits: e("GET", "/v1/outfits", null),
   outfitsAll: e("GET", "/v1/outfits/all", null, "signed"),
   outfit: e("GET", "/v1/outfits/{id}", null, "optional"),
@@ -141,6 +139,10 @@ export const ENDPOINTS = {
   deleteOutfit: e("DELETE", "/v1/outfits/{id}", null, "signed"),
   uploadOutfitThumbnail: e("POST", "/v1/outfits/thumbnails", null, "signed"),
   outfitThumbnail: e("GET", "/v1/outfits/thumbnails/{hash}", null),
+  campaignActive: mk("GET", "/v1/campaigns/active"),
+  campaign: mk("GET", "/v1/campaigns/{id}"),
+  campaignCollections: mk("GET", "/v1/campaign-collections"),
+  campaignImage: e("GET", "/v1/campaign-images/{hash}", null),
 
   notifyRequests: e("GET", "/v1/notify-requests", null, "signed"),
   createNotifyRequest: e("POST", "/v1/notify-requests", null, "signed"),

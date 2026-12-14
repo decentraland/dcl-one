@@ -16,7 +16,6 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use catalyst::content::batch_deployer::{BatchDeployer, BatchDeployerConfig};
-use catalyst::content::bloom_filter::BloomFilter;
 use catalyst::content::failed_deployments_store::LiveFailedDeploymentsStore;
 use catalyst::content::sync::orchestrator::{
     SyncControl, SyncDependencies, SyncOrchestratorConfig, run_sync_job,
@@ -30,8 +29,7 @@ use catalyst::storage::Storage;
 use serde_json::json;
 use tokio::sync::{RwLock, watch};
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 const POLL_MS: u64 = 100;
 
@@ -84,8 +82,6 @@ async fn orchestrator(pool: &sqlx::PgPool, temp: &std::path::Path) -> Arc<SyncOr
     let status = Arc::new(SyncStatus::default());
     let repo = Arc::new(LiveDeploymentRepository::new(pool.clone(), status.clone()));
     let client = catalyst::content::sync::test_sync_client(reqwest::Client::new());
-    let mut bloom = BloomFilter::with_capacity(1_000);
-    repo.seed_deployed_entity_ids(&mut bloom).await.unwrap();
     let deployer = Arc::new(BatchDeployer::new(
         BatchDeployerConfig::default(),
         client.clone(),
@@ -98,7 +94,6 @@ async fn orchestrator(pool: &sqlx::PgPool, temp: &std::path::Path) -> Arc<SyncOr
             catalyst::content::sync_deployer::SyncValidation::AuthChainOnly,
         )),
         Arc::new(LiveFailedDeploymentsStore::new(pool.clone())),
-        bloom,
     ));
     Arc::new(SyncOrchestrator::new(
         SyncOrchestratorConfig {
@@ -154,8 +149,7 @@ async fn a_peer_change_after_the_bootstrap_swaps_the_streams_and_the_retry_list(
         orchestrator.state() == SyncState::Syncing
     })
     .await;
-    // The bootstrap task has ended by now (every peer streams); the job must
-    // still apply a change.
+    // Wait for initial bootstrap before replacing the peer set.
     wait_until("the bootstrap callback", || {
         callbacks.load(Ordering::SeqCst) == 1
     })

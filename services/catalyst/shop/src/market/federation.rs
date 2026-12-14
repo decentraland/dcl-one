@@ -48,7 +48,7 @@ use sqlx::{PgPool, Row};
 use super::{MarketplaceState, SharedState};
 use crate::fed::{FedError, Signed, TypedMessage};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::limits::{RateLimitDecision, RateLimiter};
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::signed_fetch::{self, PayloadPolicy};
 
 pub const NONCES: &str = "shop.fed_seen_nonces";
@@ -57,9 +57,9 @@ const LIST_LIMIT: i64 = 500;
 const DEFAULT_CHANGES: i64 = 500;
 const MAX_CHANGES: i64 = 5000;
 
-/// The old `RateLimiter::new(120, 60 s)`, per signer, process-wide.
-static LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(120, Duration::from_secs(60)));
+/// Federation calls per signer: 120 a minute, one budget for the node.
+static LIMITER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("shop.fed_calls", 120, Duration::from_secs(60)));
 
 fn ec(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
@@ -322,6 +322,7 @@ fn ok_json(signature_hash: String) -> Response {
 }
 
 fn db_err(e: sqlx::Error) -> Response {
+    crate::db::read_scope::observe(&e);
     tracing::error!(error = %e, "federation apply database error");
     err_json(StatusCode::INTERNAL_SERVER_ERROR, "database error")
 }
@@ -333,16 +334,23 @@ async fn preflight<T: TypedMessage + DeserializeOwned>(
     path: &str,
     body: &[u8],
 ) -> Result<(Signed<T>, String), Response> {
-    let outer = signed_fetch::require_signer(
-        headers,
-        "post",
-        path,
-        PayloadPolicy::V6ThenLegacy,
-        state.eip1654.as_deref(),
-    )
-    .await
-    .map_err(|e| err_json(StatusCode::UNAUTHORIZED, format!("auth chain: {e}")))?
-    .into_string();
+    let eip1654 = super::signed::fresh(state.eip1654.as_deref());
+    let outer =
+        signed_fetch::require_signer(headers, "post", path, PayloadPolicy::V6ThenLegacy, eip1654)
+            .await
+            .map_err(|e| match e {
+                // The contract-wallet check could not run: unavailable, never a bad chain.
+                signed_fetch::SignedFetchError::CatalystUnavailable(_) => err_json(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The contract-wallet signature cannot be checked right now".to_string(),
+                ),
+                // The client source spent its contract-wallet checks, before any RPC call.
+                e @ signed_fetch::SignedFetchError::RateLimited => {
+                    err_json(StatusCode::TOO_MANY_REQUESTS, e.to_string())
+                }
+                e => err_json(StatusCode::UNAUTHORIZED, format!("auth chain: {e}")),
+            })?
+            .into_string();
     let signed: Signed<T> = serde_json::from_slice(body).map_err(|e| {
         err_json(
             StatusCode::BAD_REQUEST,
@@ -367,7 +375,7 @@ async fn preflight<T: TypedMessage + DeserializeOwned>(
             other => err_json(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
         });
     }
-    if LIMITER.check(&outer) == RateLimitDecision::Deny {
+    if !LIMITER.allow(&state.pool, &outer).await {
         return Err(err_json(
             StatusCode::TOO_MANY_REQUESTS,
             "rate limit exceeded",
@@ -500,28 +508,6 @@ async fn owns_any_nft_for_item(
     Ok(found)
 }
 
-/// Whether `signer` holds an active usage grant on `item_id` (the old lease
-/// probe: `status = 'active'`, whatever its unlock time).
-async fn has_active_lease_for_item(
-    pool: &PgPool,
-    signer: &str,
-    item_id: &str,
-) -> Result<bool, Response> {
-    let Some((contract, item)) = split_item(item_id) else {
-        return Ok(false);
-    };
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.usage_grants WHERE grantee_address = $1 AND status = 'active' \
-           AND lower(split_part(urn, ':', 5)) = $2 AND split_part(urn, ':', 6) = $3)",
-    )
-    .bind(signer.to_lowercase())
-    .bind(&contract)
-    .bind(&item)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err)
-}
-
 pub async fn place_bid(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -644,21 +630,7 @@ pub async fn create_order(
             Err(r) => return r,
         };
     let m = &signed.message;
-    let (leased, owns) = tokio::join!(
-        has_active_lease_for_item(&state.pool, &signer, &m.item_id),
-        owns_any_nft_for_item(&state, &signer, &m.item_id)
-    );
-    match leased {
-        Ok(true) => {
-            return err_json(
-                StatusCode::FORBIDDEN,
-                "item is in the return window (leased); cannot be listed until it unlocks",
-            );
-        }
-        Ok(false) => {}
-        Err(r) => return r,
-    }
-    match owns {
+    match owns_any_nft_for_item(&state, &signer, &m.item_id).await {
         Ok(true) => {}
         Ok(false) => {
             return err_json(
@@ -907,9 +879,8 @@ pub async fn snapshot(State(state): State<SharedState>) -> Response {
 }
 
 /// The last snapshot, the log's newest `seq` read before it was taken, and when.
-#[allow(clippy::type_complexity)]
-static SNAPSHOT: std::sync::Mutex<Option<(i64, std::time::Instant, MarketSnapshot)>> =
-    std::sync::Mutex::new(None);
+static SNAPSHOT: parking_lot::Mutex<Option<(i64, std::time::Instant, MarketSnapshot)>> =
+    parking_lot::Mutex::new(None);
 
 const SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(30);
 static SNAPSHOT_COMPUTE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -925,7 +896,6 @@ pub async fn cached_snapshot(pool: &PgPool) -> Result<MarketSnapshot, sqlx::Erro
     let cached = || {
         SNAPSHOT
             .lock()
-            .unwrap()
             .as_ref()
             .filter(|(seq, at, _)| *seq >= newest && at.elapsed() < SNAPSHOT_MAX_AGE)
             .map(|(_, _, snap)| snap.clone())
@@ -939,7 +909,7 @@ pub async fn cached_snapshot(pool: &PgPool) -> Result<MarketSnapshot, sqlx::Erro
         return Ok(snap);
     }
     let snap = snapshot_view(pool).await?;
-    *SNAPSHOT.lock().unwrap() = Some((newest, std::time::Instant::now(), snap.clone()));
+    *SNAPSHOT.lock() = Some((newest, std::time::Instant::now(), snap.clone()));
     Ok(snap)
 }
 
@@ -1061,6 +1031,56 @@ mod tests {
 
     fn to_json<T: Serialize>(v: &T) -> Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    /// A contract wallet whose checks the client source's budget refused,
+    /// on the uncached path a write takes.
+    struct RateLimited;
+
+    #[async_trait::async_trait]
+    impl crate::auth::eip1654::Eip1654Validator for RateLimited {
+        fn fresh_validator(&self) -> Option<&dyn crate::auth::eip1654::Eip1654Validator> {
+            Some(self)
+        }
+        async fn validate_signature(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &[u8],
+        ) -> Result<bool, crate::auth::AuthError> {
+            Err(crate::auth::AuthError::Eip1654RateLimited)
+        }
+    }
+
+    /// The preflight answers a contract-wallet check the client source's
+    /// budget refused with a 429, before the body is read, never as a bad chain.
+    #[tokio::test]
+    async fn a_rate_limited_contract_check_is_a_429_in_the_preflight() {
+        let path = "/v1/federation/bid";
+        let timestamp = chrono::Utc::now().timestamp_millis().to_string();
+        let payload = crate::shared::signed_fetch::build_payload_v6("post", path, &timestamp, "{}");
+        let links = [
+            json!({"type": "SIGNER", "payload": "0x00000000000000000000000000000000000c0de1", "signature": ""}),
+            json!({"type": "ECDSA_EIP_1654_SIGNED_ENTITY", "payload": payload,
+                "signature": format!("0x{}", "11".repeat(65))}),
+        ];
+        let mut headers = HeaderMap::new();
+        for (index, link) in links.iter().enumerate() {
+            headers.insert(
+                axum::http::HeaderName::try_from(format!("x-identity-auth-chain-{index}")).unwrap(),
+                link.to_string().parse().unwrap(),
+            );
+        }
+        headers.insert("x-identity-timestamp", timestamp.parse().unwrap());
+        headers.insert("x-identity-metadata", "{}".parse().unwrap());
+        let mut state = crate::market::tests::support::state_without_db();
+        std::sync::Arc::get_mut(&mut state)
+            .expect("an unshared state")
+            .eip1654 = Some(std::sync::Arc::new(RateLimited));
+        let Err(refused) = preflight::<BidPlace>(&state, &headers, path, b"{}").await else {
+            panic!("a rate-limited contract check passed the preflight");
+        };
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]
@@ -1441,6 +1461,8 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, json!("nft-index")),
             "{body}"
         );
+        // A row left in `shop.usage_grants` neither refuses nor admits an
+        // order: the ownership leg alone decides it.
         let (contract, item_no) = split_item(&item).unwrap();
         sqlx::query("INSERT INTO shop.usage_grants (grantee_address, urn, token_id, collection, category, unlock_at) VALUES ($1, $2, '9', $3, 'wearable', timezone('UTC', now()) + interval '2 days')")
             .bind(&owner_addr)
@@ -1463,11 +1485,9 @@ mod tests {
         )
         .await;
         assert_eq!(
-            (status, body["message"].clone()),
-            (
-                StatusCode::FORBIDDEN,
-                json!("item is in the return window (leased); cannot be listed until it unlocks")
-            )
+            (status, body["source"].clone()),
+            (StatusCode::SERVICE_UNAVAILABLE, json!("nft-index")),
+            "{body}"
         );
 
         // An order already in the log (the ownership leg is the index's):

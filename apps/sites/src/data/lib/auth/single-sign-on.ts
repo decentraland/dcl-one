@@ -1,7 +1,7 @@
 // Matches the storage format of @dcl/single-sign-on-client@0.1.0 (localStorageStoreIdentity, localStorageGetIdentity,
 // localStorageClearIdentity: `single-sign-on-<lowercased address>`, JSON, dropped once expired) and @dcl/crypto's
-// AuthIdentity (`ephemeralIdentity` with its public key), read as ui3's play/features/auth/sso.ts does (the freshest
-// unexpired entry is the signed-in account).
+// AuthIdentity (`ephemeralIdentity` with its public key), read as library/explorer-core/features/auth/sso.ts does
+// (the freshest unexpired entry is the signed-in account).
 // The session as every decentraland.org dapp keeps it, so a sign-in here is one there and the reverse. This site's
 // own record (`dcl:auth:identity:v1`) stays its source of truth: this one mirrors it, and the freshest entry is
 // adopted only while the own record is empty.
@@ -169,7 +169,7 @@ export function walletSessionFor(address: string, now = Date.now()): AuthIdentit
   return k && store ? readSession(store, k, now, WALLET_SESSION_PREFIX) : null;
 }
 
-/** The freshest unexpired shared session on this origin (the account signed in last), or null. */
+/** The freshest unexpired shared session on this origin (the account signed in last), or null. `head-account.ts` repeats it. */
 export function freshestShared(now = Date.now()): AuthIdentity | null {
   const store = storage();
   if (!store) return null;

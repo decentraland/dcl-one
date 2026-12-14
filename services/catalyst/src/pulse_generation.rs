@@ -20,15 +20,25 @@ impl PulseGeneration for HeldPulseGeneration {
     }
 }
 impl HeldPulseGeneration {
+    /// [`HeldPulseGeneration::acquire_with`] on the default lease settings.
     pub async fn acquire(pool: PgPool, audience: String) -> anyhow::Result<Arc<Self>> {
+        Self::acquire_with(pool, audience, crate::jobs::LeaseSettings::default()).await
+    }
+
+    /// `settings` are the deployment's (`JOB_LEASE_NAMESPACE` and its
+    /// timings): two deployments on one database with the same audience hold
+    /// different locks, as their fleet jobs do.
+    pub async fn acquire_with(
+        pool: PgPool,
+        audience: String,
+        settings: crate::jobs::LeaseSettings,
+    ) -> anyhow::Result<Arc<Self>> {
         anyhow::ensure!(
             !audience.is_empty() && audience.len() <= 256,
             "invalid Pulse deployment audience"
         );
-        let leases = Arc::new(crate::jobs::Leases::new(
-            pool,
-            crate::jobs::LeaseSettings::default(),
-        ));
+        // The epoch row below is this lease's fence; it claims no job generation.
+        let leases = Arc::new(crate::jobs::Leases::unfenced(pool, settings));
         let guard = leases
             .try_acquire(&format!("pulse-generation:{audience}"))
             .await?
@@ -43,9 +53,9 @@ impl HeldPulseGeneration {
             // The election lock is held by this exact session throughout allocation/commit.
             let epoch: i64 = sqlx::query_scalar("INSERT INTO social.pulse_authority_generation(deployment_audience,epoch,source_incarnation) VALUES($1,nextval('social.archipelago_v4_connection_epoch'),$2::uuid) ON CONFLICT(deployment_audience) DO UPDATE SET epoch=EXCLUDED.epoch,source_incarnation=EXCLUDED.source_incarnation,updated_at=timezone('UTC',clock_timestamp()) WHERE social.pulse_authority_generation.epoch<EXCLUDED.epoch RETURNING epoch")
                 .bind(write_audience).bind(write_source).fetch_one(&mut *tx).await?;
-            if epoch <= 0 { return Err(sqlx::Error::RowNotFound); }
+            let epoch = u64::try_from(epoch).ok().filter(|e| *e > 0).ok_or(sqlx::Error::RowNotFound)?;
             tx.commit().await?;
-            Ok(epoch as u64)
+            Ok(epoch)
         })).await?;
         let lost = guard.lost().clone();
         Ok(Arc::new(Self {
@@ -70,6 +80,7 @@ impl HeldPulseGeneration {
         }
     }
     #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::unwrap_used, reason = "test support")]
     pub async fn end_lease_backend_for_test(&self, admin: &PgPool) {
         let pid = self.leases.backend_pid().await.unwrap();
         sqlx::query("SELECT pg_terminate_backend($1)")
@@ -88,6 +99,37 @@ impl HeldPulseGeneration {
             guard.release().await;
         }
     }
+}
+
+/// The lease settings `serve` and `index` read from their configuration
+/// (`JOB_LEASE_NAMESPACE`, `JOB_LEASE_KEEPALIVE_MS`, `JOB_LEASE_POLL_MS`),
+/// which `catalyst pulse` reads from its environment: an unset or blank
+/// variable keeps its default.
+pub fn lease_settings(
+    var: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<crate::jobs::LeaseSettings> {
+    let set = |name: &str| var(name).filter(|value| !value.trim().is_empty());
+    let default = crate::jobs::LeaseSettings::default();
+    let millis = |name: &str, default: u64| -> anyhow::Result<u64> {
+        match set(name) {
+            Some(value) => value
+                .trim()
+                .parse()
+                .with_context(|| format!("{name} must be a number of milliseconds")),
+            None => Ok(default),
+        }
+    };
+    crate::jobs::LeaseSettings::from_millis(
+        set("JOB_LEASE_NAMESPACE")
+            .map(|value| value.trim().to_string())
+            .unwrap_or(default.namespace.clone()),
+        millis(
+            "JOB_LEASE_KEEPALIVE_MS",
+            crate::jobs::DEFAULT_LEASE_KEEPALIVE_MS,
+        )?,
+        millis("JOB_LEASE_POLL_MS", crate::jobs::DEFAULT_LEASE_POLL_MS)?,
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 pub async fn run_from_env() -> anyhow::Result<()> {
@@ -115,7 +157,9 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         },
     )
     .await?;
-    let authority = HeldPulseGeneration::acquire(pool.clone(), audience.trim().into()).await?;
+    let settings = lease_settings(|name| std::env::var(name).ok())?;
+    let authority =
+        HeldPulseGeneration::acquire_with(pool.clone(), audience.trim().into(), settings).await?;
     let shutdown = crate::serve::shutdown_signal();
     let pulse = crate::comms::pulse::env::run_from_env_with_generation_until(
         Some(authority.clone()),

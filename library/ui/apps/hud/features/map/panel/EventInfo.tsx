@@ -1,15 +1,16 @@
 // An event in the map's panel: when it runs, who hosts it and where, and its time table.
 
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 import { setEventAttending } from '@explorer-core/features/map/mapApi'
 import type { EventData } from '@explorer-core/engine/protocol'
 import type { EventView } from '@explorer-core/features/map/navmap'
 import { calendarLink, eventSchedule, eventShareLinks, upcomingDates } from '@explorer-core/features/map/shareLinks'
-import { MaskIcon } from '../../../design/MaskIcon'
 import { PANEL_ART } from '../mapArt'
+import { useMenuOpener } from '../../../lib/pressedWith'
 import { ShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
 import styles from './MapPanel.module.css'
+import { CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 export function EventInfo({
   view,
@@ -20,10 +21,10 @@ export function EventInfo({
   view: EventView
   referrer: string | undefined
   onEventChange: (event: EventData) => void
-  onJumpIn: () => void
+  onJumpIn: (event: EventData) => void
 }): React.JSX.Element {
   const { event, place } = view
-  const [sharing, setSharing] = useState(false)
+  const share = useMenuOpener()
   const current = useRef(event)
   current.current = event
   const reminds = useRef(0)
@@ -79,7 +80,7 @@ export function EventInfo({
         )}
         <div className={styles.eventActions}>
           {live ? (
-            <button type="button" className={`${styles.primaryButton} ${styles.jumpIn} ${styles.eventMain}`} onClick={onJumpIn}>
+            <button type="button" className={`${styles.primaryButton} ${styles.jumpIn} ${styles.eventMain}`} onClick={() => onJumpIn(event)}>
               JUMP IN
               <MaskIcon src={PANEL_ART.jumpIn} size={24} />
             </button>
@@ -90,10 +91,8 @@ export function EventInfo({
             </button>
           )}
           <span className={styles.shareAnchor}>
-            <button type="button" className={`${styles.action} ${styles.eventShareLarge}`} aria-label="Share" aria-haspopup="menu" aria-expanded={sharing} onClick={() => setSharing(true)}>
-              <MaskIcon src={PANEL_ART.share} size={22} />
-            </button>
-            {sharing && <ShareMenu links={eventShareLinks(event, referrer)} onClose={() => setSharing(false)} />}
+            <CardActionButton className={`${styles.action} ${styles.eventShareLarge}`} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={22} />} />
+            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} menu={share} />}
           </span>
         </div>
         <hr className={styles.rule} />

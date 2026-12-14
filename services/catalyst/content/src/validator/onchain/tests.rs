@@ -961,7 +961,6 @@ async fn a_block_read_is_asked_again_after_an_error_or_an_empty_answer() {
 
 #[tokio::test]
 async fn a_block_the_rpc_never_answers_is_undecided_after_three_reads() {
-    let chain = fake_chain::serve(|_, _| Reply::Yes(true)).await;
     type Fault = fn(&fake_chain::FakeChain, usize);
     let faults: [(&str, Fault, &str); 2] = [
         (
@@ -976,12 +975,26 @@ async fn a_block_the_rpc_never_answers_is_undecided_after_three_reads() {
         ),
     ];
     for (what, fault, needle) in faults {
-        chain.clear();
+        // A chain of its own for each fault. The LAND check below reads two blocks at once and
+        // returns at the first failure, so a read of the other block can still reach the chain
+        // after the check returned. On a shared chain that read would count in the next fault.
+        let chain = fake_chain::serve(|_, _| Reply::Yes(true)).await;
         fault(&chain, usize::MAX);
+        let recorder = crate::series::test_support::recorder();
+        let metrics = dcl_metrics::set_default_local_recorder(&recorder);
         let err = access(Some(&chain.url), None)
             .l1_verification_block(TS)
             .await
             .unwrap_err();
+        drop(metrics);
+        let retries: f64 = recorder
+            .handle()
+            .render()
+            .lines()
+            .filter(|line| line.starts_with("dcl_block_fetch_retries_total{network="))
+            .filter_map(|line| line.rsplit_once(' ')?.1.parse::<f64>().ok())
+            .sum();
+        assert_eq!(retries, 2.0, "{what}: each read after the first");
         assert!(
             matches!(&err, ValidatorError::BlockchainQuery(m) if m.contains("block lookup") && m.contains(needle)),
             "{what}: {err}"
@@ -995,7 +1008,6 @@ async fn a_block_the_rpc_never_answers_is_undecided_after_three_reads() {
             matches!(err, ValidatorError::BlockchainQuery(_)),
             "{what}: {err}"
         );
-        fault(&chain, 0);
     }
 }
 

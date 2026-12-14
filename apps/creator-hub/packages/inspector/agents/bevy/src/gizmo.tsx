@@ -35,7 +35,9 @@ import {
 import type { ActivityHit } from './activity';
 import { bus } from './bus';
 import { isGizmoActive } from './gizmo-visibility';
+import { shiftSelectionToOffset } from './scene-origin';
 import { getSpawnMarkerTarget } from './spawn-markers';
+import { AVATAR_HITBOX_MESH, resolveAvatarHitbox } from './avatar-hitbox-owners';
 
 /**
  * Minimal translate gizmo (prototype). Three axis handles attached to the
@@ -516,10 +518,19 @@ export function isGizmoDragging(): boolean {
   return drag !== null || grabPending;
 }
 
-/** Set the scene-local → engine-world offset from the inspected scene's base
- * parcel (x,y in parcels): world = local + (base.x*16, 0, base.y*16). */
-export function setSceneOffset(baseParcelX: number, baseParcelY: number): void {
-  sceneOffset = Vector3.create(baseParcelX * 16, 0, baseParcelY * 16);
+/** Set the scene-local → engine-world offset (see scene-origin.ts). The held
+ * selection was placed with the previous offset, so it moves with it: the
+ * inspector sends the scene base after the selection on boot. */
+export function setSceneOffset(offset: { x: number; y: number; z: number }): void {
+  const next = Vector3.create(offset.x, offset.y, offset.z);
+  const shifted = shiftSelectionToOffset(
+    { entities: selectedEntities, pos: selectedPos },
+    sceneOffset,
+    next,
+  );
+  sceneOffset = next;
+  selectedEntities = shifted.entities;
+  selectedPos = shifted.pos;
 }
 
 /** The current scene-local → engine-world offset (see setSceneOffset). Other
@@ -1452,23 +1463,18 @@ function readModifiers(): { shift: boolean; ctrl: boolean } {
   return { shift: false, ctrl: false };
 }
 
-/** Raycast hits as candidate scene-entity ids, NEAREST first: real entities only
- * (id ≥ 512, minus the probe/gizmo/reserved range and our own gizmo handles, which
- * are CL_POINTER hits but not scene entities). Spawn markers stay in — callers treat
- * them differently (pick selects the spawn; hover skips it). Shared by emitPick +
- * emitHover so both run the same hit pipeline. */
-function sceneHitIds(result: { hits: readonly SceneHit[] }): number[] {
-  return sceneHits(result).map(h => Number(h.entityId));
-}
-
 type SceneHit = {
   readonly entityId?: number;
   readonly length?: number;
   readonly meshName?: string;
 };
 
-/** The hits behind {@link sceneHitIds}, nearest first, kept whole for their
- * distance + mesh name. */
+/** Raycast hits on candidate scene entities, NEAREST first: real entities only
+ * (id ≥ 512, minus the probe/gizmo/reserved range and our own gizmo handles, which
+ * are CL_POINTER hits but not scene entities). Spawn markers and NPC hitboxes stay
+ * in — callers treat a marker differently (pick selects the spawn; hover skips it)
+ * and map a hitbox to its NPC with resolveAvatarHitbox. Shared by emitPick,
+ * emitHover and activityHit so all run the same hit pipeline. */
 function sceneHits(result: { hits: readonly SceneHit[] }): SceneHit[] {
   return [...result.hits]
     .filter(h => h.entityId !== undefined)
@@ -1494,22 +1500,24 @@ function castRay(picker: Entity, ray: PointerRay, timestamp: number): void {
 }
 
 /** The session-recorder view of a raycast: the nearest scene entity (spawn markers
- * skipped, as for the hover hint), its hit point in scene-local metres and its glTF
+ * skipped and an NPC's hitbox mapped to the NPC, as for the hover hint), its hit point in scene-local metres and its glTF
  * mesh name. The point is rebuilt from the cast ray + hit distance rather than read
  * from `RaycastHit.position`, whose "relative to the scene" is ambiguous for a
  * super-user ray into another scene; the cast ray is in the agent's world frame, the
  * one `sceneOffset` converts from. */
 function activityHit(result: { hits: readonly SceneHit[] }, ray: PointerRay | null): ActivityHit {
   for (const hit of sceneHits(result)) {
-    const entity = Number(hit.entityId);
-    if (getSpawnMarkerTarget(entity) !== null) continue;
+    const id = Number(hit.entityId);
+    if (getSpawnMarkerTarget(id) !== null) continue;
+    const entity = resolveAvatarHitbox(id, hit.meshName);
+    if (entity === null) continue;
     const activity: ActivityHit = { entity };
     if (ray !== null && hit.length !== undefined) {
       const world = Vector3.add(ray.origin, Vector3.scale(Vector3.normalize(ray.dir), hit.length));
       const local = Vector3.subtract(world, sceneOffset);
       activity.point = { x: local.x, y: local.y, z: local.z };
     }
-    if (hit.meshName) activity.meshName = hit.meshName;
+    if (hit.meshName && hit.meshName !== AVATAR_HITBOX_MESH) activity.meshName = hit.meshName;
     return activity;
   }
   return { entity: 0 };
@@ -1520,9 +1528,12 @@ function activityHit(result: { hits: readonly SceneHit[] }, ray: PointerRay | nu
 // (or over a spawn marker, which isn't a hoverable item).
 function emitHover(result: { hits: readonly SceneHit[] }): void {
   let hovered = 0;
-  for (const id of sceneHitIds(result)) {
+  for (const hit of sceneHits(result)) {
+    const id = Number(hit.entityId);
     if (getSpawnMarkerTarget(id) !== null) continue;
-    hovered = id;
+    const entity = resolveAvatarHitbox(id, hit.meshName);
+    if (entity === null) continue;
+    hovered = entity;
     break;
   }
   if (hovered !== lastHoverEntity) {
@@ -1536,7 +1547,8 @@ function emitPick(
   result: { hits: readonly SceneHit[] },
   mods: { shift: boolean; ctrl: boolean },
 ): void {
-  for (const id of sceneHitIds(result)) {
+  for (const hit of sceneHits(result)) {
+    const id = Number(hit.entityId);
     // A spawn-point marker (avatar / camera target) — select that spawn point,
     // not a scene entity (#2). Spawn points are scene metadata, handled separately.
     const spawn = getSpawnMarkerTarget(id);
@@ -1544,7 +1556,9 @@ function emitPick(
       bus.postToPage({ kind: 'spawn-pick', index: spawn.index, target: spawn.target });
       return;
     }
-    bus.postToPage({ kind: 'pick', entity: id, shift: mods.shift, ctrl: mods.ctrl });
+    const entity = resolveAvatarHitbox(id, hit.meshName);
+    if (entity === null) continue;
+    bus.postToPage({ kind: 'pick', entity, shift: mods.shift, ctrl: mods.ctrl });
     return;
   }
   // Empty miss. While a spawn point owns the selection, a miss must NOT deselect it

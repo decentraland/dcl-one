@@ -1,4 +1,6 @@
 """An image is published only with a successful key scan of the UI gallery bytes it ships."""
+import contextlib
+import http.client
 import importlib.util
 import io
 from pathlib import Path
@@ -39,6 +41,8 @@ def scan_log(sha, artifact_id, ran=True):
 
 
 NOW = datetime(2026, 11, 21, 0, 30, tzinfo=timezone.utc)
+WITHIN_GRACE = NOW.replace(minute=10)
+UNSCANNED_HEAD = 'no trusted key scan read the gallery the Shared UI library run 3'
 
 
 class FakeGitHub:
@@ -49,11 +53,13 @@ class FakeGitHub:
         self.inputs = [HEAD, PARENT, GRANDPARENT]
         self.library = {}        # sha -> library job conclusion
         self.run_status = {}     # sha -> run status, 'completed' by default
+        self.run_conclusion = {}  # sha -> run conclusion, 'success' by default
         self.artifacts = {}      # sha -> zip bytes
         self.artifact_run = {}   # artifact id -> uploading run id, when not the commit's push run
         self.scans = []          # key-scan runs
         self.unreadable = set()  # key-scan job ids whose log cannot be fetched
         self.scan_pages = []     # page numbers requested for scan lists
+        self.requests = 0
 
     @staticmethod
     def run_id(sha):
@@ -65,6 +71,7 @@ class FakeGitHub:
                            'branch': 'main', 'ran': True, 'artifact': 50 + self.run_id(sha), **fields})
 
     def api(self, path):
+        self.requests += 1
         if path == '':
             return {'default_branch': 'main'}
         if match := re.fullmatch(r'commits\?sha=(\w+)&path=([^&]+)&per_page=100', path):
@@ -80,11 +87,13 @@ class FakeGitHub:
         raise KeyError(path)
 
     def pages(self, path, key):
+        self.requests += 1
         if match := re.fullmatch(r'actions/workflows/ui-library\.yml/runs\?head_sha=(\w+)&event=push&per_page=100', path):
             sha = match[1]
             return [] if sha not in self.library else [
                 {'id': self.run_id(sha), 'head_sha': sha, 'event': 'push', 'path': receipt.LIBRARY_WORKFLOW,
-                 'status': self.run_status.get(sha, 'completed'), 'conclusion': 'success', 'run_started_at': STARTED,
+                 'status': self.run_status.get(sha, 'completed'), 'conclusion': self.run_conclusion.get(sha, 'success'),
+                 'run_started_at': STARTED,
                  'updated_at': '2026-11-21T00:04:00Z'}]
         if match := re.fullmatch(r'actions/runs/(\d)/jobs\?per_page=100', path):
             sha = next(sha for sha in (HEAD, PARENT, GRANDPARENT) if self.run_id(sha) == int(match[1]))
@@ -92,13 +101,15 @@ class FakeGitHub:
         if path.startswith('actions/workflows/ui-library-key-scan.yml/runs?'):
             self.scan_pages.append(path)
             return [{'id': scan['id'], 'path': scan['path'], 'event': scan['event'], 'head_branch': scan['branch'],
-                     'created_at': scan['created']} for scan in self.scans]
+                     'created_at': scan['created'], 'status': scan.get('status', 'completed'), 'run_attempt': 1}
+                    for scan in self.scans]
         if match := re.fullmatch(r'actions/runs/(1\d\d)/jobs\?per_page=100', path):
             scan = self.scans[int(match[1]) - 100]
             return [{'id': scan['id'], 'name': 'key-scan', 'status': 'completed', 'conclusion': scan['conclusion']}]
         raise KeyError(path)
 
     def text(self, path):
+        self.requests += 1
         job = int(re.fullmatch(r'actions/jobs/(\d+)/logs', path)[1])
         scan = self.scans[job - 100]
         if job in self.unreadable or scan['conclusion'] == 'skipped':
@@ -106,6 +117,7 @@ class FakeGitHub:
         return scan_log(scan['sha'], scan['artifact'], scan['ran'])
 
     def download(self, artifact_id):
+        self.requests += 1
         return next(data for sha, data in self.artifacts.items() if 50 + self.run_id(sha) == artifact_id)
 
 
@@ -119,7 +131,9 @@ class ReceiptTest(unittest.TestCase):
         self.gh.artifacts[sha] = archive(files)
 
     def require(self, now=NOW):
-        return receipt.require_receipt(self.gh, HEAD, self.digest, wait=0, sleep=lambda _: None, now=lambda: now)
+        self.printed = io.StringIO()
+        with contextlib.redirect_stdout(self.printed):
+            return receipt.require_receipt(self.gh, HEAD, self.digest, wait=0, sleep=lambda _: None, now=lambda: now)
 
     def test_the_trusted_head_scan_of_the_same_bytes_is_the_receipt(self):
         self.built(HEAD)
@@ -159,9 +173,41 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(receipt.ReceiptError, 'without reading the artifact'):
             self.require()
 
-    def test_a_missing_head_scan_is_waited_for_within_the_window(self):
+    def test_a_missing_head_scan_is_waited_for_within_the_grace(self):
         self.built(HEAD)
         with self.assertRaisesRegex(receipt.ReceiptError, 'did not finish'):
+            self.require(now=WITHIN_GRACE)
+
+    def test_a_missing_head_scan_fails_after_the_grace_even_when_an_older_scan_matches(self):
+        self.built(HEAD)
+        self.built(PARENT)
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {HEAD} did not finish'):
+            self.require(now=NOW.replace(minute=19))
+        with self.assertRaisesRegex(receipt.ReceiptError, f'{UNSCANNED_HEAD} of {HEAD} built, 15 minutes after the '
+                                                          f'run ended: rerun that run within 30 days of it, which '
+                                                          f'starts a scan'):
+            self.require(now=NOW.replace(minute=19, second=1))
+
+    def test_a_head_scan_whose_prepare_failed_fails_after_the_grace(self):
+        self.built(HEAD)
+        self.gh.scan(HEAD, 'skipped')
+        self.built(PARENT)
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, UNSCANNED_HEAD):
+            self.require()
+
+    def test_a_head_scan_created_after_the_grace_still_decides(self):
+        self.built(HEAD)
+        self.gh.scan(HEAD, created='2026-11-21T00:40:00Z')
+        self.assertEqual(self.require(now=NOW.replace(minute=45)), HEAD)
+
+    def test_a_running_head_scan_is_waited_for_after_the_grace(self):
+        self.built(HEAD)
+        self.gh.scan(HEAD, status='in_progress')
+        self.built(PARENT)
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {HEAD} did not finish'):
             self.require()
 
     def test_a_running_library_run_is_waited_for(self):
@@ -178,13 +224,32 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(**fields):
                 self.gh.scans = []
                 self.gh.scan(HEAD, **fields)
-                with self.assertRaisesRegex(receipt.ReceiptError, 'did not finish|no trusted key scan'):
+                with self.assertRaisesRegex(receipt.ReceiptError, UNSCANNED_HEAD):
                     self.require()
+
+    def test_a_finished_run_or_log_is_read_once_across_polls(self):
+        self.built(HEAD)
+        self.gh.scan(HEAD, status='in_progress')
+        self.gh.scan(PARENT)
+        read, pages, text = [], self.gh.pages, self.gh.text
+        self.gh.pages = lambda path, key: read.append(path) or pages(path, key)
+        self.gh.text = lambda path: read.append(path) or text(path)
+
+        def poll(_):
+            self.gh.scans[0]['status'] = 'completed'
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(receipt.require_receipt(self.gh, HEAD, self.digest, wait=60, sleep=poll,
+                                                     now=lambda: NOW), HEAD)
+        self.assertEqual(len(self.gh.scan_pages), 2)
+        for path in ('actions/runs/3/jobs?per_page=100', 'actions/runs/101/jobs?per_page=100',
+                     'actions/jobs/101/logs', 'actions/runs/100/jobs?per_page=100'):
+            self.assertEqual(read.count(path), 1, path)
 
     def test_a_stale_scan_of_an_earlier_attempt_fails_closed(self):
         self.built(HEAD)
         self.gh.scan(HEAD, created='2026-11-20T23:00:00Z')
-        with self.assertRaisesRegex(receipt.ReceiptError, 'did not finish'):
+        with self.assertRaisesRegex(receipt.ReceiptError, UNSCANNED_HEAD):
             self.require()
 
     def test_the_newest_trusted_scan_decides(self):
@@ -233,13 +298,79 @@ class ReceiptTest(unittest.TestCase):
         self.gh.scan(HEAD, 'skipped')
         self.assertEqual(self.require(), HEAD)
 
-    def test_an_unchanged_gallery_reuses_the_newest_trusted_scan_of_identical_bytes(self):
+    def test_the_newest_scanned_input_commit_decides_even_when_an_older_scan_matches(self):
         self.gh.library[HEAD] = 'skipped'
         self.built(PARENT, {**FILES, 'hud.html': b'older'})
         self.gh.scan(PARENT)
         self.built(GRANDPARENT)
         self.gh.scan(GRANDPARENT)
-        self.assertEqual(self.require(), GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'key scan of {PARENT} read'):
+            self.require()
+
+    def test_an_input_commit_whose_library_run_failed_is_passed_over(self):
+        for conclusion in ('failure', 'cancelled'):
+            with self.subTest(conclusion):
+                self.gh = FakeGitHub()
+                self.gh.library[HEAD] = 'skipped'
+                self.built(PARENT)
+                self.gh.run_conclusion[PARENT] = conclusion
+                self.built(GRANDPARENT)
+                self.gh.scan(GRANDPARENT)
+                self.assertEqual(self.require(), GRANDPARENT)
+                self.assertEqual(self.printed.getvalue().splitlines(), [
+                    f'{HEAD}: none (11 of {receipt.MAX_REQUESTS} requests)',
+                    f'{PARENT}: library run failed, passed over (12 of {receipt.MAX_REQUESTS} requests)',
+                    f'{GRANDPARENT}: ok (20 of {receipt.MAX_REQUESTS} requests)'])
+
+    def test_a_failed_library_run_is_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.run_conclusion[PARENT] = 'failure'
+        self.built(GRANDPARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {GRANDPARENT} read .*Passed over before it: the '
+                                    f'Shared UI library run 2 of {PARENT} concluded failure.*If none of them changed '
+                                    'the gallery: .*setup-node'):
+            self.require()
+
+    def test_an_unscanned_input_commit_is_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.built(GRANDPARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'Passed over before it: {PARENT} has no scanned gallery'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_an_unscanned_head_build_fails_before_an_older_scan_is_read(self):
+        self.built(HEAD)
+        self.built(PARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, UNSCANNED_HEAD):
+            self.require(now=NOW.replace(month=12))
+
+    def test_a_head_without_a_library_run_is_not_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(PARENT)
+        with self.assertRaises(receipt.ReceiptError) as raised:
+            self.require()
+        self.assertNotIn('Passed over', str(raised.exception))
+        self.assertIn('setup-node', str(raised.exception))
+
+    def test_no_receipt_names_the_failed_library_runs_it_passed_over(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.run_conclusion[PARENT] = 'failure'
+        with self.assertRaisesRegex(receipt.ReceiptError, f'have a trusted key scan.*run 2 of {PARENT} concluded'):
+            self.require()
+
+    def test_a_failed_library_run_of_the_head_fails_even_when_an_older_scan_matches(self):
+        self.built(HEAD)
+        self.gh.run_conclusion[HEAD] = 'failure'
+        self.built(PARENT)
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'run 3 of {HEAD} concluded failure'):
+            self.require()
 
     def test_an_input_commit_whose_scan_ended_long_ago_is_found_on_a_later_page(self):
         # The scan list is paginated and windowed on the run, so an old receipt is still found.
@@ -262,22 +393,63 @@ class ReceiptTest(unittest.TestCase):
         self.built(PARENT)
         self.built(GRANDPARENT)
         self.gh.scan(GRANDPARENT)
+        self.gh.scan(PARENT, status='in_progress')
         with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {PARENT} did not finish'):
-            self.require()
+            self.require(now=NOW.replace(month=12))
 
-    def test_an_unchanged_gallery_never_reuses_a_failed_or_foreign_scan(self):
+    def test_a_missing_scan_of_the_newest_input_commit_is_waited_for_within_the_margin(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.built(GRANDPARENT)
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {PARENT} did not finish'):
+            self.require(now=NOW.replace(hour=1, minute=4))
+        self.assertEqual(self.require(now=NOW.replace(hour=1, minute=5)), GRANDPARENT)
+
+    def test_a_failed_scan_of_an_input_commit_decides_even_when_an_older_scan_matches(self):
         self.gh.library[HEAD] = 'skipped'
         self.built(PARENT)
         self.gh.scan(PARENT, 'failure')
         self.built(GRANDPARENT)
-        self.gh.scan(GRANDPARENT, path='.github/workflows/forged.yml')
-        with self.assertRaisesRegex(receipt.ReceiptError, 'ancestors that last changed'):
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {PARENT} concluded failure: rerun that scan'):
+            self.require()
+
+    def test_a_foreign_scan_of_an_input_commit_is_never_its_receipt(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.scan(PARENT, path='.github/workflows/forged.yml')
+        with self.assertRaisesRegex(receipt.ReceiptError, 'have a trusted key scan'):
             self.require(now=NOW.replace(month=12))
 
     def test_no_receipt_says_why_and_how_to_make_one(self):
         self.gh.library[HEAD] = 'skipped'
-        with self.assertRaisesRegex(receipt.ReceiptError, 'kept 90 days.*makes a new one'):
+        with self.assertRaisesRegex(receipt.ReceiptError, 'have a trusted key scan.*makes one'):
             self.require()
+
+    def test_no_receipt_names_the_newest_build_no_scan_read(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.built(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'gallery: {PARENT} built one that no scan read: rerun its '
+                                                          f'Shared UI library run within 30 days of it, which starts a '
+                                                          f'scan, or a main commit'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_no_receipt_names_no_older_build_behind_a_newer_failed_library_run(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.run_conclusion[PARENT] = 'failure'
+        self.built(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'gallery: a main commit that changes one of them makes one; '
+                                                          f'the Shared UI library run 2 of {PARENT} concluded failure'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_no_receipt_names_no_older_build_behind_a_newer_input_commit_that_built_none(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, 'gallery: a main commit that changes one of them makes one$'):
+            self.require(now=NOW.replace(month=12))
 
 
 class _Response(io.BytesIO):
@@ -288,11 +460,36 @@ class _Response(io.BytesIO):
         self.close()
 
 
+def http_error(code, reason, body=b'', url='https://api.github.com/repos/decentraland/dcl-one/actions/artifacts/1',
+               **headers):
+    message = http.client.HTTPMessage()
+    for name, value in headers.items():
+        message[name.replace('_', '-')] = value
+    return urllib.error.HTTPError(url, code, reason, message, io.BytesIO(body))
+
+
+class _Unreadable(io.BytesIO):
+    def read(self, *_):
+        raise ConnectionResetError(54, 'reset')
+
+
+CLOCK = 1764612345
+
+
 class GitHubFetchTest(unittest.TestCase):
     """Every answer the receipt reads either parses or fails: none reads as "nothing found"."""
 
+    def setUp(self):
+        self.slept = []
+        self.gh = receipt.GitHub('decentraland/dcl-one', 'token', sleep=self.slept.append, now=lambda: CLOCK)
+
+    def answer(self, *outcomes):
+        self.opened = unittest.mock.Mock(side_effect=[
+            outcome if isinstance(outcome, BaseException) else _Response(outcome) for outcome in outcomes])
+        return unittest.mock.patch.object(self.gh.opener, 'open', self.opened)
+
     def fetch(self, body=None, error=None, call='api'):
-        gh = receipt.GitHub('decentraland/dcl-one', 'token')
+        gh = receipt.GitHub('decentraland/dcl-one', 'token', sleep=self.slept.append)
         opened = unittest.mock.Mock(side_effect=error) if error else unittest.mock.Mock(return_value=_Response(body))
         with unittest.mock.patch.object(gh.opener, 'open', opened):
             return getattr(gh, call)('actions/jobs/1/logs' if call == 'text' else 'actions/artifacts/1')
@@ -332,6 +529,113 @@ class GitHubFetchTest(unittest.TestCase):
         storage = handler.redirect_request(request, None, 302, 'Found', {}, 'https://results.blob.example/log')
         self.assertIsNone(storage.get_header('Authorization'))
 
+    def test_a_storage_503_is_retried_until_it_answers(self):
+        with self.answer(http_error(503, 'Egress is over the account limit.'), b'log'):
+            self.assertEqual(self.gh.text('actions/jobs/1/logs'), 'log')
+        self.assertEqual(self.slept, [2])
+
+    def test_a_server_or_connection_failure_is_retried(self):
+        failures = (http_error(502, 'Bad Gateway'), urllib.error.URLError(ConnectionResetError(54, 'reset')),
+                    TimeoutError('The read operation timed out'), http.client.IncompleteRead(b'{"id"', 10))
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                self.setUp()
+                with self.answer(failure, b'{"id": 1}'):
+                    self.assertEqual(self.gh.api('actions/artifacts/1'), {'id': 1})
+                self.assertEqual(self.slept, [2])
+
+    def test_a_failure_that_persists_fails_after_four_retries(self):
+        with self.answer(*(http_error(503, 'Egress is over the account limit.') for _ in range(5))):
+            with self.assertRaisesRegex(receipt.FetchError, r'failed: HTTP 503 Egress is over the account limit\.$'):
+                self.gh.text('actions/jobs/1/logs')
+        self.assertEqual((self.opened.call_count, self.slept), (5, [2, 4, 8, 16]))
+
+    def test_a_rate_limit_is_retried_after_a_minute(self):
+        limits = (http_error(403, 'Forbidden', X_RateLimit_Remaining='0'),
+                  http_error(403, 'Forbidden', b'{"message": "You have exceeded a secondary rate limit."}'),
+                  http_error(429, 'Too Many Requests'))
+        for index, limit in enumerate(limits):
+            with self.subTest(index=index):
+                self.setUp()
+                with self.answer(limit, b'{"id": 1}'):
+                    self.assertEqual(self.gh.api('actions/artifacts/1'), {'id': 1})
+                self.assertEqual(self.slept, [60])
+
+    def test_rate_limit_waits_are_shared_by_every_call(self):
+        def limited():
+            return http_error(403, 'Forbidden', b'{"message": "API rate limit exceeded for installation ID 1."}',
+                              X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK))
+
+        with self.answer(limited(), limited(), b'{"id": 1}'):
+            self.gh.api('actions/artifacts/1')
+        with self.answer(limited(), limited(), limited()):
+            with self.assertRaisesRegex(receipt.FetchError, re.escape(
+                    'API rate limit exceeded for installation ID 1."} '
+                    "(x-ratelimit-remaining=0, x-ratelimit-reset=1764612345); rerun once the repository's API budget")):
+                self.gh.api('actions/artifacts/1')
+        self.assertEqual((self.opened.call_count, self.slept), (3, [60, 120, 240, 240]))
+
+    def test_a_rate_limit_waits_as_long_as_github_asks(self):
+        limits = ((http_error(403, 'Forbidden', b'{"message": "secondary rate limit"}', Retry_After='300'), 300),
+                  (http_error(403, 'Forbidden', X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK + 200)), 200),
+                  (http_error(403, 'Forbidden', X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK + 10)), 60))
+        for limit, wait in limits:
+            with self.subTest(wait=wait):
+                self.setUp()
+                with self.answer(limit, b'{"id": 1}'):
+                    self.assertEqual(self.gh.api('actions/artifacts/1'), {'id': 1})
+                self.assertEqual(self.slept, [wait])
+
+    def test_a_rate_limit_that_outlasts_the_wait_budget_fails_at_once(self):
+        with self.answer(http_error(403, 'Forbidden', X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK + 2400))):
+            with self.assertRaisesRegex(receipt.FetchError, "rerun once the repository's API budget resets"):
+                self.gh.api('actions/artifacts/1')
+        self.assertEqual((self.opened.call_count, self.slept), (1, []))
+
+    def test_every_attempt_counts_toward_the_request_cap(self):
+        with unittest.mock.patch.object(receipt, 'MAX_REQUESTS', 3), contextlib.redirect_stdout(io.StringIO()):
+            with self.answer(b'{"id": 1}', http_error(503, 'Service Unavailable'), b'{"id": 2}'):
+                self.gh.api('actions/artifacts/1')
+                self.gh.api('actions/artifacts/2')
+                with self.assertRaisesRegex(receipt.FetchError, 'GET actions/artifacts/3 not sent: 3 requests'):
+                    self.gh.api('actions/artifacts/3')
+        self.assertEqual(self.opened.call_count, 3)
+
+    def test_a_failure_with_an_unreadable_body_and_no_headers_is_still_named(self):
+        error = urllib.error.HTTPError('https://api.github.com/x', 502, 'Bad Gateway', None, _Unreadable())
+        self.assertEqual(receipt._failure(error), 'HTTP 502 Bad Gateway')
+
+    def test_a_permission_403_or_a_missing_path_fails_at_once(self):
+        failures = (http_error(403, 'Forbidden', b'{"message": "Resource not accessible by integration"}'),
+                    http_error(404, 'Not Found'))
+        for failure, expected in zip(failures, ('HTTP 403 Forbidden: {"message": "Resource not accessible by '
+                                                'integration"}', 'HTTP 404 Not Found')):
+            with self.subTest(code=failure.code):
+                self.setUp()
+                with self.answer(failure):
+                    with self.assertRaisesRegex(receipt.FetchError, re.escape(f'failed: {expected}') + '$'):
+                        self.gh.api('actions/artifacts/1')
+                self.assertEqual((self.opened.call_count, self.slept), (1, []))
+
+    def test_each_attempt_asks_the_api_again_and_the_failure_names_no_storage_url(self):
+        def storage_503():
+            return http_error(503, 'Egress is over the account limit.',
+                              b'<Error>\n  <Message>Egress is over the account limit.\nRequestId:1</Message>\n</Error>',
+                              url='https://results.blob.example/log?sig=SECRET')
+
+        printed = io.StringIO()
+        with self.answer(*(storage_503() for _ in range(5))), contextlib.redirect_stdout(printed):
+            with self.assertRaises(receipt.FetchError) as raised:
+                self.gh.text('actions/jobs/1/logs')
+        requests = [call.args[0] for call in self.opened.call_args_list]
+        self.assertEqual({request.full_url for request in requests},
+                         {'https://api.github.com/repos/decentraland/dcl-one/actions/jobs/1/logs'})
+        self.assertEqual(len({id(request) for request in requests}), 5)
+        self.assertNotRegex(str(raised.exception), r'blob|sig=|\n')
+        retries = printed.getvalue().splitlines()
+        self.assertEqual(len(retries), 4)
+        self.assertNotRegex(printed.getvalue(), r'blob|sig=')
+
 
 class DigestTest(unittest.TestCase):
     def setUp(self):
@@ -369,7 +673,7 @@ class WorkflowTest(unittest.TestCase):
     def test_a_commit_changing_the_gallerys_nix_inputs_gets_a_scan(self):
         nix = (ROOT / 'infra/packages/ui-gallery.nix').read_text()
         roots = {'library/ui', 'infra/packages/ui-gallery.nix', 'flake.lock'}
-        roots |= {f'library/{name}' for name in re.findall(r'root \+ /library/([\w-]+)', nix)}
+        roots |= {f'library/{name}' for name in re.findall(r'root \+ /library/([\w./-]+)', nix)}
         for workflow in ('ui-library.yml', 'ui-library-key-scan.yml'):
             text = (ROOT / '.github/workflows' / workflow).read_text()
             scope = re.search(r'--diff-merges=cc "\$range" -- ([^)\n]+)\)', text)[1].split()
@@ -382,7 +686,7 @@ class WorkflowTest(unittest.TestCase):
         nix = set(re.findall(r'nodejs-slim_(\d+)', (ROOT / 'infra/packages/ui-gallery.nix').read_text()))
         self.assertEqual(nix, {ci})
         sites = (ROOT / 'infra/packages/sites.nix').read_text()
-        self.assertIn(f'import ./ui-gallery.nix {{ inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm nodejs-slim_{ci}; }}', sites)
+        self.assertIn(f'import ./ui-gallery.nix {{ inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm-fleet pnpm_12 nodejs-slim_{ci}; }}', sites)
 
     def test_every_build_that_can_publish_requires_the_receipt_before_its_smoke_test(self):
         images = (ROOT / '.github/workflows/apis-sites-images.yml').read_text()

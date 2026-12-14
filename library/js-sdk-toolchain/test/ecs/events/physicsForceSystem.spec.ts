@@ -1,10 +1,5 @@
-import {
-  components,
-  createPhysicsSystem,
-  Engine,
-  IEngine,
-  PhysicsSystem
-} from '../../../packages/@dcl/ecs/src'
+import type { IEngine, PhysicsSystem } from '../../../packages/@dcl/ecs/src'
+import { components, createPhysicsSystem, Engine } from '../../../packages/@dcl/ecs/src'
 
 describe('Physics force helper system should', () => {
   function setup() {
@@ -164,7 +159,11 @@ describe('Physics force helper system should', () => {
     physics.applyForceToPlayer(srcB, { x: 0, y: 1, z: 0 })
     expect(spy).toHaveBeenCalledWith(
       expect.stringMatching(/modified externally/),
-      expect.anything(), expect.anything(), expect.anything(), expect.anything(), expect.anything()
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
     )
     spy.mockRestore()
   })
@@ -177,5 +176,46 @@ describe('Physics force helper system should', () => {
     expect(() => {
       physics.applyForceToPlayer(srcA, { x: 5, y: 0, z: 0 })
     }).not.toThrow()
+  })
+
+  it('sum new-style forces into physicsVector, apart from legacy ones', async () => {
+    const { engine, physics, PhysicsCombinedForce } = setup()
+    const srcA = engine.addEntity()
+    const srcB = engine.addEntity()
+    const srcC = engine.addEntity()
+
+    await engine.update(1)
+    physics.applyForceToPlayer(srcA, { x: 0, y: 11, z: 0 })
+    physics.applyForceToPlayer(srcB, { x: 0, y: 1, z: 0 }, 15, { legacy: false })
+    physics.applyForceToPlayer(srcC, { x: 3, y: 0, z: 0 }, { legacy: false })
+
+    const force = PhysicsCombinedForce.get(engine.PlayerEntity)
+    expect(force.vector).toEqual({ x: 0, y: 11, z: 0 })
+    expect(force.physicsVector).toEqual({ x: 3, y: 15, z: 0 })
+
+    physics.removeForceFromPlayer(srcA)
+    const left = PhysicsCombinedForce.get(engine.PlayerEntity)
+    expect(left.vector).toBeUndefined()
+    expect(left.physicsVector).toEqual({ x: 3, y: 15, z: 0 })
+  })
+
+  it('clear only physicsVector when a new-style force for a duration ends', async () => {
+    const { engine, physics, PhysicsCombinedForce } = setup()
+    const srcA = engine.addEntity()
+    const srcB = engine.addEntity()
+
+    await engine.update(1)
+    physics.applyForceToPlayer(srcA, { x: 10, y: 0, z: 0 })
+    physics.applyForceToPlayerForDuration(srcB, 1, { x: 0, y: 20, z: 0 }, { legacy: false })
+
+    await engine.update(0.5)
+    const during = PhysicsCombinedForce.get(engine.PlayerEntity)
+    expect(during.vector).toEqual({ x: 10, y: 0, z: 0 })
+    expect(during.physicsVector).toEqual({ x: 0, y: 20, z: 0 })
+
+    await engine.update(1)
+    const after = PhysicsCombinedForce.get(engine.PlayerEntity)
+    expect(after.vector).toEqual({ x: 10, y: 0, z: 0 })
+    expect(after.physicsVector).toBeUndefined()
   })
 })

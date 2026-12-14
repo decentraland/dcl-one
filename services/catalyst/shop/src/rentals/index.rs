@@ -46,42 +46,65 @@ const RENTALS_SEPOLIA: &str = "0xe70db6319e9cee3f604909bdade58d1f5c1cf702";
 const RENTALS_SEPOLIA_START_BLOCK: u64 = 3_831_254;
 pub(crate) const INDEXER_RENTALS_SEPOLIA: &str = "rentals_sepolia";
 
-#[derive(Clone, Copy)]
-pub(super) enum RentalsChain {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RentalsChain {
     Mainnet,
     Sepolia,
 }
 
 impl RentalsChain {
-    pub(super) fn id(self) -> i64 {
+    pub(crate) fn from_id(chain_id: i64) -> Option<Self> {
+        match chain_id {
+            1 => Some(Self::Mainnet),
+            11_155_111 => Some(Self::Sepolia),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn land(self) -> crate::land_authz::LandNetwork {
+        match self {
+            Self::Mainnet => crate::land_authz::LAND_MAINNET,
+            Self::Sepolia => crate::land_authz::LAND_SEPOLIA,
+        }
+    }
+
+    pub(crate) fn from_land_network(network: &str) -> Option<Self> {
+        match network {
+            "ethereum" | "ethereum-mainnet" => Some(Self::Mainnet),
+            "ethereum-sepolia" => Some(Self::Sepolia),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn id(self) -> i64 {
         match self {
             Self::Mainnet => 1,
             Self::Sepolia => 11_155_111,
         }
     }
 
-    pub(super) fn indexer(self) -> &'static str {
+    pub(crate) fn indexer(self) -> &'static str {
         match self {
             Self::Mainnet => INDEXER_RENTALS,
             Self::Sepolia => INDEXER_RENTALS_SEPOLIA,
         }
     }
 
-    pub(super) fn event_network(self) -> &'static str {
+    pub(crate) fn event_network(self) -> &'static str {
         match self {
             Self::Mainnet => "ethereum",
             Self::Sepolia => "sepolia",
         }
     }
 
-    pub(super) fn venue(self) -> &'static str {
+    pub(crate) fn venue(self) -> &'static str {
         match self {
             Self::Mainnet => RENTALS_MAINNET,
             Self::Sepolia => RENTALS_SEPOLIA,
         }
     }
 
-    pub(super) fn registries(self) -> [&'static str; 2] {
+    pub(crate) fn registries(self) -> [&'static str; 2] {
         use crate::land_authz::{
             ESTATE_REGISTRY_MAINNET, ESTATE_REGISTRY_SEPOLIA, LAND_REGISTRY_MAINNET,
             LAND_REGISTRY_SEPOLIA,
@@ -162,8 +185,13 @@ fn lower(a: Address) -> String {
 
 /// One log as a row; `Ok(None)` for a topic this index does not model.
 pub fn decode_log(log: &RpcLog, block_time: i64) -> Result<Option<RentalEvent>, DecodeError> {
-    let (block, index) = chain_walk::log_position(log);
-    let index = index as i32;
+    let (block, log_index) = chain_walk::log_position(log);
+    let index = i32::try_from(log_index).map_err(|_| DecodeError {
+        block,
+        index: i32::MAX,
+        what: "logIndex",
+        why: format!("log index {log_index} does not fit its column"),
+    })?;
     let err = |what: &'static str, why: String| DecodeError {
         block,
         index,
@@ -315,26 +343,26 @@ pub(super) async fn insert_events(
              ON CONFLICT (network, block_number, log_index) DO NOTHING",
         )
         .bind(chain.event_network())
-        .bind(chunk.iter().map(|r| r.block_number).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.log_index).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.block_time).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.rentals_address.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.kind.to_string()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.contract_address.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.token_id.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.signer.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.tenant.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.operator.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.rental_days).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.price_per_day.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.is_extension).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.sender.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.signature.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.new_index.clone()).collect::<Vec<_>>())
-        .bind(chunk.iter().map(|r| r.tx_hash.clone()).collect::<Vec<_>>())
+        .bind(chain_walk::event_column(chunk, |r| r.block_number))
+        .bind(chain_walk::event_column(chunk, |r| r.log_index))
+        .bind(chain_walk::event_column(chunk, |r| r.block_time))
+        .bind(chain_walk::event_column(chunk, |r| r.rentals_address.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.kind))
+        .bind(chain_walk::event_column(chunk, |r| r.contract_address.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.token_id.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.signer.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.tenant.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.operator.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.rental_days))
+        .bind(chain_walk::event_column(chunk, |r| r.price_per_day.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.is_extension))
+        .bind(chain_walk::event_column(chunk, |r| r.sender.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.signature.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.new_index.as_deref()))
+        .bind(chain_walk::event_column(chunk, |r| r.tx_hash.as_str()))
         .execute(&mut *conn)
         .await?;
-        written += r.rows_affected() as usize;
+        written += usize::try_from(r.rows_affected()).unwrap_or(usize::MAX);
     }
     Ok(written)
 }
@@ -357,10 +385,12 @@ pub(super) async fn insert_events(
 /// are `[contract, signer, asset]`.
 /// `$3`, when set, narrows it to one listing (the refresh route).
 const VERDICT_SQL: &str = "
-WITH new_rent AS (
-    SELECT DISTINCT e.signature FROM shop.rental_event e
+WITH visible_events AS NOT MATERIALIZED (
+    SELECT * FROM shop.rental_event WHERE block_number <= $5
+), new_rent AS (
+    SELECT DISTINCT e.signature FROM visible_events e
     WHERE $3::uuid IS NULL AND $1 >= 0 AND e.kind = 'rented'
-      AND e.network = 'ethereum' AND e.rentals_address = $2 AND e.block_number > $1
+      AND e.network = $4 AND e.rentals_address = $2 AND e.block_number > $1
 ),
 listing AS (
     SELECT r.id, r.contract_address, r.token_id, lower(r.signature) AS signature, r.status::text AS status,
@@ -369,38 +399,38 @@ listing AS (
            l.lessor, l.tenant
     FROM signatures.rentals r JOIN signatures.rental_listings l ON l.id = r.id
     LEFT JOIN new_rent nr ON nr.signature = lower(r.signature)
-    WHERE upper(r.network) = 'ETHEREUM' AND r.rental_contract_address = $2
+    WHERE upper(r.network) = 'ETHEREUM' AND r.rental_contract_address = $2 AND r.chain_id = $6
       AND ($1 < 0 OR r.status IN ('open', 'executed')
            OR (r.status = 'cancelled' AND CASE WHEN $3::uuid IS NULL
                THEN nr.signature IS NOT NULL
                ELSE EXISTS (
-                   SELECT 1 FROM shop.rental_event e WHERE e.signature = lower(r.signature) AND e.kind = 'rented'
-                     AND e.network = 'ethereum' AND e.rentals_address = $2 AND e.block_number > $1) END))
+                   SELECT 1 FROM visible_events e WHERE e.signature = lower(r.signature) AND e.kind = 'rented'
+                     AND e.network = $4 AND e.rentals_address = $2 AND e.block_number > $1) END))
       AND ($3::uuid IS NULL OR r.id = $3)
 ),
 touched AS (
     SELECT l.* FROM listing l
     WHERE $1 < 0
-       OR EXISTS (SELECT 1 FROM shop.rental_event e WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.block_number > $1
+       OR EXISTS (SELECT 1 FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.block_number > $1
                     AND e.contract_address = l.contract_address AND e.token_id = l.token_id)
-       OR EXISTS (SELECT 1 FROM shop.rental_event e WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.block_number > $1
+       OR EXISTS (SELECT 1 FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.block_number > $1
                     AND e.kind = 'signer_index_updated' AND e.signer = l.lessor)
-       OR EXISTS (SELECT 1 FROM shop.rental_event e WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.block_number > $1
+       OR EXISTS (SELECT 1 FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.block_number > $1
                     AND e.kind = 'contract_index_updated')
 )
 SELECT t.id, t.status, t.cancel_reason, rented.block_time AS rented_at, rented.tenant AS rented_tenant, rented.rental_days,
        (rented.block_number IS NOT NULL AND EXISTS (
-            SELECT 1 FROM shop.rental_event c WHERE c.network = 'ethereum' AND c.rentals_address = $2 AND c.kind = 'claimed'
+            SELECT 1 FROM visible_events c WHERE c.network = $4 AND c.rentals_address = $2 AND c.kind = 'claimed'
               AND c.contract_address = t.contract_address AND c.token_id = t.token_id
               AND (c.block_number, c.log_index) > (rented.block_number, rented.log_index))) AS claimed,
-       (COALESCE((SELECT max(e.new_index) FROM shop.rental_event e WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.kind = 'contract_index_updated'), 0) > t.contract_nonce
-        OR COALESCE((SELECT max(e.new_index) FROM shop.rental_event e WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.kind = 'signer_index_updated' AND e.signer = t.lessor), 0) > t.signer_nonce
-        OR COALESCE((SELECT max(e.new_index) FROM shop.rental_event e WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.kind = 'asset_index_updated'
+       (COALESCE((SELECT max(e.new_index) FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'contract_index_updated'), 0) > t.contract_nonce
+        OR COALESCE((SELECT max(e.new_index) FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'signer_index_updated' AND e.signer = t.lessor), 0) > t.signer_nonce
+        OR COALESCE((SELECT max(e.new_index) FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'asset_index_updated'
                        AND e.signer = t.lessor AND e.contract_address = t.contract_address AND e.token_id = t.token_id), 0) > t.asset_nonce) AS invalidated
 FROM touched t
 LEFT JOIN LATERAL (
-    SELECT e.block_number, e.log_index, e.block_time, e.tenant, e.rental_days FROM shop.rental_event e
-    WHERE e.network = 'ethereum' AND e.rentals_address = $2 AND e.kind = 'rented' AND e.signature = t.signature
+    SELECT e.block_number, e.log_index, e.block_time, e.tenant, e.rental_days FROM visible_events e
+    WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'rented' AND e.signature = t.signature
       AND e.contract_address = t.contract_address AND e.token_id = t.token_id
     ORDER BY e.block_number, e.log_index LIMIT 1
 ) rented ON true";
@@ -445,16 +475,20 @@ pub fn fold_may_write(current: &str, cancel_reason: Option<&str>, status: &str) 
 
 /// The verdicts of the touched listings that differ from what is stored
 /// (only `listing`'s when set).
-pub async fn changed_verdicts(
+pub(super) async fn changed_verdicts(
     conn: &mut PgConnection,
+    chain: RentalsChain,
     venue: &str,
     since: i64,
-    listing: Option<uuid::Uuid>,
+    listing: Option<(uuid::Uuid, i64)>,
 ) -> Result<Vec<Verdict>, sqlx::Error> {
     let rows = sqlx::query(VERDICT_SQL)
         .bind(since)
         .bind(venue)
-        .bind(listing)
+        .bind(listing.map(|(id, _)| id))
+        .bind(chain.event_network())
+        .bind(listing.map_or(i64::MAX, |(_, published)| published))
+        .bind(chain.id())
         .fetch_all(&mut *conn)
         .await?;
     Ok(rows
@@ -574,22 +608,95 @@ async fn reopen(
     .rows_affected())
 }
 
-/// The fold: the touched listings' verdicts written in one transaction.
-pub async fn fold(
+/// Whether the venue's log holds an event past `since`. With `since >= 0`
+/// every arm of [`VERDICT_SQL`]'s `touched` needs one (its network, its
+/// venue, `block_number > since`; a fold reads the whole log, `$5` unbounded),
+/// so without one the verdict query returns no row and the fold skips it. It
+/// reads the `rental_event` primary key's range past `since`, the venue as a
+/// filter, and stops at the first match.
+async fn has_events_since(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    venue: &str,
+    since: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.rental_event \
+         WHERE network = $1 AND rentals_address = $2 AND block_number > $3)",
+    )
+    .bind(chain.event_network())
+    .bind(venue)
+    .bind(since)
+    .fetch_one(&mut *conn)
+    .await
+}
+
+/// Plans every later statement of the transaction for its own values
+/// (`plan_cache_mode = force_custom_plan`). sqlx keeps prepared statements
+/// per connection, and after the fifth execution PostgreSQL may run one
+/// with a generic plan, which cannot see the bounds: the [`has_events_since`]
+/// probe then reads all of `shop.rental_event` instead of the range past
+/// `since`, the verdict query probes the event log for every rentals row of
+/// the venue, and the one-listing fold scans the venue's rentals instead of
+/// reading its one row. A setting rather than unnamed statements: it also
+/// holds where the session's own `plan_cache_mode` forces generic plans.
+async fn plan_for_values(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The fold: the touched listings' verdicts written in one transaction. An
+/// incremental fold with no event of the venue past `since` reads no
+/// listing; a rebuild (`since` < 0, including a Sepolia owner generation's
+/// first fold) always runs the verdict query.
+pub(super) async fn fold(
     pool: &PgPool,
+    chain: RentalsChain,
     venue: &str,
     since: Option<i64>,
     now: DateTime<Utc>,
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<u64> {
-    let since = since.unwrap_or(-1);
     let mut tx = pool.begin().await?;
+    plan_for_values(&mut tx).await?;
+    // A previous writer could have advanced the Sepolia event log without
+    // folding listings. Reconcile its stored history on the first fold
+    // of each new owner generation, including after a rollback/re-upgrade.
+    let new_generation = if chain == RentalsChain::Sepolia {
+        let previous: Option<i64> = sqlx::query_scalar(
+            "SELECT position FROM shop.worker_progress
+            WHERE worker='rental_listing_generation' AND scope=$1",
+        )
+        .bind(chain.id())
+        .fetch_optional(&mut *tx)
+        .await?;
+        previous != Some(owner.generation)
+    } else {
+        false
+    };
     sqlx::query("SET LOCAL statement_timeout = '600s'")
         .execute(&mut *tx)
         .await?;
-    chain_walk::analyze_if_stale(&mut tx, "shop", "rental_event", since < 0).await?;
-    let verdicts = changed_verdicts(&mut tx, venue, since, None).await?;
-    let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
+    let range = chain_walk::EventLog::Rentals
+        .prepare(&mut tx, if new_generation { None } else { since })
+        .await?;
+    let plan = range
+        .plan(async |since| has_events_since(&mut tx, chain, venue, since).await)
+        .await?;
+    let written = if plan != chain_walk::FoldPlan::Idle {
+        let verdicts = changed_verdicts(&mut tx, chain, venue, range.since(), None).await?;
+        apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
+    } else {
+        0
+    };
+    if new_generation {
+        sqlx::query("INSERT INTO shop.worker_progress(worker,scope,position,ceiling)
+            VALUES ('rental_listing_generation',$1,$2,$2) ON CONFLICT(worker,scope) DO UPDATE SET
+            position=EXCLUDED.position,ceiling=EXCLUDED.ceiling WHERE shop.worker_progress.position<>EXCLUDED.position")
+            .bind(chain.id()).bind(owner.generation).execute(&mut *tx).await?;
+    }
     owner.check(&mut tx).await?;
     tx.commit().await?;
     Ok(written)
@@ -598,25 +705,53 @@ pub async fn fold(
 /// The fold of one listing (the refresh route) over every indexed event of
 /// `venue`, as an incremental fold sees it: only an `open` or `executed`
 /// listing moves. Run only while the index is [`ready`].
-pub async fn fold_listing(
+pub(super) async fn fold_listing(
     pool: &PgPool,
+    chain: RentalsChain,
     venue: &str,
     listing: uuid::Uuid,
     now: DateTime<Utc>,
-) -> Result<u64, sqlx::Error> {
+) -> Result<Option<u64>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let verdicts = changed_verdicts(&mut tx, venue, 0, Some(listing)).await?;
+    plan_for_values(&mut tx).await?;
+    let cursor = lock_cursor(&mut tx, chain).await?;
+    let Some(published) = cursor
+        .filter(|cursor| chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some())
+        .and_then(|cursor| cursor.folded_block)
+    else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    // Keep the publication row locked while deriving and writing the verdict.
+    // A rewind cannot withdraw this evidence between the read and commit.
+    let verdicts = changed_verdicts(&mut tx, chain, venue, 0, Some((listing, published))).await?;
     let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
     tx.commit().await?;
-    Ok(written)
+    Ok(Some(written))
 }
 
-/// The walk of one Ethereum Rentals deployment. Mainnet also folds listing
-/// statuses. Sepolia publishes the wallet rental history for that chain.
+/// Lock and read the Rentals publication row for a decision that writes from
+/// its event log. Keep the lock until the caller commits the dependent write.
+pub(super) async fn lock_cursor(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+) -> Result<Option<chain_walk::Cursor>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM shop.chain_cursor WHERE indexer=$1 AND network=$2 FOR SHARE",
+        chain_walk::CURSOR_COLUMNS
+    )))
+    .bind(chain.indexer())
+    .bind(ChainNet::Ethereum.db_name())
+    .fetch_optional(&mut *conn)
+    .await
+}
+
+/// Each venue has its own event history. The served catalogue also derives listing statuses.
 pub struct RentalsIndex {
     pub venue: String,
     pub start: u64,
     chain: RentalsChain,
+    fold_listings: bool,
 }
 
 impl RentalsIndex {
@@ -624,8 +759,9 @@ impl RentalsIndex {
         Self::at(RENTALS_MAINNET, RENTALS_MAINNET_START_BLOCK)
     }
 
-    pub fn sepolia() -> Self {
+    pub fn sepolia(fold_listings: bool) -> Self {
         Self {
+            fold_listings,
             venue: RENTALS_SEPOLIA.to_string(),
             start: RENTALS_SEPOLIA_START_BLOCK,
             chain: RentalsChain::Sepolia,
@@ -637,6 +773,7 @@ impl RentalsIndex {
             venue: venue.to_ascii_lowercase(),
             start,
             chain: RentalsChain::Mainnet,
+            fold_listings: true,
         }
     }
 }
@@ -707,43 +844,221 @@ impl ChainIndex for RentalsIndex {
         _upto: i64,
         owner: &chain_walk::Owner,
     ) -> anyhow::Result<bool> {
-        if matches!(self.chain, RentalsChain::Mainnet) {
-            let written = fold(pool, &self.venue, since, Utc::now(), owner).await?;
+        if self.fold_listings {
+            let written = fold(pool, self.chain, &self.venue, since, Utc::now(), owner).await?;
             tracing::info!(venue = %self.venue, listings = written, "rentals index: folded");
         }
         Ok(true)
     }
 }
 
-/// Whether this index walks `venue`: only the mainnet Rentals contract.
-pub fn walks(venue: &str) -> bool {
-    venue.eq_ignore_ascii_case(RENTALS_MAINNET)
+/// The latest rent and the publication that vouches for it, from one SQL snapshot.
+pub(super) struct RentEvidence {
+    pub(super) cursor: Option<chain_walk::Cursor>,
+    pub(super) published_through: Option<i64>,
+    pub(super) has_unpublished_rent: bool,
+    pub(super) rent_block: Option<i64>,
+    pub(super) rent_time: Option<i64>,
+    pub(super) signer: Option<String>,
+    pub(super) observed_ends_at: Option<i64>,
 }
 
-/// The asset's most recent rent at `venue`: its lessor and when it ends
-/// (unix seconds; the rentals subgraph's `endsAt`, block time plus days).
-pub async fn latest_rent(
+impl RentEvidence {
+    pub(super) fn coverage(
+        &self,
+        transfer_block: Option<i64>,
+        observed_block: Option<i64>,
+        transferred_at: i64,
+    ) -> RentCoverage {
+        let Some(head) = self.published_through else {
+            return RentCoverage::Pending;
+        };
+        let Some(required_through) = transfer_block.or(observed_block) else {
+            return RentCoverage::Pending;
+        };
+        if head < required_through {
+            return RentCoverage::Pending;
+        }
+        if self.has_unpublished_rent {
+            return RentCoverage::Pending;
+        }
+        let covered = match transfer_block {
+            Some(block) => self
+                .rent_block
+                .is_some_and(|rent| (block..=head).contains(&rent)),
+            // Graph readers have no transfer block. Their snapshot block
+            // proves the owner and the transfer time they report.
+            None => {
+                self.rent_block.is_some_and(|rent| rent <= head)
+                    && self.rent_time.is_some_and(|time| time >= transferred_at)
+            }
+        };
+        if covered {
+            RentCoverage::Covered
+        } else {
+            RentCoverage::NoCoveringRent
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RentCoverage {
+    Pending,
+    NoCoveringRent,
+    Covered,
+}
+
+pub(super) async fn rent_evidence(
     pool: &PgPool,
+    chain: RentalsChain,
     venue: &str,
     contract_address: &str,
     token_id: &str,
-) -> sqlx::Result<Option<(String, i64)>> {
-    sqlx::query_as(
-        "SELECT signer, block_time + rental_days::bigint * 86400 FROM shop.rental_event \
-         WHERE rentals_address = $1 AND contract_address = $2 AND token_id = $3::numeric AND kind = 'rented' \
-         ORDER BY block_number DESC, log_index DESC LIMIT 1",
+    now: DateTime<Utc>,
+) -> sqlx::Result<RentEvidence> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    let evidence = published_rent(&mut tx, chain, venue, contract_address, token_id, now).await?;
+    tx.commit().await?;
+    Ok(evidence)
+}
+
+pub(super) async fn published_rent(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    venue: &str,
+    contract_address: &str,
+    token_id: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<RentEvidence> {
+    let cursor = chain_walk::cursor(&mut *conn, chain.indexer(), ChainNet::Ethereum).await?;
+    let head = cursor
+        .as_ref()
+        .filter(|c| chain_walk::fresh_fold_on(c, chain.id(), now).is_some())
+        .and_then(|c| c.folded_block);
+    let mut evidence =
+        rent_evidence_at(conn, chain, venue, contract_address, token_id, head).await?;
+    evidence.cursor = cursor;
+    Ok(evidence)
+}
+
+pub(super) async fn rent_evidence_at(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    venue: &str,
+    contract_address: &str,
+    token_id: &str,
+    published_through: Option<i64>,
+) -> sqlx::Result<RentEvidence> {
+    #[derive(sqlx::FromRow)]
+    struct EvidenceRows {
+        has_unpublished_rent: bool,
+        rent_block: Option<i64>,
+        rent_time: Option<i64>,
+        signer: Option<String>,
+        observed_ends_at: Option<i64>,
+    }
+    let rows = sqlx::query_as::<_, EvidenceRows>(
+        "SELECT EXISTS (
+                    SELECT 1 FROM shop.rental_event pending
+                    WHERE pending.network=$1 AND pending.rentals_address=$2
+                      AND pending.contract_address=$3 AND pending.token_id=$4::numeric
+                      AND pending.kind='rented'
+                      AND ($5::bigint IS NULL OR pending.block_number > $5::bigint)
+                ) AS has_unpublished_rent,
+                r.block_number AS rent_block, r.block_time AS rent_time, r.signer,
+                observed.ends_at AS observed_ends_at
+         FROM (VALUES (1)) AS anchor(n)
+         LEFT JOIN LATERAL (
+             SELECT block_number, block_time, signer
+             FROM shop.rental_event WHERE network=$1 AND rentals_address=$2
+               AND contract_address=$3 AND token_id=$4::numeric AND kind='rented'
+               AND $5::bigint IS NOT NULL AND block_number <= $5::bigint
+             ORDER BY block_number DESC, log_index DESC LIMIT 1
+         ) r ON true
+         LEFT JOIN LATERAL (
+             SELECT block_time + rental_days::bigint * 86400 AS ends_at
+             FROM shop.rental_event WHERE network=$1 AND rentals_address=$2
+               AND contract_address=$3 AND token_id=$4::numeric AND kind='rented'
+             ORDER BY block_number DESC, log_index DESC LIMIT 1
+         ) observed ON true",
     )
+    .bind(chain.event_network())
     .bind(venue.to_ascii_lowercase())
     .bind(contract_address.to_ascii_lowercase())
     .bind(token_id)
-    .fetch_optional(pool)
+    .bind(published_through)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(RentEvidence {
+        cursor: None,
+        published_through,
+        has_unpublished_rent: rows.has_unpublished_rent,
+        rent_block: rows.rent_block,
+        rent_time: rows.rent_time,
+        signer: rows.signer,
+        observed_ends_at: rows.observed_ends_at,
+    })
+}
+
+/// A direct LAND owner can already have rented out the token beyond the LAND
+/// fold. Only use observed events to refuse a new listing. No Rentals cursor
+/// is needed to accept one. The caller holds the observed LAND revision.
+pub(super) async fn observed_running_rent(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    contract: &str,
+    token_id: &str,
+    transfer_block: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "WITH transfer AS (
+            SELECT block_number, log_index FROM land_authz.authz_event
+            WHERE token_address=$1 AND token_id=$2::numeric AND kind='transfer' AND block_number=$3
+            ORDER BY log_index DESC LIMIT 1
+        ), events AS (
+            SELECT r.kind, r.is_extension, r.block_time, r.rental_days, r.block_number, r.log_index
+            FROM shop.rental_event r, transfer t
+            WHERE r.network=$6 AND r.rentals_address=$4 AND r.contract_address=$1
+              AND r.token_id=$2::numeric AND r.kind IN ('rented','claimed')
+              AND (r.block_number,r.log_index) >= (t.block_number,t.log_index)
+        ), period AS (
+            SELECT kind,block_time,block_number,log_index FROM events
+            WHERE kind='claimed' OR is_extension IS NOT TRUE
+            ORDER BY block_number DESC,log_index DESC LIMIT 1
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM period p WHERE p.kind='rented'
+              AND p.block_time + 86400 * (
+                  SELECT sum(e.rental_days) FROM events e WHERE e.kind='rented'
+                    AND (e.block_number,e.log_index) >= (p.block_number,p.log_index)
+              ) > $5
+        )",
+    )
+    .bind(contract.to_ascii_lowercase())
+    .bind(token_id)
+    .bind(transfer_block)
+    .bind(chain.venue())
+    .bind(now.timestamp())
+    .bind(chain.event_network())
+    .fetch_one(conn)
     .await
 }
 
 /// Whether the statuses may be trusted at `now` (the cursor is published).
 pub async fn ready(pool: &PgPool, now: DateTime<Utc>) -> bool {
-    chain_walk::ready_cursor(pool, INDEXER_RENTALS, ChainNet::Ethereum, now)
+    ready_on(pool, RentalsChain::Mainnet, now).await
+}
+
+pub(super) async fn ready_on(pool: &PgPool, chain: RentalsChain, now: DateTime<Utc>) -> bool {
+    chain_walk::cursor(pool, chain.indexer(), ChainNet::Ethereum)
         .await
+        .ok()
+        .flatten()
+        .and_then(|c| chain_walk::fresh_fold_on(&c, chain.id(), now))
         .is_some()
 }
 
@@ -760,7 +1075,7 @@ pub async fn status(pool: &PgPool) -> Value {
             .flatten()?;
         Some(json!({
             "lastBlock": c.last_block, "foldedBlock": c.folded_block, "fullHistory": c.full_history,
-            "ready": chain_walk::is_ready_on(&c, chain.id(), now), "reorgRewinds": c.reorg_rewinds,
+            "ready": chain_walk::fresh_fold_on(&c, chain.id(), now).is_some(), "reorgRewinds": c.reorg_rewinds,
             "divergedAt": c.diverged_at,
         }))
     }
@@ -782,6 +1097,40 @@ pub(crate) mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_sol_types::SolValue;
 
+    #[test]
+    fn graph_custody_requires_a_published_rent_covering_the_reported_transfer_time() {
+        let mut rent = RentEvidence {
+            cursor: None,
+            published_through: Some(12),
+            has_unpublished_rent: false,
+            rent_block: Some(12),
+            rent_time: Some(120),
+            signer: Some("lessor".into()),
+            observed_ends_at: Some(200),
+        };
+        assert_eq!(
+            rent.coverage(None, Some(12), 130),
+            RentCoverage::NoCoveringRent
+        );
+        assert_eq!(rent.coverage(None, Some(12), 120), RentCoverage::Covered);
+        rent.published_through = Some(11);
+        assert_eq!(rent.coverage(None, Some(12), 120), RentCoverage::Pending);
+        rent.published_through = Some(12);
+        rent.has_unpublished_rent = true;
+        assert_eq!(rent.coverage(None, Some(12), 120), RentCoverage::Pending);
+        rent.has_unpublished_rent = false;
+        rent.rent_block = None;
+        assert_eq!(
+            rent.coverage(Some(12), Some(12), 120),
+            RentCoverage::NoCoveringRent
+        );
+        rent.published_through = None;
+        assert_eq!(
+            rent.coverage(Some(12), Some(12), 120),
+            RentCoverage::Pending
+        );
+    }
+
     /// A fold at the present time by the projection's owner, claimed as a
     /// process without leases claims it.
     async fn fold_as_owner(pool: &PgPool, venue: &str, since: Option<i64>) -> anyhow::Result<u64> {
@@ -791,7 +1140,15 @@ pub(crate) mod tests {
             &chain_walk::IndexSettings::default(),
         )
         .await;
-        fold(pool, venue, since, Utc::now(), &owner).await
+        fold(
+            pool,
+            RentalsChain::Mainnet,
+            venue,
+            since,
+            Utc::now(),
+            &owner,
+        )
+        .await
     }
 
     #[test]
@@ -1258,9 +1615,16 @@ pub(crate) mod tests {
         .await;
 
         assert_eq!(
-            fold(&pool, &venue, Some(99), Utc::now(), &owner)
-                .await
-                .unwrap(),
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                &venue,
+                Some(99),
+                Utc::now(),
+                &owner
+            )
+            .await
+            .unwrap(),
             3
         );
         assert_eq!(
@@ -1285,17 +1649,31 @@ pub(crate) mod tests {
             .unwrap();
         drop(conn);
         assert_eq!(
-            fold(&pool, &venue, Some(102), Utc::now(), &owner)
-                .await
-                .unwrap(),
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                &venue,
+                Some(102),
+                Utc::now(),
+                &owner
+            )
+            .await
+            .unwrap(),
             1,
             "only the claimed one moves"
         );
         assert_eq!(status_of(&pool, rented).await.0, "claimed");
         assert_eq!(
-            fold(&pool, &venue, Some(110), Utc::now(), &owner)
-                .await
-                .unwrap(),
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                &venue,
+                Some(110),
+                Utc::now(),
+                &owner
+            )
+            .await
+            .unwrap(),
             0,
             "nothing new past the fold's block"
         );
@@ -1304,7 +1682,16 @@ pub(crate) mod tests {
         // the listing (the venue's other listings' verdicts still hold).
         sqlx::query("DELETE FROM shop.rental_event WHERE network = 'ethereum' AND contract_address = $1 AND token_id = 1").bind(&land).execute(&pool).await.unwrap();
         assert_eq!(
-            fold(&pool, &venue, None, Utc::now(), &owner).await.unwrap(),
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                &venue,
+                None,
+                Utc::now(),
+                &owner
+            )
+            .await
+            .unwrap(),
             1
         );
         assert_eq!(status_of(&pool, rented).await.0, "open");
@@ -1715,7 +2102,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        let verdicts = changed_verdicts(&mut conn, &venue, 9_310, None)
+        let verdicts = changed_verdicts(&mut conn, RentalsChain::Mainnet, &venue, 9_310, None)
             .await
             .unwrap();
         drop(conn);
@@ -1910,5 +2297,235 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    /// An idle Sepolia fold leaves the current generation unlocked. A new
+    /// owner records its generation and fences the previous owner.
+    #[tokio::test]
+    async fn sepolia_records_progress_once_per_owner_and_still_fences_idle_folds() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let index = RentalsIndex::sepolia(true);
+        let settings = chain_walk::IndexSettings::default();
+        let chain = RentalsChain::Sepolia;
+        let first = chain_walk::test_owner(&pool, &index, &settings).await;
+        let run = |owner| fold(&pool, chain, &index.venue, Some(0), Utc::now(), owner);
+        assert_eq!(run(&first).await.unwrap(), 0);
+
+        let mut lock = pool.begin().await.unwrap();
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT position FROM shop.worker_progress
+             WHERE worker='rental_listing_generation' AND scope=$1 FOR UPDATE",
+        )
+        .bind(chain.id())
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+        assert_eq!(recorded, first.generation);
+        let idle = tokio::time::timeout(std::time::Duration::from_secs(5), run(&first)).await;
+        lock.rollback().await.unwrap();
+        assert!(
+            matches!(idle, Ok(Ok(0))),
+            "idle pass waited on progress: {idle:?}"
+        );
+
+        let next = chain_walk::test_owner(&pool, &index, &settings).await;
+        assert!(run(&first).await.is_err());
+        assert_eq!(run(&next).await.unwrap(), 0);
+        let updated: i64 = sqlx::query_scalar(
+            "SELECT position FROM shop.worker_progress
+             WHERE worker='rental_listing_generation' AND scope=$1",
+        )
+        .bind(chain.id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updated, next.generation);
+    }
+
+    /// An incremental fold with no event of its venue past `since` does not
+    /// read the listings: it completes while another transaction holds
+    /// `signatures.rental_listings` in ACCESS EXCLUSIVE mode, which the
+    /// verdict query would wait on even when it touches no row. An event of
+    /// another venue past `since` does not wake it. A new event of the venue
+    /// still takes its verdict, and a rebuild (`since` < 0) still revisits
+    /// every listing with no new event.
+    #[tokio::test]
+    async fn an_idle_fold_reads_no_listing_and_a_rebuild_still_does() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let tag = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let land = format!("0x{}{}", &tag[..24], "0000000000000000");
+        let lessor = format!("0x{}a1", &tag[..38]);
+        let venue = format!("0x{}", &tag[24..64]);
+        let other_venue = format!("0x{}", &tag[..40]);
+        let sig = |n: u8| format!("0x{tag}{tag}{n:02x}");
+        let listing =
+            seed_listing(&pool, &land, "1", ["0", "0", "0"], &sig(1), &lessor, &venue).await;
+        let at = |l: RpcLog, venue: &str| {
+            let mut e = decode_log(&l, 1_700_000_000).unwrap().unwrap();
+            e.rentals_address = venue.to_string();
+            e
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(
+            &mut conn,
+            RentalsChain::Mainnet,
+            &[
+                at(
+                    asset_index_log(&lessor, &land, U256::from(1u8), 1, 9_300, 0),
+                    &venue,
+                ),
+                at(contract_index_log(1, 9_400, 0), &other_venue),
+            ],
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        let owner = chain_walk::test_owner(
+            &pool,
+            &RentalsIndex::mainnet(),
+            &chain_walk::IndexSettings::default(),
+        )
+        .await;
+        let fold_since = |since: Option<i64>| {
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                &venue,
+                since,
+                Utc::now(),
+                &owner,
+            )
+        };
+        assert_eq!(fold_since(Some(9_299)).await.unwrap(), 1);
+        assert_eq!(status_of(&pool, listing).await.0, "cancelled");
+
+        chain_walk::assert_idle_without_output(
+            &pool,
+            "LOCK TABLE signatures.rental_listings IN ACCESS EXCLUSIVE MODE",
+            fold_since(Some(9_300)),
+        )
+        .await;
+        assert_eq!(status_of(&pool, listing).await.0, "cancelled");
+
+        // A reorg removes the bump: an incremental fold past it sees nothing
+        // new, the rebuild reopens the listing from the remaining log.
+        sqlx::query(
+            "DELETE FROM shop.rental_event WHERE network = 'ethereum' AND rentals_address = $1",
+        )
+        .bind(&venue)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(fold_since(Some(9_300)).await.unwrap(), 0);
+        assert_eq!(status_of(&pool, listing).await.0, "cancelled");
+        assert_eq!(fold_since(None).await.unwrap(), 1);
+        assert_eq!(status_of(&pool, listing).await.0, "open");
+
+        // A new event of the venue past `since` still takes its verdict.
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(
+            &mut conn,
+            RentalsChain::Mainnet,
+            &[at(
+                asset_index_log(&lessor, &land, U256::from(1u8), 2, 9_500, 0),
+                &venue,
+            )],
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(fold_since(Some(9_400)).await.unwrap(), 1);
+        assert_eq!(status_of(&pool, listing).await.0, "cancelled");
+    }
+
+    /// The fold and the one-listing fold run in a transaction that plans
+    /// every statement for its own values (`plan_cache_mode` forced custom),
+    /// so a pooled connection that kept their prepared statements past the
+    /// fifth execution never runs them generically. A trigger refuses each
+    /// listing write of a transaction without that setting.
+    #[tokio::test]
+    async fn the_folds_plan_each_statement_for_its_own_values() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let tag = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let land = format!("0x{}{}", &tag[..24], "0000000000000000");
+        let lessor = format!("0x{}a1", &tag[..38]);
+        let venue = format!("0x{}", &tag[24..64]);
+        let sig = |n: u8| format!("0x{tag}{tag}{n:02x}");
+        let listing =
+            seed_listing(&pool, &land, "1", ["0", "0", "0"], &sig(1), &lessor, &venue).await;
+        let mut conn = pool.acquire().await.unwrap();
+        let mut bump = decode_log(
+            &asset_index_log(&lessor, &land, U256::from(1u8), 1, 9_300, 0),
+            1_700_000_000,
+        )
+        .unwrap()
+        .unwrap();
+        bump.rentals_address = venue.clone();
+        insert_events(&mut conn, RentalsChain::Mainnet, &[bump])
+            .await
+            .unwrap();
+        drop(conn);
+        sqlx::raw_sql(
+            "CREATE FUNCTION public.rentals_custom_plans() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF current_setting('plan_cache_mode') <> 'force_custom_plan' THEN
+                     RAISE EXCEPTION 'listing written with plan_cache_mode = %',
+                         current_setting('plan_cache_mode');
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER rentals_custom_plans BEFORE UPDATE ON signatures.rentals
+                 FOR EACH ROW EXECUTE FUNCTION public.rentals_custom_plans();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The index's fold.
+        let folded = fold_as_owner(&pool, &venue, Some(9_299)).await;
+        assert!(matches!(folded, Ok(1)), "the fold: {folded:?}");
+        assert_eq!(status_of(&pool, listing).await.0, "cancelled");
+
+        // The refresh route's fold of one listing, at a fresh publication,
+        // after the listing is reopened outside both.
+        sqlx::raw_sql(
+            "ALTER TABLE signatures.rentals DISABLE TRIGGER rentals_custom_plans;
+             UPDATE signatures.rentals SET status = 'open', cancel_reason = NULL;
+             ALTER TABLE signatures.rentals ENABLE TRIGGER rentals_custom_plans;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) \
+             VALUES ($1, 'ethereum', 0, 10000, 10000, timezone('UTC', now()), true, 1) \
+             ON CONFLICT (indexer, network) DO UPDATE SET last_block = 10000, folded_block = 10000, \
+                 folded_at = timezone('UTC', now()), full_history = true, chain_id = 1, quarantined_at = NULL",
+        )
+        .bind(RentalsChain::Mainnet.indexer())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refreshed =
+            fold_listing(&pool, RentalsChain::Mainnet, &venue, listing, Utc::now()).await;
+        assert!(
+            matches!(refreshed, Ok(Some(1))),
+            "the one-listing fold: {refreshed:?}"
+        );
+        assert_eq!(status_of(&pool, listing).await.0, "cancelled");
     }
 }

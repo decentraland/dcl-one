@@ -43,6 +43,28 @@ pub struct ContentConfig {
     #[arg(long, env = "PHASED_SYNC", default_value_t = true, action = clap::ArgAction::Set)]
     pub phased_sync: bool,
 
+    /// Seconds after initial bootstrap before rechecking snapshots from syncing peers.
+    #[arg(
+        long,
+        env = "SYNC_SNAPSHOT_RESYNC_INITIAL_DELAY_SECS",
+        default_value_t = 3_600,
+        value_parser = clap::value_parser!(u32).range(60..)
+    )]
+    pub sync_snapshot_resync_initial_delay_secs: u32,
+
+    /// Seconds between subsequent peer snapshot checks.
+    #[arg(long, env = "SYNC_SNAPSHOT_RESYNC_INTERVAL_SECS", default_value_t = 14 * 86_400, value_parser = clap::value_parser!(u32).range(60..))]
+    pub sync_snapshot_resync_interval_secs: u32,
+
+    /// Seconds between steady-state pointer-change polls.
+    #[arg(
+        long,
+        env = "SYNC_POINTER_CHANGES_POLL_INTERVAL_SECS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub sync_pointer_changes_poll_interval_secs: u32,
+
     /// https L1 JSON-RPC endpoint: the EIP-1654 (contract wallet) signature
     /// check and the L1 deploy access checks (LAND, names, v1 items) of local
     /// deployments; the L2 checks use RPC_ENDPOINT_POLYGON. It must serve
@@ -93,14 +115,6 @@ pub struct ContentConfig {
     /// that must answer for every active pointer of the network (a cutover twin) needs.
     #[arg(long, env = "SYNC_PROFILE_MAX_AGE_DAYS", default_value_t = 365)]
     pub sync_profile_max_age_days: u32,
-
-    /// Bloom filter capacity for the already-deployed probe.
-    #[arg(
-        long,
-        env = "BLOOM_FILTER_EXPECTED_ELEMENTS",
-        default_value_t = 10_000_000
-    )]
-    pub bloom_filter_expected_elements: usize,
 
     /// Run the failed-deployments retry loop beside the sync worker.
     #[arg(long, env = "RETRY_FAILED_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
@@ -327,9 +341,12 @@ pub struct ContentConfig {
     pub max_partial_upload_bytes_per_minute: u64,
 
     /// `POST /entities` bodies one client address (IPv6 by /64) may have in
-    /// flight at once on this process, before a 429 with `Retry-After: 5`.
-    /// Upstream's catalyst and worlds-content-server read the same variable,
-    /// so the worlds multipart uploads take it too.
+    /// flight at once on the node, before a 429 with `Retry-After: 5`. Each
+    /// process admits its share among `FLEET_API_PROCESSES`, rounded up and
+    /// never below 1; with a share of 1, two uploads of one address that
+    /// reach the same process are one too many there. Upstream's catalyst and
+    /// worlds-content-server read the same variable, so the worlds multipart
+    /// uploads take it too.
     #[arg(
         long,
         env = "MAX_CONCURRENT_UPLOADS_PER_SOURCE",
@@ -349,7 +366,9 @@ pub struct ContentConfig {
     /// since a larger content upload is then always refused. Unset, each route
     /// keeps one maximum-size upload of its own (content
     /// `MAX_UPLOAD_TOTAL_SIZE`, worlds 350 MiB); raise it to let one source
-    /// upload several large bodies at once.
+    /// upload several large bodies at once. Each process applies its share
+    /// among `FLEET_API_PROCESSES`, never below one maximum-size upload of
+    /// the route, so the unset value is whole in every process.
     #[arg(
         long,
         env = "MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE",
@@ -433,7 +452,9 @@ fn ms_duration(raw: &str) -> Result<u64, String> {
         "y" | "yr" | "yrs" | "year" | "years" => 31_557_600e3,
         other => return Err(format!("unknown duration unit {other:?} in {raw:?}")),
     };
-    Ok((value * unit_ms).round() as u64)
+    Ok(catalyst_shared::casts::f64_to_u64(
+        (value * unit_ms).round(),
+    ))
 }
 
 impl ContentConfig {
@@ -531,7 +552,7 @@ pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read
     // ETH_RPC_URL and RPC_ENDPOINT_POLYGON.
-    /// Third Party Registry subgraph on L2 (the approved providers the shop lists); public https.
+    /// Third Party Registry subgraph on L2: the approved providers the shop lists, and every provider the builder reads a third-party collection's managers from (unset: third-party builder requests answer 503); public https.
     #[arg(
         long,
         env = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
@@ -547,19 +568,6 @@ pub struct ValidatorConfig {
     /// A second address with the Decentraland address's deploy rights.
     #[arg(long, env = "ADDITIONAL_DECENTRALAND_ADDRESS")]
     pub additional_decentraland_address: Option<String>,
-
-    /// Count this node's active escrow leases (`shop.usage_grants`), until
-    /// their `unlock_at`, as ownership of the leased item when a local
-    /// profile or outfits deploy wears it. Off by default and under every
-    /// posture: a peer that checks ownership on chain only rejects such an
-    /// entity when it syncs it. Set it to `true`, together with
-    /// `EXPLORER_ESCROW_GRANTS_ENABLED`, which lists the same leases in
-    /// the explorer backpack; startup warns when the two differ. Where it
-    /// reads the collections subgraphs, this node's `/lambdas/profiles` still
-    /// serves the deployed profile without the leased item, since it keeps
-    /// the worn items the chain says are owned.
-    #[arg(long, env = "CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
-    pub content_escrow_lease_ownership_enabled: bool,
 }
 
 /// The /about comms block (`content::about_comms`) and the v4 discovery it advertises.
@@ -763,6 +771,9 @@ mod tests {
         assert_eq!(c.content.sync_entity_types, "");
         assert!(c.content.phased_sync);
         assert_eq!(c.content.sync_from_timestamp_ms, 0);
+        assert_eq!(c.content.sync_snapshot_resync_initial_delay_secs, 3_600);
+        assert_eq!(c.content.sync_snapshot_resync_interval_secs, 14 * 86_400);
+        assert_eq!(c.content.sync_pointer_changes_poll_interval_secs, 5);
         assert!(c.content.eth_rpc_url.is_none());
         assert_eq!(c.content.concurrent_sync_downloads, 200);
         assert_eq!(c.content.connections_max_idle, 25);
@@ -772,7 +783,6 @@ mod tests {
         assert_eq!(c.content.sync_flush_concurrency, 8);
         assert_eq!(c.content.sync_inflight_bytes_max, 1024 * 1024 * 1024);
         assert_eq!(c.content.sync_flush_backlog_max, 4096);
-        assert_eq!(c.content.bloom_filter_expected_elements, 10_000_000);
         assert_eq!(c.content.sync_profile_max_age_days, 365);
         assert!(!c.content.read_through_enabled);
         assert_eq!(
@@ -843,6 +853,28 @@ mod tests {
     }
 
     #[test]
+    fn sync_poll_intervals_enforce_their_minimums() {
+        let cli =
+            |flag, value| parse(&["x", "--database-url", "postgres:///catalyst", flag, value]);
+        for flag in [
+            "--sync-snapshot-resync-initial-delay-secs",
+            "--sync-snapshot-resync-interval-secs",
+        ] {
+            assert!(cli(flag, "59").is_err(), "{flag}");
+            assert!(cli(flag, "60").is_ok(), "{flag}");
+        }
+        let flag = "--sync-pointer-changes-poll-interval-secs";
+        assert!(cli(flag, "0").is_err());
+        assert_eq!(
+            cli(flag, "17")
+                .unwrap()
+                .content
+                .sync_pointer_changes_poll_interval_secs,
+            17
+        );
+    }
+
+    #[test]
     fn data_plane_defaults_are_the_old_binaries_values_and_writes_are_off() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
@@ -851,10 +883,6 @@ mod tests {
             !c.validator.ignore_blockchain_access_checks
                 && c.validator.additional_decentraland_address.is_none(),
             "local deploys run every access check"
-        );
-        assert!(
-            !c.validator.content_escrow_lease_ownership_enabled,
-            "escrow leases are no item ownership without an opt-in"
         );
     }
 

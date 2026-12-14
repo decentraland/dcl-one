@@ -52,9 +52,10 @@
 //! names the current one. A state names a slide only when its picture is
 //! kept; without one it has no composition field.
 
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -244,7 +245,6 @@ struct SessionState {
     last_frame: Frame,
     /// The scene id of the last presenter command; packets the bot sends carry it.
     scene_id: String,
-    presenters: HashSet<String>,
     /// The last slides shown as pictures, the current one last; empty with
     /// client composition off.
     pictures: VecDeque<Picture>,
@@ -265,6 +265,8 @@ struct Session {
     bot: Arc<dyn BotLink>,
     /// Where the bot is.
     seat: Seat,
+    room_sid: String,
+    authority: Option<Arc<dyn super::bot::Rooms>>,
     state: tokio::sync::Mutex<SessionState>,
     /// The room's metadata and participant count, as the bot reports them.
     room: watch::Receiver<RoomState>,
@@ -320,7 +322,7 @@ impl Slot {
     /// map with it as retiring; the caller stops them.
     fn admit(mut self, session: Arc<Session>) -> Vec<Arc<Session>> {
         let presenter = self.presenter.clone();
-        let mut sessions = presenter.sessions.lock().unwrap();
+        let mut sessions = presenter.sessions.lock();
         let replaced = presenter.take_room(&mut sessions, &self.seat.room);
         sessions.insert(session.id.clone(), session);
         presenter.in_flight.fetch_sub(1, Ordering::SeqCst);
@@ -343,11 +345,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         if self.held {
             self.presenter.in_flight.fetch_sub(1, Ordering::SeqCst);
-            self.presenter
-                .seats
-                .lock()
-                .unwrap()
-                .remove(&self.seat.identity);
+            self.presenter.seats.lock().remove(&self.seat.identity);
         }
     }
 }
@@ -360,7 +358,7 @@ struct SeatRelease<'a> {
 
 impl Drop for SeatRelease<'_> {
     fn drop(&mut self) {
-        self.seats.lock().unwrap().remove(self.identity);
+        self.seats.lock().remove(self.identity);
     }
 }
 
@@ -493,7 +491,7 @@ impl Presenter {
         self.renders
             .threads
             .clone()
-            .acquire_many_owned(RENDER_THREADS as u32)
+            .acquire_many_owned(u32::try_from(RENDER_THREADS).unwrap())
             .await
             .expect("never closed")
     }
@@ -524,12 +522,12 @@ impl Presenter {
     }
 
     pub fn active_sessions(&self) -> usize {
-        self.sessions.lock().unwrap().len()
+        self.sessions.lock().len()
     }
 
     /// Whether every slot is taken now (a hint: [`Self::create`] decides).
     pub fn at_capacity(&self) -> bool {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock();
         self.full(sessions.len())
     }
 
@@ -569,7 +567,7 @@ impl Presenter {
     /// `session`, just out of the map, stops: later presentations of its room
     /// wait for its `presentation:stopped`. Called under the sessions lock.
     fn stopping_now(&self, session: &Session) {
-        let mut stopping = self.stopping.lock().unwrap();
+        let mut stopping = self.stopping.lock();
         let room = stopping.entry(session.seat.room.clone()).or_default();
         room.push(session.announced.subscribe());
     }
@@ -577,13 +575,7 @@ impl Presenter {
     /// Waits until every session of `room` that has left the map so far has
     /// announced its stop, whichever request replaced or stopped it.
     async fn earlier_stops(&self, room: &str) {
-        let pending = self
-            .stopping
-            .lock()
-            .unwrap()
-            .get(room)
-            .cloned()
-            .unwrap_or_default();
+        let pending = self.stopping.lock().get(room).cloned().unwrap_or_default();
         for mut stop in pending {
             // A stop whose task ended without announcing (cancelled) is done.
             let _ = stop.wait_for(|announced| *announced).await;
@@ -592,7 +584,7 @@ impl Presenter {
 
     /// Forgets the announced stops of `room`.
     fn prune_stops(&self, room: &str) {
-        let mut stopping = self.stopping.lock().unwrap();
+        let mut stopping = self.stopping.lock();
         if let Some(pending) = stopping.get_mut(room) {
             pending.retain(|stop| !*stop.borrow() && stop.has_changed().is_ok());
             if pending.is_empty() {
@@ -602,7 +594,7 @@ impl Presenter {
     }
 
     fn has_room_sessions(&self, room: &str) -> bool {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock();
         sessions.values().any(|session| session.seat.room == room)
     }
 
@@ -653,7 +645,7 @@ impl Presenter {
         let seat = self.verify_token(token)?;
         let replaces = self.has_room_sessions(&seat.room) && self.holds_credential(&seat).await;
         let replaced = {
-            let mut sessions = self.sessions.lock().unwrap();
+            let mut sessions = self.sessions.lock();
             let in_room = sessions
                 .values()
                 .filter(|session| replaces && session.seat.room == seat.room)
@@ -661,7 +653,7 @@ impl Presenter {
             if self.full(sessions.len() - in_room) {
                 return Err(self.capacity_error());
             }
-            if !self.seats.lock().unwrap().insert(seat.identity.clone()) {
+            if !self.seats.lock().insert(seat.identity.clone()) {
                 return Err(CreateError::TokenInUse);
             }
             self.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -838,7 +830,7 @@ impl Presenter {
         bot.push_frame(&frame)
             .await
             .map_err(|e| CreateError::Internal(e.to_string()))?;
-        let presenters = wire::presenters_from_room_metadata(&room.borrow().metadata);
+        let room_sid = room.borrow().sid.clone();
         Ok(Arc::new(Session {
             id: id.to_string(),
             file_name: super::files::presentation_name(file_name),
@@ -849,13 +841,14 @@ impl Presenter {
             renders: self.renders.clone(),
             bot: bot.clone(),
             seat: seat.clone(),
+            room_sid,
+            authority: self.room_service.get().cloned(),
             state: tokio::sync::Mutex::new(SessionState {
                 current_slide: 0,
                 slide_videos,
                 overlay: DEFAULT_OVERLAY,
                 last_frame: frame,
                 scene_id: String::new(),
-                presenters,
                 pictures: picture.into_iter().collect(),
                 presenter_identity: None,
             }),
@@ -870,10 +863,6 @@ impl Presenter {
     /// read before the packets that follow it.
     async fn run(self: Arc<Self>, session: Arc<Session>, mut data: mpsc::Receiver<RoomData>) {
         let mut room = session.room.clone();
-        // The presenters as of now: the metadata may have changed since
-        // `start` read it, and marking it seen must not lose that change.
-        let mut metadata = room.borrow_and_update().metadata.clone();
-        session.state.lock().await.presenters = wire::presenters_from_room_metadata(&metadata);
         let mut overlay_due: Option<tokio::time::Instant> = None;
         loop {
             let packet = tokio::select! {
@@ -884,11 +873,9 @@ impl Presenter {
                         self.stop(&session.id).await;
                         break;
                     }
-                    let current = room.borrow_and_update().metadata.clone();
-                    if current != metadata {
-                        session.state.lock().await.presenters =
-                            wire::presenters_from_room_metadata(&current);
-                        metadata = current;
+                    if room.borrow_and_update().sid != session.room_sid {
+                        self.stop(&session.id).await;
+                        break;
                     }
                     continue;
                 }
@@ -942,12 +929,12 @@ impl Presenter {
     }
 
     fn is_live(&self, id: &str) -> bool {
-        self.sessions.lock().unwrap().contains_key(id)
+        self.sessions.lock().contains_key(id)
     }
 
     /// The PNG of a slide a live session keeps, by its hash.
     pub async fn slide_picture(&self, id: &str, hash: &str) -> Option<bytes::Bytes> {
-        let session = self.sessions.lock().unwrap().get(id).cloned()?;
+        let session = self.sessions.lock().get(id).cloned()?;
         let state = session.state.lock().await;
         let (_, png) = state.pictures.iter().find(|(kept, _)| kept == hash)?;
         Some(png.clone())
@@ -961,7 +948,7 @@ impl Presenter {
     /// as the eviction removes the participant by that token's identity.
     pub async fn stop(&self, id: &str) {
         let session = {
-            let mut sessions = self.sessions.lock().unwrap();
+            let mut sessions = self.sessions.lock();
             let Some(session) = sessions.remove(id) else {
                 return;
             };
@@ -999,10 +986,10 @@ impl Presenter {
     /// One reaper pass at `now`: a session with participants is active; one
     /// without any for [`IDLE_TIMEOUT`] stops.
     pub async fn reap_idle(&self, now: Instant) {
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
         for session in sessions {
             let idle = {
-                let mut last_active = session.last_active.lock().unwrap();
+                let mut last_active = session.last_active.lock();
                 if session.room.borrow().participants > 0 {
                     *last_active = now;
                     false
@@ -1088,19 +1075,26 @@ impl Session {
     async fn authorize(&self, identity: &str, payload: &[u8]) -> Option<Command> {
         let incoming = wire::decode_packet(payload)?;
         let kind = incoming.message.get("type").and_then(|t| t.as_str())?;
-        if !kind.starts_with(wire::COMMAND_PREFIX) {
+        let command = wire::parse_command(&incoming.message)?;
+        if matches!(command, Command::Unsupported(_)) {
+            return None;
+        }
+        let authority = self.authority.as_ref()?;
+        let allowed = tokio::time::timeout(
+            Duration::from_secs(3),
+            authority.is_presenter(&self.seat.room, &self.room_sid, identity),
+        )
+        .await;
+        if !matches!(allowed, Ok(Ok(true))) {
+            tracing::debug!(presentation = %self.id, identity, kind, "presenter SQL authority refused command");
             return None;
         }
         let mut state = self.state.lock().await;
-        if !state.presenters.contains(&identity.to_lowercase()) {
-            tracing::debug!(presentation = %self.id, identity, kind, "not a presenter, ignored");
-            return None;
-        }
         if let Some(scene_id) = incoming.scene_id {
             state.scene_id = scene_id;
         }
         drop(state);
-        wire::parse_command(&incoming.message)
+        Some(command)
     }
 
     /// Handles a command; `false` when the session must stop (its own render
@@ -1147,7 +1141,9 @@ impl Session {
         let target = match navigate {
             Navigate::Next => (current + 1).min(last),
             Navigate::Prev => current.saturating_sub(1),
-            Navigate::Goto(Some(index)) if index < self.slide_count as f64 => index as usize,
+            Navigate::Goto(Some(index)) if index < crate::casts::usize_f64(self.slide_count) => {
+                slide_index(index)
+            }
             Navigate::Goto(index) => {
                 return Err(RenderError::Failed(format!(
                     "Invalid slide index: {}",
@@ -1193,4 +1189,15 @@ impl Session {
             }
         }
     }
+}
+
+/// A requested slide below the count as its index: a fraction truncates and a
+/// negative one is slide 0, as float-to-int `as` does.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the caller bounds the index below the slide count; `as` saturates negatives to 0"
+)]
+fn slide_index(index: f64) -> usize {
+    index as usize
 }

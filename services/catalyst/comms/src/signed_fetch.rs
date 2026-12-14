@@ -39,6 +39,28 @@ pub const EXPLORER_METADATA_KEYS: &[&str] = &["signer", "intent", "secret"];
 pub struct VerifiedAuth {
     pub signer: Address,
     pub metadata: Value,
+    pub(crate) avatar_session: Option<(String, i64)>,
+}
+
+/// The final delegated key and earliest delegation expiry. Pulse's legacy verifier accepts
+/// ordinary ECDSA login delegations, so these are the only chains that exchange a proof.
+pub(crate) fn avatar_session(chain: &AuthChain) -> Option<(String, i64)> {
+    use crate::auth::{AuthLinkType, auth_chain::parse_ephemeral_payload};
+    let mut session = None;
+    let mut expires = i64::MAX;
+    for link in chain {
+        if link.link_type == AuthLinkType::EcdsaEphemeral {
+            let (_, key, deadline) = parse_ephemeral_payload(&link.payload).ok()?;
+            session = Some(key.trim().to_ascii_lowercase());
+            expires = expires.min(deadline);
+        } else if !matches!(
+            link.link_type,
+            AuthLinkType::SIGNER | AuthLinkType::EcdsaSignedEntity
+        ) {
+            return None;
+        }
+    }
+    session.map(|key| (key, expires))
 }
 
 impl VerifiedAuth {
@@ -137,7 +159,8 @@ fn chain_refusal(headers: &HeaderMap, e: ChainShapeError) -> SignedFetchRefusal 
 }
 
 /// `verifySign`'s refusals: `Invalid signature: <reason>` for a personal-sign
-/// chain, the bare `Invalid signature` and the catalyst 503 for EIP-1654.
+/// chain, the bare `Invalid signature` and the catalyst 503 for EIP-1654, and
+/// the 429 of a client source that spent its contract-wallet checks.
 fn signature_refusal(e: AuthError) -> SignedFetchRefusal {
     let message = match &e {
         AuthError::Eip1654Rejected { .. } | AuthError::Eip1654NotImplemented => {
@@ -146,6 +169,8 @@ fn signature_refusal(e: AuthError) -> SignedFetchRefusal {
         AuthError::Eip1654ValidationFailed(detail) => {
             format!("Error connecting to catalyst: {detail}")
         }
+        // The client source spent its contract-wallet checks: the 429, before any RPC call.
+        AuthError::Eip1654RateLimited => e.to_string(),
         other => format!("Invalid signature: {other}"),
     };
     SignedFetchRefusal::new(map_auth_error(e), message)
@@ -364,7 +389,11 @@ pub async fn require_verified(
         }
         settled => settled?,
     };
-    Ok(VerifiedAuth { signer, metadata })
+    Ok(VerifiedAuth {
+        signer,
+        metadata,
+        avatar_session: avatar_session(&chain),
+    })
 }
 
 /// Upstream's signed-fetch `onError`: the middleware's message in `error`, the

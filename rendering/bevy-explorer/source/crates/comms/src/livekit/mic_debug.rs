@@ -33,9 +33,7 @@ impl Plugin for MicDebugPlugin {
                     ("Mute mic in background", "muteMicInBackground"),
                     ("Local microphone track active", "transmitting"),
                     ("Active remote speakers (up to 32)", "speakers"),
-                    #[cfg(not(target_arch = "wasm32"))]
                     ("Available input devices", "devices"),
-                    #[cfg(not(target_arch = "wasm32"))]
                     ("Current input device", "device"),
                     #[cfg(not(target_arch = "wasm32"))]
                     ("Capture sample rate (Hz)", "rate"),
@@ -52,6 +50,9 @@ impl Plugin for MicDebugPlugin {
                     ("Island connected", "connected"),
                     ("Turned off by the scene", "sceneBlocked"),
                     ("Mic opens refused by the scene", "refusals"),
+                    ("Hear others off", "hearingOff"),
+                    ("Mic key holding the mic open", "keyHeld"),
+                    ("Mic last opened by the key", "openedByKey"),
                     ("Local speaking", "speaking"),
                     ("Remote participants", "participants"),
                     ("Active speakers", "speakerCount"),
@@ -114,10 +115,12 @@ fn microphone_info(
     speakers: Query<&LivekitParticipant, (With<ActiveSpeaker>, Without<Local>)>,
     #[cfg(not(target_arch = "wasm32"))] device: Option<Res<MicrophoneDevice>>,
     #[cfg(not(target_arch = "wasm32"))] format: Option<Res<CaptureFormat>>,
+    #[cfg(target_arch = "wasm32")] devices: Res<MicrophoneDevices>,
+    #[cfg(target_arch = "wasm32")] inputs: Res<crate::livekit::web::MicrophoneTrackInputs>,
+    #[cfg(target_arch = "wasm32")] routes: Query<&MicrophonePublication>,
 ) {
     let Some(Ok(_)) = input.take() else { return };
     let speakers: BTreeSet<_> = speakers.iter().map(|p| p.identity().to_string()).collect();
-    #[allow(unused_mut)]
     let mut report = json!({"available": mic.available, "enabled": mic.enabled, "connected": !connected.is_empty(), "permission": format!("{:?}", permission.get()), "windowFocus": format!("{:?}", focus.window()), "muteMicInBackground": focus.audio.mute_mic_in_background,
         "transmitting": *transmission.get() == MicrophoneTransmissionState::Enabled, "speakers": speakers.into_iter().take(32).collect::<Vec<_>>()});
     #[cfg(not(target_arch = "wasm32"))]
@@ -136,6 +139,24 @@ fn microphone_info(
             "devices": "Input device enumeration failed",
         });
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // what the live tracks capture from, which livekit may have moved off the choice
+        let captured: BTreeSet<_> = routes
+            .iter()
+            .filter_map(|route| {
+                let track = route.state.lock_ignore_poison().track.clone()?;
+                inputs.get(track.id()).map(|input| input.label.clone())
+            })
+            .collect();
+        report["device"] = json!(
+            (!captured.is_empty()).then(|| captured.into_iter().collect::<Vec<_>>().join(", "))
+        );
+        report["devices"] = json!(devices.offered());
+        report["unavailable"] = json!({
+            "device": "No live microphone track",
+        });
+    }
     input.reply_ok(report.to_string());
 }
 
@@ -147,6 +168,7 @@ struct NearbyVoice;
 fn nearby_voice(
     mut input: ConsoleCommand<NearbyVoice>,
     mic: Res<MicState>,
+    audio: Res<common::structs::AudioSettings>,
     settings: Res<NearbyPanning>,
     islands: Query<
         Has<Connected>,
@@ -181,7 +203,7 @@ fn nearby_voice(
                 speakers.insert(participant.identity().to_string());
             }
         }
-        input.reply_ok(json!({"connected": islands.iter().any(|connected| connected), "sceneBlocked": mic.scene_blocked(), "refusals": mic.refusals, "speaking": speaking, "participants": remotes,
+        input.reply_ok(json!({"connected": islands.iter().any(|connected| connected), "sceneBlocked": mic.scene_blocked(), "refusals": mic.refusals, "hearingOff": !audio.hear_nearby_voice, "keyHeld": mic.key_held(), "openedByKey": mic.opened_by_key(), "speaking": speaking, "participants": remotes,
             "speakerCount": speakers.len(), "speakers": speakers.into_iter().take(32).collect::<Vec<_>>(), "tracks": tracks.iter().count(),
             "sources": sources.iter().count(), "assigned": sources.iter().filter(|s| s.current_transport.is_some()).count(),
             "spatialize": settings.spatialize, "smooth": settings.smooth, "strength": settings.strength}).to_string());

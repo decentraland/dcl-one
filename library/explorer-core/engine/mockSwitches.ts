@@ -17,5 +17,16 @@ export const MOCK_SWITCHES = [
   'mockcall',
   'mockstream',
   'mockportables',
-  'mockEvents'
+  // a scene holding the time of day: the Night/Day controls locked
+  'mocksky',
+  'mockEvents',
+  // the Backpack's wearables pages failing: every read, or only the first one
+  'mockWearables',
+  // the players nearby reacting, with reactions shown on screen
+  'mockreactions',
+  // a scene asking for the Shop on a section
+  'mockshop',
+  // the Gallery's camera reel: every fifth delete refused, and its size
+  'mockreel',
+  'mockphotos'
 ] as const

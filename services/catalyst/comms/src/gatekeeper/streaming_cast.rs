@@ -72,8 +72,10 @@
 //! (it only skips `/get-scene-adapter`'s deployment check); upstream's Cast
 //! skips the place permission check for them when that setting is on.
 
+use crate::gatekeeper::{room_metadata, webhook::durable::WebhookSession};
+use parking_lot::Mutex;
+use sqlx::postgres::PgListener;
 use std::collections::BTreeSet;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::Json;
@@ -86,7 +88,6 @@ use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use uuid::Uuid;
 
 use super::super::admission::scene::{self, PlaceLookup};
@@ -97,7 +98,7 @@ use super::super::errors::{ApiError, forbidden, service_unavailable, unauthorize
 use super::super::livekit::{AccessToken, TRACK_SOURCE_MICROPHONE, VideoGrants};
 use super::super::{CommsState, SharedState};
 use super::{
-    Context, FOUR_DAYS_MS, NOT_AUTHORIZED_TO_STREAM_MSG, active_access, issue_access,
+    Context, FOUR_DAYS_MS, KeyTarget, NOT_AUTHORIZED_TO_STREAM_MSG, active_access, issue_access,
     refuse_barred, resolve_place_id,
 };
 use crate::access::SceneBanKey;
@@ -129,7 +130,6 @@ pub const SCENE_BANNED_WATCHER_MSG: &str = "You are banned from this scene";
 pub const NO_REALM_MSG: &str = "Access denied, invalid signed-fetch request, no realm";
 pub const INVALID_PRESENTER_IDENTITY_MSG: &str =
     "participantIdentity must be a valid Ethereum address or streamer identity";
-const PLACE_NOT_FOUND_MSG: &str = "place not found for this scene";
 const LIVEKIT_UNCONFIGURED_MSG: &str =
     "LiveKit is not configured (set LIVEKIT_API_KEY / LIVEKIT_API_SECRET)";
 
@@ -185,12 +185,13 @@ async fn access_by_key(pool: &PgPool, key: &str) -> Result<Option<KeyedAccess>, 
 /// (`scene_stream_access_active_room_idx`). An expired row the expiry job has
 /// not deactivated yet counts as none.
 async fn access_by_room(pool: &PgPool, room: &str) -> Result<Option<KeyedAccess>, sqlx::Error> {
-    sqlx::query_as(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, place_id, room_id, generated_by, created_at, expiration_time FROM social.scene_stream_access \
          WHERE room_id = $1 AND active \
          AND COALESCE(expiration_time, created_at + interval '4 days') > timezone('UTC', now()) \
-         ORDER BY created_at DESC LIMIT 1",
-    )
+         ORDER BY {} LIMIT 1",
+        super::ROOM_KEY_ORDER
+    )))
     .bind(room)
     .fetch_optional(pool)
     .await
@@ -211,7 +212,7 @@ async fn publishing_access(
     if now_ms() >= expires_ms(access.created_at, access.expiration_time) {
         return Err(unauthorized(EXPIRED_STREAMING_KEY_MSG));
     }
-    if !keep_or_revoke(state, &access).await? {
+    if !matches!(keep_or_revoke(state, &access).await?, Checked::Kept) {
         return Err(unauthorized(INVALID_STREAMING_KEY_MSG));
     }
     let room = access
@@ -239,20 +240,31 @@ async fn key_ends(
     let room = access.room_id.as_deref().unwrap_or_default();
     let resolved = room_scene(state, room).await?;
     if !still_deployed(state, room, resolved.as_ref()).await? {
-        return Ok(Some("its scene was replaced or removed"));
+        return Ok(Some(SCENE_REPLACED));
     }
     let Some(minter) = minter else {
         return Ok(None);
     };
-    let scene = match &resolved {
-        Some(resolved) => super::scene_authority(state, resolved, &access.place_id).await?,
-        None => None,
-    }
-    .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
-    let world = resolved.as_ref().and_then(|room| room.realm.world());
-    let world_scene = world.map(|_| scene.admin_key().to_owned());
-    let authority = super::key_authority(state, &access.place_id, world, scene);
-    match super::key_decision(state, &authority, world_scene.as_deref(), &minter).await {
+    // A world scene's key is decided on that scene, wherever the row is stored.
+    let world_scene = resolved.as_ref().and_then(|resolved| {
+        let world = resolved.realm.world()?;
+        Some((world, resolved.deployment.as_ref()?))
+    });
+    let decision = match world_scene {
+        Some((world, deployment)) => {
+            let target = KeyTarget::deployed(state, world, deployment, room.to_owned());
+            target.decide(state, &minter).await
+        }
+        None => {
+            let scene = match &resolved {
+                Some(resolved) => super::scene_authority(state, resolved, &access.place_id).await?,
+                None => None,
+            }
+            .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
+            scene::scene_manager_decision(state, &scene, &minter).await
+        }
+    };
+    match decision {
         PermissionDecision::Allowed => Ok(None),
         decision if super::lacks_authority(&decision) => Ok(Some("its minter lost the place")),
         PermissionDecision::Refused(why) => Err(why.into()),
@@ -310,24 +322,45 @@ async fn still_deployed(
     }
 }
 
+/// What a recheck did with one key.
+enum Checked {
+    Kept,
+    /// This recheck revoked it.
+    Revoked(RevokedKey),
+    /// Someone else ended it meanwhile.
+    Gone,
+}
+
+/// A key a recheck revoked: its room, and whether it ended because its scene
+/// was replaced or removed (a redeploy of its place).
+pub(crate) struct RevokedKey {
+    pub room: Option<String>,
+    pub replaced: bool,
+}
+
+const SCENE_REPLACED: &str = "its scene was replaced or removed";
+
 /// Revokes `access` when it ends ([`key_ends`]), as `DELETE
 /// /scene-stream-access` does: the ingress is deleted, its publishers leave
-/// and the place's owner is told. Returns whether the key stays. A webhook or
-/// the reconciliation can change the row between the snapshot and the
-/// write: the revocation is tried again, and is an error while it is not stored.
-async fn keep_or_revoke(state: &SharedState, access: &KeyedAccess) -> Result<bool, ApiError> {
+/// and the place's owner is told. A webhook or the reconciliation can change
+/// the row between the snapshot and the write: the revocation is tried
+/// again, and is an error while it is not stored.
+async fn keep_or_revoke(state: &SharedState, access: &KeyedAccess) -> Result<Checked, ApiError> {
     let Some(why) = key_ends(state, access).await? else {
-        return Ok(true);
+        return Ok(Checked::Kept);
     };
     for _ in 0..3 {
         let revoke = super::jobs::CleanupCommand::Revoke;
         let Some(revocation) = super::jobs::prepare(state, access.id, revoke).await? else {
-            return Ok(false);
+            return Ok(Checked::Gone);
         };
         if revocation.record(&state.pool).await? {
             tracing::info!(place_id = %access.place_id, minter = %access.generated_by, why, "stream key revoked");
             super::settle_cleanup(state, access.id, &access.place_id);
-            return Ok(false);
+            return Ok(Checked::Revoked(RevokedKey {
+                room: access.room_id.clone(),
+                replaced: why == SCENE_REPLACED,
+            }));
         }
     }
     Err(super::concurrent_change())
@@ -355,15 +388,16 @@ pub(crate) enum Keys<'a> {
 }
 
 /// [`keep_or_revoke`] on each credential `keys` selects; one that cannot be
-/// decided keeps its key for the next recheck.
-pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) {
+/// decided keeps its key for the next recheck. Returns the keys this recheck
+/// revoked itself.
+pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<RevokedKey> {
     let after;
     let (filter, value) = match keys {
         Keys::Room(room) => ("room_id = $1", room),
         Keys::Minter(wallet) => ("lower(generated_by) = $1", wallet),
         Keys::Place(place) => ("place_id = $1", place),
         Keys::After(cursor) => {
-            after = cursor.lock().unwrap().clone();
+            after = cursor.lock().clone();
             ("place_id > $1 ORDER BY place_id LIMIT 20", after.as_str())
         }
         Keys::All => ("place_id > $1", ""),
@@ -384,21 +418,30 @@ pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) {
     .await
     {
         Ok(rows) => rows,
-        Err(error) => return tracing::warn!(%error, "stream keys not read for a recheck"),
+        Err(error) => {
+            tracing::warn!(%error, "stream keys not read for a recheck");
+            return Vec::new();
+        }
     };
+    let mut revoked = Vec::new();
     for access in &rows {
         if let Keys::After(cursor) = keys {
-            cursor.lock().unwrap().clone_from(&access.place_id);
+            cursor.lock().clone_from(&access.place_id);
         }
-        if let Err(error) = keep_or_revoke(state, access).await {
-            tracing::warn!(place_id = %access.place_id, %error, "stream key recheck undecided; the key stays");
+        match keep_or_revoke(state, access).await {
+            Ok(Checked::Kept | Checked::Gone) => {}
+            Ok(Checked::Revoked(key)) => revoked.push(key),
+            Err(error) => {
+                tracing::warn!(place_id = %access.place_id, %error, "stream key recheck undecided; the key stays");
+            }
         }
     }
     if let Keys::After(cursor) = keys
         && rows.len() < 20
     {
-        cursor.lock().unwrap().clear();
+        cursor.lock().clear();
     }
+    revoked
 }
 
 /// The check a notification asks for, `wake` being its payload: `scene:<entity
@@ -425,14 +468,23 @@ const CHANNELS: [&str; 2] = ["new_deployment", "world_authority"];
 /// [`CHANNELS`], and with an empty one at each subscription: PostgreSQL keeps
 /// no notification for a session that is away. The subscription holds one
 /// connection of `pool` and is read while a check runs. The payloads that
-/// wait are a set: those that repeat during a check are one check. A session
+/// wait are a set capped at 1,024 keys: repeats coalesce, and overflow requests
+/// one complete recheck. Root starts the sole production subscription; its
+/// callback only queues local hints, while a separate leased worker owns effects. A session
 /// that is idle for a minute is asked a statement: one that ended with no
 /// error fails there, and the listener subscribes again.
-pub(crate) async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn(String) -> F) {
+pub async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn(String) -> F) {
     let waiting = Mutex::new(BTreeSet::new());
     let ready = tokio::sync::Notify::new();
     let wake = |payload: &str| {
-        waiting.lock().unwrap().insert(payload.to_owned());
+        let mut queued = waiting.lock();
+        if payload.is_empty() || queued.len() >= 1024 {
+            queued.clear();
+            queued.insert(String::new());
+        } else if !queued.contains("") {
+            queued.insert(payload.to_owned());
+        }
+        drop(queued);
         ready.notify_one();
     };
     let subscription = async {
@@ -448,7 +500,8 @@ pub(crate) async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn
                             let Some(message) = message? else {
                                 return Ok(());
                             };
-                            if let Some(("scene" | "world", _)) = message.payload().split_once(':')
+                            if message.payload().len() <= 4096
+                                && matches!(message.payload().split_once(':'), Some(("scene" | "world", key)) if !key.is_empty())
                             {
                                 wake(message.payload());
                             }
@@ -472,7 +525,7 @@ pub(crate) async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn
     let checks = async {
         loop {
             ready.notified().await;
-            let batch = std::mem::take(&mut *waiting.lock().unwrap());
+            let batch = std::mem::take(&mut *waiting.lock());
             for payload in batch {
                 check(payload).await;
             }
@@ -493,7 +546,7 @@ fn publisher_identity(kind: &str, scope: &str, access_id: Uuid) -> String {
 /// time in unix milliseconds, so a presenter id tells how old its token is.
 fn timestamped_uuid() -> Uuid {
     let mut bytes = *Uuid::new_v4().as_bytes();
-    let ms = (chrono::Utc::now().timestamp_millis().max(0) as u64).to_be_bytes();
+    let ms = crate::casts::unix_millis().to_be_bytes();
     bytes[..6].copy_from_slice(&ms[2..]);
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
     Uuid::from_bytes(bytes)
@@ -509,7 +562,7 @@ fn minted_at_ms(identity: &str) -> Option<i64> {
     }
     let mut ms = [0u8; 8];
     ms[2..].copy_from_slice(&bytes[..6]);
-    Some(u64::from_be_bytes(ms) as i64)
+    Some(i64::from_be_bytes(ms))
 }
 
 /// What a participant identity says about the credential that admitted it.
@@ -523,19 +576,34 @@ enum Publisher {
     Tagged(Uuid),
 }
 
-/// Classifies `identity` against the streamer prefix of `place_id` and the
-/// bot prefix of `room`.
-fn classify_publisher(identity: &str, place_id: &str, room: &str) -> Publisher {
-    let rest = identity
-        .strip_prefix("stream:")
-        .and_then(|r| r.strip_prefix(place_id))
-        .or_else(|| {
-            identity
-                .strip_prefix("presentation-bot:")
-                .and_then(|r| r.strip_prefix(room))
-        })
-        .and_then(|r| r.strip_prefix(':'));
-    let Some(rest) = rest else {
+/// Classifies `identity`, a participant of `room`: a streamer of any place
+/// (only keys of `room` mint streamers into it, and a key moved to another
+/// place keeps its minting place in the identity), read from the right as
+/// [`tagged_access`] reads it, since a preview place id holds colons; or a
+/// bot of `room`.
+fn classify_publisher(identity: &str, room: &str) -> Publisher {
+    if let Some(rest) = identity.strip_prefix("stream:") {
+        let Some((head, uuid)) = rest.rsplit_once(':') else {
+            return Publisher::Other;
+        };
+        if Uuid::parse_str(uuid).is_err() {
+            return Publisher::Other;
+        }
+        return match head.rsplit_once(':') {
+            Some((place, access)) if !place.is_empty() => match Uuid::parse_str(access) {
+                Ok(access) => Publisher::Tagged(access),
+                // `stream:<place with colons>:<uuid>`, minted before tagging.
+                Err(_) => Publisher::Untagged,
+            },
+            _ if head.is_empty() => Publisher::Other,
+            _ => Publisher::Untagged,
+        };
+    }
+    let Some(rest) = identity
+        .strip_prefix("presentation-bot:")
+        .and_then(|r| r.strip_prefix(room))
+        .and_then(|r| r.strip_prefix(':'))
+    else {
         return Publisher::Other;
     };
     match rest.split_once(':') {
@@ -546,6 +614,40 @@ fn classify_publisher(identity: &str, place_id: &str, room: &str) -> Publisher {
         None if Uuid::parse_str(rest).is_ok() => Publisher::Untagged,
         None => Publisher::Other,
     }
+}
+
+/// Fence presenter additions against credential deactivation. The caller holds
+/// the room lock and keeps this share lock until its presenter write commits.
+/// Bulk credential locks follow UUID order, matching place-removal deactivation.
+pub(crate) async fn presenter_grants_on(
+    conn: &mut sqlx::PgConnection,
+    room: &str,
+    identities: &[String],
+) -> Result<std::collections::HashSet<String>, sqlx::Error> {
+    let mut ids = Vec::new();
+    let mut legacy = false;
+    for identity in identities {
+        match classify_publisher(identity, room) {
+            Publisher::Tagged(id) => ids.push(id),
+            Publisher::Untagged => legacy = true,
+            Publisher::Other => {}
+        }
+    }
+    let active: Vec<Uuid> = if ids.is_empty() && !legacy {
+        Vec::new()
+    } else {
+        sqlx::query_scalar("SELECT id FROM social.scene_stream_access WHERE (id=ANY($1::uuid[]) OR $3) AND room_id=$2 AND active AND COALESCE(expiration_time,created_at+interval '4 days')>timezone('UTC',now()) ORDER BY id FOR SHARE")
+            .bind(&ids).bind(room).bind(legacy).fetch_all(conn).await?
+    };
+    Ok(identities
+        .iter()
+        .filter(|identity| match classify_publisher(identity, room) {
+            Publisher::Other => true,
+            Publisher::Untagged => !active.is_empty(),
+            Publisher::Tagged(id) => active.contains(&id),
+        })
+        .cloned()
+        .collect())
 }
 
 /// The credential a publisher identity names, wherever it joins:
@@ -584,32 +686,147 @@ async fn load_place(pool: &PgPool, id: &str) -> Result<Option<CastPlace>, sqlx::
     .await
 }
 
-/// A watch location's place: a name ending in `.eth` is a world, anything
-/// else a Genesis parcel, resolved as the stream link keyed its credential.
-async fn watch_place(pool: &PgPool, location: &str) -> Result<(String, CastPlace), ApiError> {
+/// The place a world scene's key shows: the world's catalogue row (the
+/// local one first, as the removal feed reads it), else the world alone.
+async fn world_place(pool: &PgPool, world: &WorldName) -> Result<CastPlace, sqlx::Error> {
+    let row = sqlx::query_as(
+        "SELECT title, world, world_name, base_position FROM explore.place_indexed \
+         WHERE world AND lower(world_name) = $1 \
+         ORDER BY (raw->>'local' = 'true') DESC NULLS LAST, id LIMIT 1",
+    )
+    .bind(world.key())
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.unwrap_or_else(|| CastPlace {
+        title: None,
+        world: true,
+        world_name: Some(world.display().to_owned()),
+        base_position: String::new(),
+    }))
+}
+
+/// The place a key stored under `place_id` streaming into `room` shows: a
+/// world scene room's world ([`world_place`]), else the catalogue place.
+async fn key_place(
+    pool: &PgPool,
+    place_id: &str,
+    room: Option<&str>,
+) -> Result<Option<CastPlace>, sqlx::Error> {
+    match room.and_then(crate::rooms::decode_world_scene_room) {
+        Some((world, _)) => world_place(pool, &world).await.map(Some),
+        None => load_place(pool, place_id).await,
+    }
+}
+
+/// The room of `world`'s only scene with an active, unexpired key; `None`
+/// when no scene room or more than one has one.
+async fn single_keyed_room(
+    pool: &PgPool,
+    world: &WorldName,
+) -> Result<Option<String>, sqlx::Error> {
+    let rooms: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT room_id FROM social.scene_stream_access \
+         WHERE active AND starts_with(room_id, $1) \
+         AND COALESCE(expiration_time, created_at + interval '4 days') > timezone('UTC', now()) \
+         LIMIT 2",
+    )
+    .bind(crate::rooms::world_scene_room_prefix(world.key()))
+    .fetch_all(pool)
+    .await?;
+    Ok(match <[String; 1]>::try_from(rooms) {
+        Ok([room]) => Some(room),
+        Err(_) => None,
+    })
+}
+
+/// The key a watch location reads, with the room of a world scene
+/// ([`active_access`]), and the place it shows. A name ending in `.eth` is a
+/// world: the scene on `parcel`, or without one the world's only scene (a
+/// multi-scene world needs the parcel, as upstream's `fetchWorldSceneId`).
+/// Anything else is a Genesis parcel, resolved as the stream link keyed its
+/// credential.
+async fn watch_place(
+    state: &CommsState,
+    location: &str,
+    parcel: Option<&str>,
+) -> Result<(String, Option<String>, CastPlace), ApiError> {
+    let pool = &state.pool;
     let id = if location.to_lowercase().ends_with(".eth") {
         let not_found =
             || ApiError::not_found(format!("No world scene place found for world {location}"));
         let world = WorldName::parse(location).map_err(|_| not_found())?;
-        resolve_place_id(pool, Some(&world), "", false)
-            .await?
-            .ok_or_else(not_found)?
+        let realm = crate::world_identity::RealmId::World(world.clone());
+        let resolved = match parcel {
+            Some(raw) => {
+                let parcel = Parcel::parse(raw).map_err(|_| not_found())?;
+                state
+                    .scenes
+                    .resolve(RoomRequest::Parcel {
+                        realm: &realm,
+                        parcel,
+                    })
+                    .await
+            }
+            None => {
+                let scenes = match state.scenes.world_scene_count(&world).await {
+                    Ok(scenes) => scenes,
+                    Err(ResolveError::Db(error)) => {
+                        return Err(super::scene_identity_unavailable(&error));
+                    }
+                    Err(_) => return Err(not_found()),
+                };
+                if scenes > 1 {
+                    // A `/w/<world>` link handed out before keys were per
+                    // scene still reads the world's one key: the only scene
+                    // room of the world with an active key.
+                    let Some(room) = single_keyed_room(pool, &world).await? else {
+                        return Err(ApiError::bad_request(format!(
+                            "A parcel is required to resolve a scene in multi-scene world {location}"
+                        )));
+                    };
+                    state
+                        .scenes
+                        .resolve(RoomRequest::NamedWorldScene { room: &room })
+                        .await
+                } else {
+                    // A world-shaped scene id resolves to the world's active scene.
+                    let scene = crate::world_identity::SceneId::parse(world.display())
+                        .map_err(|_| not_found())?;
+                    state
+                        .scenes
+                        .resolve(RoomRequest::Adapter {
+                            realm: &realm,
+                            scene: &scene,
+                        })
+                        .await
+                }
+            }
+        };
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(ResolveError::Db(error)) => return Err(super::scene_identity_unavailable(&error)),
+            Err(_) => return Err(not_found()),
+        };
+        if resolved.realm != realm {
+            return Err(not_found());
+        }
+        let deployment = resolved.deployment.as_ref().ok_or_else(not_found)?;
+        let place = world_place(pool, &world).await?;
+        return Ok((deployment.place_key(), Some(resolved.room), place));
     } else {
         let not_found = || ApiError::not_found(format!("No place found with parcel {location}"));
         // Upstream matches the place's `positions` verbatim.
         match Parcel::parse(location) {
-            Ok(parcel) if parcel.canonical() == location => {
-                resolve_place_id(pool, None, location, false)
-                    .await?
-                    .ok_or_else(not_found)?
-            }
+            Ok(parcel) if parcel.canonical() == location => resolve_place_id(pool, location, false)
+                .await?
+                .ok_or_else(not_found)?,
             _ => return Err(not_found()),
         }
     };
     let place = load_place(pool, &id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("No place found with id {id}")))?;
-    Ok((id, place))
+    Ok((id, None, place))
 }
 
 /// The scene `room` belongs to, with its realm (a world or the shared
@@ -626,11 +843,7 @@ async fn room_scene(state: &CommsState, room: &str) -> Result<Option<ResolvedRoo
                 .await
             {
                 Ok(resolved) => Ok(Some(resolved)),
-                Err(ResolveError::Db(error)) => Err(AuthorityNotEstablished::store_unavailable(
-                    "worlds.world_scenes",
-                    &error,
-                )
-                .into()),
+                Err(ResolveError::Db(error)) => Err(super::scene_identity_unavailable(&error)),
                 Err(_) => Ok(None),
             }
         }
@@ -832,18 +1045,10 @@ fn room_service_failure(room: &str, error: impl std::fmt::Debug) -> ApiError {
 /// Upstream's `addPresenter`: the room is created when missing, so a
 /// streamer can be a presenter before anyone joins.
 async fn add_presenter(state: &CommsState, room: &str, identity: &str) -> Result<(), ApiError> {
-    let rooms = state.room_service();
-    rooms
-        .ensure_room(room)
+    room_metadata::edit(state, room, identity, true)
         .await
-        .map_err(|e| room_service_failure(room, e))?;
-    rooms
-        .append_to_room_metadata_array(room, PRESENTERS_FIELD, identity)
-        .await
-        .map_err(|e| room_service_failure(room, e))
+        .map_err(|error| room_service_failure(room, error))
 }
-
-const PRESENTERS_FIELD: &str = "presenters";
 
 /// How many streamer ids of one place `presenters` keeps. Each streamer
 /// token adds one, connected or not.
@@ -865,12 +1070,18 @@ async fn add_streamer_presenter(
     room: &str,
     place_id: &str,
     identity: &str,
+    event: Option<(&WebhookSession, Uuid)>,
 ) -> Result<(), ApiError> {
     let rooms = state.room_service();
-    rooms
-        .ensure_room(room)
-        .await
-        .map_err(|e| room_service_failure(room, e))?;
+    let live_sid = if event.is_none() {
+        Some(
+            room_metadata::create_or_get(state, room)
+                .await
+                .map_err(|error| room_service_failure(room, error))?,
+        )
+    } else {
+        None
+    };
     let connected: std::collections::HashSet<String> = match rooms.list_participants(room).await {
         Ok(participants) => participants.into_iter().map(|p| p.identity).collect(),
         Err(crate::shared::livekit::RoomServiceError::NotFound) => Default::default(),
@@ -878,12 +1089,15 @@ async fn add_streamer_presenter(
     };
     let prefix = format!("stream:{place_id}:");
     let now = now_ms();
-    rooms
-        .rewrite_room_metadata_array(room, PRESENTERS_FIELD, |current| {
-            prune_streamers(current, &prefix, &connected, now, identity)
-        })
-        .await
-        .map_err(|e| room_service_failure(room, e))
+    room_metadata::rewrite_for_sid(
+        state,
+        room,
+        event.map(|(proof, attempt)| (proof, identity, attempt)),
+        live_sid.as_deref(),
+        |current| prune_streamers(current, &prefix, &connected, now, identity),
+    )
+    .await
+    .map_err(|error| room_service_failure(room, error))
 }
 
 /// `add_streamer_presenter`'s rewrite of `presenters`.
@@ -927,15 +1141,16 @@ pub async fn forget_departed_streamer(
     state: &CommsState,
     room: &str,
     identity: &str,
+    proof: &WebhookSession,
+    attempt: Uuid,
 ) -> Result<bool, ApiError> {
     if !state.livekit.configured || !identity.starts_with("stream:") {
         return Ok(false);
     }
-    state
-        .room_service()
-        .remove_from_room_metadata_array(room, PRESENTERS_FIELD, identity)
-        .await
-        .map_err(|e| ApiError::internal(format!("cast presenters: {e}")))?;
+    room_metadata::rewrite(state, room, Some((proof, identity, attempt)), |current| {
+        current.into_iter().filter(|id| id != identity).collect()
+    })
+    .await?;
     Ok(true)
 }
 
@@ -1187,21 +1402,18 @@ pub async fn generate_stream_link(
     let device_id = device_identifier(&sf.metadata);
     let denied = forbidden(NOT_AUTHORIZED_TO_STREAM_MSG);
     refuse_barred(&state, &sf.signer, device_id.as_deref(), denied).await?;
-    // The room and the authorizing place both come from the one bound scene.
+    // The room, the key and the authority all come from the one bound scene.
     let bound = Context::resolve(&state, &sf.metadata).await?;
-    let world = bound.world_scene.as_ref().map(|(world, _)| world);
-    let base = bound.footprint.base_position.clone().unwrap_or_default();
-    let place_id = resolve_place_id(&state.pool, world, &base, true)
-        .await?
-        .ok_or_else(|| ApiError::not_found(PLACE_NOT_FOUND_MSG))?;
-    // Explicit admins are granted on the bound scene's place
-    // (`/scene-admin`); the credential stays under the catalogue place, and
-    // a world's one credential takes authority over the whole world or an
-    // admin of the bound scene.
-    let world_scene = world.map(|_| bound.place.admin_key().to_owned());
-    let admin_place_key = bound.place.admin_key().to_owned();
-    let authority = super::key_authority(&state, &place_id, world, bound.place);
-    match super::key_decision(&state, &authority, world_scene.as_deref(), &sf.signer).await {
+    if let Some((world, _)) = &bound.world_scene {
+        super::require_world_place(&state.pool, world).await?;
+    }
+    let world_base = bound.world_scene.as_ref().map(|(world, _)| {
+        let base = bound.footprint.base_position.clone().unwrap_or_default();
+        (world.clone(), base)
+    });
+    let target = KeyTarget::bound(&state, bound).await?;
+    let place_id = target.place_id.clone();
+    match target.decide(&state, &sf.signer).await {
         PermissionDecision::Allowed => {}
         PermissionDecision::Refused(AuthorityNotEstablished::RefusedLacksAuthority { .. }) => {
             tracing::warn!(signer = %sf.signer, place_id, "stream link refused: not a scene admin");
@@ -1209,16 +1421,19 @@ pub async fn generate_stream_link(
         }
         PermissionDecision::Refused(why) => return Err(why.into()),
     }
+    let key = (place_id.as_str(), target.world_room.as_deref());
+    // A key whose minter lost the place is never the one answered.
+    super::recheck_target(&state, key.0, key.1).await;
     let access = issue_access(
         &state,
         &state.ingress(),
-        &place_id,
-        &bound.room,
+        key,
+        &target.room,
         &sf.signer,
-        &admin_place_key,
+        &target.admin_place_key,
     )
     .await?;
-    let row = load_place(&state.pool, &place_id).await?;
+    let row = key_place(&state.pool, &place_id, Some(&target.room)).await?;
     let (title, location) = match &row {
         Some(row) => (
             row.title.clone().filter(|t| !t.is_empty()),
@@ -1228,6 +1443,22 @@ pub async fn generate_stream_link(
                 .unwrap_or_else(|| row.base_position.clone()),
         ),
         None => (None, "none".to_owned()),
+    };
+    // A world with several scenes needs the scene's parcel to watch it
+    // (upstream cast2's `/w/<world>/parcel/<parcel>`); a lookup that fails
+    // keeps the parcel, which every world accepts.
+    let location = match &world_base {
+        Some((world, _))
+            if state
+                .scenes
+                .world_scene_count(world)
+                .await
+                .is_ok_and(|n| n < 2) =>
+        {
+            location
+        }
+        Some((_, base)) => format!("{location}/parcel/{base}"),
+        None => location,
     };
     let (stream_link, watcher_link) =
         build_stream_links(&state.settings.cast2_url, &access.streaming_key, &location);
@@ -1272,7 +1503,7 @@ pub async fn stream_info(
             "Stream access is missing room information",
         ));
     }
-    let place = load_place(&state.pool, &access.place_id)
+    let place = key_place(&state.pool, &access.place_id, access.room_id.as_deref())
         .await?
         .ok_or_else(|| ApiError::bad_request("Place not found"))?;
     let world_name = place.world_name.filter(|w| !w.is_empty());
@@ -1338,7 +1569,7 @@ pub async fn streamer_token(
             },
         },
     )?;
-    add_streamer_presenter(&state, &room, &place_id, &identity).await?;
+    add_streamer_presenter(&state, &room, &place_id, &identity, None).await?;
     tracing::info!(room, place_id, "cast streamer token issued");
     Ok(Json(Credentials {
         url: state.livekit.client_url.clone(),
@@ -1378,8 +1609,9 @@ pub async fn watcher_token(
     let device_id = device_identifier(&sf.metadata);
     let denied = unauthorized(super::super::voice::DENY_LISTED_MSG);
     refuse_barred(&state, watcher, device_id.as_deref(), denied).await?;
-    let (place_id, place) = watch_place(&state.pool, location).await?;
-    let access = active_access(&state.pool, &place_id)
+    let parcel = text(&body, "parcel").filter(|parcel| !parcel.is_empty());
+    let (place_id, world_room, place) = watch_place(&state, location, parcel).await?;
+    let access = active_access(&state.pool, &place_id, world_room.as_deref())
         .await?
         .ok_or_else(|| no_active_stream(location))?;
     if now_ms() >= expires_ms(access.created_at, access.expiration_time) {
@@ -1565,67 +1797,68 @@ pub(crate) fn watcher_wallet(
 
 // ── revoking a credential ──
 
-/// The Cast publishers a revoked or replaced credential admitted, removed
-/// from the room and from its `presenters`. The streaming key mints WebRTC
-/// publishers, which deleting the RTMP ingress does not stop. Each publisher
-/// identity names the credential that minted it (`publisher_identity`), so
-/// only `keep`'s publishers stay (the credential that replaced the revoked
-/// one in this room, if any), however late they connect. Untagged
-/// publishers, minted before identities carried the credential, always go.
-/// Idempotent; the durable cleanup retries it, and `refuse_revoked_publisher`
-/// removes a revoked publisher that connects later.
+/// Remove the exact credential's publishers and untagged legacy publishers.
+/// A later replacement keeps its grants, even if it was minted after cleanup
+/// began. Physical eviction and SQL revocation are independent retry obligations;
+/// committed metadata repair can proceed after the cleanup receipt is delivered.
+/// A room `ListRooms` does not list has nobody to evict and is not read.
 pub(crate) async fn evict_revoked_publishers(
     state: &CommsState,
-    place_id: &str,
     room: &str,
-    keep: Option<Uuid>,
+    revoked_access: Uuid,
 ) -> Result<(), ApiError> {
-    if !state.livekit.configured {
-        return Ok(());
-    }
     let rooms = state.room_service();
-    let revoked = |identity: &str| match classify_publisher(identity, place_id, room) {
+    let revoked = |identity: &str| match classify_publisher(identity, room) {
         Publisher::Other => false,
         Publisher::Untagged => true,
-        Publisher::Tagged(access) => Some(access) != keep,
+        Publisher::Tagged(access) => access == revoked_access,
     };
-    let participants = match rooms.list_participants(room).await {
-        Ok(participants) => participants,
-        Err(crate::shared::livekit::RoomServiceError::NotFound) => Vec::new(),
-        Err(e) => return Err(ApiError::internal(format!("cast eviction: {e}"))),
-    };
-    for p in participants.iter().filter(|p| revoked(&p.identity)) {
-        rooms
-            .remove_participant(room, &p.identity)
-            .await
-            .map_err(|e| ApiError::internal(format!("cast eviction: {e}")))?;
-        tracing::info!(room, identity = %p.identity, "cast publisher of a revoked credential removed");
-    }
-    let presenters: Vec<String> = match rooms.get_room_info(room).await {
-        Ok(Some(info)) => {
-            let metadata = crate::shared::livekit::parse_room_metadata(
-                info.get("metadata").and_then(|m| m.as_str()),
-            );
-            metadata
-                .get(PRESENTERS_FIELD)
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
+    let evicted = async {
+        if !state.livekit.configured {
+            return Err(ApiError::http(503, "Publisher eviction requires LiveKit"));
         }
-        Ok(None) | Err(crate::shared::livekit::RoomServiceError::NotFound) => Vec::new(),
-        Err(e) => return Err(ApiError::internal(format!("cast eviction: {e}"))),
+        let participants = match rooms.listed_participants(room).await {
+            Ok(participants) => participants,
+            Err(crate::shared::livekit::RoomServiceError::NotFound) => Vec::new(),
+            Err(e) => return Err(ApiError::internal(format!("cast eviction: {e}"))),
+        };
+        for p in participants.iter().filter(|p| revoked(&p.identity)) {
+            rooms.remove_participant(room, &p.identity).await
+                .map_err(|e| ApiError::internal(format!("cast eviction: {e}")))?;
+            tracing::info!(room, identity = %p.identity, "cast publisher of a revoked credential removed");
+        }
+        Ok(())
+    }.await;
+    let pruned = async {
+    let sid = match room_metadata::remove_matching(state, room, revoked).await? {
+        Some(sid) => sid,
+        None => {
+            if !state.livekit.configured {
+                return Err(ApiError::http(
+                    503,
+                    "Legacy presenter cleanup requires LiveKit",
+                ));
+            }
+            // Initial legacy adoption remains explicit. Missing inventory cannot
+            // claim that a never-adopted provider presenter list was cleaned.
+            room_metadata::observe(state, room, None, true)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::http(503, "Legacy presenter cleanup remains unobserved")
+                })?;
+            room_metadata::remove_matching(state, room, revoked)
+                .await?
+                .ok_or_else(|| ApiError::http(503, "Presenter cleanup scope changed"))?
+        }
     };
-    for id in presenters.iter().filter(|id| revoked(id)) {
-        rooms
-            .remove_from_room_metadata_array(room, PRESENTERS_FIELD, id)
-            .await
-            .map_err(|e| ApiError::internal(format!("cast eviction: {e}")))?;
+    if state.livekit.configured
+        && let Err(error) = room_metadata::project(state, room, Some(&sid)).await
+    {
+        tracing::warn!(room, error = %error.message, "revoked presenter metadata retained for repair");
     }
-    Ok(())
+        Ok(())
+    }.await;
+    evicted.and(pruned)
 }
 
 /// The `participant_joined` guard: a Cast publisher whose credential is no
@@ -1644,6 +1877,8 @@ pub async fn on_publisher_joined(
     room: &str,
     identity: &str,
     watcher: Option<&Address>,
+    proof: &WebhookSession,
+    attempt: Uuid,
 ) -> Result<(), ApiError> {
     if refuse_on_join(state, room, identity, watcher).await? || !identity.starts_with("stream:") {
         return Ok(());
@@ -1652,16 +1887,17 @@ pub async fn on_publisher_joined(
         return Ok(());
     }
     // The guard let it in, so the room has an active credential.
-    let access = access_by_room(&state.pool, room).await;
-    let access = access.inspect_err(
-        |error| tracing::warn!(room, %error, "cast credential not read for a streamer's join"),
-    );
-    let Ok(Some(access)) = access else {
+    let Some(access) = access_by_room(&state.pool, room).await? else {
         return Ok(());
     };
-    if let Err(error) = add_streamer_presenter(state, room, &access.place_id, identity).await {
-        tracing::warn!(room, %error, "cast presenters not updated on join");
-    }
+    add_streamer_presenter(
+        state,
+        room,
+        &access.place_id,
+        identity,
+        Some((proof, attempt)),
+    )
+    .await?;
     Ok(())
 }
 
@@ -1755,12 +1991,24 @@ pub async fn add_admin_presenter_on_join(
     state: &CommsState,
     room: &str,
     identity: &crate::Address,
+    captured: Option<&(String, i64)>,
 ) -> Result<bool, ApiError> {
     if !state.livekit.configured {
         return Ok(false);
     }
     let Some(access) = access_by_room(&state.pool, room).await? else {
         return Ok(false);
+    };
+    let revision;
+    let captured = match captured {
+        Some(captured) => captured,
+        None => {
+            revision = room_metadata::admission_revision(state, room, identity.as_str()).await?;
+            let Some(captured) = revision.as_ref() else {
+                return Ok(false);
+            };
+            captured
+        }
     };
     // The room's own scene: explicit admins are granted on its place.
     let place = match room_scene(state, room).await? {
@@ -1770,7 +2018,7 @@ pub async fn add_admin_presenter_on_join(
     .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
     match scene::scene_manager_decision(state, &place, identity).await {
         PermissionDecision::Allowed => {
-            add_presenter(state, room, identity.as_str()).await?;
+            room_metadata::finish_admission(state, room, identity.as_str(), captured).await?;
             Ok(true)
         }
         PermissionDecision::Refused(_) => Ok(false),
@@ -1781,6 +2029,7 @@ pub async fn add_admin_presenter_on_join(
 /// lookup (a missed promotion, never a refused join).
 const ADMIN_LOOKUP_PERMITS: usize = 8;
 /// One admin lookup's bound: the DB reads plus the LAND or world owner lookup.
+const ADMIN_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 const ADMIN_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// A (room, wallet) looked at recently is not looked at again for this long.
 const ADMIN_LOOKUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -1818,12 +2067,13 @@ fn admin_lookup_recent(room: &str, identity: &Address) -> bool {
     false
 }
 
-/// Runs `add_admin_presenter_on_join` off the join's response, bounded: a
+/// Captures the edit fence inline within 250 ms, then runs the authority lookup
+/// off the join response. A
 /// (room, wallet) seen in the last minute is skipped, at most
 /// `ADMIN_LOOKUP_PERMITS` run at once (a join past them skips the lookup)
 /// and each is cut at `ADMIN_LOOKUP_TIMEOUT`. Throwaway wallets joining a
 /// live cast cannot pile up lookups this way.
-pub fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity: Address) {
+pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity: Address) {
     if !state.livekit.configured || admin_lookup_recent(&room, &identity) {
         return;
     }
@@ -1834,11 +2084,24 @@ pub fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity:
         );
         return;
     };
+    // Capture before the task and its authority lookup can be delayed by a
+    // manual presenter edit. Failure only skips this best-effort promotion.
+    let captured = match tokio::time::timeout(ADMIN_CAPTURE_TIMEOUT, async {
+        if access_by_room(&state.pool, &room).await?.is_none() {
+            return Ok(None);
+        }
+        room_metadata::admission_revision(&state, &room, identity.as_str()).await
+    })
+    .await
+    {
+        Ok(Ok(Some(captured))) => captured,
+        _ => return,
+    };
     crate::shared::task::spawn(async move {
         let _permit = permit;
         match tokio::time::timeout(
             ADMIN_LOOKUP_TIMEOUT,
-            add_admin_presenter_on_join(&state, &room, &identity),
+            add_admin_presenter_on_join(&state, &room, &identity, Some(&captured)),
         )
         .await
         {
@@ -1901,8 +2164,22 @@ async fn presenter_room(state: &CommsState, sf: &SignedFetch) -> Result<String, 
     let access = access_by_room(&state.pool, &room)
         .await?
         .ok_or_else(|| no_active_stream(&room))?;
+    // A Genesis key's catalogue place must still exist; a world scene's key
+    // is stored under its scene's place, which is no catalogue row, and needs
+    // its world's.
     let stored = PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS);
-    match stored.get().await {
+    let stored = match &bound.world_scene {
+        Some((world, _)) => match super::world_catalogued(&state.pool, world).await {
+            Ok(true) => Ok(Some(&bound.footprint)),
+            Ok(false) => Ok(None),
+            Err(error) => {
+                tracing::error!(error = %error.message, world = world.key(), "world catalogue not read for a presenter");
+                Err("world catalogue unavailable")
+            }
+        },
+        None => stored.get().await,
+    };
+    match stored {
         Ok(Some(_)) => {}
         Ok(None) => {
             return Err(ApiError::not_found(format!(
@@ -1950,25 +2227,16 @@ pub async fn list_presenters(
     )
     .await?;
     let room = presenter_room(&state, &sf).await?;
-    // Room metadata is the source of truth; an unreadable room has none.
-    let info = match state.room_service().get_room_info(&room).await {
-        Ok(info) => info,
-        Err(error) => {
-            tracing::warn!(room, ?error, "cast presenters: room info unavailable");
-            None
+    // Preserve the route's empty response for an absent or unreadable room;
+    // a successful observation reads authority from its matching SQL incarnation.
+    let presenters = match room_metadata::observe(&state, &room, None, true).await {
+        Ok(Some(sid)) => room_metadata::list(&state.pool, &room, &sid).await?,
+        Ok(None) => Vec::new(),
+        Err(error) if error.code == 503 => {
+            tracing::warn!(room, %error, "cast presenters: room info unavailable");
+            Vec::new()
         }
-    };
-    let metadata = crate::shared::livekit::parse_room_metadata(
-        info.as_ref()
-            .and_then(|i| i.get("metadata"))
-            .and_then(Value::as_str),
-    );
-    let presenters = match metadata.get(PRESENTERS_FIELD) {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
+        Err(error) => return Err(error),
     };
     Ok(Json(Presenters { presenters }))
 }
@@ -2027,13 +2295,55 @@ pub async fn demote_presenter(
     .await?;
     checked_identity(&identity)?;
     let room = presenter_room(&state, &sf).await?;
-    state
-        .room_service()
-        .remove_from_room_metadata_array(&room, PRESENTERS_FIELD, &identity)
+    room_metadata::edit(&state, &room, &identity, false)
         .await
-        .map_err(|e| room_service_failure(&room, e))?;
+        .map_err(|error| room_service_failure(&room, error))?;
     tracing::info!(room, "cast presenter demoted");
     Ok(Json(
         json!({ "message": "Participant demoted from presenter" }),
     ))
+}
+
+#[cfg(test)]
+mod publisher_tests {
+    use super::*;
+
+    /// A streamer is read from the right, whatever its place holds; a bot
+    /// only in its own room.
+    #[test]
+    fn publishers_classify_by_credential_whatever_their_place() {
+        let (access, uuid) = (Uuid::new_v4(), Uuid::new_v4());
+        let room = "scene:LocalPreview:bafkreiscene";
+        for place in [
+            "8f9e1529-cb0d-5b49-927e-b6fea90116c3",
+            "scene:LocalPreview:bafkreiscene",
+        ] {
+            assert_eq!(
+                classify_publisher(&format!("stream:{place}:{access}:{uuid}"), room),
+                Publisher::Tagged(access),
+                "{place}"
+            );
+            assert_eq!(
+                classify_publisher(&format!("stream:{place}:{uuid}"), room),
+                Publisher::Untagged,
+                "{place}"
+            );
+        }
+        assert_eq!(
+            classify_publisher(&format!("presentation-bot:{room}:{access}:{uuid}"), room),
+            Publisher::Tagged(access)
+        );
+        for other in [
+            format!("presentation-bot:another-room:{access}:{uuid}"),
+            format!("stream:{access}:not-a-uuid"),
+            format!("stream::{uuid}"),
+            "0x0000000000000000000000000000000000000001".to_owned(),
+        ] {
+            assert_eq!(
+                classify_publisher(&other, room),
+                Publisher::Other,
+                "{other}"
+            );
+        }
+    }
 }

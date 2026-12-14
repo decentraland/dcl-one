@@ -2,8 +2,9 @@
 //! fake bot. Upstream references are `decentraland/cast-presenter-server`
 //! @ cae78612.
 
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -59,14 +60,14 @@ static ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 impl FakeBot {
     fn stamp(&self, message: Value) {
         let at = ORDER.fetch_add(1, Ordering::SeqCst);
-        self.stamps.lock().unwrap().push((at, message));
+        self.stamps.lock().push((at, message));
     }
 }
 
 #[async_trait::async_trait]
 impl BotLink for FakeBot {
     async fn publish_video(&self, w: u32, h: u32) -> anyhow::Result<()> {
-        self.sent.lock().unwrap().push(Sent::PublishVideo(w, h));
+        self.sent.lock().push(Sent::PublishVideo(w, h));
         self.stamp(json!({"type": "track"}));
         Ok(())
     }
@@ -74,12 +75,11 @@ impl BotLink for FakeBot {
         assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
         self.sent
             .lock()
-            .unwrap()
             .push(Sent::Frame(frame.width, frame.height));
         Ok(())
     }
     async fn publish_data(&self, packet: Vec<u8>) -> anyhow::Result<()> {
-        let gate = self.publish_gate.lock().unwrap().take();
+        let gate = self.publish_gate.lock().take();
         if let Some(gate) = gate {
             self.publish_waiting.store(true, Ordering::SeqCst);
             gate.notified().await;
@@ -88,23 +88,23 @@ impl BotLink for FakeBot {
         if let Some(incoming) = decode_packet(&packet) {
             self.stamp(Value::Object(incoming.message));
         }
-        self.sent.lock().unwrap().push(Sent::Data(packet));
-        let hook = self.on_first_data.lock().unwrap().take();
+        self.sent.lock().push(Sent::Data(packet));
+        let hook = self.on_first_data.lock().take();
         if let Some(hook) = hook {
             hook();
         }
         Ok(())
     }
     async fn update_metadata(&self, metadata: String) -> anyhow::Result<()> {
-        self.sent.lock().unwrap().push(Sent::Metadata(metadata));
+        self.sent.lock().push(Sent::Metadata(metadata));
         Ok(())
     }
     async fn shutdown(&self) {
-        let gate = self.shutdown_gate.lock().unwrap().clone();
+        let gate = self.shutdown_gate.lock().clone();
         if let Some(gate) = gate {
             gate.notified().await;
         }
-        self.sent.lock().unwrap().push(Sent::Shutdown);
+        self.sent.lock().push(Sent::Shutdown);
     }
 }
 
@@ -160,13 +160,13 @@ impl FakeLauncher {
         })
     }
     fn last(&self) -> (Arc<FakeBot>, FakeRoom) {
-        let bots = self.bots.lock().unwrap();
+        let bots = self.bots.lock();
         let (bot, room) = bots.last().expect("a bot");
         (bot.clone(), room.clone().expect("a connected bot"))
     }
     /// The last bot's process ends: its room channels close.
     fn exit_last(&self) {
-        let mut bots = self.bots.lock().unwrap();
+        let mut bots = self.bots.lock();
         let (bot, room) = bots.last_mut().expect("a bot");
         bot.exited.store(true, Ordering::SeqCst);
         *room = None;
@@ -176,7 +176,7 @@ impl FakeLauncher {
 #[async_trait::async_trait]
 impl BotLauncher for FakeLauncher {
     async fn connect(&self, url: &str, token: &str) -> Result<Connected, ConnectError> {
-        self.dialed.lock().unwrap().push(url.to_string());
+        self.dialed.lock().push(url.to_string());
         tokio::time::sleep(self.delay).await;
         let identity =
             crate::shared::livekit::verify_access_token(API_KEY, API_SECRET, token, unix_now())
@@ -191,13 +191,14 @@ impl BotLauncher for FakeLauncher {
         let bot = Arc::new(FakeBot::default());
         let (data_tx, data) = mpsc::channel(16);
         let (state_tx, room) = watch::channel(RoomState {
+            sid: "RM_test".to_owned(),
             metadata: self.room_metadata.clone(),
             participants: 1,
         });
         let state = Arc::new(state_tx);
         if let Some(metadata) = self.metadata_on_first_data.clone() {
             let state = state.clone();
-            *bot.on_first_data.lock().unwrap() = Some(Box::new(move || {
+            *bot.on_first_data.lock() = Some(Box::new(move || {
                 state.send_modify(|room| room.metadata = metadata);
             }));
         }
@@ -205,10 +206,7 @@ impl BotLauncher for FakeLauncher {
             data: data_tx,
             state,
         };
-        self.bots
-            .lock()
-            .unwrap()
-            .push((bot.clone(), Some(fake_room)));
+        self.bots.lock().push((bot.clone(), Some(fake_room)));
         Ok(Connected {
             link: bot,
             data,
@@ -359,7 +357,6 @@ fn command_packet(message: Value, scene_id: &str) -> Vec<u8> {
 fn data_messages(bot: &FakeBot) -> Vec<(Value, String)> {
     bot.sent
         .lock()
-        .unwrap()
         .iter()
         .filter_map(|s| match s {
             Sent::Data(packet) => {
@@ -413,7 +410,10 @@ fn the_packet_is_an_rfc4_scene_message_on_the_presentation_topic() {
     expected.extend_from_slice(b"presentation{\"type\":\"presentation:get-state\"}");
     assert_eq!(scene.data, expected);
     // Byte for byte: field 6 (scene) then field 11 (protocol_version = 100).
-    assert_eq!(&packet[..2], &[0x32, (2 + 7 + 2 + expected.len()) as u8]);
+    assert_eq!(
+        &packet[..2],
+        &[0x32, u8::try_from(2 + 7 + 2 + expected.len()).unwrap()]
+    );
     assert_eq!(&packet[packet.len() - 2..], &[0x58, 100]);
 }
 
@@ -873,6 +873,7 @@ async fn presenting_at(
 ) -> (Arc<Presenter>, Arc<FakeLauncher>, PresentationInfo) {
     let launcher = FakeLauncher::new(json!({"presenters": [PRESENTER.to_lowercase()]}));
     let presenter = Presenter::new(launcher.clone(), target(), 10, public_url.map(Into::into));
+    presenter.set_room_service(TestRooms::offline());
     let info = presenter
         .create(test_pdf(pages), &GOOD, "Deck.pdf", Some(STREAMER.into()))
         .await
@@ -882,7 +883,7 @@ async fn presenting_at(
 
 /// Every state the bot sent: the broadcasts, then the metadata.
 fn states(bot: &FakeBot) -> Vec<Value> {
-    let sent = bot.sent.lock().unwrap().clone();
+    let sent = bot.sent.lock().clone();
     let metadata = sent.into_iter().filter_map(|s| match s {
         Sent::Metadata(m) => serde_json::from_str(&m).ok(),
         _ => None,
@@ -987,7 +988,7 @@ async fn a_composing_session_serves_each_slide_it_names() {
     settle_until(|| states(&bot).iter().filter(claimed).count() == 2).await;
     let intruder = |s: &Value| s["presenterIdentity"] == "0xSomeoneElse";
     assert!(!states(&bot).iter().any(intruder));
-    let sent = bot.sent.lock().unwrap().clone();
+    let sent = bot.sent.lock().clone();
     // On the wire the fields follow `overlay` (component.ts:1450-1476).
     let Some(Sent::Metadata(last)) = sent.last() else {
         panic!("{sent:?}")
@@ -1011,7 +1012,7 @@ async fn create_connects_publishes_the_first_slide_and_broadcasts() {
         ("Deck", 3, 0)
     );
     let (bot, _) = launcher.last();
-    let sent = bot.sent.lock().unwrap().clone();
+    let sent = bot.sent.lock().clone();
     let metadata = format!(
         r#"{{"role":"presentation","presentationId":"{}"}}"#,
         info.id
@@ -1033,7 +1034,14 @@ async fn create_connects_publishes_the_first_slide_and_broadcasts() {
 
 #[tokio::test]
 async fn presenters_navigate_and_others_are_ignored() {
-    let (presenter, launcher, _) = presenting(3).await;
+    let launcher = FakeLauncher::new(json!({"presenters": [PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
+    presenter
+        .create(test_pdf(3), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
     let (bot, events) = launcher.last();
     let next = json!({"type": "presentation:navigate", "action": "next"});
     events
@@ -1065,7 +1073,8 @@ async fn presenters_navigate_and_others_are_ignored() {
     let messages = data_messages(&bot);
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[2].0["currentSlide"], 1);
-    // A presenter added later through the room metadata is obeyed.
+    // A later SQL promotion is obeyed after the bot forwards the packet.
+    *authority.presenters.lock() = vec!["0xnew".to_owned()];
     events.metadata(r#"{"presenters":["0xnew"]}"#);
     events
         .data(
@@ -1083,8 +1092,7 @@ async fn presenters_navigate_and_others_are_ignored() {
 
 #[tokio::test]
 async fn a_presenter_added_during_creation_is_obeyed() {
-    // The room metadata changes after the session read its presenters and
-    // before its loop starts: the loop starts from the new list.
+    // A grant published after session creation is read for the next command.
     let launcher = Arc::new(FakeLauncher {
         metadata_on_first_data: Some(r#"{"presenters":["0xlate"]}"#.into()),
         ..Arc::try_unwrap(FakeLauncher::new(json!({"presenters": []})))
@@ -1092,11 +1100,14 @@ async fn a_presenter_added_during_creation_is_obeyed() {
             .unwrap()
     });
     let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
     presenter
         .create(test_pdf(2), &GOOD, "Deck.pdf", None)
         .await
         .unwrap();
     let (bot, events) = launcher.last();
+    *authority.presenters.lock() = vec!["0xlate".to_owned()];
     events
         .data(
             "0xLATE",
@@ -1150,7 +1161,7 @@ async fn stop_announces_and_disconnects() {
         .await;
     settle_until(|| {
         presenter.active_sessions() == 0
-            && bot.sent.lock().unwrap().last() == Some(&Sent::Shutdown)
+            && bot.sent.lock().last() == Some(&Sent::Shutdown)
             && data_messages(&bot)
                 .last()
                 .is_some_and(|m| m.0["type"] == "presentation:stopped")
@@ -1162,7 +1173,7 @@ async fn stop_announces_and_disconnects() {
         json!({"type": "presentation:stopped", "id": info.id})
     );
     assert_eq!(messages.last().unwrap().1, "sc");
-    assert_eq!(bot.sent.lock().unwrap().last(), Some(&Sent::Shutdown));
+    assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
     assert_eq!(presenter.active_sessions(), 0);
 }
 
@@ -1181,6 +1192,9 @@ struct TestRooms {
     http: reqwest::Client,
     livekit: LiveKitTarget,
     revoked: Mutex<Vec<String>>,
+    presenters: Mutex<Vec<String>>,
+    authority_unavailable: AtomicBool,
+    authority_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl TestRooms {
@@ -1189,6 +1203,9 @@ impl TestRooms {
             http: reqwest::Client::new(),
             livekit,
             revoked: Mutex::default(),
+            presenters: Mutex::new(vec![PRESENTER.to_owned()]),
+            authority_unavailable: AtomicBool::new(false),
+            authority_calls: std::sync::atomic::AtomicUsize::new(0),
         })
     }
     /// No LiveKit answers: an eviction fails at once.
@@ -1201,7 +1218,7 @@ impl TestRooms {
     /// The bot of `room_token(room, tail)` no longer holds the credential.
     fn revoke(&self, room: &str, tail: &str) {
         let identity = format!("presentation-bot:{room}:{tail}");
-        self.revoked.lock().unwrap().push(identity);
+        self.revoked.lock().push(identity);
     }
 }
 
@@ -1211,8 +1228,21 @@ impl super::bot::Rooms for TestRooms {
         let own = &self.livekit;
         RoomServiceClient::new(&self.http, &own.connect_url, &own.api_key, &own.api_secret)
     }
+    async fn is_presenter(&self, _room: &str, sid: &str, identity: &str) -> anyhow::Result<bool> {
+        self.authority_calls.fetch_add(1, Ordering::SeqCst);
+        anyhow::ensure!(
+            !self.authority_unavailable.load(Ordering::SeqCst),
+            "authority unavailable"
+        );
+        Ok(sid == "RM_test"
+            && self
+                .presenters
+                .lock()
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(identity)))
+    }
     async fn holds_credential(&self, _room: &str, identity: &str) -> anyhow::Result<bool> {
-        Ok(!self.revoked.lock().unwrap().iter().any(|r| r == identity))
+        Ok(!self.revoked.lock().iter().any(|r| r == identity))
     }
 }
 
@@ -1224,7 +1254,7 @@ async fn a_bot_that_ends_without_leaving_is_removed_from_its_room() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
     let record = move |uri: axum::http::Uri, axum::Json(body): axum::Json<Value>| {
-        seen.lock().unwrap().push((uri.path().to_string(), body));
+        seen.lock().push((uri.path().to_string(), body));
         async { axum::Json(json!({})) }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1232,27 +1262,32 @@ async fn a_bot_that_ends_without_leaving_is_removed_from_its_room() {
     let app = axum::Router::new().fallback(record);
     crate::shared::task::spawn_with(async move { axum::serve(listener, app).await.unwrap() });
 
-    let (presenter, launcher, info) = presenting(1).await;
+    let launcher = FakeLauncher::new(json!({"presenters": [PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
     let own = LiveKitTarget {
         connect_url,
         ..target()
     };
     presenter.set_room_service(TestRooms::new(own));
+    let info = presenter
+        .create(test_pdf(1), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
     presenter.stop(&info.id).await;
-    assert!(calls.lock().unwrap().is_empty());
+    assert!(calls.lock().is_empty());
 
     let info = presenter
         .create(test_pdf(1), &GOOD, "b.pdf", None)
         .await
         .unwrap();
     launcher.exit_last();
-    settle_until(|| calls.lock().unwrap().len() >= 2).await;
+    settle_until(|| calls.lock().len() >= 2).await;
     assert_eq!(presenter.active_sessions(), 0);
     let stopped = encode_packet(&stopped_message(&info.id), "");
     let stopped = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, stopped);
     let identity = "presentation-bot:scene:room:access:1";
     assert_eq!(
-        *calls.lock().unwrap(),
+        *calls.lock(),
         [
             (
                 "/twirp/livekit.RoomService/SendData".to_string(),
@@ -1284,7 +1319,7 @@ async fn sessions_without_participants_stop_after_five_minutes() {
         .reap_idle(start + IDLE_TIMEOUT * 3 + Duration::from_secs(1))
         .await;
     assert_eq!(presenter.active_sessions(), 0);
-    assert_eq!(bot.sent.lock().unwrap().last(), Some(&Sent::Shutdown));
+    assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
 }
 
 /// The reported quota failure: a scene admin shares a deck, then shares
@@ -1304,7 +1339,7 @@ async fn sharing_again_without_stop_takes_the_scenes_own_slot() {
         .create(test_pdf(1), &bot_token("access:2"), "b.pdf", None)
         .await;
     assert!(second.is_ok(), "second share refused: {second:?}");
-    settle_until(|| first_bot.sent.lock().unwrap().contains(&Sent::Shutdown)).await;
+    settle_until(|| first_bot.sent.lock().contains(&Sent::Shutdown)).await;
     let last = data_messages(&first_bot).last().unwrap().0.clone();
     assert_eq!(
         last,
@@ -1331,8 +1366,8 @@ async fn a_new_presentation_replaces_its_rooms_running_one() {
         .await
         .unwrap();
     let shut = |bot: usize| {
-        let (bot, _) = &launcher.bots.lock().unwrap()[bot];
-        bot.sent.lock().unwrap().contains(&Sent::Shutdown)
+        let (bot, _) = &launcher.bots.lock()[bot];
+        bot.sent.lock().contains(&Sent::Shutdown)
     };
     assert!(matches!(
         presenter.create(test_pdf(1), &GOOD, "a.pdf", None).await,
@@ -1354,7 +1389,7 @@ async fn a_new_presentation_replaces_its_rooms_running_one() {
         answer,
         (StatusCode::TOO_MANY_REQUESTS, json!({"error": full}))
     );
-    assert_eq!(launcher.bots.lock().unwrap().len(), 2);
+    assert_eq!(launcher.bots.lock().len(), 2);
     assert!(!shut(0) && !shut(1));
 
     let second = presenter
@@ -1364,7 +1399,7 @@ async fn a_new_presentation_replaces_its_rooms_running_one() {
     settle_until(|| shut(0)).await;
     assert_eq!(presenter.active_sessions(), 2);
     let stopped = |bot: usize| {
-        data_messages(&launcher.bots.lock().unwrap()[bot].0)
+        data_messages(&launcher.bots.lock()[bot].0)
             .last()
             .unwrap()
             .0
@@ -1407,7 +1442,7 @@ async fn a_replaced_bot_holds_its_slot_until_it_shut_down() {
         .unwrap();
     let (first, _) = launcher.last();
     let gate = Arc::new(tokio::sync::Notify::new());
-    *first.shutdown_gate.lock().unwrap() = Some(gate.clone());
+    *first.shutdown_gate.lock() = Some(gate.clone());
     let second = presenter
         .create(test_pdf(1), &bot_token("access:2"), "b.pdf", None)
         .await
@@ -1420,15 +1455,15 @@ async fn a_replaced_bot_holds_its_slot_until_it_shut_down() {
         let again = presenter.create(test_pdf(1), &token, "c.pdf", None).await;
         assert_eq!(again.unwrap_err().to_string(), full);
     }
-    assert_eq!(launcher.bots.lock().unwrap().len(), 2);
+    assert_eq!(launcher.bots.lock().len(), 2);
     gate.notify_one();
-    settle_until(|| first.sent.lock().unwrap().contains(&Sent::Shutdown)).await;
+    settle_until(|| first.sent.lock().contains(&Sent::Shutdown)).await;
     presenter
         .create(test_pdf(1), &bot_token("access:3"), "c.pdf", None)
         .await
         .unwrap();
-    let (replaced, _) = launcher.bots.lock().unwrap()[1].clone();
-    settle_until(|| replaced.sent.lock().unwrap().contains(&Sent::Shutdown)).await;
+    let (replaced, _) = launcher.bots.lock()[1].clone();
+    settle_until(|| replaced.sent.lock().contains(&Sent::Shutdown)).await;
     let last = data_messages(&replaced).last().unwrap().0.clone();
     assert_eq!(
         last,
@@ -1457,7 +1492,7 @@ async fn a_new_presentation_waits_for_every_earlier_stop_of_its_room() {
         .unwrap();
     let (p_bot, _) = launcher.last();
     let gate = Arc::new(tokio::sync::Notify::new());
-    *p_bot.publish_gate.lock().unwrap() = Some(gate.clone());
+    *p_bot.publish_gate.lock() = Some(gate.clone());
     let creating_a = tokio::spawn({
         let presenter = presenter.clone();
         async move {
@@ -1475,14 +1510,11 @@ async fn a_new_presentation_waits_for_every_earlier_stop_of_its_room() {
             presenter.create(test_pdf(1), &token, "b.pdf", None).await
         }
     });
-    settle_until(|| {
-        launcher.bots.lock().unwrap().len() == 3
-            && a_bot.sent.lock().unwrap().contains(&Sent::Shutdown)
-    })
-    .await;
+    settle_until(|| launcher.bots.lock().len() == 3 && a_bot.sent.lock().contains(&Sent::Shutdown))
+        .await;
     let (b_bot, _) = launcher.last();
     // P's stop still stalls: B has published nothing.
-    assert!(b_bot.stamps.lock().unwrap().is_empty());
+    assert!(b_bot.stamps.lock().is_empty());
     gate.notify_one();
     let a = creating_a.await.unwrap().unwrap();
     let b = creating_b.await.unwrap().unwrap();
@@ -1497,7 +1529,7 @@ async fn a_new_presentation_waits_for_every_earlier_stop_of_its_room() {
     let mut room: Vec<(u64, String)> = [("P", &p_bot), ("A", &a_bot), ("B", &b_bot)]
         .iter()
         .flat_map(|(name, bot)| {
-            let stamps = bot.stamps.lock().unwrap().clone();
+            let stamps = bot.stamps.lock().clone();
             stamps
                 .into_iter()
                 .map(move |(at, m)| (at, format!("{name} {}", m["type"].as_str().unwrap())))
@@ -1519,7 +1551,7 @@ async fn a_new_presentation_waits_for_every_earlier_stop_of_its_room() {
     );
     assert_eq!(states(&b_bot).first().unwrap()["id"], b.id);
     assert_eq!(presenter.active_sessions(), 1);
-    assert!(!b_bot.sent.lock().unwrap().contains(&Sent::Shutdown));
+    assert!(!b_bot.sent.lock().contains(&Sent::Shutdown));
 }
 
 /// A presentation stopped by its presenter ends before the next one of its
@@ -1536,7 +1568,7 @@ async fn a_new_presentation_waits_for_a_stop_in_progress() {
         .unwrap();
     let (first_bot, _) = launcher.last();
     let gate = Arc::new(tokio::sync::Notify::new());
-    *first_bot.publish_gate.lock().unwrap() = Some(gate.clone());
+    *first_bot.publish_gate.lock() = Some(gate.clone());
     let stopping = tokio::spawn({
         let presenter = presenter.clone();
         let id = first.id.clone();
@@ -1550,14 +1582,14 @@ async fn a_new_presentation_waits_for_a_stop_in_progress() {
             presenter.create(test_pdf(1), &token, "b.pdf", None).await
         }
     });
-    settle_until(|| launcher.bots.lock().unwrap().len() == 2).await;
+    settle_until(|| launcher.bots.lock().len() == 2).await;
     let (second_bot, _) = launcher.last();
-    assert!(second_bot.stamps.lock().unwrap().is_empty());
+    assert!(second_bot.stamps.lock().is_empty());
     gate.notify_one();
     stopping.await.unwrap();
     creating.await.unwrap().unwrap();
-    let stopped = first_bot.stamps.lock().unwrap().last().unwrap().0;
-    let track = second_bot.stamps.lock().unwrap().first().unwrap().0;
+    let stopped = first_bot.stamps.lock().last().unwrap().0;
+    let track = second_bot.stamps.lock().first().unwrap().0;
     assert!(stopped < track);
 }
 
@@ -1592,8 +1624,8 @@ async fn a_revoked_credential_replaces_nothing() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     let (bot, _) = launcher.last();
     settle().await;
-    assert!(!bot.sent.lock().unwrap().contains(&Sent::Shutdown));
-    assert_eq!(launcher.bots.lock().unwrap().len(), 1);
+    assert!(!bot.sent.lock().contains(&Sent::Shutdown));
+    assert_eq!(launcher.bots.lock().len(), 1);
 
     let roomy = Presenter::new(launcher.clone(), target(), 3, None);
     roomy.set_room_service(rooms.clone());
@@ -1608,16 +1640,8 @@ async fn a_revoked_credential_replaces_nothing() {
         Err(super::session::CreateError::InvalidCredentials(_))
     ));
     settle().await;
-    assert!(!kept.sent.lock().unwrap().contains(&Sent::Shutdown));
-    assert!(
-        launcher
-            .last()
-            .0
-            .sent
-            .lock()
-            .unwrap()
-            .contains(&Sent::Shutdown)
-    );
+    assert!(!kept.sent.lock().contains(&Sent::Shutdown));
+    assert!(launcher.last().0.sent.lock().contains(&Sent::Shutdown));
     assert_eq!(roomy.active_sessions(), 1);
 
     // Revoked in flight: both start in an empty room, the revoked one
@@ -1631,10 +1655,10 @@ async fn a_revoked_credential_replaces_nothing() {
     );
     let fresh = fresh.unwrap().id;
     settle().await;
-    let bots = launcher.bots.lock().unwrap().clone();
+    let bots = launcher.bots.lock().clone();
     let live: Vec<_> = bots[bots.len() - 2..]
         .iter()
-        .filter(|(bot, _)| !bot.sent.lock().unwrap().contains(&Sent::Shutdown))
+        .filter(|(bot, _)| !bot.sent.lock().contains(&Sent::Shutdown))
         .map(|(bot, _)| states(bot).last().unwrap()["presentationId"].clone())
         .collect();
     assert_eq!(live, [json!(fresh)], "revoked: {revoked:?}");
@@ -1653,9 +1677,9 @@ async fn creations_of_one_room_at_once_leave_one_presentation() {
         presenter.create(test_pdf(1), &tokens[1], "b.pdf", None),
     );
     let ids = [a.unwrap().id, b.unwrap().id];
-    let bots = launcher.bots.lock().unwrap().clone();
+    let bots = launcher.bots.lock().clone();
     assert_eq!(bots.len(), 2);
-    let shut = |bot: &FakeBot| bot.sent.lock().unwrap().contains(&Sent::Shutdown);
+    let shut = |bot: &FakeBot| bot.sent.lock().contains(&Sent::Shutdown);
     settle_until(|| bots.iter().any(|(bot, _)| shut(bot))).await;
     assert_eq!(presenter.active_sessions(), 1);
     assert_eq!(bots.iter().filter(|(bot, _)| shut(bot)).count(), 1);
@@ -1678,7 +1702,7 @@ async fn a_token_stays_taken_until_its_stopped_bot_shut_down() {
         .unwrap();
     let (bot, _room) = launcher.last();
     let gate = Arc::new(tokio::sync::Notify::new());
-    *bot.shutdown_gate.lock().unwrap() = Some(gate.clone());
+    *bot.shutdown_gate.lock() = Some(gate.clone());
     let stopping = tokio::spawn({
         let presenter = presenter.clone();
         async move { presenter.stop(&info.id).await }
@@ -1690,7 +1714,7 @@ async fn a_token_stays_taken_until_its_stopped_bot_shut_down() {
     ));
     gate.notify_one();
     stopping.await.unwrap();
-    assert!(bot.sent.lock().unwrap().contains(&Sent::Shutdown));
+    assert!(bot.sent.lock().contains(&Sent::Shutdown));
     assert!(presenter.reserve(&GOOD).await.is_ok());
 }
 
@@ -1710,7 +1734,7 @@ async fn the_concurrency_limit_answers_before_connecting() {
         err.to_string(),
         "Maximum concurrent presentations reached (1)"
     );
-    assert_eq!(launcher.bots.lock().unwrap().len(), 1);
+    assert_eq!(launcher.bots.lock().len(), 1);
     // 0 is unlimited.
     let unlimited = Presenter::new(launcher.clone(), target(), 0, None);
     for room in ["a", "b", "c"] {
@@ -1890,7 +1914,7 @@ async fn the_route_answers_upstreams_errors() {
         (StatusCode::UNAUTHORIZED, err("Invalid LiveKit credentials"))
     );
     // Another LiveKit: refused before any bot starts.
-    let dialed = launcher.dialed.lock().unwrap().len();
+    let dialed = launcher.dialed.lock().len();
     assert_eq!(
         post(
             app(),
@@ -1903,7 +1927,7 @@ async fn the_route_answers_upstreams_errors() {
             err("livekitUrl is not this node's LiveKit server")
         )
     );
-    assert_eq!(launcher.dialed.lock().unwrap().len(), dialed);
+    assert_eq!(launcher.dialed.lock().len(), dialed);
     // The bot or LiveKit unavailable is not a refused token.
     assert_eq!(
         post(
@@ -1922,7 +1946,6 @@ async fn the_route_answers_upstreams_errors() {
         launcher
             .dialed
             .lock()
-            .unwrap()
             .iter()
             .all(|url| url == "ws://livekit.internal:7880")
     );
@@ -2066,6 +2089,7 @@ async fn a_dropped_request_still_finishes_its_presentation() {
         Duration::from_millis(100),
     );
     let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.set_room_service(TestRooms::offline());
     let create = presenter.create(test_pdf(1), &GOOD, "a.pdf", None);
     assert!(
         tokio::time::timeout(Duration::from_millis(10), create)
@@ -2073,8 +2097,7 @@ async fn a_dropped_request_still_finishes_its_presentation() {
             .is_err()
     );
     // The session runs: its commands are handled and it stops.
-    settle_until(|| presenter.active_sessions() == 1 && !launcher.bots.lock().unwrap().is_empty())
-        .await;
+    settle_until(|| presenter.active_sessions() == 1 && !launcher.bots.lock().is_empty()).await;
     assert_eq!(presenter.active_sessions(), 1);
     let (bot, events) = launcher.last();
     events
@@ -2084,11 +2107,11 @@ async fn a_dropped_request_still_finishes_its_presentation() {
         )
         .await;
     settle_until(|| {
-        presenter.active_sessions() == 0 && bot.sent.lock().unwrap().last() == Some(&Sent::Shutdown)
+        presenter.active_sessions() == 0 && bot.sent.lock().last() == Some(&Sent::Shutdown)
     })
     .await;
     assert_eq!(presenter.active_sessions(), 0);
-    assert_eq!(bot.sent.lock().unwrap().last(), Some(&Sent::Shutdown));
+    assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
     // Its slot is free again.
     presenter
         .create(test_pdf(1), &GOOD, "b.pdf", None)
@@ -2117,12 +2140,12 @@ async fn the_json_path_holds_one_slot_from_the_check_to_the_session() {
         Err(super::session::CreateError::InvalidCredentials(_))
     ));
     // Refused here, before a bot starts.
-    let dialed = launcher.dialed.lock().unwrap().len();
+    let dialed = launcher.dialed.lock().len();
     assert!(matches!(
         presenter.validate_credentials(&slot, &guest_token()).await,
         Err(super::session::CreateError::InvalidCredentials(_))
     ));
-    assert_eq!(launcher.dialed.lock().unwrap().len(), dialed);
+    assert_eq!(launcher.dialed.lock().len(), dialed);
     presenter
         .create_reserved(slot, test_pdf(1), &GOOD, "a.pdf", None)
         .await
@@ -2243,10 +2266,10 @@ async fn a_token_that_is_not_a_bot_token_starts_nothing() {
         assert_eq!(post(app(), &ct, mp).await, invalid);
     }
     // No bot started and no slot held.
-    assert!(launcher.dialed.lock().unwrap().is_empty());
+    assert!(launcher.dialed.lock().is_empty());
     let (ct, mp) = multipart(Some(("a.pdf", &test_pdf(1))), &creds());
     assert_eq!(post(app(), &ct, mp).await.0, StatusCode::CREATED);
-    assert_eq!(launcher.dialed.lock().unwrap().len(), 1);
+    assert_eq!(launcher.dialed.lock().len(), 1);
 }
 
 #[tokio::test]
@@ -2264,7 +2287,7 @@ async fn uploads_are_read_under_a_permit() {
             json!({"error": "Maximum concurrent presentations reached (1)"})
         )
     );
-    assert!(launcher.dialed.lock().unwrap().is_empty());
+    assert!(launcher.dialed.lock().is_empty());
     drop(reading);
     // Every answer gives the permit back, an error included.
     let (bad_ct, bad) = multipart(Some(("a.pdf", b"PK\x03\x04")), &creds());
@@ -2362,7 +2385,6 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     let frames = |bot: &FakeBot| {
         bot.sent
             .lock()
-            .unwrap()
             .iter()
             .filter(|s| matches!(s, Sent::Frame(..)))
             .count()
@@ -2375,7 +2397,7 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     // The slide change is dropped: the session runs on slide 0, re-pushes
     // its frame and broadcasts that state.
     assert_eq!(presenter.active_sessions(), 1);
-    assert!(!bot.sent.lock().unwrap().contains(&Sent::Shutdown));
+    assert!(!bot.sent.lock().contains(&Sent::Shutdown));
     assert_eq!(frames(&bot), 2);
     let messages = data_messages(&bot);
     assert_eq!(messages.len(), 2);
@@ -2390,7 +2412,7 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     ));
     assert_eq!(presenter.active_sessions(), 1);
     let (other, _) = launcher.last();
-    assert_eq!(other.sent.lock().unwrap().last(), Some(&Sent::Shutdown));
+    assert_eq!(other.sent.lock().last(), Some(&Sent::Shutdown));
     // With threads free again, the next slide change renders.
     drop(threads);
     tokio::time::resume();
@@ -2653,4 +2675,118 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(presenter.active_sessions(), 0, "{} still live", info.id);
+}
+
+#[tokio::test]
+async fn stale_metadata_and_unknown_sql_cannot_authorize_cast_commands() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
+    presenter
+        .create(test_pdf(3), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let next = || {
+        command_packet(
+            json!({"type":"presentation:navigate","action":"next"}),
+            "scene",
+        )
+    };
+    authority.presenters.lock().clear();
+    // The bot still forwards this identity from its stale room metadata.
+    events.data(PRESENTER, next()).await;
+    settle().await;
+    assert_eq!(data_messages(&bot).last().unwrap().0["currentSlide"], 0);
+    authority.presenters.lock().push(PRESENTER.to_owned());
+    authority
+        .authority_unavailable
+        .store(true, Ordering::SeqCst);
+    events.data(PRESENTER, next()).await;
+    settle().await;
+    assert_eq!(data_messages(&bot).last().unwrap().0["currentSlide"], 0);
+    authority
+        .authority_unavailable
+        .store(false, Ordering::SeqCst);
+    events.data(PRESENTER, next()).await;
+    settle_until(|| {
+        data_messages(&bot)
+            .last()
+            .is_some_and(|m| m.0["currentSlide"] == 1)
+    })
+    .await;
+    // A changed room incarnation cannot continue the old command session.
+    events
+        .state
+        .send_modify(|room| room.sid = "RM_other".to_owned());
+    settle_until(|| presenter.active_sessions() == 0).await;
+}
+
+#[tokio::test]
+async fn malformed_or_unsupported_cast_commands_skip_authority_and_scene_mutation() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
+    presenter
+        .create(test_pdf(3), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let before = authority.authority_calls.load(Ordering::SeqCst);
+    for message in [
+        json!({"type":"presentation:unknown"}),
+        json!({"type":"presentation:navigate","action":"broken"}),
+        json!({"type":"presentation:overlay:update"}),
+        json!({"type":"presentation:video:pause"}),
+    ] {
+        events
+            .data(PRESENTER, command_packet(message, "invalid-scene"))
+            .await;
+    }
+    settle().await;
+    assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before);
+    events
+        .data(
+            PRESENTER,
+            command_packet(json!({"type":"presentation:get-state"}), "valid-scene"),
+        )
+        .await;
+    settle_until(|| authority.authority_calls.load(Ordering::SeqCst) == before + 1).await;
+    settle().await;
+    assert_eq!(data_messages(&bot).last().unwrap().1, "valid-scene");
+    assert!(
+        data_messages(&bot)
+            .iter()
+            .all(|message| message.1 != "invalid-scene")
+    );
+}
+
+#[tokio::test]
+async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
+    presenter
+        .create(test_pdf(3), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let before = authority.authority_calls.load(Ordering::SeqCst);
+    events
+        .data(
+            PRESENTER,
+            command_packet(json!({"type":"presentation:video:play"}), "video-scene"),
+        )
+        .await;
+    settle_until(|| {
+        data_messages(&bot).last().is_some_and(|message| {
+            message.0 == serde_json::from_str::<Value>(&video_unavailable_message(None)).unwrap()
+        })
+    })
+    .await;
+    assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(data_messages(&bot).last().unwrap().1, "video-scene");
 }

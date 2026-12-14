@@ -26,6 +26,9 @@
 //! fetch. The native route serves a final JPEG or PNG for WebP and GIF event
 //! posters, using the same source limits and slots as a thumbnail.
 
+// Decodes untrusted input: malformed bytes must not panic.
+#![deny(clippy::indexing_slicing, clippy::expect_used)]
+
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -119,18 +122,18 @@ fn media_content_type(body: &[u8]) -> Result<String, Response> {
 }
 
 fn is_mp4(body: &[u8]) -> bool {
-    let Some(header) = body.get(..8) else {
+    let Some((size, rest)) = body.split_first_chunk::<4>() else {
         return false;
     };
-    if &header[4..8] != b"ftyp" {
+    if rest.get(..4) != Some(b"ftyp".as_slice()) {
         return false;
     }
-    let size = u32::from_be_bytes(header[..4].try_into().unwrap());
+    let size = u32::from_be_bytes(*size);
     let (size, offset) = if size == 1 {
-        let Some(extended) = body.get(8..16) else {
+        let Some(extended) = rest.get(4..).and_then(<[u8]>::first_chunk::<8>) else {
             return false;
         };
-        (u64::from_be_bytes(extended.try_into().unwrap()), 16)
+        (u64::from_be_bytes(*extended), 16)
     } else {
         (u64::from(size), 8)
     };
@@ -143,12 +146,15 @@ fn is_mp4(body: &[u8]) -> bool {
     let Some(payload) = body.get(offset..size) else {
         return false;
     };
+    let (Some(major), Some(compatible)) = (payload.get(..4), payload.get(8..)) else {
+        return false;
+    };
     let brands = || {
-        payload[..4]
+        major
             .as_chunks::<4>()
             .0
             .iter()
-            .chain(payload[8..].as_chunks::<4>().0.iter())
+            .chain(compatible.as_chunks::<4>().0.iter())
     };
     if brands().any(|brand| matches!(brand, b"avif" | b"avis")) {
         return false;
@@ -182,13 +188,13 @@ fn ebml_vint(input: &mut &[u8], id: bool) -> Option<u64> {
     } else {
         first & (0x7f >> (length - 1))
     });
-    for byte in &bytes[1..] {
+    for byte in bytes.iter().skip(1) {
         value = (value << 8) | u64::from(*byte);
     }
     if !id && value == (1_u64 << (7 * length)) - 1 {
         return None;
     }
-    *input = &input[length..];
+    *input = input.get(length..)?;
     Some(value)
 }
 
@@ -215,7 +221,7 @@ fn is_webm(body: &[u8]) -> bool {
         else {
             return false;
         };
-        let Some(value) = header.get(..length) else {
+        let Some((value, rest)) = header.split_at_checked(length) else {
             return false;
         };
         if id == 0x4282 {
@@ -224,7 +230,7 @@ fn is_webm(body: &[u8]) -> bool {
             }
             doctype = Some(value);
         }
-        header = &header[length..];
+        header = rest;
     }
     doctype == Some(b"webm".as_slice())
 }
@@ -339,6 +345,24 @@ async fn serve(state: &SharedState, url: String, output: Output) -> Response {
                 .into_response();
         }
     };
+    let hash = match &source {
+        Source::Own(hash) => Some(hash.as_str()),
+        Source::Remote { hash, .. } => hash.as_deref(),
+    };
+    if let (Some(hash), Some(storage)) = (hash, state.convert_sources.storage.as_ref()) {
+        match storage.denylist().contains_authoritative(hash).await {
+            Ok(true) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+            Err(_) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::CACHE_CONTROL, "no-store")],
+                    "content authority temporarily unavailable",
+                )
+                    .into_response();
+            }
+            Ok(false) => {}
+        }
+    }
     let key = match output {
         Output::Original => url,
         Output::Thumbnail(width) => format!("thumbnail:{width}:{url}"),
@@ -453,15 +477,25 @@ async fn open_stored(
     let Some(storage) = sources.storage.as_ref() else {
         return Ok(None);
     };
-    if storage.denylist().contains(hash) {
-        return Err((StatusCode::NOT_FOUND, "not found").into_response());
-    }
-    let mut opened = storage.open(hash).await.ok().flatten();
+    let checked = match storage.check(hash).await {
+        Ok(Some(checked)) => checked,
+        Ok(None) => return Err((StatusCode::NOT_FOUND, "not found").into_response()),
+        Err(crate::storage::StorageError::Authority(_)) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::CACHE_CONTROL, "no-store")],
+                "content authority temporarily unavailable",
+            )
+                .into_response());
+        }
+        Err(_) => return Ok(None),
+    };
+    let mut opened = checked.open().await.ok().flatten();
     if opened.is_none()
         && let Some(read_through) = &sources.read_through
-        && read_through.fill_content(hash).await
+        && read_through.fill_checked(&checked).await
     {
-        opened = storage.open(hash).await.ok().flatten();
+        opened = checked.open().await.ok().flatten();
     }
     let Some(opened) = opened else {
         return Ok(None);
@@ -594,6 +628,14 @@ fn cacheable(status: StatusCode, content_type: &str, body: Bytes) -> Result<Conv
 }
 
 #[path = "convert"]
+#[allow(clippy::indexing_slicing, clippy::expect_used, reason = "test support")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1232,6 +1274,59 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn local_content_moderation_guards_warm_originals_and_derivatives() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "catalyst-convert-moderation-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        storage.denylist().bind_authority(pool.clone());
+        let hash = cid(1);
+        storage.store(&hash, png(320, 160)).await.unwrap();
+        let app = app_reading(
+            crate::http::Outbound::for_tests(),
+            ConvertSources {
+                remote: false,
+                own_url: Some(url::Url::parse("https://node.example.org").unwrap()),
+                storage: Some(storage),
+                read_through: None,
+            },
+        );
+        let uri = format!(
+            "/convert?url={}",
+            q(&format!("https://node.example.org/content/contents/{hash}"))
+        );
+        let thumb = format!("{uri}&width=80");
+        for uri in [&uri, &thumb] {
+            assert_eq!(get(&app, uri).await.0, StatusCode::OK);
+        }
+        sqlx::query("INSERT INTO content.denylist(id,added_by) VALUES ($1,'test')")
+            .bind(&hash)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for uri in [&uri, &thumb] {
+            assert_eq!(get(&app, uri).await.0, StatusCode::NOT_FOUND);
+        }
+        sqlx::query("DELETE FROM content.denylist WHERE id=$1")
+            .bind(&hash)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for uri in [&uri, &thumb] {
+            assert_eq!(get(&app, uri).await.0, StatusCode::OK);
+        }
+        pool.close().await;
+        for uri in [&uri, &thumb] {
+            assert_eq!(get(&app, uri).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A content URL: `bafkrei` and 52 base32 characters, the `n`th.

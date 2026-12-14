@@ -126,6 +126,8 @@ pub struct ContentValidator<'a, E: ExternalCalls, B: BlockchainChecker> {
     /// item's equivalent pointers count as one, as the reference does.
     /// A new deploy also needs integer emote and outfit slots, stricter than
     /// the reference's number; a synced entity keeps the numeric reading.
+    /// A new wearable's `data.useVertexColor` is a boolean; the reference
+    /// takes any value, and so does a synced entity.
     pub synced: bool,
     /// The access step already passed for this entity and chain (the
     /// read-through's check before its content was in): not asked again.
@@ -285,6 +287,15 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
             return result;
         }
 
+        if !self.synced {
+            let result =
+                super::metadata_schema::validate_new_deployment_metadata(deployment.entity);
+            if !result.is_ok() {
+                debug!("Validation failed at new deployment metadata");
+                return result;
+            }
+        }
+
         let result = self.validate_adr45(deployment);
         if !result.is_ok() {
             debug!("Validation failed at ADR-45 check");
@@ -342,10 +353,13 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         {
             Ok(()) => ValidationResponse::Ok,
             // A contract-wallet link this node could not ask about (no
-            // ETH_RPC_URL, or the RPC failed) is undecided, not invalid.
-            Err(e @ (AuthError::Eip1654ValidationFailed(_) | AuthError::Eip1654NotImplemented)) => {
-                ValidationResponse::unverifiable(format!("The signature is invalid. {e}"))
-            }
+            // ETH_RPC_URL, the RPC failed, or the client source spent its
+            // contract-wallet checks) is undecided, not invalid.
+            Err(
+                e @ (AuthError::Eip1654ValidationFailed(_)
+                | AuthError::Eip1654NotImplemented
+                | AuthError::Eip1654RateLimited),
+            ) => ValidationResponse::unverifiable(format!("The signature is invalid. {e}")),
             Err(e) => ValidationResponse::fail(format!("The signature is invalid. {e}")),
         }
     }

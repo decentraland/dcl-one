@@ -1,7 +1,11 @@
+import type {
+  Entity,
+  PBMaterial_PbrMaterial,
+  PBMaterial_UnlitMaterial,
+} from '@dcl/sdk/ecs'
 import {
   AvatarModifierArea,
   AvatarModifierType,
-  Entity,
   GltfContainer,
   GltfNodeModifiers,
   InputAction,
@@ -9,8 +13,6 @@ import {
   Material,
   MaterialTransparencyMode,
   MeshRenderer,
-  PBMaterial_PbrMaterial,
-  PBMaterial_UnlitMaterial,
   PointerEventType,
   TextAlignMode,
   TextShape,
@@ -365,6 +367,10 @@ const STATIONS: Station[] = [
         cells: ['emissive-025', 'emissive-05', 'emissive-1', 'emissive-orange', 'emissive-texture', 'emissive-strength'].map(
           (name) => ({ gltf: cube(name) }),
         ),
+      },
+      {
+        label: 'glTF quads, one image file, uvs 0 to 2 · repeat sampler · clamp sampler',
+        cells: [{ gltf: 'assets/quad-repeat.gltf' }, { gltf: 'assets/quad-clamp.gltf' }],
       },
     ],
   },
