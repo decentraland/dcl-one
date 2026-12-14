@@ -38,15 +38,17 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
     if live {
         let epoch:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live AND source='epoch' FOR UPDATE")
             .fetch_one(&mut *tx).await?;
-        anyhow::ensure!(
-            activation >= epoch && activation <= at && activation > 0,
-            "invalid activity activation"
-        );
+        // The next legacy claim can run on a different connection and
+        // tries the fence without waiting. Release it before returning.
+        if activation < epoch || activation > at || activation <= 0 {
+            tx.rollback().await?;
+            anyhow::bail!("invalid activity activation");
+        }
         if activation > epoch {
-            anyhow::ensure!(
-                activation >= at - FRESH,
-                "stale activation for new Shop handoff"
-            );
+            if activation < at - FRESH {
+                tx.rollback().await?;
+                anyhow::bail!("stale activation for new Shop handoff");
+            }
             // Old writers must be drained before a handoff. A claim can
             // outlive the HTTP response, even between two per-row finishes
             // of a grouped purchase. Never infer non-delivery from a lease.
@@ -61,10 +63,10 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
                     (kind='pack_credited' AND NOT payload ? 'stripeEvent')
                     OR (kind='pack_reversed' AND NOT payload ? 'reversalKind')))))")
                 .bind(activation).fetch_one(&mut *tx).await?;
-            anyhow::ensure!(
-                !unsafe_overlap,
-                "reconcile outstanding legacy Shop alerts before handoff"
-            );
+            if unsafe_overlap {
+                tx.rollback().await?;
+                anyhow::bail!("reconcile outstanding legacy Shop alerts before handoff");
+            }
             sqlx::query("UPDATE credits.shop_activity_progress SET position=$1 WHERE live AND source IN ('start','epoch')")
                 .bind(activation).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source NOT IN ('start','epoch','send')").execute(&mut *tx).await?;

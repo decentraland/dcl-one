@@ -104,6 +104,7 @@ async fn reserve_snapshot(
     let next:i64=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE live=$1 AND source='send' FOR UPDATE NOWAIT")
         .bind(s.live).fetch_one(&mut *tx).await?;
     if next > now {
+        tx.rollback().await?;
         return Ok(vec![]);
     }
     // A refused batch can be retried only while every member is eligible.
@@ -145,10 +146,13 @@ async fn reserve_snapshot(
             .zip(verified)
             .any(|(a, b)| a.identity != b.identity || a.data["validation"] != b.data["validation"])
     {
+        // A fresh pass may immediately try these rows with NOWAIT.
+        tx.rollback().await?;
         return Ok(Vec::new());
     }
     for row in &rows {
         if !super::chain::revision_ready(&mut tx, s, row).await? {
+            tx.rollback().await?;
             return Ok(Vec::new());
         }
     }
