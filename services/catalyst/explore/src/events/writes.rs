@@ -2733,6 +2733,81 @@ mod tests {
             unchanged, raw,
             "a read/base change must not rewrite authoring data"
         );
+
+        let mut world = new_event();
+        world["world"] = json!(true);
+        world["server"] = json!("native-world.dcl.eth");
+        let (status, created) = call(
+            &app,
+            "POST",
+            "/events/api/events",
+            Some("signed"),
+            Some(world),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["data"]["image"], expected);
+        let id = created["data"]["id"].as_str().unwrap();
+        let (stored_image, source): (String, String) = sqlx::query_as(
+            "SELECT raw->>'image', raw->>'_image_source' FROM explore.event WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_image, super::super::posters::DEFAULT_EVENT_IMAGE);
+        assert_eq!(source, "generated");
+
+        let legacy = "https://events.decentraland.org/images/event-default.jpg";
+        let store_legacy = || {
+            sqlx::query("UPDATE explore.event SET raw = raw || $2 WHERE id=$1")
+                .bind(id)
+                .bind(json!({ "image": legacy }))
+                .execute(&pool)
+        };
+        store_legacy().await.unwrap();
+        let path = format!("/api/events/{id}");
+        let (status, hidden) = call(&changed, "GET", &path, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+        let (status, restored) = call(&changed, "GET", &path, Some("signed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert_eq!(
+            restored["data"]["image"],
+            "http://localhost:9090/events/assets/event-default.webp"
+        );
+        let (status, moved) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"server":"moved-world.dcl.eth"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(moved["data"]["server"], "moved-world.dcl.eth");
+        assert_eq!(moved["data"]["image"], restored["data"]["image"]);
+        let stored_after_move: String =
+            sqlx::query_scalar("SELECT raw->>'image' FROM explore.event WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored_after_move,
+            super::super::posters::DEFAULT_EVENT_IMAGE
+        );
+
+        store_legacy().await.unwrap();
+        let (status, cleared) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{cleared}");
+        assert_eq!(cleared["data"]["image"], restored["data"]["image"]);
     }
 
     #[tokio::test]
@@ -3174,8 +3249,8 @@ mod tests {
             call(&app, "POST", "/api/events", Some("signed"), Some(world)).await;
         assert_eq!(status, StatusCode::CREATED, "{default}");
         assert_eq!(
-            default["data"]["image"], "https://events.decentraland.org/images/event-default.jpg",
-            "createEvent.ts:223: the events site's default for a world event"
+            default["data"]["image"],
+            super::super::posters::default_image_url(&settings)
         );
         let default = app
             .clone()
