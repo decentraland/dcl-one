@@ -601,7 +601,7 @@ fn join(app: &mut App, context: Entity, address_byte: u8) -> (Entity, Entity, Sc
         .id();
     let address = Address::repeat_byte(address_byte);
     context_sender(app, context)
-        .try_send(
+        .send(
             PlayerUpdate {
                 transport_id: transport,
                 address,
@@ -621,7 +621,7 @@ fn join(app: &mut App, context: Entity, address_byte: u8) -> (Entity, Entity, Sc
     (transport, player, id)
 }
 
-fn context_sender(app: &App, context: Entity) -> tokio::sync::mpsc::Sender<NetworkUpdate> {
+fn context_sender(app: &App, context: Entity) -> tokio::sync::mpsc::UnboundedSender<NetworkUpdate> {
     app.world()
         .get::<GlobalCrdtState>(context)
         .unwrap()
@@ -631,7 +631,7 @@ fn context_sender(app: &App, context: Entity) -> tokio::sync::mpsc::Sender<Netwo
 fn leave(app: &mut App, context: Entity, transport: Entity, player: Entity) {
     let address = app.world().get::<ForeignPlayer>(player).unwrap().address;
     context_sender(app, context)
-        .try_send(NetworkUpdate::PlayerLeft {
+        .send(NetworkUpdate::PlayerLeft {
             transport_id: transport,
             address,
         })
