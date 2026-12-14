@@ -675,33 +675,47 @@ impl Config {
         }
     }
 
-    /// The community route appends `/social/communities/<id>/raw-thumbnail.png`.
+    /// The gateway forwards `/social-api` to Catalyst. The community route
+    /// appends `/social/communities/<id>/raw-thumbnail.png`.
     pub fn community_thumbnail_base_url(&self) -> String {
         match Self::non_empty(&self.social.communities_cdn_url) {
             Some(base) => base.trim_end_matches('/').to_string(),
-            None => self.node.own_url(),
+            None => format!("{}/social-api", self.node.own_url()),
         }
     }
 
-    pub const BADGES_ASSET_PATH: &str = "/badges/assets";
+    /// Upstream's production `CDN_HOST`: the badge asset base of a node that
+    /// holds no badge art of its own.
+    pub const BADGES_UPSTREAM_ASSET_BASE_URL: &str = "https://assets-cdn.decentraland.org";
 
-    /// Relative catalog paths use the public node unless the operator names a CDN.
+    /// The base every badge asset path resolves against, without a trailing
+    /// slash: `BADGES_PUBLIC_ASSET_BASE_URL` when set, else this node's
+    /// `/badges/assets` when `BADGES_ASSETS_DIR` holds the art, else
+    /// upstream's CDN. A blank value of either is unset.
     pub fn badges_asset_base_url(&self) -> String {
-        match Self::non_empty(&self.social.badges_public_asset_base_url) {
-            Some(base) => base.trim_end_matches('/').to_string(),
-            None => format!("{}{}", self.node.own_url(), Self::BADGES_ASSET_PATH),
+        if let Some(base) = Self::non_empty(&self.social.badges_public_asset_base_url) {
+            return base.trim_end_matches('/').to_string();
         }
+        if Self::non_empty(&self.social.badges_assets_dir).is_some() {
+            return format!("{}/badges/assets", self.node.own_url());
+        }
+        Self::BADGES_UPSTREAM_ASSET_BASE_URL.to_string()
     }
 
-    /// Warn when the local route has no art or the URLs cannot reach this node.
+    /// Why the badge asset base derived from `BADGES_ASSETS_DIR` (no
+    /// `BADGES_PUBLIC_ASSET_BASE_URL`) may link art clients cannot load: the
+    /// directory is missing or empty, or `PUBLIC_URL` is unset or names a
+    /// loopback host. Empty when the base is set explicitly or not derived.
     pub fn badges_derived_asset_base_risks(&self) -> Vec<&'static str> {
         let mut risks = Vec::new();
         if Self::non_empty(&self.social.badges_public_asset_base_url).is_some() {
             return risks;
         }
-        let holds_art = Self::non_empty(&self.social.badges_assets_dir).is_some_and(|dir| {
-            std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
-        });
+        let Some(dir) = Self::non_empty(&self.social.badges_assets_dir) else {
+            return risks;
+        };
+        let holds_art =
+            std::fs::read_dir(dir.trim()).is_ok_and(|mut entries| entries.next().is_some());
         if !holds_art {
             risks.push("BADGES_ASSETS_DIR is missing or empty");
         }
@@ -1484,8 +1498,10 @@ mod tests {
         assert_eq!(map.land_image_base, "https://node.example.org/api");
     }
 
+    /// An explicit badge asset base wins; a node holding its own badge art
+    /// links it from its `/badges/assets`; any other links upstream's CDN.
     #[test]
-    fn badge_art_uses_the_node_unless_an_operator_supplies_a_base() {
+    fn badge_assets_link_the_nodes_own_art_route_when_it_holds_the_art() {
         let resolve = |vars: &[(&str, &str)]| {
             let mut all = vec![("DATABASE_URL", "postgres:///catalyst")];
             all.extend_from_slice(vars);
@@ -1495,11 +1511,14 @@ mod tests {
         };
         let node = ("PUBLIC_URL", "https://node.example.org/");
         let dir = ("BADGES_ASSETS_DIR", "/shared/badge-art");
-        let local = "https://node.example.org/badges/assets";
+        let cdn = Config::BADGES_UPSTREAM_ASSET_BASE_URL;
         let explicit = ("BADGES_PUBLIC_ASSET_BASE_URL", "https://art.example.org/");
         assert_eq!(resolve(&[node, dir, explicit]), "https://art.example.org");
         assert_eq!(resolve(&[node, explicit]), "https://art.example.org");
-        assert_eq!(resolve(&[node, dir]), local);
+        assert_eq!(
+            resolve(&[node, dir]),
+            "https://node.example.org/badges/assets"
+        );
         assert_eq!(
             resolve(&[dir]),
             "http://127.0.0.1:5210/badges/assets",
@@ -1507,16 +1526,21 @@ mod tests {
         );
         assert_eq!(
             resolve(&[node, dir, ("BADGES_PUBLIC_ASSET_BASE_URL", " ")]),
-            local,
+            "https://node.example.org/badges/assets",
             "a blank base is unset"
         );
-        assert_eq!(resolve(&[node]), local);
-        assert_eq!(resolve(&[node, ("BADGES_ASSETS_DIR", " ")]), local);
-        assert_eq!(resolve(&[]), "http://127.0.0.1:5210/badges/assets");
+        assert_eq!(resolve(&[node]), cdn);
+        assert_eq!(resolve(&[]), cdn);
+        assert_eq!(
+            resolve(&[node, ("BADGES_ASSETS_DIR", " ")]),
+            cdn,
+            "a blank directory mounts no art"
+        );
     }
 
     /// The derived base is flagged when its directory holds no art or its
-    /// links would name an unset or loopback `PUBLIC_URL`.
+    /// links would name an unset or loopback `PUBLIC_URL`; an explicit or
+    /// upstream base never is.
     #[test]
     fn derived_badge_asset_base_flags_missing_art_and_loopback_links() {
         let art = std::env::temp_dir().join(format!("badge-art-{}", std::process::id()));
@@ -1566,8 +1590,7 @@ mod tests {
         );
         let explicit = ("BADGES_PUBLIC_ASSET_BASE_URL", "https://art.example.org");
         assert_eq!(risks(&[explicit, ("BADGES_ASSETS_DIR", empty_dir)]), none);
-        assert_eq!(risks(&[node]), ["BADGES_ASSETS_DIR is missing or empty"]);
-        assert_eq!(risks(&[explicit]), none);
+        assert_eq!(risks(&[]), none, "upstream's CDN");
         std::fs::remove_dir_all(&art).unwrap();
     }
 

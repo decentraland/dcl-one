@@ -534,9 +534,25 @@ fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
 }
 
 #[test]
+fn badge_catalog_keeps_a_working_base_before_art_is_mounted() {
+    for posture in Posture::ALL {
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example/"),
+        ]);
+        assert_eq!(
+            c.badges_asset_base_url(),
+            "https://assets-cdn.decentraland.org"
+        );
+    }
+}
+
+#[test]
 fn every_posture_links_images_on_the_node() {
     for posture in Posture::ALL {
         let c = parsed(&[
+            ("BADGES_ASSETS_DIR", "/shared/badge-art"),
             ("DATABASE_URL", "postgres:///catalyst"),
             (ENV, posture.name()),
             ("PUBLIC_URL", "https://node.example/"),
@@ -545,7 +561,10 @@ fn every_posture_links_images_on_the_node() {
             c.market_upstreams.profile_cdn_base_url.is_none(),
             "{posture:?}"
         );
-        assert_eq!(c.community_thumbnail_base_url(), "https://node.example");
+        assert_eq!(
+            c.community_thumbnail_base_url(),
+            "https://node.example/social-api"
+        );
         assert_eq!(
             c.badges_asset_base_url(),
             "https://node.example/badges/assets"
@@ -580,7 +599,7 @@ fn blank_community_cdn_keeps_the_public_node_prefix() {
     ]);
     assert_eq!(
         c.community_thumbnail_base_url(),
-        "https://node.example/prefix"
+        "https://node.example/prefix/social-api"
     );
 }
 

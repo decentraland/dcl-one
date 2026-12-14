@@ -8273,16 +8273,15 @@ catalog rows, and the bootstrap seed reaches only new databases.
    64 MiB and an art upload's over 16 MiB.
 2. Make the art reachable at the node's badge asset base
    (`Config::badges_asset_base_url`): `BADGES_PUBLIC_ASSET_BASE_URL` when
-   set, otherwise `PUBLIC_URL/badges/assets`. A node without a mounted
-   `BADGES_ASSETS_DIR` needs an explicit public base or its art returns 404.
-   On a node with the directory, put each file into it
+   set; else `PUBLIC_URL/badges/assets` while `BADGES_ASSETS_DIR` is set;
+   else upstream's CDN. On a node with the directory, put each file into it
    under the same relative path: mirror it there (`migrate.py blobs badges`
    copies the art an imported catalog names), or `PUT
    /badges/assets/{path}` with the admin bearer and the PNG as the body (204;
    only a path the badge or one of its tiers names, else 404). The upload is
    written on the process that receives it, so every process serving the
    badges routes must mount the same directory (a shared volume) and set
-   `BADGES_ASSETS_DIR` so each can serve the same files. The directory
+   `BADGES_ASSETS_DIR`, or the processes link different bases. The directory
    must already exist: while it is missing the upload answers 503 and nothing
    is created. A link beneath it is never followed. The file is replaced whole
    through a synced temporary sibling, and the upload answers 204 only once

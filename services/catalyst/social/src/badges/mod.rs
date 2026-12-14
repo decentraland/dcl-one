@@ -72,7 +72,8 @@ pub struct Settings {
     pub admin_token: Option<String>,
     /// The base every catalog asset path resolves against
     /// ([`crate::config::Config::badges_asset_base_url`]):
-    /// `BADGES_PUBLIC_ASSET_BASE_URL` when set, else `<node>/badges/assets`.
+    /// `BADGES_PUBLIC_ASSET_BASE_URL` when set, else `<node>/badges/assets`
+    /// while `assets_dir` is set, else upstream's CDN.
     pub public_asset_base_url: String,
     /// `BADGES_ASSETS_DIR`: the mirrored art `/assets/{path}` serves.
     pub assets_dir: Option<PathBuf>,

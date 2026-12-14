@@ -272,8 +272,9 @@ tables, so every imported badge is served with no code change.
   `<badge>/3d/{normal,hrm,basecolor}.png`, each tier's at
   `<badge>/<tier slot>/...`. The node resolves them against its public asset
   base: `BADGES_PUBLIC_ASSET_BASE_URL` when set, else its own
-  `/badges/assets`. This route needs a populated `BADGES_ASSETS_DIR`.
-  A tiered badge has no art of its own
+  `/badges/assets` while `BADGES_ASSETS_DIR` is set, else upstream's
+  production `CDN_HOST` (`https://assets-cdn.decentraland.org`, so the URLs
+  are upstream's). A tiered badge has no art of its own
   (upstream's bucket holds none): its `assets` is `{}`, and the art served
   for it is its current tier's, or its first tier's when none is earned.
   `migrate.py blobs badges` mirrors every texture these paths name into the
