@@ -328,6 +328,11 @@ mod tests {
         let uniform = |world: &World| {
             let sim = world.resource::<ParticleSimBatches>();
             let buffer = sim.uniforms.buffer().unwrap();
+            assert!(!sim.batches.is_empty());
+            assert!(sim
+                .bind_groups
+                .keys()
+                .all(|(uniform, _)| *uniform == buffer.id()));
             (buffer.id(), buffer.size())
         };
         world.run_system(prepare).unwrap();
