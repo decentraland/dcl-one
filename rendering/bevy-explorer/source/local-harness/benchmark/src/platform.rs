@@ -74,7 +74,7 @@ Get-CimInstance Win32_Process |
 
     Ok(capture(listing())
         .or_else(|first| {
-            crate::out::warn(format!("{first}; listing them once more"));
+            crate::out::log(format!("{first}; listing them once more"));
             capture(listing())
         })?
         .lines()
