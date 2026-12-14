@@ -95,11 +95,12 @@ describe("an Ethereum sale's own approval step", () => {
     expect(steps()).toBe(null);
   });
 
-  it("names the contract in full, linked to the network's explorer in a new tab", () => {
+  it("names the contract in full, by the name a person reads, linked to the network's explorer in a new tab", () => {
     const { unmount } = render(
       <AuthorizeStep auth={{ ...ethereum, spenderAddress: ETHEREUM_MARKET }} requiredWei={CAP} direct={{ usdPegged: false }} grant={async () => {}} onAuthorized={() => {}} onCancel={() => {}} />,
     );
-    const named = screen.getByRole("link", { name: "DecentralandMarketplaceEthereum (opens in a new tab)" });
+    // Not its EIP-712 name ("DecentralandMarketplaceEthereum"), which a narrow dialog can only break mid-word.
+    const named = screen.getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" });
     expect(named).toBe(screen.getByTestId("authorize-step-contract"));
     expect(named.getAttribute("href")).toBe(`https://etherscan.io/address/${ETHEREUM_MARKET}`);
     expect(named.getAttribute("target")).toBe("_blank");

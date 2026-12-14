@@ -210,7 +210,7 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
   const explorer = explorerAddressUrl(auth.chainId, auth.spenderAddress);
   // The contract by the name Decentraland's contract records give it (its signatures' name, which the Marketplace showed),
   // or by its whole address when the Shop doesn't know it: never a shortened one. Its link is to the exact address.
-  const contractName = spender?.name ?? auth.spenderAddress;
+  const contractName = spender?.displayName ?? spender?.name ?? auth.spenderAddress;
 
   return (
     <Modal

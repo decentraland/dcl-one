@@ -157,8 +157,9 @@ describe("the cart page", () => {
 
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
-    // The contract the step names is the marketplace the resale settles on, by its own name.
-    expect(screen.getByTestId("authorize-step-contract").textContent).toBe("DecentralandMarketplacePolygon");
+    // The contract the step names is the marketplace the resale settles on: by the name a person reads, linked to its address.
+    expect(screen.getByTestId("authorize-step-contract").textContent).toBe("Decentraland Marketplace");
+    expect(screen.getByTestId("authorize-step-contract").getAttribute("href")).toBe(`https://polygonscan.com/address/${BOOK.marketplace.contract}`);
     await act(async () => fireEvent.click(approve));
     await screen.findByText("SUCCESS PAGE");
     expect(demo.cart.getSnapshot().lines).toEqual([]);
