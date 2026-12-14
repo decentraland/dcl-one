@@ -57,9 +57,9 @@ async function viewport(width: number, height: number): Promise<void> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   for (let i = 0; i < 3; i++) await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 }
-/** What the pointer reaches at a point: the overlay itself, the page under it, or what in the dialog. */
+/** What the pointer reaches at a point: the overlay itself, the page under it, what in the dialog, or outside the card. */
 const hit = (x: number, y: number) =>
-  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button') === (${PLAY_BUTTON}) ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
+  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button') === (${PLAY_BUTTON}) ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.closest('[data-shell-dialog-layers]') ? 'outside' : el.tagName.toLowerCase() })()`);
 const frames = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 async function press(x: number, y: number): Promise<void> {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
@@ -274,6 +274,95 @@ describe("the purchase dialog's avatar window", () => {
     expect(await focus()).toEqual({ text: "cancel", action: true, dialog: true, rung: false });
     await evaluate("window.answer('ready')");
     await frames();
+  });
+});
+
+// A dialog taller than the screen scrolls, and its scroll area cuts the window as it cuts the rest of the card. The
+// tallest Insufficient Funds (two lines of name, the simulation note) is 1033px of a 1040px cap, so here the cap is
+// lowered to make it scroll.
+describe("the purchase dialog's avatar window in a dialog that scrolls", () => {
+  /** The scroll area's box in view, and where it is scrolled to. */
+  const area = () =>
+    evaluate<{ top: number; bottom: number; scrolls: boolean }>(`(() => {
+      const scroll = document.querySelector('[role=dialog]').querySelector(':scope > div');
+      const r = scroll.getBoundingClientRect();
+      return { top: r.top + scroll.clientTop, bottom: r.top + scroll.clientTop + scroll.clientHeight, scrolls: scroll.scrollHeight > scroll.clientHeight };
+    })()`);
+  const scrollTo = async (top: number) => {
+    await evaluate(`document.querySelector('[role=dialog]').querySelector(':scope > div').scrollTop = ${top}`);
+    for (let i = 0; i < 3; i++) await frames();
+  };
+  /** A real drag from `at`, 30px to the right. */
+  async function drag(at: { x: number; y: number }): Promise<void> {
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: "none", buttons: 0 });
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 3; step++) {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x + step * 10, y: at.y, button: "left", buttons: 1 });
+      await frames();
+    }
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x + 30, y: at.y, button: "left", buttons: 0, clickCount: 1 });
+    await frames();
+  }
+  beforeAll(async () => {
+    await evaluate("document.querySelector('[role=dialog]').style.maxHeight = '450px'");
+    await scrollTo(0);
+  });
+  afterAll(async () => {
+    await scrollTo(0);
+    await evaluate("document.querySelector('[role=dialog]').style.maxHeight = ''");
+    for (let i = 0; i < 3; i++) await frames();
+  });
+
+  it("opens and paints only the window's part in view, and leaves the rest of it to the press outside the card", async () => {
+    const a = await area();
+    expect(a.scrolls).toBe(true);
+    const w = await avatarWindow();
+    const stop = await playButton();
+    // The window runs past the scroll area's bottom edge, STOP with it.
+    expect(w.y + w.height).toBeGreaterThan(a.bottom + 40);
+    expect(stop.y).toBeGreaterThan(a.bottom);
+    const x = w.x + w.width / 2;
+    // Open above the edge, its cut there straight; its own corners still round.
+    expect(await hit(x, a.bottom - 8)).toBe("overlay");
+    expect(await hit(w.x + 1, a.bottom - 1)).toBe("overlay");
+    expect(await hit(w.x + 1, w.y + 1)).toBe("dialog");
+    // Past the edge, the scrim is drawn over the window's rest, and STOP's paint is not.
+    expect(await hit(x, a.bottom + 8)).toBe("outside");
+    const open = await pixel(Math.round(w.x + 20), Math.round(w.y + 60));
+    const row = Math.round(stop.y + stop.height / 2);
+    const scrim = await pixel(Math.round(w.x + 20), row);
+    expect(scrim).not.toBe(open);
+    expect(await pixel(Math.round(stop.x + stop.width / 2), row)).toBe(scrim);
+    // A drag there turns nothing: it is a press outside the card, as anywhere past its edge (which this step, unlike
+    // Insufficient Funds, closes on: the dialog stays).
+    await evaluate("window.hands = []");
+    const closes = await evaluate<number>("window.closes");
+    await drag({ x: x - 40, y: a.bottom + 16 });
+    expect(await evaluate("window.hands")).toEqual([]);
+    expect(await evaluate("window.pressedOn")).not.toBe("overlay");
+    expect(await evaluate("window.closes")).toBe(closes);
+    expect(await evaluate("window.appPresses")).toBe(0);
+    // Above the edge, it turns the avatar.
+    await drag({ x: x - 40, y: a.bottom - 40 });
+    expect(await evaluate<Array<{ dx: number }>>("window.hands.reduce((total, h) => total + h.dx, 0)")).toBe(30);
+  });
+
+  it("follows the scroll: scrolled past the window's top, the cut is there, and the app still frames the whole window", async () => {
+    const before = await avatarWindow();
+    const a = await area();
+    await scrollTo(before.y - a.top + 100);
+    const w = await avatarWindow();
+    // The window's top 100px are past the scroll area's top edge; its bottom is in view.
+    expect(Math.abs(w.y - (a.top - 100))).toBeLessThanOrEqual(1);
+    expect(w.y + w.height).toBeLessThan(a.bottom);
+    const x = w.x + w.width / 2;
+    expect(await hit(x, a.top + 8)).toBe("overlay");
+    expect(await hit(w.x + 1, a.top + 1)).toBe("overlay");
+    expect(await hit(w.x + 1, w.y + w.height - 1)).toBe("dialog");
+    expect(await hit(x, a.top - 8)).toBe("outside");
+    // The avatar is drawn for the whole window, part of it out of view as the rest of the card is.
+    const opened = await evaluate<Box>("window.opened");
+    for (const key of ["x", "y", "width", "height"] as const) expect(Math.abs(opened[key] - w[key])).toBeLessThan(0.5);
   });
 });
 
