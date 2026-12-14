@@ -34,16 +34,12 @@
   border: none;
 }
 
-.toggle {
-  width: 46px;
-  height: 46px;
-}
-.share {
-  width: 78px;
-  height: 46px;
+.action {
+  flex: 1;
+  height: 48px;
 }
 .wide {
-  height: 46px;
+  height: 48px;
   gap: 8px;
   font-size: var(--type-15);
   font-weight: 600;

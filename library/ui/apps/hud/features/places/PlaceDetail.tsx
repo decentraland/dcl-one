@@ -34,12 +34,12 @@ function Creator({ place, signed }: { place: DetailPlace; signed: SignedPlace | 
   const color = profile != null ? userColor(profile.address, profile.name, profile.hasClaimedName, profile.nameColor) : 'var(--text)'
   return (
     <p className={styles.creator}>
-      <span>created by</span>
       {profile?.picture != null && (
         <button type="button" className={styles.creatorPicture} style={{ '--creator-color': color } as CSSProperties} aria-label={`Open ${name}'s passport`} onClick={() => openPassport(profile.address)}>
           <Avatar src={profile.picture} name={name} alt="" aria-hidden="true" color={color} size={24} className={styles.creatorAvatar} />
         </button>
       )}
+      <span>created by</span>
       <b style={{ color }}>{name}</b>
     </p>
   )
@@ -94,7 +94,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
       creator={<Creator place={place} signed={signed} />}
       friends={<ConnectedFriends friends={friends} />}
       access={accessText != null && <p className={`${styles.access} ${access === 'invited' ? styles.accessOpen : ''}`.trim()}>{accessText}</p>}
-      actions={<PlaceActionButtons actions={actions} toggle={styles.toggle} share={styles.share} />}
+      actions={<PlaceActionButtons actions={actions} toggle={styles.action} share={styles.action} />}
       travel={
         <>
           {routable &&
