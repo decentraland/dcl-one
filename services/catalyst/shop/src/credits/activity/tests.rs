@@ -1768,10 +1768,10 @@ async fn replay_order(case: &'static str) {
                 "eth_getBlockByNumber" if cutover=>{
                     let tag=q["params"][0].as_str().unwrap();
                     let block=if tag=="finalized"{if n==40{40}else{45}}else{u64::from_str_radix(&tag[2..],16).unwrap()};
-                    if case=="cutover" && tag!="finalized" && block<41 && calls.fetch_add(1,Ordering::SeqCst)==0 {Value::Null}
+                    if case=="cutover" && tag!="finalized" && block==40 && calls.fetch_add(1,Ordering::SeqCst)==0 {Value::Null}
                     else {
                         let time=if block<41 {at-1} else if block<=42 {at} else {at+1};
-                        json!({"number":format!("0x{block:x}"),"timestamp":format!("0x{time:x}"),"hash":bh})
+                        json!({"number":format!("0x{block:x}"),"timestamp":format!("0x{time:x}"),"hash":format!("0x{block:064x}"),"parentHash":format!("0x{:064x}",block.saturating_sub(1))})
                     }
                 },
                 "eth_getBlockByNumber"=>json!({"number":if q["params"][0]=="finalized"{"0x2d"}else{q["params"][0].as_str().unwrap()},"timestamp":block_time,"hash":bh}),
@@ -1804,8 +1804,8 @@ async fn replay_order(case: &'static str) {
             sqlx::query_scalar::<_,i64>("SELECT position FROM credits.shop_activity_progress WHERE live AND source LIKE 'matic:%'").fetch_all(pool)
         };
         // A saved branch that changed cannot expose its candidate cursor.
-        sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_low,seek_high)
-                VALUES(true,'seed:matic',43,'orphan',41,42)").execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_height,seek_hash,seek_time)
+                VALUES(true,'seed:matic',43,'orphan',43,'orphan',$1)").bind(at+1).execute(pool).await.unwrap();
         assert!(chain::scan(pool, &s, net, &rpc, at).await.is_err());
         assert!(positions().await.unwrap().is_empty());
         // Restore the refused-header control for a clean search.
@@ -2961,9 +2961,17 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
                 if tip==1005 && tag=="0x3e8" {
                     return axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":null}));
                 }
-                let first=if tip==1005 {999}else{600};
+                // This speculative read is below the correct predecessor.
+                // Waiting for it would exhaust every scan's deadline.
+                if tip==1010 && n==993 {std::future::pending::<()>().await;}
+                let foreign=tip==999 && matches!(n,996|997);
+                let first=if tip==1005 {999}else if foreign {997}else{995};
                 let time=start+(i64::try_from(n).unwrap()-first)*2;
-                let hash=if tip==999 && n==599 {n+10000}else{n};
+                let hash=if foreign {n+10000}else{n};
+                if tip==996 && n==996 {
+                    return axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":{
+                      "number":format!("0x{n:x}"),"hash":format!("0x{hash:064x}"),"timestamp":format!("0x{time:x}")}}));
+                }
                 let parent=if tip==997 && tag=="finalized" {12345}else{hash.saturating_sub(1)};
                 json!({"number":format!("0x{n:x}"),"hash":format!("0x{hash:064x}"),"parentHash":format!("0x{parent:064x}"),"timestamp":format!("0x{time:x}")})
             };
@@ -2981,23 +2989,23 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
             chain::scan(pool, &s, ChainNet::Matic, &rpc, start),
         )
     };
-    // Wrong chain, then a stale numbered header whose hash contradicts
-    // the next block's parent. Neither can publish a lane or checkpoint.
-    for phase in [998, 999] {
+    // Wrong chain, missing link, then a coherent pair on another fork.
+    // The pair is internally consistent but not descended from the anchor.
+    for phase in [998, 996, 999] {
         height.store(phase, Ordering::SeqCst);
         assert!(scan().await.unwrap().is_err());
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM credits.shop_activity_progress WHERE source LIKE 'matic:%' OR source='seed:matic'").fetch_one(pool).await.unwrap(),0);
     }
     // The finalized tip can also contradict its direct parent.
     height.store(997, Ordering::SeqCst);
-    sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_low,seek_high)
-        VALUES(true,'seed:matic',996,$1,599,600)").bind(format!("0x{:064x}",996)).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_height,seek_hash,seek_time)
+        VALUES(true,'seed:matic',996,$1,996,$1,$2)").bind(format!("0x{:064x}",996)).bind(start+2).execute(pool).await.unwrap();
     assert!(scan().await.unwrap().is_err());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM credits.shop_activity_progress WHERE source LIKE 'matic:%' OR source='seed:matic'").fetch_one(pool).await.unwrap(),0);
     height.store(1000, Ordering::SeqCst);
     assert!(scan().await.is_err());
     let pending: (i64, i64) = sqlx::query_as(
-        "SELECT position,seek_high FROM credits.shop_activity_progress WHERE source='seed:matic'",
+        "SELECT position,seek_height FROM credits.shop_activity_progress WHERE source='seed:matic'",
     )
     .fetch_one(pool)
     .await
@@ -3009,17 +3017,32 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
     height.store(1005, Ordering::SeqCst);
     assert!(scan().await.unwrap().is_err());
     let saved: (i64, i64) = sqlx::query_as(
-        "SELECT seek_low,seek_high FROM credits.shop_activity_progress WHERE source='seed:matic'",
+        "SELECT position,seek_height FROM credits.shop_activity_progress WHERE source='seed:matic'",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(saved, (-1, 1000));
+    assert_eq!(saved, (1000, 1000));
     height.store(1010, Ordering::SeqCst);
-    test_support::publish(pool, ChainNet::Matic, 610).await;
+    test_support::publish(pool, ChainNet::Matic, 1000).await;
     scan().await.unwrap().unwrap();
     let rows:Vec<i64>=sqlx::query_scalar("SELECT position FROM credits.shop_activity_progress WHERE source LIKE 'matic:%' ORDER BY source").fetch_all(pool).await.unwrap();
-    assert_eq!(rows, [599, 610, 610]);
+    assert_eq!(rows, [994, 1000, 1000]);
+    let newer = simulated_live(start + 1);
+    handoff(pool, &newer, start + 800).await.unwrap();
+    height.store(1395, Ordering::SeqCst);
+    for round in 1..=7 {
+        chain::scan(pool, &newer, ChainNet::Matic, &rpc, start + 1)
+            .await
+            .unwrap();
+        let cursor: Option<i64> = sqlx::query_scalar(
+            "SELECT position FROM credits.shop_activity_progress WHERE source='matic:collection'",
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        assert_eq!(cursor, (round == 7).then_some(995));
+    }
     task.abort();
     db.drop().await;
 }

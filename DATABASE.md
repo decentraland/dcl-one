@@ -6402,10 +6402,12 @@ unchanged across ordinary restarts. The writer commits the epoch before
 starting either job. A stale new, future or regressing activation fails
 startup. Each network starts at the last finalized block strictly before
 activation. A private search row records the first finalized header
-before any numbered probe. The block cadence gives a first guess only.
-Each probe checks the anchor, finality and neighboring timestamps together
-before narrowing the saved interval or installing the lane cursors. A
-failed validation never advances a bound. Drain all old senders before activation. In
+before any numbered probe. The initial scan follows every parent hash
+from that anchor until the first earlier block. Each of at most eight
+rounds per tick reads up to eight ancestors and checks the anchor and
+finality. The next required height, hash and timestamp bound survive
+timeouts. Missing or inconsistent links cannot publish lane cursors.
+Drain all old senders before activation. In
 the overlap window, reconcile failed or possibly attempted pending posts,
 sent grouped settlements, sent expiry episodes and old-format grants or reversals first. These
 conditions block a new handoff. A confirmed legacy pack remains part of

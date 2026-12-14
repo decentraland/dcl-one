@@ -14,6 +14,7 @@ use crate::market::{
 use alloy_primitives::{U256, keccak256};
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
+use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool};
 use std::collections::{BTreeMap, HashSet};
@@ -614,16 +615,16 @@ pub(super) async fn rows(
         .await?)
 }
 
-// The cursor is exclusive. A saved interval only guides the next probe.
-// Publish only after proving consecutive timestamps straddle activation
-// on the same finalized branch, including ties at the boundary.
+// The only public cursor is the strict predecessor. A checkpoint keeps
+// the pinned finalized height/hash and the next required ancestor. A
+// linked pair from another fork cannot satisfy this chain of hashes.
 #[derive(FromRow)]
 struct Search {
     anchor: i64,
     hash: String,
-    low: i64,
-    high: i64,
-    hint: Option<i64>,
+    height: i64,
+    expected: String,
+    latest: i64,
 }
 
 async fn checked_tip(
@@ -635,56 +636,94 @@ async fn checked_tip(
     Ok(tip?)
 }
 
-// Read one copy of each requested height. Refuse an inconsistent
-// parent link even when both timestamps look plausible in isolation.
+impl Search {
+    // All headers consumed in this step must connect to the previous
+    // step. Never treat a missing link as proof of the next height.
+    fn consume(
+        &mut self,
+        header: &crate::chain_index::rpc::BlockHeader,
+        parent: Option<&str>,
+        start: i64,
+    ) -> Result<Option<i64>> {
+        ensure!(
+            i64::try_from(header.number)? == self.height
+                && header.hash.eq_ignore_ascii_case(&self.expected)
+                && header.timestamp <= self.latest,
+            "inconsistent Shop ancestor"
+        );
+        if header.timestamp < start {
+            return Ok(Some(self.height));
+        }
+        if self.height == 0 {
+            return Ok(Some(-1));
+        }
+        self.expected = parent.context("missing Shop ancestor link")?.to_owned();
+        self.height -= 1;
+        self.latest = header.timestamp;
+        Ok(None)
+    }
+}
+
+enum SearchStep {
+    Changed,
+    Continue,
+    Found { through: i64, before: i64 },
+}
+
+// One bounded round of numbered reads, with no transaction open. Always
+// verify the original anchor, including when finality has advanced.
 async fn search_round(
     rpc: &Rpc<'_>,
     net: ChainNet,
-    search: &Search,
-    s: &Settings,
-    probe: i64,
-    next: i64,
-) -> Result<(i64, bool, bool, bool)> {
-    let optional = |height: i64, needed: bool| async move {
-        if !needed {
-            return Ok::<_, anyhow::Error>(None);
-        }
-        Ok(Some(
-            rpc.block_header_with_parent(u64::try_from(height)?).await?,
-        ))
-    };
-    let (tip, anchor, left, right) = tokio::join!(
+    search: &mut Search,
+    start: i64,
+) -> Result<SearchStep> {
+    let anchor = u64::try_from(search.anchor)?;
+    let height = u64::try_from(search.height)?;
+    let count = if search.latest < start { 0 } else { 8 };
+    let numbers = (0..=height).rev().filter(|n| *n != anchor).take(count);
+    // Prefetch concurrently, but never wait on a speculative request
+    // below the first strictly earlier block.
+    let mut reads: stream::FuturesOrdered<_> =
+        numbers.map(|n| rpc.block_header_with_parent(n)).collect();
+    let (tip, pinned, next) = tokio::join!(
         checked_tip(rpc, net),
-        rpc.block_header_with_parent(u64::try_from(search.anchor)?),
-        optional(probe, probe >= 0 && probe != search.anchor),
-        optional(next, next != search.anchor)
+        rpc.block_header_with_parent(anchor),
+        reads.next()
     );
-    let ((tip, parent), anchor, left, right) = (tip?, anchor?, left?, right?);
-    let left = left.as_ref().unwrap_or(&anchor);
-    let right = right.as_ref().unwrap_or(&anchor);
-    let height = i64::try_from(tip.number)?;
-    let linked = |parent: &str, child: &Option<String>| {
-        child
-            .as_ref()
-            .is_none_or(|hash| hash.eq_ignore_ascii_case(parent))
-    };
-    let same = anchor.0.hash == search.hash
-        && height >= search.anchor
-        && (height != search.anchor
-            || (tip == anchor.0
-                && !matches!((&parent,&anchor.1),(Some(a),Some(b)) if !a.eq_ignore_ascii_case(b))))
-        && (height - search.anchor != 1 || linked(&anchor.0.hash, &parent))
-        && tip.timestamp >= anchor.0.timestamp
-        && anchor.0.timestamp >= right.0.timestamp
-        && (probe < 0 || next == probe || linked(&left.0.hash, &right.1))
-        && (search.anchor - next != 1 || linked(&right.0.hash, &anchor.1))
-        && (probe < 0 || left.0.timestamp <= right.0.timestamp);
-    let earlier = probe < 0 || left.0.timestamp < s.activation;
-    let found = earlier && (right.0.timestamp >= s.activation || probe == search.anchor);
-    Ok((height, same, earlier, found))
+    let (tip, tip_parent) = tip?;
+    let (pinned, parent) = pinned?;
+    if !(tip.number >= anchor
+        && tip.timestamp >= pinned.timestamp
+        && pinned.hash == search.hash
+        && (tip.number != anchor || (tip == pinned && tip_parent == parent))
+        && (tip.number - anchor != 1
+            || tip_parent
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&pinned.hash))))
+    {
+        return Ok(SearchStep::Changed);
+    }
+    let through = i64::try_from(tip.number)?;
+    let first = (height == anchor).then_some(Ok((pinned, parent)));
+    let mut headers = stream::iter(first.into_iter().chain(next)).chain(reads);
+    while let Some(result) = headers.next().await {
+        let (header, parent) = result?;
+        match search.consume(&header, parent.as_deref(), start) {
+            Ok(Some(before)) => return Ok(SearchStep::Found { through, before }),
+            Ok(None) => (),
+            Err(_) => return Ok(SearchStep::Changed),
+        }
+    }
+    Ok(SearchStep::Continue)
 }
 
-async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> Result<i64> {
+async fn live_tip(
+    pool: &PgPool,
+    s: &Settings,
+    net: ChainNet,
+    rpc: &Rpc<'_>,
+) -> Result<Option<i64>> {
     let keys = ["sale", "raw", "collection"].map(|lane| format!("{}:{lane}", net.db_name()));
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM credits.shop_activity_progress WHERE live AND source=ANY($1)",
@@ -693,11 +732,11 @@ async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> 
     .fetch_one(pool)
     .await?;
     if count == 3 {
-        return Ok(i64::try_from(checked_tip(rpc, net).await?.0.number)?);
+        return Ok(Some(i64::try_from(checked_tip(rpc, net).await?.0.number)?));
     }
     let key = format!("seed:{}", net.db_name());
     let saved=sqlx::query_as::<_,Search>(
-        "SELECT position AS anchor,revision AS hash,seek_low AS low,seek_high AS high,seek_hint AS hint
+        "SELECT position AS anchor,revision AS hash,seek_height AS height,seek_hash AS expected,seek_time AS latest
          FROM credits.shop_activity_progress WHERE live AND source=$1
            AND EXISTS(SELECT FROM credits.shop_activity_progress WHERE live AND source='epoch' AND position=$2)")
         .bind(&key).bind(s.activation).fetch_optional(pool).await?;
@@ -706,90 +745,70 @@ async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> 
     } else {
         let (tip, _) = checked_tip(rpc, net).await?;
         let anchor = i64::try_from(tip.number)?;
-        // Cadence affects the first guess only. Even a single successful
-        // header per tick advances the search. No guessed block is served.
-        let seconds = if net == ChainNet::Matic { 2 } else { 12 };
-        let lag = tip.timestamp.saturating_sub(s.activation);
-        let hint = if lag < 0 {
-            anchor
-        } else {
-            (anchor - lag / seconds - 1).max(-1)
-        };
         let mut tx = pool.begin().await?;
         super::ledger::fence(&mut tx, s).await?;
-        let inserted=sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_low,seek_high,seek_hint)
-            VALUES(true,$1,$2,$3,-1,$2,$4) ON CONFLICT DO NOTHING")
-            .bind(&key).bind(anchor).bind(&tip.hash).bind(hint).execute(&mut *tx).await?;
+        let inserted=sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_height,seek_hash,seek_time)
+            VALUES(true,$1,$2,$3,$2,$3,$4) ON CONFLICT DO NOTHING")
+            .bind(&key).bind(anchor).bind(&tip.hash).bind(tip.timestamp).execute(&mut *tx).await?;
         ensure!(inserted.rows_affected() == 1, "concurrent Shop search");
         tx.commit().await?;
         Search {
             anchor,
-            hash: tip.hash,
-            low: -1,
-            high: anchor,
-            hint: Some(hint),
+            hash: tip.hash.clone(),
+            height: anchor,
+            expected: tip.hash,
+            latest: tip.timestamp,
         }
     };
-    loop {
-        let probe = search.hint.take().unwrap_or_else(|| {
-            if search.high == 0 {
-                -1
-            } else {
-                search.low.midpoint(search.high)
-            }
-        });
-        let next = (probe.saturating_add(1)).min(search.anchor);
-        // Keep all prerequisites within one header round trip. A failed
-        // read cannot persist any narrower interval, including on resume.
-        let (height, same, earlier, found) =
-            search_round(rpc, net, &search, s, probe, next).await?;
-        let valid = same
-            && (found
-                || (earlier && next < search.high)
-                || (!earlier && probe > search.low && probe < search.high));
+    for _ in 0..8 {
+        let from = search.height;
+        let step = search_round(rpc, net, &mut search, s.activation).await?;
         let mut tx = pool.begin().await?;
         super::ledger::fence(&mut tx, s).await?;
-        if !valid || found {
+        if !matches!(step, SearchStep::Continue) {
             let removed = sqlx::query(
                 "DELETE FROM credits.shop_activity_progress WHERE live AND source=$1
-                    AND position=$2 AND revision=$3 AND seek_low=$4 AND seek_high=$5",
+                    AND position=$2 AND revision=$3 AND seek_height=$4",
             )
             .bind(&key)
             .bind(search.anchor)
             .bind(&search.hash)
-            .bind(search.low)
-            .bind(search.high)
+            .bind(from)
             .execute(&mut *tx)
             .await?;
             ensure!(removed.rows_affected() == 1, "concurrent Shop search");
-            if valid {
-                sqlx::query(
-                    "INSERT INTO credits.shop_activity_progress(live,source,position)
+            let SearchStep::Found { through, before } = step else {
+                tx.commit().await?;
+                anyhow::bail!("inconsistent or incomplete ancestry at Shop activation");
+            };
+            sqlx::query(
+                "INSERT INTO credits.shop_activity_progress(live,source,position)
                      SELECT true,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
-                )
-                .bind(&keys[..])
-                .bind(probe)
-                .execute(&mut *tx)
-                .await?;
-            }
+            )
+            .bind(&keys[..])
+            .bind(before)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
-            ensure!(valid, "finalized branch changed during Shop handoff");
-            return Ok(height);
+            return Ok(Some(through));
         }
-        let (low, high) = if earlier {
-            (next, search.high)
-        } else {
-            (search.low, probe)
-        };
-        let advanced=sqlx::query("UPDATE credits.shop_activity_progress SET seek_low=$6,seek_high=$7,seek_hint=NULL
-            WHERE live AND source=$1 AND position=$2 AND revision=$3 AND seek_low=$4 AND seek_high=$5")
-            .bind(&key).bind(search.anchor).bind(&search.hash).bind(search.low).bind(search.high)
-            .bind(low).bind(high).execute(&mut *tx).await?;
+        let advanced = sqlx::query(
+            "UPDATE credits.shop_activity_progress SET seek_height=$5,seek_hash=$6,seek_time=$7
+            WHERE live AND source=$1 AND position=$2 AND revision=$3 AND seek_height=$4",
+        )
+        .bind(&key)
+        .bind(search.anchor)
+        .bind(&search.hash)
+        .bind(from)
+        .bind(search.height)
+        .bind(&search.expected)
+        .bind(search.latest)
+        .execute(&mut *tx)
+        .await?;
         ensure!(advanced.rows_affected() == 1, "concurrent Shop search");
         tx.commit().await?;
-        search.low = low;
-        search.high = high;
     }
+    Ok(None)
 }
 
 pub(super) async fn scan(
@@ -801,7 +820,10 @@ pub(super) async fn scan(
 ) -> Result<()> {
     let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
-        live_tip(pool, s, net, rpc).await?
+        let Some(tip) = live_tip(pool, s, net, rpc).await? else {
+            return Ok(());
+        };
+        tip
     } else {
         i64::try_from(checked_tip(rpc, net).await?.0.number)?
     };
