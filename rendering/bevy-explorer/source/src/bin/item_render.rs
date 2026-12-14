@@ -107,6 +107,7 @@ use common::{
         AppConfig, EmoteCommand, EmoteMask, GraphicsSettings, PrimaryCamera, SceneImposterBake,
     },
     sync::MutexExt,
+    util::DespawnWith,
 };
 use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
@@ -1017,12 +1018,7 @@ fn drive(
 }
 
 fn end_unit(commands: &mut Commands, unit: Unit) {
-    for shot in &unit.shots {
-        commands.entity(shot.camera).despawn();
-    }
-    for (camera, ..) in &unit.probes {
-        commands.entity(*camera).despawn();
-    }
+    // the shot and probe cameras follow it (`DespawnWith`)
     commands.entity(unit.booth.camera).despawn();
     // the booth's avatar goes once its last handle drops (`clean_booths`)
 }
@@ -1313,6 +1309,7 @@ fn start_unit(
         1.0,
         stage3d.config.graphics.ambient_brightness,
     );
+    let owner = booth.camera;
     let camera =
         |commands: &mut Commands, target: Handle<Image>, transform: Transform, frame: f32| {
             commands
@@ -1334,6 +1331,7 @@ fn start_unit(
                     },
                     layer.clone(),
                     transform,
+                    DespawnWith(owner),
                 ))
                 .id()
         };
