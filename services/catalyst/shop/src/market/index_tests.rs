@@ -11636,7 +11636,7 @@ mod supervisor {
     use super::*;
     use crate::jobs::{JobState, Jobs, LeaseSettings, PeriodicCfg};
     use crate::market::chain_group;
-    use crate::market::chain_jobs::{self, MakeIndex, Projection, Supervisor};
+    use crate::market::chain_jobs::{self, MakeIndex, NetworkConfig, Projection};
     use std::time::Duration;
 
     /// A real index with hooks: a fold that waits for `fold_gate` (counting
@@ -11872,8 +11872,8 @@ mod supervisor {
         }
     }
 
-    fn supervisor(st: &SharedState, net: ChainNet, projections: Vec<Projection>) -> Supervisor {
-        Supervisor {
+    fn supervisor(st: &SharedState, net: ChainNet, projections: Vec<Projection>) -> NetworkConfig {
+        NetworkConfig {
             name: chain_jobs::job_name(net),
             pool: st.pool.clone(),
             http: st.http.clone(),
