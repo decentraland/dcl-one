@@ -922,8 +922,22 @@ Expectations:
   deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused) and `mockphotos=<n>` (the reel's
   size, up to 1000).
+- **Notices** (`reelToast`, and the batch's own delete and download notices): each replaced in place.
+  While the full Gallery page is open a notice's centre sits on the middle of the header band (104px
+  down); while a photo is open, 44px under the top of the photo and on the photo's middle, which is
+  240px left of the screen's while the info panel is shown. The surface on top says where
+  (`placeReelToasts`, read against the popup order when the notice shows): the lobby's compact Gallery
+  and the passport's Photos tab name none, and a passport or a dialog over the Gallery or over an
+  opened photo hides the place under it, so those notices join the stack at the top of the screen
+  (`ToastOptions.at`, `design/Toast.tsx`). Notices placed on one row stack under its first, 8px apart,
+  as the stack at the top does. A notice already up stays where it was shown, and one that changes
+  place keeps its element, so it is not announced again.
+- **The opened photo's info panel** opens as it was last left, shown or hidden, until the page
+  reloads (`photoInfoPanel.ts`).
 - Tests: in `library/ui/apps/hud/test/`, `hosted/gallery.test.tsx` (the session calls),
   `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions, selecting),
+  `photoDetail.test.tsx` (the opened photo), `toastHost.test.tsx` (placed notices and their rows),
+  `reelActions.test.ts` (whose place a notice takes),
   `profile.passport.test.tsx` (passport photos), `reelGrid.test.tsx` (rows, virtualization, menu
   placement, selection mode), `reelList.test.tsx` (batch removal and Select all), `reelBatch.test.ts`
   (the batch delete and zip download) and `zipStore.test.ts` (the zip writer);
