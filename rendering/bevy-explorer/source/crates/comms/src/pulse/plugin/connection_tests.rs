@@ -2525,6 +2525,8 @@ fn app_sending_the_player() -> (App, PulseDriverChannels) {
     session.state = Connection::Established;
     app.insert_resource(session)
         .insert_resource(realm(HOME))
+        .init_resource::<SilenceProbeBudget>()
+        .add_event::<SilenceProbe>()
         .add_event::<PlayerTeleported>();
     // The drain in `Update`, as the plugin runs it.
     app.add_systems(Update, drain_pulse_outbox);

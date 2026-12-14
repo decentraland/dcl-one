@@ -343,7 +343,7 @@ fn add_replica_systems(app: &mut App) {
         .add_systems(
             PostUpdate,
             gizmos::trace_ghost
-                .after(TransformSystem::TransformPropagate)
+                .after(PostUpdateSets::Broadcast)
                 .run_if(running),
         )
         .add_systems(Last, record_frame.run_if(running));
