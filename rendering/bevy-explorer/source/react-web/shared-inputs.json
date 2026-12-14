@@ -9729,6 +9729,18 @@
       "path": "library/ui/apps/sites/legal",
       "entries": [
         {
+          "name": "BountyPage.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "BountyPage.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "BountyPage.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "LegalIcon.tsx",
           "kind": "regular"
         },
@@ -21444,7 +21456,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6f101b55ebf5f452b16c6548dd2b4136463146a0e6a28d8ba082689f124f9e13"
+      "sha256": "167b14115531c5b0c8408b2ed393f33a2b00e2cf7d2bfcd8227e2124462e0822"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21489,6 +21501,14 @@
     {
       "path": "library/ui/apps/sites/jump/JumpPage.tsx",
       "sha256": "eadb927983432a77a2d094a43234e15401252ebfb78c4785422e9fc164852900"
+    },
+    {
+      "path": "library/ui/apps/sites/legal/BountyPage.module.css",
+      "sha256": "13d3d9955149e0e9996724cec7d09d6222573d6a9415fd213c27e8478c5ba625"
+    },
+    {
+      "path": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "sha256": "af82bf1d183480d3862af3ff6fbce857e2394b0d8174362c62ea37edf2394c24"
     },
     {
       "path": "library/ui/apps/sites/legal/LegalIcon.tsx",
@@ -22800,11 +22820,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "323395280c13c7b7d621a0fe388fffd4890f77b8022c7fddcfe1304a535370ea"
+      "sha256": "ec6ca66554474e38e0e51a29ecf87dddd8e33793250b98ba03db229a8e11df04"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "28ce26ed6b092ddc24e4814d0cd64cc25251220e7908bea904eb4eed7f7ded6a"
+      "sha256": "e65f70a400bf85825e57191e64ec30098eb991e5dae8086fa69a06c335096b4a"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
@@ -80340,6 +80360,21 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/legal/LegalPageLayout.tsx",
       "kind": "native:runtime"
     },
@@ -81206,6 +81241,81 @@
     {
       "from": "library/ui/apps/sites/jump/JumpPage.tsx",
       "to": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/apps/sites/legal/BountyPage.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/apps/sites/legal/BountyPage.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/apps/sites/legal/BountyPage.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Tabs/Tabs.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Tabs/Tabs.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Tabs/Tabs.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/legal/BountyPage.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -96691,6 +96801,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/jump/JumpPage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/legal/BountyPage.tsx",
       "kind": "type"
     },
     {

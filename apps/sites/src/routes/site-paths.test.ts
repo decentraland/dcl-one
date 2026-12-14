@@ -21,6 +21,10 @@ beforeAll(async () => {
 const served = (path: string) => matchRoutes(routes, path)?.at(-1)?.route.id ?? null;
 
 describe("Sites paths", () => {
+  it("serves the bounty reference at /bounty", () => {
+    expect(served("/bounty")).toBe("routes/bounty.tsx");
+  });
+
   describe("when scanning files alongside event authoring routes", () => {
     it("should exclude the browser-only editor fixture", () => {
       expect(served("/events/new-event/editor-actions/browser")).toBeNull();
