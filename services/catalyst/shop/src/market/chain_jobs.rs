@@ -164,6 +164,7 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
+pub(super) mod gate;
 mod registration;
 
 /// A fresh index for each lease acquisition.
@@ -181,8 +182,8 @@ pub struct NetworkConfig {
     pub cooldowns: crate::chain_index::rpc::Cooldowns,
     pub settings: IndexSettings,
     pub projections: Vec<Projection>,
-    /// Maximum wait for a solo gate or each projection-specific step in
-    /// a shared walk (gate, opening, filters, commit).
+    /// Maximum idle time for a solo gate (five times this for the whole
+    /// gate) and fixed limit per shared step (gate, opening, filters, commit).
     pub member_deadline: Duration,
     /// Maximum wait across all idle closes of a shared walk.
     pub post_fold_wait: Duration,
@@ -1352,15 +1353,7 @@ async fn attempt(
         if let Some(gate) = &projection.gate {
             // Bound admission only. A stuck gate must leave its slot free
             // to retry, including when a shared walk falls back to solo.
-            let Ok(verdict) = tokio::time::timeout(network_config.member_deadline, gate()).await
-            else {
-                let error = anyhow::anyhow!(
-                    "solo gate overran the member deadline of {:?}",
-                    network_config.member_deadline
-                );
-                return (Attempt::Ran(Err(error)), None, false);
-            };
-            match verdict {
+            match gate::solo(network_config.member_deadline, gate()).await {
                 Ok(Some(why)) => return (Attempt::Waiting(why), None, false),
                 Ok(None) => {}
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
