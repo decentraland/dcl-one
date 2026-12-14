@@ -671,17 +671,16 @@ pub fn load_cloud_strips(asset_server: &AssetServer) -> CloudStrips {
     }))
 }
 
-// A handle can resolve to an Image without CPU pixels. Never advertise an array
-// layer to wgpu until the corresponding data is present and matches its descriptor.
+// Each strip must match the first layer and supply exactly width × height × bytes per pixel.
 fn cloud_strip_bytes(layers: &[&Image]) -> Option<Vec<u8>> {
     let desc = &layers.first()?.texture_descriptor;
     let size = desc.size;
-    if desc.format != TextureFormat::Rgba8Unorm || size.depth_or_array_layers != 1 {
+    if desc.format.block_dimensions() != (1, 1) || size.depth_or_array_layers != 1 {
         return None;
     }
     let bytes = (size.width as usize)
         .checked_mul(size.height as usize)?
-        .checked_mul(4)?;
+        .checked_mul(desc.format.block_copy_size(None)? as usize)?;
     if bytes == 0
         || layers.iter().any(|layer| {
             let d = &layer.texture_descriptor;
@@ -717,7 +716,8 @@ pub fn stack_cloud_strips(
         return;
     };
     let Some(data) = cloud_strip_bytes(&layers) else {
-        // Keep the individual handles and retry on the next update.
+        error!("Invalid embedded cloud strips: expected matching single-mip images with complete pixel data. Disabling clouds.");
+        commands.remove_resource::<CloudStrips>();
         return;
     };
     let mut stacked = Image::new(
@@ -913,34 +913,72 @@ mod tests {
     const NORTH: usize = 4;
     const CENTRE: usize = SIZE / 2;
 
-    #[test]
-    fn cloud_strip_upload_needs_every_rgba_layer() {
-        let mut strip = Image::new_fill(
+    fn strip() -> Image {
+        Image::new_fill(
             Extent3d {
-                width: 1024,
-                height: 128,
+                width: 4,
+                height: 2,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
-            &[0, 1, 2, 3],
-            TextureFormat::Rgba8Unorm,
+            &[1],
+            TextureFormat::R8Unorm,
             RenderAssetUsages::MAIN_WORLD,
-        );
-        let mut pending = strip.clone();
-        pending.data = None;
-        assert!(cloud_strip_bytes(&[&strip, &pending, &pending]).is_none());
-        assert!(cloud_strip_bytes(&[&strip, &pending, &strip]).is_none());
-        pending.data = strip.data.clone();
-        assert_eq!(
-            cloud_strip_bytes(&[&strip, &pending, &strip])
-                .unwrap()
-                .len(),
-            3 * 524288
-        );
-        pending.data.as_mut().unwrap().pop();
-        assert!(cloud_strip_bytes(&[&strip, &pending, &strip]).is_none());
-        strip.texture_descriptor.size.width /= 2;
-        assert!(cloud_strip_bytes(&[&strip, &strip, &strip]).is_none());
+        )
+    }
+
+    #[test]
+    fn cloud_strips_require_matching_descriptors_and_complete_pixels() {
+        let first = strip();
+        let stack = |other: &Image| cloud_strip_bytes(&[&first, other, &first]);
+        let mut second = strip();
+        second.data = Some(vec![2; 8]);
+        assert_eq!(stack(&second).unwrap(), [[1; 8], [2; 8], [1; 8]].concat());
+
+        let rejects = |change: fn(&mut Image)| {
+            let mut other = strip();
+            change(&mut other);
+            assert!(stack(&other).is_none());
+        };
+        rejects(|image| image.data = Some(vec![1; 7]));
+        rejects(|image| image.texture_descriptor.format = TextureFormat::R8Snorm);
+        rejects(|image| image.texture_descriptor.mip_level_count = 2);
+        rejects(|image| image.texture_descriptor.size.depth_or_array_layers = 2);
+        rejects(|image| {
+            image.texture_descriptor.size.width = 2;
+            image.texture_descriptor.size.height = 4;
+        });
+    }
+
+    #[test]
+    fn cloud_setup_waits_for_loading_but_stops_on_invalid_pixels() {
+        let mut app = App::new();
+        let mut images = Assets::<Image>::default();
+        let pending = images.reserve_handle();
+        let strips = CloudStrips([images.add(strip()), pending.clone(), images.add(strip())]);
+        app.insert_resource(images)
+            .insert_resource(strips)
+            .insert_resource(AtmosphereModel::new(StylizedSky::default()))
+            .add_systems(
+                Update,
+                stack_cloud_strips.run_if(resource_exists::<CloudStrips>),
+            );
+        app.update();
+        assert!(app.world().contains_resource::<CloudStrips>());
+
+        let mut invalid = strip();
+        invalid.data = None;
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(pending.id(), invalid);
+        app.update();
+        assert!(!app.world().contains_resource::<CloudStrips>());
+        let sky = app
+            .world()
+            .resource::<AtmosphereModel>()
+            .to_ref::<StylizedSky>()
+            .unwrap();
+        assert_eq!(sky.clouds, Handle::default());
     }
 
     #[test]
