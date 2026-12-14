@@ -19,16 +19,19 @@ def records(lines):
         elif not line.lstrip().startswith("{"):
             continue
         try:
-            event, _ = json.JSONDecoder().raw_decode(line.strip())
+            payload = line.strip()
+            event, end = json.JSONDecoder().raw_decode(payload)
         except ValueError as err:
             if marked:
                 raise ValueError(f"Invalid observation at line {number}") from err
             continue
         if not marked and not (
-                isinstance(event, dict) and event.get("kind") in ("attempt", "accepted")
-                and {"scope", "replica", "filter", "seq"} <= event.keys()):
+                isinstance(event, dict)
+                and {"kind", "scope", "replica", "filter", "seq"} <= event.keys()):
             continue
         try:
+            if not marked and end != len(payload):
+                raise ValueError
             if not isinstance(event, dict) or event["kind"] not in ("attempt", "accepted"):
                 raise ValueError
             keys = ["seq", "first", "last", "at_ms"]
@@ -54,8 +57,6 @@ def records(lines):
                        for k in ("replica", "network", "scope")):
                 raise ValueError
         except (ValueError, KeyError, TypeError) as err:
-            if not marked:
-                continue
             raise ValueError(f"Invalid observation at line {number}") from err
         yield event
 

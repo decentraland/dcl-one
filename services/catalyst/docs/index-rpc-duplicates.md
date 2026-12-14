@@ -80,8 +80,11 @@ limited to 66 bytes and each filter to four topic positions. The analyzer remove
 delivery by scope, replica, observer start time (`boot` in Unix milliseconds)
 and sequence. A restart can reuse a replica label. Reports count distinct
 process lifetimes, so a cross-replica match can span a restart. Older exports
-without `boot` need unique labels per start. Unmarked lines are ignored unless they contain a valid observation. Malformed marked records or conflicting sequence numbers within
-one lifetime invalidate the capture.
+without `boot` need unique labels per start. Unmarked JSON objects with `kind`,
+`scope`, `replica`, `filter` and `seq` are observations. Other unmarked
+lines are ignored. Invalid observations (marked or identified by those
+fields) and conflicting sequence numbers within one lifetime invalidate
+the capture. The analyzer reports the line number of a malformed record.
 
 A request match is an opportunity to investigate. It can include simultaneous
 work, divergent branches, uncommitted results or responses that cannot be

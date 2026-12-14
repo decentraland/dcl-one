@@ -66,9 +66,17 @@ class TestDuplicateReads(unittest.TestCase):
         lines = ["{ not json }", "{", '{"kind":"attempt"}',
                  "2026-12-14T00:00:00Z INFO catalyst_chain_index::observe: "
                  "index_rpc_observation " + json.dumps(event(0))]
-        self.assertEqual(list(tool["records"](lines + [json.dumps(event(2, ordinal=0))])), [event(0)])
+        self.assertEqual(list(tool["records"](lines)), [event(0)])
         with self.assertRaisesRegex(ValueError, "line 5"):
             list(tool["records"](lines + ["index_rpc_observation {"]))
+
+    def test_unmarked_observations_with_bad_fields_fail_instead_of_undercounting(self):
+        for fields in [dict(ordinal=0), dict(filter="x"), dict(at_ms=1.5),
+                       dict(kind="unknown"), dict(logs=False)]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "line 2"):
+                list(tool["records"]([json.dumps(event(1)), json.dumps(event(2, **fields))]))
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            list(tool["records"]([json.dumps(event(1)) + " trailing data"]))
 
     def test_successful_retry_can_match_at_ttl_boundary_only_once_per_request(self):
         row = analyze(event(0, ordinal=2), event(1, "b", at_ms=100),
