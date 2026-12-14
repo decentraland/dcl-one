@@ -753,11 +753,12 @@ where that dialog won't open. Expectations:
   holding the item (alone, or as one of a cart's lines) and still settling opens nothing new: the shell shows its
   dialog again over the passport, and the passport follows the operation the shell answered with, so its Go to
   backpack goes where BUY's would, while the Shop's page, if mounted, still lets go of what the cart bought. A
-  checkout of several parts says Go to backpack on its last part only: the passport hears it when the item is in that
-  part, and otherwise the Shop's page takes it if mounted (with only the passport, the dialog just closes). The host refusing the purchase opens the Shop on the item, as VIEW does,
+  checkout of several parts says Go to backpack once, on its last part, naming all its parts: the passport takes it
+  whichever part holds the item, with the Shop open or not. The host refusing the purchase opens the Shop on the item, as VIEW does,
   unless the passport closed or another popup opened over it while the shell answered. A purchase started again from
   the dialog (TRY AGAIN, a changed price) is followed on to its Go to backpack; one cancelled or failed, or a passport
-  closed, is no longer followed, and its Go to backpack, if any, is the Shop's.
+  closed, is no longer followed, and its Go to backpack, if any, is the Shop's. A TRY AGAIN the browser can't start
+  (its locks refuse the fresh purchase) says it can't run here, with only CLOSE, and the next BUY opens as usual.
 - **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) open in the
   in-world Shop; any other listed item's BUY or VIEW is its web link.
 - **The Shop takes it while rendering**, on its catalogue (Wearables, or Emotes for an emote), reads the urn's own
