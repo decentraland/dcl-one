@@ -4,7 +4,7 @@ Assets package for the Decentraland Playground.
 
 ## Overview
 
-This package contains the browser bundle of the SDK built for the Decentraland Playground, a web IDE for writing and previewing scenes. The Playground is not hosted, and this package is built and tested with the SDK but not published.
+This package contains the browser bundle of the SDK built for the Decentraland Playground, a web IDE for writing and previewing scenes. The Playground is not hosted. This repository builds and tests the package with the SDK but does not publish it; the versions on npm were published from `decentraland/js-sdk-toolchain`.
 
 ## Development
 
