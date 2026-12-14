@@ -453,6 +453,10 @@ pub struct SceneDrivenAnimationRequest {
     // The scene is a startup portable, as the movement scene is, so the clip's file name says the
     // avatar's motion (`ClipMotion::of_clip`). False for remote requests.
     pub movement_scene: bool,
+    // The clip and sounds play here but go out to no other player: their scene is served by a local
+    // dev server, whose `b64-` hashes hold each file's path on this machine, and the player has
+    // not allowed `PermissionType::SendLocalFilePaths` for it. False for remote requests.
+    pub withheld: bool,
 }
 
 /// The request as this client plays it, wherever it came from (a scene, another player), and as
@@ -2550,6 +2554,7 @@ impl PermissionStrings for PermissionType {
             PermissionType::OpenUrl => "Open Url",
             PermissionType::CopyToClipboard => "Copy to Clipboard",
             PermissionType::OpenExplorerUi => "Open Explorer Menu or Item Purchase",
+            PermissionType::SendLocalFilePaths => "Send Local File Paths",
         }
     }
 
@@ -2610,6 +2615,9 @@ impl PermissionStrings for PermissionType {
             PermissionType::OpenExplorerUi => {
                 "open an explorer menu panel (map, backpack, settings, ...) or the purchase confirmation for an item"
             }
+            PermissionType::SendLocalFilePaths => {
+                "send other players the paths of its files on this computer, with the animations and sounds it plays on your avatar"
+            }
         }
     }
 
@@ -2634,6 +2642,9 @@ impl PermissionStrings for PermissionType {
             PermissionType::CopyToClipboard => "copying text into the clipboard",
             PermissionType::OpenExplorerUi => {
                 "opening an explorer menu panel or an item's purchase confirmation"
+            }
+            PermissionType::SendLocalFilePaths => {
+                "sending other players the paths of its files on this computer"
             }
         }
     }

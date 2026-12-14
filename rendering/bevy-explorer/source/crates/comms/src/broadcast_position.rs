@@ -150,6 +150,10 @@ impl PositionSender {
             ground_carry,
             over_pulse,
         } = frame;
+        // A withheld clip still sets the motion the wire animation says; nothing of the clip itself
+        // goes out.
+        let played_anim = scene_anim;
+        let scene_anim = scene_anim.filter(|anim| !anim.withheld);
         // What is sent as the velocity: the player's own with the ground's.
         let sent_velocity = dynamics.velocity + ground_carry;
         let last_anim = &mut self.last_anim;
@@ -174,7 +178,7 @@ impl PositionSender {
         // the jump count updates every frame, before the send pacing, so that a jump clip shorter
         // than the broadcast interval still counts
         let grounded = landed(dynamics.ground_height);
-        let motion = match scene_anim {
+        let motion = match played_anim {
             Some(anim) if anim.movement_scene => ClipMotion::of_clip(&anim.src),
             Some(anim) => ClipMotion::of_other_scene_clip(&anim.src),
             None => ClipMotion::of_move_kind(dynamics.move_kind),
@@ -576,6 +580,55 @@ pub(crate) mod tests {
         assert_eq!(animation.content_hash.as_deref(), Some("bafywalk"));
         assert_eq!(animation.sequence, Some(1));
         assert_eq!(animation.r#loop, Some(true));
+    }
+
+    /// a clip withheld from other players goes out on neither carrier, sounds and seek included,
+    /// while the motion it plays still sets the movement's animation
+    #[test]
+    fn a_withheld_clip_goes_out_as_its_motion_alone() {
+        let glide = SceneDrivenAnimationRequest {
+            src: "Gliding_AvatarForwardRig.glb".to_owned(),
+            movement_scene: true,
+            seek: Some(0.5),
+            sounds: vec!["bafywhoosh".to_owned()],
+            ..Default::default()
+        };
+        let withheld = SceneDrivenAnimationRequest {
+            withheld: true,
+            ..glide.clone()
+        };
+        let movement = |request| {
+            sent_packets(request, true)
+                .into_iter()
+                .find_map(|message| match message {
+                    rfc4::packet::Message::Movement(movement) => Some(movement),
+                    _ => None,
+                })
+                .expect("the movement goes out")
+        };
+
+        let shared = movement(glide);
+        assert!(shared.scene_driven_animation.is_some());
+        assert_eq!(
+            shared.glide_state,
+            rfc4::movement::GlideState::Gliding as i32,
+            "the clip says the glide"
+        );
+        assert_eq!(
+            movement(withheld.clone()),
+            rfc4::Movement {
+                scene_driven_animation: None,
+                ..shared
+            }
+        );
+
+        let sent = sent_packets(withheld, false);
+        assert!(
+            !sent
+                .iter()
+                .any(|message| matches!(message, rfc4::packet::Message::SceneDrivenAnimation(_))),
+            "{sent:?}"
+        );
     }
 
     /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,

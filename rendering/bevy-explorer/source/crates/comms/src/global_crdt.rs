@@ -1603,6 +1603,7 @@ fn scene_anim_request(
         seek: anim.playback_time,
         sounds: anim.sound_content_hashes,
         movement_scene: false,
+        withheld: false,
     })
 }
 

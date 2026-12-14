@@ -1028,6 +1028,9 @@ pub enum PermissionType {
     Websocket,
     OpenUrl,
     OpenExplorerUi,
+    /// Sending other players the clip and sounds a scene served by a local dev server plays on the
+    /// avatar: their `b64-` hashes hold each file's absolute path on this machine.
+    SendLocalFilePaths,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
