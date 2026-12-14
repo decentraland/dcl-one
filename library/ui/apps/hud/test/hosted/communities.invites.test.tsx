@@ -458,6 +458,40 @@ describe('the session’s invites and requests', () => {
     expect(h.session().communities.deleted).toBe('c2')
   })
 
+  const kept = (h: ReturnType<typeof renderSession>): void => {
+    const both = [community({ id: 'c2' }), community({ id: 'c3' })]
+    act(() => h.driver.emit({ kind: 'communities', communities: both }))
+    act(() => h.session().communities.loadBrowse(''))
+    act(() => h.driver.emit({ kind: 'communityBrowse', search: '', page: 1, communities: both, total: 2 }))
+    for (const c of both) act(() => h.driver.emit({ kind: 'community', community: c }))
+  }
+  const listedIn = (h: ReturnType<typeof renderSession>): { list: string[]; grid: string[]; total: number; cards: string[] } => {
+    const { list, browse, cards } = h.session().communities
+    return { list: list.map((c) => c.id), grid: browse.items.map((c) => c.id), total: browse.total, cards: Object.keys(cards) }
+  }
+
+  it.each(['community_deleted', 'community_deleted_content_violation'])('a %s notification takes the community out of My Communities, the grid and the cards', async (type) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    kept(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    const reads = h.driver.sentOf('getCommunities').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c2')] }))
+    expect(listedIn(h)).toEqual({ list: ['c3'], grid: ['c3'], total: 1, cards: ['c3'] })
+    expect(h.session().communities.deleted).toBe('c2')
+    expect(h.driver.sentOf('getCommunities')).toHaveLength(reads)
+  })
+
+  it('a deleted community leaves the lists with no card open and the Communities page closed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    kept(h)
+    expect(h.session().communities.open).toBe(false)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_deleted', 'c2')] }))
+    expect(listedIn(h)).toEqual({ list: ['c3'], grid: ['c3'], total: 1, cards: ['c3'] })
+    expect(h.session().communities.deleted).toBeNull()
+  })
+
   it('a sent join request shows on every copy of the community at once, and a cancel clears it', async () => {
     const h = renderSession()
     await enterAsGuest(h)
