@@ -21545,11 +21545,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
-      "sha256": "550c4a3d35fe983d90839b9b6bddcab886a28d467863648b5e8429afec14188d"
+      "sha256": "52b797e110e4d36c66e0580d99ad95f29f683686e70d36524b571c0a5ab9a4a8"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "sha256": "3988dea80fb8a76e5fb0d212d65718ef6b739399163603051d4285494251e25b"
+      "sha256": "a30e0556118743b48caeccf693195832584540876e9856eb6314094260474f7a"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
@@ -21561,7 +21561,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.module.css",
-      "sha256": "da9264308fe8c07ab5842a48465962af1864a20d4d6cfa58891f18bc70be3925"
+      "sha256": "0c69d36a0a4a0bd502d41b9475ce2b04965f71460ef1165bbe3bca25afc1ac09"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
@@ -22585,11 +22585,11 @@
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
-      "sha256": "56b3c706a8052da1cada47201917ef85050d48889aae99408e1268dc0413fead"
+      "sha256": "4d5410e2e7bbaca2baee7f27b2c49ea32521b2d21ec1e7b3bb4cc07632c8489d"
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
-      "sha256": "560ff1d93d6303f8c7fe365886fd2f8795fdd6098a458b10d55eedfd81b2d46e"
+      "sha256": "69b6d554f4bbf50104442ed60c6a2f7178f202d3147d063a7f76a2a18e4e9aa1"
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.module.css",
@@ -87623,21 +87623,6 @@
     },
     {
       "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
-      "to": "library/ui/apps/hud/assets/places/location.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
-      "to": "library/ui/apps/hud/assets/places/location.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
-      "to": "library/ui/apps/hud/assets/places/location.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "to": "library/ui/apps/hud/assets/places/visits.png",
       "kind": "native:runtime"
     },
@@ -87739,6 +87724,21 @@
     {
       "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {

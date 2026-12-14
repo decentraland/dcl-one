@@ -112,16 +112,16 @@ function JumpInModal({
           online={place.users}
           categoryIds={place.categories}
           visits={place.visits != null ? placesNumber.format(place.visits) : undefined}
-          likeRate={place.approval != null ? `${place.approval}%` : undefined}
+          likeRate={place.approval === undefined ? undefined : `${place.approval ?? '-'}%`}
           favorites={place.favorites != null ? placesNumber.format(place.favorites) : undefined}
           parcels={place.parcels}
           updated={Number.isFinite(updated) ? placesDate.format(updated) : undefined}
           location={place.coords}
           creator={
             place.creator && (
-              <p className={styles.creatorRow}>
-                <span>created by</span>
+              <p className={styles.creatorRow} style={{ color: place.creator.avatarBackground }}>
                 {avatar && <img className={styles.avatar} src={avatar} alt="" />}
+                <span>created by</span>
                 {onCreator ? (
                   <Button variant="inline" onClick={onCreator}>
                     {place.creator.name}

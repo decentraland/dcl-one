@@ -11,9 +11,13 @@ createRoot(document.getElementById('root')!).render(
       id: 'plaza',
       live: query.has('live'),
       title: 'Genesis Plaza',
+      approval: null,
+      visits: 0,
       coords: '0,0',
       description: query.has('long') ? 'Welcome '.repeat(260) : 'Welcome'
     }}
+    onLike={async () => {}}
+    onFavorite={async () => {}}
     livePlayers={7}
     mobile={mobile}
     jumpHref="/play?position=0,0"

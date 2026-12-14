@@ -203,6 +203,18 @@
   gap: var(--dcl-space-8);
 }
 
+[data-web] .rating {
+  /* Three equal actions and their two gaps share the row with Share. */
+  flex: 3 1 20px;
+  gap: 10px;
+}
+
+[data-web] .rating > button {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+}
+
 .ratingCounts {
   margin-right: auto;
   display: flex;
