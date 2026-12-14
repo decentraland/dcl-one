@@ -241,7 +241,7 @@ pub struct SocialConfig {
     #[arg(long, env = "RESTRICTED_NAMES", default_value = "")]
     pub restricted_names: String,
 
-    /// Base of community thumbnail URLs (old CDN_URL); default PUBLIC_URL. Emitted URLs carry
+    /// Base of community thumbnail URLs. Blank or unset uses PUBLIC_URL. Emitted URLs carry
     /// `?v=<hash>` and are long-cached: a caching CDN here must key on the `v` parameter only
     /// and strip other query parameters.
     #[arg(long, env = "COMMUNITIES_CDN_URL")]
@@ -772,8 +772,8 @@ pub struct SocialConfig {
     #[arg(long, env = "CATALYRST_BADGES_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_badges_admin_token: Option<String>,
 
-    /// The base every badge asset path resolves against; default PUBLIC_URL/badges/assets
-    /// while BADGES_ASSETS_DIR is set, else upstream's CDN (`Config::badges_asset_base_url`).
+    /// Public base for badge art. Defaults to `<PUBLIC_URL>/badges/assets`.
+    /// Set this to a CDN if the node has no `BADGES_ASSETS_DIR`.
     #[arg(long, env = "BADGES_PUBLIC_ASSET_BASE_URL")]
     pub badges_public_asset_base_url: Option<String>,
 

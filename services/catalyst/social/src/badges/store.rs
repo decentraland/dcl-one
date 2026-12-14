@@ -24,10 +24,9 @@ use super::types::{
 use crate::identity::Address;
 use crate::notifications::errors::ApiError;
 
-/// Upstream's production `CDN_HOST`: the base every asset path resolves
-/// against on a node that holds no badge art of its own, so the URLs are
-/// upstream's ([`crate::config::Config::badges_asset_base_url`]).
-pub const DEFAULT_ASSET_BASE_URL: &str = crate::config::Config::BADGES_UPSTREAM_ASSET_BASE_URL;
+/// The route used by standalone badge settings. The server resolves it
+/// against the node's public URL unless a public asset base is configured.
+pub const DEFAULT_ASSET_BASE_URL: &str = crate::config::Config::BADGES_ASSET_PATH;
 /// The prefix earlier catalog rows (and the TS database import) wrote in
 /// front of the same relative paths; it resolves like a relative path.
 pub const LEGACY_ASSET_PREFIX: &str = "https://badges.decentraland.org/assets/";
@@ -769,9 +768,9 @@ mod resolve_assets_tests {
         assert_eq!(
             resolve_assets(&assets, DEFAULT_ASSET_BASE_URL),
             json!({
-                "2d": {"normal": "https://assets-cdn.decentraland.org/traveler/starter/2d/normal.png"},
+                "2d": {"normal": "/badges/assets/traveler/starter/2d/normal.png"},
                 "3d": {
-                    "normal": "https://assets-cdn.decentraland.org/traveler/starter/3d/normal.png",
+                    "normal": "/badges/assets/traveler/starter/3d/normal.png",
                     "hrm": "https://elsewhere.example/x.png",
                     "basecolor": ""
                 }

@@ -85,7 +85,9 @@ in-app purchases cannot be clawed back by a later Apple refund
   when the upstream badge processor stops, and seed the processor's cursors at
   that boundary before enabling it (`sources/badges/cutover_positions.sql`,
   `sources/badges/cutover.sql`; [Processor cutover](sources/badges/MAPPING.md#processor-cutover)).
-- **Badge art.** The node embeds the art of its seed badges only. After
+- **Badge art.** The node serves `/badges/assets` from `BADGES_ASSETS_DIR`.
+  No art is embedded. Mount and verify the directory on each replica or set
+  `BADGES_PUBLIC_ASSET_BASE_URL` to a host serving the catalog paths. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
   `--from-dir`, a local copy laid out by path) into the node's badge art
