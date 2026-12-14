@@ -1487,14 +1487,9 @@ async fn a_held_granted_handshake_keeps_its_scope() {
     assert_eq!(observed(&srv).len(), 4, "clipped to the 2x2 grant");
 }
 
-/// A departing incumbent must not leave a stale takeover target in a held grant.
-#[tokio::test]
-async fn a_held_grant_forgets_an_incumbent_that_left_before_release() {
-    let f = signed_listener(1, 1).await;
-    let path = JournalPath::new("held-grant-departure");
-    let (mut srv, gate) = journaled_server(&path.0, f.now_ms);
-    f.configure_authority(&mut srv);
-    authed(&mut srv, 2, &f.wallet);
+async fn hold_listener_takeover(srv: &mut PulseServer, f: &Fixture) {
+    f.configure_authority(srv);
+    authed(srv, 2, &f.wallet);
     let handshake = f.handshake(
         aoi(REALM, vec![rect(0, 0, 1, 1)]),
         Some(f.valid_grant().await),
@@ -1510,6 +1505,43 @@ async fn a_held_grant_forgets_an_incumbent_that_left_before_release() {
             ..
         }
     ));
+}
+
+/// A ban received while the writer is blocked must reject the pending takeover.
+#[tokio::test]
+async fn a_held_grant_cannot_take_over_after_a_wallet_ban() {
+    let f = signed_listener(1, 1).await;
+    let path = JournalPath::new("held-grant-ban");
+    let (mut srv, gate) = journaled_server(&path.0, f.now_ms);
+    hold_listener_takeover(&mut srv, &f).await;
+    srv.ban_list.replace([f.wallet.clone()]);
+    gate.send(WriterStep::Write).unwrap();
+    let ready = journal_settled(&mut srv).await;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(
+        srv.recheck_held(1, ready[0].action.clone()),
+        Action::Reject {
+            reason: DisconnectReason::Banned,
+            reply: Some(handshake_response(false, Some("banned".into()))),
+        }
+    );
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+    assert!(!srv.peers[&1].is_listener());
+    assert_eq!(srv.identity.wallet_by_peer(1), None);
+    assert_eq!(srv.identity.peer_by_wallet(&f.wallet), Some(2));
+    assert!(srv.is_authenticated(2));
+}
+
+/// A departing incumbent must not leave a stale takeover target in a held grant.
+#[tokio::test]
+async fn a_held_grant_forgets_an_incumbent_that_left_before_release() {
+    let f = signed_listener(1, 1).await;
+    let path = JournalPath::new("held-grant-departure");
+    let (mut srv, gate) = journaled_server(&path.0, f.now_ms);
+    hold_listener_takeover(&mut srv, &f).await;
     srv.remove_peer_state(2);
     gate.send(WriterStep::Write).unwrap();
     let ready = journal_settled(&mut srv).await;
