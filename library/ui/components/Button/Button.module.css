@@ -393,6 +393,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .content[data-content-layout='center'] {
+    display: flex;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .content[data-content-layout='center'] .label {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .label {
     white-space: nowrap;
   }

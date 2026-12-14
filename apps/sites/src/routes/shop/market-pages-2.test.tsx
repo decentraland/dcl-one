@@ -77,13 +77,45 @@ describe("My favorites", () => {
         { method: "POST", path: /^\/v1\/picks\//, reply: () => ({ body: { ok: true, data: { pickedByUser: true } } }) },
       ],
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Add to a list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add to list" }));
     const picker = await screen.findByTestId("shop-save-to-lists");
     fireEvent.click(await within(picker).findByRole("checkbox", { name: /Winter fits/ }));
     fireEvent.click(within(picker).getByRole("checkbox", { name: /Favorites/ }));
     fireEvent.click(within(picker).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(m.shop.requests.find((r) => r.method === "POST")?.body).toEqual({ pickedFor: ["list-private"], unpickedFrom: [DEFAULT_LIST_ID] }));
     expect(m.shop.requests.find((r) => r.url.pathname === "/shop-api/v1/lists")?.url.searchParams.get("itemId")).toBe(key);
+  });
+
+  it("offers Add to cart beside Add to list only on a Polygon item its creator sells in Credits, and adds its listing", async () => {
+    const { shopFavorites } = await import("@/features/shop/market/store/favorites");
+    const { shopCart } = await import("@dcl/one-ui/apps/shop/wallet-account");
+    shopFavorites.reloadFor(null);
+    shopCart.clear();
+    const ids = ["7", "8", "9", "10"].map((n) => `${BOOK.collection}-${n}`);
+    const rows: Record<string, Record<string, unknown>> = {
+      "7": { tradeId: "trade-7" },
+      "8": { tradeId: "trade-8", priceCredits: null },
+      "9": { tradeId: "trade-9", chainId: 1, network: "ETHEREUM" },
+      "10": { tradeId: null },
+    };
+    mountShop({
+      path: "/shop/my-favorites",
+      who: "web3",
+      routes: [
+        picks(ids),
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => ({ body: { data: url.searchParams.getAll("id").map((id) => catalogRow(id.split("-")[1]!, rows[id.split("-")[1]!])), total: 4 } }) },
+      ],
+    });
+    const cards = await screen.findAllByTestId("shop-item-card");
+    expect(cards).toHaveLength(4);
+    const card = (name: string) => cards.find((c) => within(c).queryByText(name))!;
+    const cart = within(card("Item 7")).getByRole("button", { name: "Add to cart: Item 7" });
+    expect(within(card("Item 7")).getByRole("button", { name: "Add to list" })).toBeInTheDocument();
+    for (const name of ["Item 8", "Item 9", "Item 10"]) expect(within(card(name)).queryByTestId("card-cart")).toBeNull();
+    fireEvent.click(cart);
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
+    expect(shopCart.getSnapshot().lines[0]).toMatchObject({ listing: { tradeId: "trade-7" }, quantity: 1, provenance: { source: "favorites" } });
+    shopCart.clear();
   });
 
   it("signed out: favorites from this browser, and a toggle stays local", () => {
@@ -155,7 +187,7 @@ describe("One list: a private list is never rendered to another account", () => 
     expect(await screen.findByRole("heading", { name: "Winter fits" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
     await waitFor(() => expect(m.shop.requests.some((r) => r.method === "POST" && (r.body as { unpickedFrom?: string[] })?.unpickedFrom?.[0] === "list-private")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit list" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Winter 2026" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(m.shop.requests.find((r) => r.method === "PUT")?.body).toEqual({ name: "Winter 2026", private: true, description: "Only for me" }));
@@ -169,7 +201,7 @@ describe("One list: a private list is never rendered to another account", () => 
     });
     expect(await screen.findByRole("heading", { name: "Party pack" })).toBeInTheDocument();
     expect(await screen.findAllByTestId("shop-item-card")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit list" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
   });
 

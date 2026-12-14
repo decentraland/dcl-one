@@ -186,12 +186,6 @@ export async function deleteList(client: ShopClient, listId: string): Promise<vo
   unwrap(await client.lists.remove(listId), "deleteList");
 }
 
-/** Who saved an item (public: the service lists the addresses). */
-export async function fetchWhoPicked(client: ShopClient, itemKey: string, opts: { first?: number; skip?: number } = {}): Promise<{ addresses: string[]; total: number }> {
-  const page = unwrap<Page<{ userAddress: string }>>(await client.lists.itemPicks(itemKey, { limit: opts.first, offset: opts.skip }), "fetchWhoPicked");
-  return { addresses: page.results.map((p) => p.userAddress), total: page.total };
-}
-
 /** The shareable link of a list (only meaningful for a public one). */
 export function listPath(listId: string): string {
   return `/shop/my-favorites/${encodeURIComponent(listId)}`;
