@@ -55,6 +55,17 @@ class Normalization(unittest.TestCase):
         text = "# HELP a b\na_total 3\nb{x=\"1\"} 2.5\n"
         self.assertEqual(psd.metrics_series(text), {"a_total": "3", 'b{x="1"}': "2.5"})
 
+    def test_metric_values_are_replaced_only_by_rule(self):
+        used = set()
+        text = "# TYPE a counter\na_total 3\nprocess_cpu_seconds_total 9\nh_seconds_sum 1.5\nh_seconds_bucket{le=\"1\"} 2\n"
+        out = psd.normalize_metrics(text, used).splitlines()
+        self.assertIn("a_total 3", out)
+        self.assertIn("process_cpu_seconds_total <volatile>", out)
+        self.assertIn("h_seconds_sum <volatile>", out)
+        self.assertIn('h_seconds_bucket{le="1"} <volatile>', out)
+        self.assertIn("# TYPE a counter", out)
+        self.assertEqual(len(used), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

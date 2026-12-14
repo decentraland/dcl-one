@@ -39,7 +39,7 @@ follow each to its public output:
 | `/presence/current*`, the presence archive tables | yes: the collector runs every 2 s | `src/presence/collector.rs`, `src/presence/sources.rs` |
 | `/health`, `/live-data` | yes | `src/serve_routes.rs` |
 | Subjects `serve` publishes on the bus | yes: the set of subjects, payloads not compared | `comms/src/gatekeeper/bus.rs` |
-| Metric families | declared families from source, plus the `/metrics` scrape where the host allows it | `comms/src/metrics/declarations.rs` |
+| Metric series | the `/metrics` scrape in Linux mode; declared families from source on a native Windows run | `comms/src/metrics/declarations.rs` |
 | Pulse server and client protocol, `/ws` signed session messages, gatekeeper and social RPC | no | needs its own proof |
 
 ## Command
@@ -69,14 +69,44 @@ python services/catalyst/scripts/public-surface-diff.py --head <head SHA> \
 - The run needs about two minutes once the binaries exist; the first builds take as long as a
   catalyst build does.
 - On Windows the script raises the stack reserve of its copy of the debug binary (a debug
-  `catalyst serve` overflows the 1 MiB default), and the `/metrics` listener of a Windows build
-  does not answer, so that row reads "not captured" and the declared-families row carries the
-  metric proof. Run it on Linux or in CI for the scrape.
+  `catalyst serve` overflows the 1 MiB default). The `/metrics` listener of a Windows build does
+  not answer, so a native Windows run reads "not captured" for that row and adds a row that
+  compares the metric families declared in the sources of the two revisions.
+
+### Linux mode: the real `/metrics` scrape
+
+`--linux-container` builds and runs everything in Docker containers (on Windows, Docker
+Desktop's WSL2 backend), so the metrics listener answers and `/metrics` is captured and diffed:
+
+```
+python services/catalyst/scripts/public-surface-diff.py --linux-container --head <head SHA> \
+    --linux-target <host dir for the cargo target> --linux-cargo-home <host dir for the cargo home> \
+    --expect-metrics <regex>
+```
+
+- Images: `rust:1.99.1` builds and runs the binary (`--linux-image`), `nats:2.10-alpine`
+  (`--nats-image`) and `postgres:18` (`--pg-image`) serve it. The sources are mounted read-only;
+  the target and cargo home are host directories you name, so keep them on the disk with room.
+  No NATS binary is needed on the host.
+- The scrape runs inside the `serve` container (the listener is loopback only).
+- Compared exactly: series names, label sets, HELP and TYPE lines, and the values of every series
+  not listed below. Replaced, each reported when it fires (`VOLATILE_METRICS` and
+  `TIMING_FAMILIES` in the script): values of process and runtime gauges (`process_*`, `tokio_*`,
+  `jemalloc_*`, `allocator_*`); histogram sums, counts and buckets; ages, uptimes and timestamps;
+  `dcl_http_requests_total` (the driver polls until a server answers) and
+  `comms_presence_recovery_passes_total` (a periodic pass); and the series of
+  `dcl_job_runs_total` and `dcl_content_server_snapshot_generation_time*`, whose set depends on
+  which periodic job has run yet (their HELP and TYPE lines stay). The scrape waits until the
+  connector gauges show the fed stream. As with the other surfaces, the base is scraped twice and
+  must match itself; a series that differs between the two runs belongs in those lists.
+- Expected result for a PR that adds metrics: the same series plus the families `--expect-metrics`
+  matches. Anything else (a removed series, a changed value or HELP line) is a difference.
 
 ## The input
 
 A producer thread plays Pulse on the bus (`archipelago.statistics.snapshots.v1`): one snapshot,
-a members change, a peer change, then the same snapshot every second. It holds five peers in
+a members change, a peer change, a change whose revision skips one (a reader opens a gap), then
+the same snapshot every second. It holds five peers in
 two islands, eight Pulse sessions in a Genesis realm (`main`), two World realms (one with the
 `.dcl.eth` suffix, one without), a custom realm, a session with no realm and one that is not
 placed, and two scenes seeded in `content.deployments`. Both builds receive the same bytes. To
@@ -87,9 +117,11 @@ fixture lists at the top of the script.
 
 Only volatile fields are replaced, and the run prints every one it used (also
 `normalized-fields.txt` in the capture folder): the `date` header, listener ports in bodies,
-the body fields in `VOLATILE_KEYS` (clock values and snapshot ids), `_INBOX.*` bus subjects.
-Presence tables are compared as distinct rows without their ids and timestamps, because the
-number of collector passes differs between runs.
+the `content-length` of a body that held a port, the body fields in `VOLATILE_KEYS` (clock values
+and snapshot ids), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
+named above.
+Presence tables are compared as the rows of the latest complete collector pass, without ids and
+timestamps, because the number of passes differs between runs.
 
 A normalization that hides a real difference would be the failure of the method, so the base is
 captured twice and the two captures must match after normalizing. If they do not, the script
