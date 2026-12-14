@@ -31,8 +31,8 @@ impl ScanRange {
     }
 }
 
-/// Remaining allowance for log reads. A fresh Shop pass may exceed it
-/// on the first paid window. A strict pass must always stay within it.
+/// Remaining allowance for log reads. A `fresh` budget may be exceeded
+/// on the first paid window. A `strict` budget is always a hard cap.
 /// A member of a shared walk carries its allowance into its fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
