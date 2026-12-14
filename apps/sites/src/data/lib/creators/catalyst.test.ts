@@ -110,7 +110,7 @@ describe('when choosing the catalyst peer', () => {
       expect(peerUrl()).toBe('https://node.example')
     })
 
-    it.each(['dcl.dev', 'dcl.live', 'decentraland.org'])('should be the node on a %s page', host => {
+    it.each(['dcl.dev', 'dcl.live', 'decentraland.org'])('should be the node base %s names, whatever the page host', host => {
       ;(window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = `https://${host}`
       expect(peerUrl()).toBe(`https://${host}`)
     })
@@ -134,7 +134,7 @@ describe('when choosing the base URI of minted items', () => {
       expect(erc721BaseUri()).toBe(`https://node.example${ERC721_PATH}`)
     })
 
-    it.each(['dcl.dev', 'dcl.live', 'decentraland.org'])("should be the node's token metadata route on a %s page", host => {
+    it.each(['dcl.dev', 'dcl.live', 'decentraland.org'])("should be the token metadata route of the node base %s names, whatever the page host", host => {
       ;(window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = `https://${host}`
       expect(erc721BaseUri()).toBe(`https://${host}${ERC721_PATH}`)
     })

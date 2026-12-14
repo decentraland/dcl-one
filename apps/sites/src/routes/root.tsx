@@ -87,7 +87,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
   const [about, committee] = await Promise.all([
-    // A local node's lambdas address is the token metadata base its builder accepts, so it is read there too.
+    // The node's lambdas address is the token metadata base its builder accepts.
     nodeAbout(),
     wallet && isCreatorPath(requestUrl.pathname)
       ? isCommitteeMember(wallet, request.signal).catch(() => false)

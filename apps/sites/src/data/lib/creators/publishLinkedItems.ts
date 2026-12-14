@@ -489,9 +489,8 @@ const isTransientFailure = (error: unknown) => !isRefusedRequest(error)
 
 /**
  * POST /collections/:id/publish, retried while the registry has not caught up with the slots just bought (409
- * "exceeds the available slots") or with a registration this run made (403 from the node, 401 from upstream
- * builder-server, which only a Decentraland host reaches). The server also creates the collection's forum post
- * inside that request: a Discourse outage makes it answer 500 after the item curations were already written,
+ * "exceeds the available slots") or with a registration this run made (403 from the node). The server also
+ * creates the collection's forum post inside that request: a Discourse outage makes it answer 500 after the item curations were already written,
  * so a retry then gets 409 "already has published items". That 409 only means this run's earlier attempt went
  * through, so it counts as success; a 409 on the first attempt is a real pending review.
  *

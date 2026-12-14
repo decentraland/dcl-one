@@ -40,8 +40,8 @@ suite drives these pages with every service faked; see its README.
   refetching.
 - **The serving node is the backend.** On every host the builder-api, relay, marketplace-api, credits, content,
   lambdas and social RPC are those of the node that served the page, and the environment is the network that node
-  reports; only a local name picks it by hand. The
-  [ADR](../../../../../docs/adr/2026-12-08-web-consumes-its-serving-node.md) lists what stays external.
+  reports; only a local name picks it by hand. The [ADR](../../../../../docs/adr/2026-12-08-web-consumes-its-serving-node.md)
+  lists what stays external.
 - **Transactions go through `data/lib/creators/auth`.** They go through the node's relayer as a gasless
   meta-transaction signed by the session's account; a browser wallet is offered the contract's chain only when the
   relay proves it sent nothing. A wallet on another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet

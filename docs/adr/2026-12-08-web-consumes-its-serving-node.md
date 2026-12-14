@@ -1,7 +1,7 @@
 # ADR: The web consumes the node that serves it
 
 - Status: Accepted
-- Date: 2026-12-03
+- Date: 2026-12-08
 
 ## Context
 
@@ -52,6 +52,9 @@ separate decision with its own exit in `docs/development.md`.
 - Drafts live in the serving node's `builder.*` tables on every host. A node
   serves `/create` on a Decentraland domain only after the builder-server import
   (`tooling/migration/sources/builder-server/`) has run.
+- The desktop "Preview in Explorer" reads the collection from its environment's
+  builder (`dclenv`), so a draft that exists only on the serving node does not
+  preview there until the desktop client takes a node base.
 - Every unpublished file is read signed, never HTTP-cached, and shown as an
   object URL; drafts reach the preview iframe as blobs.
 - A publication fee is offered in credits wherever the flag is on and the node's
