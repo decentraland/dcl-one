@@ -29,6 +29,7 @@ class TeamReviewTests(unittest.TestCase):
         self.comments = []
         self.reviews = []
         self.requested = []
+        self.rest_head = self.pr["headRefOid"]
         self.paths = review.rust_paths()
         self.routes = {
             "pulls/42/files": self.files,
@@ -48,9 +49,14 @@ class TeamReviewTests(unittest.TestCase):
         self.reviews.append({"user": {"login": login}, "state": state, "commit_id": sha})
 
     def evaluate(self, dry_run=False):
+        def api_response(endpoint):
+            if endpoint.endswith("/requested_reviewers"):
+                return {"users": self.requested}
+            return {"head": {"sha": self.rest_head}}
+
         with (
             patch.object(review, "pages", side_effect=lambda path: iter(self.routes[path])),
-            patch.object(review, "api", return_value={"users": self.requested}),
+            patch.object(review, "api", side_effect=api_response),
             patch.object(review, "post") as writes,
         ):
             status = review.evaluate(self.pr, self.project, self.paths, self.app, self.key, dry_run)
@@ -187,6 +193,12 @@ class TeamReviewTests(unittest.TestCase):
         self.files[:] = [{"filename": "outside-the-rust-area"}]
         self.assertEqual(self.evaluate()[0].state, "error")
 
+    def test_rest_file_fallback_rejects_a_diff_from_a_newer_head(self):
+        self.files[:] = [{"filename": "outside-the-rust-area"}]
+        self.rest_head = "new-head"
+        with self.assertRaisesRegex(ValueError, "head changed"):
+            self.evaluate()
+
     def test_rejects_unsupported_codeowner_path_glob(self):
         data = {"areas": [{"id": "explorer-rust", "paths": ["/rendering/bevy-explorer/*.rs"]}]}
         with patch.object(review.json, "loads", return_value=data):
@@ -197,6 +209,7 @@ class TeamReviewTests(unittest.TestCase):
         with (
             patch.object(review, "open_pulls", return_value=[self.pr]),
             patch.object(review, "pages", return_value=iter(self.files)),
+            patch.object(review, "api", return_value={"head": {"sha": self.rest_head}}),
             patch.object(review, "project_statuses", side_effect=ValueError("project unavailable")),
             patch.object(review, "current_status", return_value=review.Status("success", "Approved by dalkia")),
             patch.object(review, "publish") as publish,

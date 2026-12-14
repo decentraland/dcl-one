@@ -146,7 +146,11 @@ def rust_scope(pr, paths):
                 and len(files["nodes"]) == pr["changedFiles"]
                 and all(file["changeType"] not in {"RENAMED", "COPIED"} for file in files["nodes"])):
             return False
-    if touches_rust(pages(f"pulls/{pr['number']}/files"), paths):
+    endpoint = f"pulls/{pr['number']}"
+    rest_files = list(pages(f"{endpoint}/files"))
+    if api(f"repos/{REPOSITORY}/{endpoint}")["head"]["sha"] != pr["headRefOid"]:
+        raise ValueError("The pull request head changed while reading its changed files.")
+    if touches_rust(rest_files, paths):
         return True
     if pr["changedFiles"] > 3000:
         return None
