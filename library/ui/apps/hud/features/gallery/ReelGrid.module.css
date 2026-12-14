@@ -41,6 +41,10 @@
   color: var(--ink-7);
   font-size: var(--type-14);
 }
+/* The row stays clear of the fade at the scroller's end. */
+.fade .retry {
+  padding-bottom: max(30px, var(--edge-fade));
+}
 
 .month {
   position: absolute;

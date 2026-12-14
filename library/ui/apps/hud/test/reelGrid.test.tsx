@@ -97,6 +97,23 @@ describe('the tiles, the edge fade and the menu width', () => {
     expect(screen.getByLabelText('Photos').style.getPropertyValue('--edge-fade')).toBe('50px')
   })
 
+  it('marks the scroller as faded only with an edge fade', () => {
+    const view = render(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).not.toContain('fade')
+    view.rerender(<ReelGrid photos={reel(2)} layout={{ ...LAYOUT, edgeFade: 50 }} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).toContain('fade')
+  })
+
+  it("draws the shared scroll handle in place of the browser's scrollbar only where the layout asks for it", () => {
+    const handle = '[data-tone="solid"][data-axis]'
+    const view = render(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).not.toContain('bare')
+    expect(view.container.querySelector(handle)).toBeNull()
+    view.rerender(<ReelGrid photos={reel(2)} layout={{ ...LAYOUT, scrollThumb: true }} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).toContain('bare')
+    expect(view.container.querySelector(handle)).not.toBeNull()
+  })
+
   it('opens the photo menu 186 wide', async () => {
     render(<ReelGrid photos={reel(1)} layout={LAYOUT} menu={{ showDelete: true, onSetPublic: vi.fn(async () => true) }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
     fireEvent.load(screen.getByRole('button', { name: 'Open photo' }).querySelector('img') as HTMLImageElement)

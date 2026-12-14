@@ -161,6 +161,17 @@
     transition: background-color 100ms linear;
   }
 
+  /* Beside the lock badge, not on it. */
+  .root[data-appearance='hud'] .privateBadge + .menu {
+    right: calc(var(--dcl-space-8) + 28px + var(--dcl-space-4));
+  }
+
+  /* The frame is the hover's too: the keyboard's focus adds a ring inside it, drawn over the photo. */
+  .root[data-appearance='hud'] button.open:focus-visible::after {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: -6px;
+  }
+
   .root[data-appearance='hud'] .menu:hover {
     background: rgba(0, 0, 0, 0.8); /* no token */
   }
@@ -204,7 +215,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .root::after,
-    .menu {
+    .menu,
+    .root[data-appearance='hud'] .menu {
       transition: none;
     }
   }
