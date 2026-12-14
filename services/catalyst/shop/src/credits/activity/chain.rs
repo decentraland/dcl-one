@@ -635,47 +635,65 @@ async fn seed_live(
     if count == 3 {
         return Ok(());
     }
-    let mut before = -1_i64;
-    let mut through = i64::try_from(tip.number)?;
-    if tip.timestamp < s.activation {
-        before = through;
-    } else {
-        // A fresh epoch usually trails finality by only a few blocks.
-        // Double the distance on each probe, with at most 64 doublings.
-        let mut distance = 1;
-        while let Some(number) = tip.number.checked_sub(distance) {
-            let header = rpc.block_header(number).await?;
-            if header.timestamp < s.activation {
-                before = i64::try_from(number)?;
-                break;
-            }
-            through = i64::try_from(number)?;
-            distance *= 2;
-        }
-        while through.abs_diff(before) > 1 {
-            let mid = before.midpoint(through);
-            if rpc.block_header(u64::try_from(mid)?).await?.timestamp < s.activation {
-                before = mid;
+    // A slow but healthy provider can take several ticks. The search row
+    // is never a coverage cursor. It is cleared on every new live epoch.
+    let key = format!("seed:{}", net.db_name());
+    let saved=sqlx::query_as::<_,(i64,String,i64,i64)>(
+        "SELECT position,revision,seek_low,seek_high FROM credits.shop_activity_progress
+         WHERE live AND source=$1 AND EXISTS(SELECT FROM credits.shop_activity_progress WHERE live AND source='epoch' AND position=$2)")
+        .bind(&key).bind(s.activation).fetch_optional(pool).await?;
+    let height = i64::try_from(tip.number)?;
+    let (anchor, hash, mut before, mut through) = saved.unwrap_or_else(|| {
+        (
+            height,
+            tip.hash.clone(),
+            if tip.timestamp < s.activation {
+                height
             } else {
-                through = mid;
-            }
+                -1
+            },
+            height,
+        )
+    });
+    ensure!(height >= anchor, "finality behind Shop search");
+    while through.abs_diff(before) > 1 {
+        // Bracket backwards from finality then bisect to the first tie.
+        let probe = if before < 0 {
+            (anchor - (anchor - through).saturating_mul(2).max(1)).max(0)
+        } else {
+            before.midpoint(through)
+        };
+        if rpc.block_header(u64::try_from(probe)?).await?.timestamp < s.activation {
+            before = probe;
+        } else {
+            through = probe;
         }
+        let mut tx = pool.begin().await?;
+        super::ledger::fence(&mut tx, s).await?;
+        let advanced=sqlx::query("INSERT INTO credits.shop_activity_progress AS p(live,source,position,revision,seek_low,seek_high)
+            VALUES(true,$1,$2,$3,$4,$5) ON CONFLICT(live,source) DO UPDATE SET seek_low=$4,seek_high=$5
+            WHERE p.position=$2 AND p.revision=$3 AND p.seek_low<=$4 AND p.seek_high>=$5")
+            .bind(&key).bind(anchor).bind(&hash).bind(before).bind(through).execute(&mut *tx).await?;
+        ensure!(advanced.rows_affected() == 1, "concurrent Shop search");
+        tx.commit().await?;
     }
-    ensure!(
-        rpc.block_header(tip.number).await? == *tip,
-        "finalized branch changed during Shop handoff"
-    );
+    let same_branch = rpc.block_header(u64::try_from(anchor)?).await?.hash == hash;
     let mut tx = pool.begin().await?;
     super::ledger::fence(&mut tx, s).await?;
-    sqlx::query(
-        "INSERT INTO credits.shop_activity_progress(live,source,position)
-        SELECT true,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
-    )
-    .bind(&keys[..])
-    .bind(before)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source=$1 AND position=$2 AND revision=$3")
+        .bind(&key).bind(anchor).bind(hash).execute(&mut *tx).await?;
+    if same_branch {
+        sqlx::query(
+            "INSERT INTO credits.shop_activity_progress(live,source,position)
+            SELECT true,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
+        )
+        .bind(&keys[..])
+        .bind(before)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
+    ensure!(same_branch, "finalized branch changed during Shop handoff");
     Ok(())
 }
 

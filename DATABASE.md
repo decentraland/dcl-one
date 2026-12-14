@@ -6345,8 +6345,10 @@ wallet whenever decoration is absent.
 `credits.shop_activity_input` acknowledges alert IDs separately from the
 dispatch key. Multiple retries or suppressed episodes can collapse into
 one post without blocking subsequent payments. The first live decision
-records the original transition second and owner before either sender
-acts. Later evidence cannot move an alert between senders. A decision
+records the epoch, original transition second and owner before either
+sender acts. A unique partial index keeps that decision with one
+source alert per logical payment or expiry. Each duplicate source still
+receives its own processing acknowledgement. Later evidence cannot move an alert between senders. A decision
 remains eligible for intake until the source row is acknowledged.
 `credits.shop_activity_progress` holds activation time, the send cooldown
 and each source position per mode. `credits.shop_activity` retains one
@@ -6363,6 +6365,8 @@ holds at most five purchases. A partial index serves the next pending
 batch. The time index serves the daily recap, and a batch index serves
 outcome updates. A partial creation-time index on `credits.alerts` limits
 the payment scan to recent activity independently of webhook lease state.
+A partial lookup on sent payment keys checks for completed delivery across
+the activation boundary without scanning old alerts.
 The reversal index on `credits.stripe_events` finds the earliest actionable provider
 event even if webhooks arrived out of order. The transaction index and the
 partial GIN index on released buy hashes in `shop.broker_purchases`
@@ -6388,7 +6392,7 @@ IDs in `SHOP_SLACK_ACTIVITY_CHANNEL_ID` and `SHOP_SLACK_OPS_CHANNEL_ID`.
 The bot must already be a member. No channel or application is provisioned
 by the service. Run schema migration with delivery off. The object pass
 installs the activity tables and their indexes. On populated sources the
-migrator builds the four indexes on `credits.alerts`, `credits.stripe_events`
+migrator builds the five indexes on `credits.alerts`, `credits.stripe_events`
 and `shop.broker_purchases` concurrently after the transaction. Wait for
 migration to finish before starting the sender.
 
@@ -6397,7 +6401,13 @@ For each handoff use a new timestamp within the past 15 minutes. Keep it
 unchanged across ordinary restarts. The writer commits the epoch before
 starting either job. A stale new, future or regressing activation fails
 startup. Each network starts at the last finalized block strictly before
-activation and retries missing headers without advancing. A new handoff expires pending live
+activation. A private search row records the finalized anchor and
+remaining interval across timeouts. A changed anchor invalidates the search
+before any lane advances. Drain all old senders before activation. In
+the overlap window, reconcile failed or possibly attempted pending posts,
+sent grouped settlements, sent expiry episodes and old-format grants or reversals first. These
+conditions block a new handoff. A confirmed legacy pack remains part of
+the accounting without a second dispatch. A new handoff expires pending live
 events and resets the scan positions. Old reservations become uncertain. Writers
 check the activation under a shared lock, and intake and retry work carries
 its original epoch. Each lane can record coverage of a purchase even

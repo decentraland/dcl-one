@@ -240,7 +240,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                OR (NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
         .bind(e.due.min(e.occurred+FRESH-30)).bind(&e.data)
-        .bind(if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
+        .bind(if s.live && e.data["legacyDelivered"]==true {"sent"} else if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
         .bind(matches!(lane,"sale"|"both") || e.data["trackedBoth"]==true)
         .bind(matches!(lane,"raw"|"both") || e.data["trackedBoth"]==true)
         .execute(&mut *conn).await?;

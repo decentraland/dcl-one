@@ -40,6 +40,22 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
                 activation >= at - FRESH,
                 "stale activation for new Shop handoff"
             );
+            // Old writers must be drained before a handoff. A claim can
+            // outlive the HTTP response, even between two per-row finishes
+            // of a grouped purchase. Never infer non-delivery from a lease.
+            let unsafe_overlap:bool=sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM credits.alerts WHERE created_at>=to_timestamp($1::bigint) AT TIME ZONE 'UTC'
+                AND kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary')
+                AND (status='failed' OR (status='pending' AND attempts>0)
+                  OR (kind IN ('purchase_settled','repeated_expiry') AND status='sent')
+                  OR (status IN ('pending','sent') AND (
+                    (kind='pack_credited' AND NOT payload ? 'stripeEvent')
+                    OR (kind='pack_reversed' AND NOT payload ? 'reversalKind')))))")
+                .bind(activation).fetch_one(&mut *tx).await?;
+            anyhow::ensure!(
+                !unsafe_overlap,
+                "reconcile outstanding legacy Shop alerts before handoff"
+            );
             sqlx::query("UPDATE credits.shop_activity_progress SET position=$1 WHERE live AND source IN ('start','epoch')")
                 .bind(activation).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM credits.shop_activity_progress WHERE live AND source NOT IN ('start','epoch','send')").execute(&mut *tx).await?;
@@ -81,6 +97,7 @@ struct Fact {
     payload: Value,
     created: i64,
     stripe_time: Option<i64>,
+    delivered: bool,
 }
 
 async fn episode(
@@ -104,23 +121,43 @@ async fn episode(
 // Both senders race for the same decision. In particular a dispute's
 // earlier provider record can arrive between them. Once either reader
 // commits, later evidence must not transfer the alert to the other.
+#[derive(FromRow)]
+struct Decision {
+    alert_id: i64,
+    epoch: i64,
+    transition: i64,
+    activity_owned: bool,
+    delivered: bool,
+}
+
+fn payment_key(id: i64, kind: &str, data: &Value) -> String {
+    match data["activityKey"].as_str() {
+        Some(key) => format!("{kind}:{key}"),
+        None => format!("alert:{id}"),
+    }
+}
+
 async fn decision(
     conn: &mut sqlx::PgConnection,
+    key: &str,
     id: i64,
     at: i64,
     start: i64,
-) -> sqlx::Result<(i64, bool)> {
+    delivered: bool,
+) -> sqlx::Result<Decision> {
     sqlx::query(
-        "INSERT INTO credits.shop_activity_input(live,alert_id,transition,activity_owned,processed)
-        VALUES(true,$1,$2,$3,false) ON CONFLICT DO NOTHING",
+        "INSERT INTO credits.shop_activity_input(live,alert_id,logical_key,epoch,transition,activity_owned,delivered,processed)
+        VALUES(true,$1,$2,$3,$4,$5,$6,false) ON CONFLICT DO NOTHING",
     )
-    .bind(id)
-    .bind(at)
-    .bind(at >= start)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query_as("SELECT coalesce(transition,$2),activity_owned FROM credits.shop_activity_input WHERE live AND alert_id=$1")
-        .bind(id).bind(at).fetch_one(conn).await
+    .bind(id).bind(key).bind(start).bind(at).bind(at>=start && !delivered).bind(delivered)
+    .execute(&mut *conn).await?;
+    sqlx::query_as(
+        "SELECT alert_id,epoch,transition,activity_owned,delivered
+         FROM credits.shop_activity_input WHERE live AND logical_key=$1",
+    )
+    .bind(key)
+    .fetch_one(conn)
+    .await
 }
 
 // None means the evidence is not available yet. Do not spend a posting
@@ -144,7 +181,7 @@ pub(in super::super) async fn activity_owns(
         return Ok(Some(false));
     }
     if let Some(owned) = sqlx::query_scalar(
-        "SELECT activity_owned FROM credits.shop_activity_input WHERE live AND alert_id=$1",
+        "SELECT activity_owned OR delivered FROM credits.shop_activity_input WHERE live AND alert_id=$1",
     )
     .bind(id)
     .fetch_optional(&mut *pool)
@@ -152,9 +189,17 @@ pub(in super::super) async fn activity_owns(
     {
         return Ok(Some(owned));
     }
-    if created < start {
+    // Older writers did not include enough evidence to safely route a
+    // grant or reversal. A new overlapping handoff is rejected at startup.
+    // The prior owner must still be able to finish those rows.
+    if created < start
+        || (kind == alerts::PACK_CREDITED && data.get("stripeEvent").is_none())
+        || (kind == alerts::PACK_REVERSED && data.get("reversalKind").is_none())
+    {
         return Ok(Some(false));
     }
+    let mut key = payment_key(id, kind, data);
+    let mut delivered = false;
     let occurred = match kind {
         alerts::PACK_CREDITED | alerts::PACK_REVERSED => {
             sqlx::query_as::<_, Fact>(include_str!("ledger.sql"))
@@ -163,7 +208,10 @@ pub(in super::super) async fn activity_owns(
                 .bind(id)
                 .fetch_optional(&mut *pool)
                 .await?
-                .and_then(|f| f.stripe_time)
+                .and_then(|f| {
+                    delivered = f.delivered;
+                    f.stripe_time
+                })
         }
         alerts::PURCHASE_SETTLED => {
             sqlx::query_scalar::<_, i64>(
@@ -179,9 +227,13 @@ pub(in super::super) async fn activity_owns(
         }
         alerts::REPEATED_EXPIRY => {
             // A successful sibling or a resolved episode suppresses both messages.
-            let Some((_, at, _)) = episode(pool, data).await? else {
+            let Some((first, at, _)) = episode(pool, data).await? else {
                 return Ok(Some(true));
             };
+            key = format!(
+                "repeated_expiry:{}:{}:{first}",
+                data["address"], data["item"]
+            );
             Some(at)
         }
         super::super::daily_summary::DAILY_SUMMARY => Some(created),
@@ -191,7 +243,8 @@ pub(in super::super) async fn activity_owns(
     if kind == alerts::PURCHASE_SETTLED {
         return Ok(Some(at >= start));
     }
-    Ok(Some(decision(pool, id, at, start).await?.1))
+    let d = decision(pool, &key, id, at, start, delivered).await?;
+    Ok(Some(d.alert_id != id || d.activity_owned || d.delivered))
 }
 
 pub(super) async fn unresolved(pool: &PgPool, e: &Event) -> Result<bool> {
@@ -256,6 +309,9 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
             super::super::daily_summary::DAILY_SUMMARY => {
                 // Retain the original operator report and its accounting basis
                 // separately from the activity channel's purchase counts.
+                if s.live && fact.delivered {
+                    data["legacyDelivered"] = json!(true);
+                }
                 admit(
                     pool,
                     s,
@@ -332,12 +388,20 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
         let occurred = if s.live {
             let mut tx = pool.begin().await?;
             fence(&mut tx, s).await?;
-            let (transition, owned) = decision(&mut tx, fact.id, occurred, start).await?;
+            let key = if fact.kind == alerts::REPEATED_EXPIRY {
+                id.clone()
+            } else {
+                payment_key(fact.id, &fact.kind, &data)
+            };
+            let d = decision(&mut tx, &key, fact.id, occurred, start, fact.delivered).await?;
             tx.commit().await?;
-            if !owned || transition < start {
+            if d.alert_id != fact.id || d.epoch != start || d.transition < start {
                 continue;
             }
-            transition
+            if d.delivered && fact.kind != super::super::daily_summary::DAILY_SUMMARY {
+                data["legacyDelivered"] = json!(true);
+            }
+            d.transition
         } else if occurred < start {
             continue;
         } else {

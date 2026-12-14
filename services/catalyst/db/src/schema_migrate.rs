@@ -2888,6 +2888,7 @@ async fn migrate_in_one(
 /// never listed ([`concurrent_build`]).
 pub const CONCURRENT_INDEXES: &[&str] = &[
     "credits.alerts_activity_created_idx",
+    "credits.alerts_activity_sent_idx",
     "credits.shop_activity_reversal_source_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
@@ -5374,6 +5375,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         let pool = &db.pool;
         let names = [
             "credits.alerts_activity_created_idx",
+            "credits.alerts_activity_sent_idx",
             "credits.shop_activity_reversal_source_idx",
             "shop.broker_activity_released_idx",
             "shop.broker_activity_buy_idx",
@@ -5385,7 +5387,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             INSERT INTO credits.stripe_events(event_id,type,payload,processed_at) VALUES ('test','charge.refunded','{}',now());
             INSERT INTO shop.broker_purchases(collection,escrow_address,price_wei,chain_id,mode) VALUES ('test','test',1,137,'primary');")
             .execute(pool).await.unwrap();
-        sqlx::query("DROP INDEX credits.alerts_activity_created_idx,credits.shop_activity_reversal_source_idx,
+        sqlx::query("DROP INDEX credits.alerts_activity_sent_idx,credits.alerts_activity_created_idx,credits.shop_activity_reversal_source_idx,
           shop.broker_activity_released_idx,shop.broker_activity_buy_idx").execute(pool).await.unwrap();
         let migrate = || {
             migrate_in_one(

@@ -1563,12 +1563,19 @@ CREATE TRIGGER packs_packs_revision_changed_delete
 CREATE TABLE credits.shop_activity_input (
     live boolean NOT NULL,
     alert_id bigint NOT NULL,
+    logical_key text,
+    epoch bigint,
+    delivered boolean NOT NULL DEFAULT false,
     transition bigint,
     activity_owned boolean NOT NULL DEFAULT true,
     processed boolean NOT NULL DEFAULT true,
     PRIMARY KEY (live,alert_id)
 );
+CREATE UNIQUE INDEX shop_activity_input_owner_idx ON credits.shop_activity_input (logical_key)
+    WHERE live AND logical_key IS NOT NULL;
 CREATE TABLE credits.shop_activity_progress (
+    seek_low bigint,
+    seek_high bigint,
     revision text,
     live boolean NOT NULL,
     source text NOT NULL,
@@ -1601,8 +1608,10 @@ CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canon
 CREATE INDEX shop_activity_receipt_idx ON credits.shop_activity
     (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
 CREATE INDEX shop_activity_batch_idx ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
+CREATE INDEX alerts_activity_sent_idx ON credits.alerts (kind,(payload->>'activityKey'))
+    WHERE status='sent' AND kind IN ('pack_credited','pack_reversed');
 CREATE INDEX alerts_activity_created_idx ON credits.alerts (created_at,id)
-    WHERE kind IN ('pack_credited','pack_reversed','dispute_won','repeated_expiry','daily_summary');
+    WHERE kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary');
 
 -- Intake positions and observations commit together. Only a verified
 -- canonical receipt can turn an observation into a dispatch identity.
