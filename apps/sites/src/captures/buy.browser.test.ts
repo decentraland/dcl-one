@@ -68,7 +68,19 @@ describe("the Shop's buy flows", () => {
           for (const name of names.split(",").map((part) => part.trim())) if (!layers.includes(name)) layers.push(name);
         }
       }
+      // Exactly the three dcl.* layers in this order: adding a shared layer changes this test, the capture page's
+      // statement (index.html), the Sites root's (routes/root.tsx, with routes/root.layers.browser.test.ts) and
+      // @dcl/one-ui's stylesheets together.
       expect(layers.filter((name) => name.startsWith("dcl."))).toEqual(["dcl.reset", "dcl.foundations", "dcl.components"]);
+      // Where the order comes from: the page's own statement is the first stylesheet, ahead of every linked one, so the
+      // order holds whichever chunk the build links first.
+      const [first] = sheets;
+      expect(first?.[2]).toBeUndefined();
+      expect(first?.[1]?.match(/^\s*@layer\s+([^;{]+);\s*$/)?.[1]?.split(",").map((name) => name.trim())).toEqual([
+        "dcl.reset",
+        "dcl.foundations",
+        "dcl.components",
+      ]);
     },
     RUN_TIMEOUT,
   );
