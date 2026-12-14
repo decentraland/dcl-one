@@ -406,3 +406,40 @@ describe('when InputWebCreatorTools has a hidden label, a hint and a consumer-ow
     })
   })
 })
+
+describe('when InputWebCreatorTools receives a label given as elements with a required mark', () => {
+  it('should show the mark, leave it out of the name and keep a single label', () => {
+    render(
+      <InputWebCreatorTools
+        label={
+          <span>
+            Community name <span aria-hidden="true">*</span>
+          </span>
+        }
+        required
+      />
+    )
+    const input = screen.getByRole('textbox', { name: 'Community name' })
+    expect(input).toBeRequired()
+    expect((input as HTMLInputElement).labels).toHaveLength(1)
+    expect(screen.getByText('*')).toBeVisible()
+  })
+
+  it('should still render an empty string label, as before', () => {
+    const { container } = render(<InputWebCreatorTools label="" />)
+    expect(container.querySelectorAll('label')).toHaveLength(1)
+  })
+})
+
+describe('when the caller marks a field invalid without a message', () => {
+  it.each([
+    [true, 'true'],
+    ['true', 'true'],
+    ['grammar', 'true'],
+    ['false', null],
+    [undefined, null]
+  ] as const)('should draw the invalid frame for aria-invalid %s, as the shared select does', (invalid, expected) => {
+    render(<InputWebCreatorTools label="Max" aria-invalid={invalid} />)
+    expect(screen.getByRole('textbox', { name: 'Max' }).parentElement?.getAttribute('data-invalid')).toBe(expected)
+  })
+})

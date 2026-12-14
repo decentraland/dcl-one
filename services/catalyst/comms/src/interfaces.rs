@@ -9,6 +9,8 @@
 //!   rows (a request to its active deployment and room). Implemented by
 //!   worlds' `rooms::SceneResolver`; the gatekeeper and its relay authority
 //!   take it.
+//! - [`LoginRecorder`]: social's referral login days, credited for a wallet
+//!   that completed the `/ws` challenge handshake.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -89,6 +91,10 @@ pub trait AccessPolicy: Send + Sync {
 /// `rooms` function of the same name over the ONE pool.
 #[async_trait::async_trait]
 pub trait SceneIdentity: Send + Sync {
+    /// Classify a Pulse realm by its world key. An ambiguous alias has no authority.
+    async fn avatar_world(&self, _realm: &str) -> Result<AvatarWorld, ResolveError> {
+        Err(ResolveError::AvatarCatalogueUnavailable)
+    }
     /// Classify complete room bytes. Refusal is distinct from unrelated rooms;
     /// catalogue failures remain errors. Implementations must not infer lobbies.
     async fn classify_room(
@@ -121,6 +127,13 @@ pub trait SceneIdentity: Send + Sync {
     /// How many scenes the world has here, counted up to two: a Cast watcher
     /// needs a parcel in a world with several.
     async fn world_scene_count(&self, world: &WorldName) -> Result<usize, ResolveError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AvatarWorld {
+    OtherRealm,
+    World(WorldName),
+    Ambiguous,
 }
 
 /// Name ownership is supplied by Shop, which owns both its NFT index and
@@ -262,25 +275,73 @@ pub trait SocialDirectory: Send + Sync {
     ) -> Result<(), sqlx::Error>;
 }
 
+/// Why a login was not recorded.
+#[derive(Debug)]
+pub enum LoginRecordError {
+    /// Worth retrying with the same login id (contention, a database error).
+    Transient(String),
+    /// Refused for good (quota, invalid wallet).
+    Refused(String),
+}
+
+/// Social records an authenticated login of `wallet`: comms calls it once a
+/// wallet signs a fresh server challenge. `login_id` is unique per
+/// handshake; recording the same id again is a no-op.
+#[async_trait::async_trait]
+pub trait LoginRecorder: Send + Sync {
+    async fn record_login(
+        &self,
+        wallet: &str,
+        login_id: uuid::Uuid,
+    ) -> Result<(), LoginRecordError>;
+}
+
+/// Records nothing: the node's social writes are off.
+pub struct NoLoginRecorder;
+
+#[async_trait::async_trait]
+impl LoginRecorder for NoLoginRecorder {
+    async fn record_login(&self, _: &str, _: uuid::Uuid) -> Result<(), LoginRecordError> {
+        Ok(())
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_support {
     use super::*;
     use crate::access::AccessGrant;
 
+    /// Records every login it is handed.
+    #[derive(Default)]
+    pub struct RecordedLogins(pub std::sync::Mutex<Vec<(String, uuid::Uuid)>>);
+
+    #[async_trait::async_trait]
+    impl LoginRecorder for RecordedLogins {
+        async fn record_login(
+            &self,
+            wallet: &str,
+            login_id: uuid::Uuid,
+        ) -> Result<(), LoginRecordError> {
+            self.0.lock().unwrap().push((wallet.to_string(), login_id));
+            Ok(())
+        }
+    }
+
     /// In-memory social seam; records notifications for assertions.
     #[derive(Default)]
     pub struct StubDirectory {
-        pub privacy: std::sync::Mutex<std::collections::BTreeMap<Address, String>>,
-        pub streaming_notifications: std::sync::Mutex<Vec<StreamingNotification>>,
-        pub fail_streaming_recipient: std::sync::Mutex<Option<Address>>,
-        pub streaming_attempts: std::sync::Mutex<Vec<Address>>,
+        pub privacy: parking_lot::Mutex<std::collections::BTreeMap<Address, String>>,
+        pub streaming_notifications: parking_lot::Mutex<Vec<StreamingNotification>>,
+        pub fail_streaming_recipient: parking_lot::Mutex<Option<Address>>,
+        pub streaming_attempts: parking_lot::Mutex<Vec<Address>>,
         pub streaming_delay_ms: std::sync::atomic::AtomicU64,
-        pub community_events: std::sync::Mutex<Vec<serde_json::Value>>,
+        pub community_events: parking_lot::Mutex<Vec<serde_json::Value>>,
         pub fail_community_notifications: std::sync::atomic::AtomicUsize,
         pub fail_moderation_notifications: std::sync::atomic::AtomicBool,
-        pub user_notifications: std::sync::Mutex<Vec<UserNotification>>,
+        pub user_notifications: parking_lot::Mutex<Vec<UserNotification>>,
         pub user_notification_keys:
-            std::sync::Mutex<std::collections::BTreeMap<(Address, uuid::Uuid), uuid::Uuid>>,
+            parking_lot::Mutex<std::collections::BTreeMap<(Address, uuid::Uuid), uuid::Uuid>>,
     }
 
     #[async_trait::async_trait]
@@ -311,7 +372,6 @@ pub mod test_support {
             Ok(self
                 .privacy
                 .lock()
-                .unwrap()
                 .get(address)
                 .cloned()
                 .unwrap_or_else(|| "all".to_string()))
@@ -323,7 +383,6 @@ pub mod test_support {
         ) -> Result<(), sqlx::Error> {
             self.privacy
                 .lock()
-                .unwrap()
                 .insert(address.clone(), privacy.to_string());
             Ok(())
         }
@@ -346,7 +405,7 @@ pub mod test_support {
                     "injected notification persistence failure".into(),
                 ));
             }
-            let mut events = self.community_events.lock().unwrap();
+            let mut events = self.community_events.lock();
             if !events.iter().any(|saved| saved["key"] == event["key"]) {
                 events.push(event.clone());
             }
@@ -358,7 +417,6 @@ pub mod test_support {
         ) -> Result<(), sqlx::Error> {
             self.streaming_attempts
                 .lock()
-                .unwrap()
                 .push(notification.recipient.clone());
             let delay = self
                 .streaming_delay_ms
@@ -366,7 +424,7 @@ pub mod test_support {
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
-            let mut failure = self.fail_streaming_recipient.lock().unwrap();
+            let mut failure = self.fail_streaming_recipient.lock();
             if failure.as_ref() == Some(&notification.recipient) {
                 failure.take();
                 return Err(sqlx::Error::Protocol(
@@ -374,7 +432,7 @@ pub mod test_support {
                 ));
             }
             drop(failure);
-            let mut notifications = self.streaming_notifications.lock().unwrap();
+            let mut notifications = self.streaming_notifications.lock();
             if !notifications.iter().any(|n| {
                 n.event_key == notification.event_key && n.recipient == notification.recipient
             }) {
@@ -387,8 +445,8 @@ pub mod test_support {
             _: &mut sqlx::PgConnection,
             notifications: &[UserNotification],
         ) -> Result<(), sqlx::Error> {
-            let mut saved = self.user_notifications.lock().unwrap();
-            let mut keys = self.user_notification_keys.lock().unwrap();
+            let mut saved = self.user_notifications.lock();
+            let mut keys = self.user_notification_keys.lock();
             keys.retain(|(wallet, _), id| {
                 saved.iter().any(|n| n.id == *id && n.recipient == *wallet)
             });
@@ -674,6 +732,7 @@ pub mod test_support {
     fn copy_resolve(error: &ResolveError) -> ResolveError {
         use ResolveError::*;
         match error {
+            AvatarCatalogueUnavailable => AvatarCatalogueUnavailable,
             UnresolvedRoom(room) => UnresolvedRoom(room.clone()),
             SceneNotInWorld { world, scene } => SceneNotInWorld {
                 world: world.clone(),

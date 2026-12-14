@@ -66,9 +66,16 @@ impl Projection {
         let cluster = configured.cluster.clone();
         let gatekeeper = Arc::new(configured.with_cluster_for_test(cluster).unwrap());
         let jobs = catalyst::jobs::Jobs::new();
-        let state = catalyst::comms::archipelago::build_state(config(), gatekeeper, &jobs)
-            .await
-            .unwrap();
+        let state = catalyst::comms::archipelago::build_state(
+            config(),
+            gatekeeper,
+            std::sync::Arc::new(
+                catalyst::comms::interfaces::test_support::RecordedLogins::default(),
+            ),
+            &jobs,
+        )
+        .await
+        .unwrap();
         assert!(state.control_v4.is_available());
         state.gatekeeper.start_island_feed(&jobs, state.clone());
         let social = Arc::new(catalyst::social::rpc::State::new(
@@ -131,6 +138,7 @@ impl Projection {
             feature_flags: String::new(),
             registry: String::new(),
             ab_cdn: String::new(),
+            satellite_maps: String::new(),
         };
         let mut settings = catalyst::explore::api::Settings::for_tests(sources);
         settings.mirrors_enabled = false;
@@ -158,6 +166,7 @@ impl Projection {
             discovery_interval_ms: 100,
             server_name: "projection-pulse".into(),
             commit_hash: "fixture-pin".into(),
+            statistics_only: false,
         });
         world.enable_control_positions("projection-test");
         eprintln!(
@@ -506,14 +515,14 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         .await
         .expect("discovery source time must advance while tracker passes are stopped")
     }
-    let stopped_at = chrono::Utc::now().timestamp_millis() as u64;
+    let stopped_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let advancing_before_expiry = advancing_discovery(&mut discovery, stopped_at).await;
     assert!(fixture.social.ctx.is_online(wallet));
     assert_eq!(fixture.state.feed.topology.snapshot().received_at, received);
     assert!(
         catalyst::shared::test_wait::until(async || !fixture.social.ctx.is_online(wallet)).await
     );
-    let expired_at = chrono::Utc::now().timestamp_millis() as u64;
+    let expired_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let advancing_after_expiry = advancing_discovery(&mut discovery, expired_at).await;
     assert!(advancing_after_expiry > advancing_before_expiry);
     eprintln!(

@@ -8,8 +8,8 @@ use bevy::{
     prelude::*,
 };
 use common::structs::{
-    sun_cascades, AppConfig, PrimaryCameraRes, ShadowSetting, ShadowlessLight, StageLight,
-    SUN_LOW_MAX_DISTANCE,
+    sun_cascades, AppConfig, ConfigField, PrimaryCameraRes, ShadowSetting, ShadowlessLight,
+    StageLight, SUN_LOW_MAX_DISTANCE,
 };
 
 use super::{AppSetting, EnumAppSetting, IntAppSetting};
@@ -62,6 +62,11 @@ impl AppSetting for ShadowSetting {
 
     fn load(config: &AppConfig) -> Self {
         config.graphics.shadow_settings
+    }
+
+    /// Rests while Auto Graphics lowers the shadows for this run.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::Shadows)
     }
 
     fn category() -> super::SettingCategory {
@@ -174,7 +179,7 @@ impl AppSetting for ShadowDistanceSetting {
     }
 
     fn description(&self) -> String {
-        format!("Shadow Distance\n\nDistance up to which to render shadows. With Low shadow quality, shadows stop at {SUN_LOW_MAX_DISTANCE} m however far this is set. To ensure that shadows are rendered even for large scenes which are at the edge of the loaded area, this can be set to a higher value (e.g. 2x) than the scene load distance. Higher values increase GPU time slightly, and may result in lower quality shadows at closer distances (particularly with Low shadow quality).")
+        format!("Shadow Distance\n\nDistance up to which to render shadows. With Low shadow quality, shadows stop at {SUN_LOW_MAX_DISTANCE} m however far this is set. To ensure that shadows are rendered even for large scenes which are at the edge of the loaded area, this can be set to a higher value (e.g. 2x) than the distance the Live Scene Ring reaches. Higher values increase GPU time slightly, and may result in lower quality shadows at closer distances (particularly with Low shadow quality).")
     }
 
     fn load(config: &AppConfig) -> Self {

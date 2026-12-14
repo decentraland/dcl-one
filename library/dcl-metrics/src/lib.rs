@@ -24,6 +24,15 @@ pub const PROM_CLIENT_DEFAULT_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+/// A count or byte size as a metric value.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts and byte sizes are exact below 2^53 and only rounded above"
+)]
+pub(crate) fn metric_value(n: u64) -> f64 {
+    n as f64
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Counter,
@@ -209,23 +218,50 @@ impl Registry {
         Ok(builder)
     }
 
-    /// For binaries that mount metrics alongside their own health routes.
-    pub fn install(&self, builder: PrometheusBuilder) -> anyhow::Result<PrometheusHandle> {
+    /// Builds a recorder with the process's descriptors and histogram buckets.
+    pub fn build_recorder(
+        &self,
+        builder: PrometheusBuilder,
+    ) -> anyhow::Result<metrics_exporter_prometheus::PrometheusRecorder> {
         let recorder = self.builder(builder)?.build_recorder();
         for family in self.families.values() {
             family.describe(&recorder);
         }
+        Ok(recorder)
+    }
+
+    /// For binaries that mount metrics alongside their own health routes.
+    pub fn install(&self, builder: PrometheusBuilder) -> anyhow::Result<PrometheusHandle> {
+        let recorder = self.build_recorder(builder)?;
         let handle = recorder.handle();
         set_global_recorder(recorder)
             .map_err(|error| anyhow::anyhow!("installing prometheus recorder: {error}"))?;
         Ok(handle)
     }
 
-    /// Install during startup, before serving requests or starting jobs.
+    /// Install during startup, before serving requests or starting jobs. The
+    /// listener answers `/metrics`, and `/health` with `OK` while the process
+    /// is up.
     pub fn listen(
         &self,
         builder: PrometheusBuilder,
         bind: SocketAddr,
+    ) -> anyhow::Result<PrometheusHandle> {
+        self.listen_with(
+            builder,
+            bind,
+            axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
+        )
+    }
+
+    /// [`Registry::listen`] with the process's own routes beside `/metrics`,
+    /// for a process that serves no other HTTP. `routes` carries its health
+    /// check, `/health`: the listener adds none.
+    pub fn listen_with(
+        &self,
+        builder: PrometheusBuilder,
+        bind: SocketAddr,
+        routes: axum::Router,
     ) -> anyhow::Result<PrometheusHandle> {
         let runtime = tokio::runtime::Handle::try_current()?;
         let listener = std::net::TcpListener::bind(bind)
@@ -243,11 +279,11 @@ impl Registry {
         let handle = self.install(builder)?;
         let scrape_handle = handle.clone();
         let app = axum::Router::new()
-            .route("/health", axum::routing::any(|| async { "OK" }))
             .route(
                 "/metrics",
                 axum::routing::get(move || render(scrape_handle.clone())),
-            );
+            )
+            .merge(routes);
         runtime.spawn(upkeep(handle.clone()));
         runtime.spawn(supervise_listener(bound_addr, move || {
             let socket = first.take().map(Ok).unwrap_or_else(&open_socket);

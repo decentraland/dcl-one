@@ -1,5 +1,5 @@
-//! The credits component: the ONE pool, the active-packs memo and the
-//! fulfilment kick, plus the enrolment/progress reads over `credits.wallets`
+//! The credits component: the ONE pool and the active-packs memo, plus the
+//! enrolment/progress reads over `credits.wallets`
 //! (the old `user_program` + `user_credits` pair, one row now) and the ONE
 //! audit writer every operator mutation of this module records through
 //! (`ops.admin_audit`, domain `credits`).
@@ -10,7 +10,6 @@ use std::time::Duration;
 use serde_json::Value as JsonValue;
 use sqlx::Row;
 use sqlx::postgres::PgPool;
-use tokio::sync::Notify;
 
 use super::errors::ApiError;
 use super::packs::PackRow;
@@ -28,14 +27,24 @@ pub fn now() -> chrono::NaiveDateTime {
 pub struct Credits {
     pub pool: PgPool,
     pub(crate) packs: Arc<TtlMap<(), Vec<PackRow>>>,
-    pub(crate) kick: Arc<Notify>,
+    pub(crate) packs_reload: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) packs_revision: Arc<std::sync::atomic::AtomicI64>,
     /// The chain of a configured CreditUsed index (`usage.rs`): the expiry
-    /// sweep then waits for the index to read past a pledge's expiry.
+    /// sweep waits for the index to read past a pledge's expiry, and with
+    /// none it releases no pledge.
     pub(crate) usage_chain: Option<i64>,
     /// The grant notification's link (`SHOP_BASE_URL`).
     pub(crate) shop_base_url: Arc<str>,
     /// The grant notification's icon base (`NOTIFICATIONS_CDN_URL`).
     pub(crate) notifications_cdn_url: Arc<str>,
+    /// Where the revenue events go (`events.rs`), attached by the node once
+    /// it is built and shared by every clone; none leaves them unsent.
+    pub(crate) revenue_events: Arc<std::sync::OnceLock<Arc<dyn super::events::RevenueEvents>>>,
+    /// What scene rewards are judged on that other areas own
+    /// (`scene_rewards.rs`), attached by the node and shared by every clone;
+    /// none pays no new scene reward.
+    pub(crate) scene_evidence:
+        Arc<std::sync::OnceLock<Arc<dyn super::scene_rewards::SceneEvidence>>>,
 }
 
 /// A wallet's balances in integer US cents at the peg (`floor(credits * 10)`;
@@ -76,11 +85,34 @@ impl Credits {
         Self {
             pool,
             packs: Arc::new(TtlMap::new(PACKS_CACHE_TTL)),
-            kick: Arc::new(Notify::new()),
+            packs_reload: Arc::default(),
+            packs_revision: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             usage_chain: None,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
             notifications_cdn_url: crate::shared::notifications::DEFAULT_CDN_URL.into(),
+            revenue_events: Arc::default(),
+            scene_evidence: Arc::default(),
         }
+    }
+
+    /// Judges scene rewards on `evidence`, for this `Credits` and every
+    /// clone of it; the first attachment wins.
+    pub fn attach_scene_evidence(
+        &self,
+        evidence: Arc<dyn super::scene_rewards::SceneEvidence>,
+    ) -> bool {
+        self.scene_evidence.set(evidence).is_ok()
+    }
+
+    /// Reports the revenue events (`events.rs`) to `events`, for this
+    /// `Credits` and every clone of it, made before or after; the first
+    /// attachment wins.
+    pub fn attach_revenue_events(&self, events: Arc<dyn super::events::RevenueEvents>) -> bool {
+        self.revenue_events.set(events).is_ok()
+    }
+
+    pub(crate) fn revenue_events(&self) -> Option<&dyn super::events::RevenueEvents> {
+        self.revenue_events.get().map(|events| events.as_ref())
     }
 
     pub fn with_shop_base_url(mut self, url: &str) -> Self {
@@ -97,11 +129,6 @@ impl Credits {
     pub fn with_usage_index(mut self, chain_id: i64) -> Self {
         self.usage_chain = Some(chain_id);
         self
-    }
-
-    /// Wake the fulfilment worker ahead of its next tick.
-    pub(crate) fn kick_fulfillment(&self) {
-        self.kick.notify_one();
     }
 
     /// The audit row of an operator or system mutation, in the caller's
@@ -121,9 +148,9 @@ impl Credits {
 
     pub async fn mark_started(&self, address: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "INSERT INTO credits.wallets (address, has_started_program) \
-             VALUES ($1, TRUE) \
-             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, updated_at = timezone('UTC', now())",
+            "INSERT INTO credits.wallets (address, has_started_program, enrolled_at) \
+             VALUES ($1, TRUE, timezone('UTC', now())) \
+             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, enrolled_at = COALESCE(credits.wallets.enrolled_at, EXCLUDED.enrolled_at), updated_at = timezone('UTC', now())",
         )
         .bind(address)
         .execute(&self.pool)
@@ -166,6 +193,13 @@ impl Credits {
         &self,
         address: &str,
     ) -> Result<(bool, Option<WalletRow>), ApiError> {
+        Self::user_progress_on(&self.pool, address).await
+    }
+
+    pub(super) async fn user_progress_on<'e>(
+        executor: impl sqlx::PgExecutor<'e>,
+        address: &str,
+    ) -> Result<(bool, Option<WalletRow>), ApiError> {
         let row = sqlx::query(
             "SELECT COALESCE(w.has_started_program, false) AS started, \
                     w.address IS NOT NULL AS has_credits, \
@@ -179,7 +213,7 @@ impl Credits {
         )
         .bind(address)
         .bind(crate::types::UsdCents::CENTS_PER_CREDIT)
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await?;
         let blocked: bool = row.get("is_blocked_for_claiming");
         let credits = (row.get::<bool, _>("has_credits") || blocked).then(|| WalletRow {

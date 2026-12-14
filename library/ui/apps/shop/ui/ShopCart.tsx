@@ -7,7 +7,6 @@
 
 import { useRef } from 'react'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
-import { ScrollThumb } from '@hud/design'
 import closeIcon from '../assets/cart/close.svg'
 import heartIcon from '../assets/cart/heart.svg'
 import minusIcon from '../assets/cart/minus.svg'
@@ -15,9 +14,9 @@ import plusIcon from '../assets/cart/plus.svg'
 import toastCheck from '../assets/cart/toast-check.svg'
 import trashIcon from '../assets/cart/trash.svg'
 import { CreditsIcon } from './CreditsIcon'
-import { pressedWith, type PressedWith } from './pressedWith'
 import { ShopItemTile } from './ShopItemTile'
 import styles from './ShopCart.module.css'
+import { ScrollThumb, pressedWith, type PressedWith } from '@dcl/one-ui'
 
 export interface ShopCartLine {
   key: string

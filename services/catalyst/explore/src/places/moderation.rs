@@ -15,6 +15,12 @@
 //! projected columns through `place_indexed`, the partial like-score
 //! indexes' `disabled IS FALSE` included).
 //!
+//! A highlight may carry the row's `highlighted_image` ([`Context`]): set to
+//! a URL or cleared to `null`, it is a key of the `explore.place_ranking`
+//! overlay (`places::ranking`), which the mirror and derive passes re-apply
+//! as `raw || overlay`. It is written in the highlight's transaction and
+//! only where the highlight lands.
+//!
 //! Three rules are the old routes' (places e660fbc2):
 //! - a disable persists `disabled_at`, `disabled_reason` and `updated_at`
 //!   into `raw` as `updateDisabled` did (`Place/model.ts:727-742`), with no
@@ -134,6 +140,11 @@ pub struct Context<'a> {
     /// `Some(places site base URL)`: capture a webhook notice for a disable
     /// or a rating upgrade, linking into that site; `None` captures none.
     pub notify: Option<&'a str>,
+    /// With a highlight: `Some(Some(url))` sets the row's `highlighted_image`,
+    /// `Some(None)` clears it, `None` leaves it. It is a `place_ranking`
+    /// overlay key, written in the decision's transaction and only where the
+    /// highlight lands.
+    pub highlighted_image: Option<Option<&'a str>>,
 }
 
 /// What [`apply_with`] did.
@@ -319,6 +330,14 @@ pub async fn apply_with(
                 .execute(&mut *tx)
                 .await?;
         }
+        if let (Decision::Highlighted(_), Some(image)) = (decision, ctx.highlighted_image) {
+            super::ranking::write_overlays(
+                &mut tx,
+                &[(id.clone(), json!({ "highlighted_image": image }))],
+                actor,
+            )
+            .await?;
+        }
     }
     if let Decision::Rating(r) = decision {
         // `PlaceContentRatingModel.create` beside the update, whatever the
@@ -375,7 +394,7 @@ fn where_label(row: &Resolved) -> &str {
 }
 
 /// Slack mrkdwn's three reserved characters, for the fixed line that carries a link.
-fn mrkdwn_escape(s: &str) -> String {
+pub(super) fn mrkdwn_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -690,6 +709,7 @@ mod tests {
             Context {
                 comment: Some(" reviewed "),
                 notify: None,
+                highlighted_image: None,
             },
         )
         .await
@@ -880,6 +900,7 @@ mod tests {
         let to = |endpoint: Option<&str>| Endpoints {
             events: None,
             places: endpoint.map(str::to_owned),
+            places_ingestion: None,
         };
         let links = crate::events::hooks::Links {
             base: "https://example.org".into(),
@@ -920,6 +941,7 @@ mod tests {
         let notify = Context {
             comment: None,
             notify: Some("https://decentraland.org/places"),
+            highlighted_image: None,
         };
         // No notice without the webhook, none for a highlight, a re-enable or
         // a rating that is not an upgrade.

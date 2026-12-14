@@ -12,11 +12,13 @@
 //! a node unready. Deploys of a type are taken only once that type is ready
 //! ([`SyncStatus::takes_deploys_of`]).
 
+use crate::shared::casts::{ApproxF64, f64_to_u64};
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
+use parking_lot::Mutex as SyncMutex;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
-use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{JoinError, JoinHandle};
@@ -142,68 +144,136 @@ struct SyncTasks {
 const POINTER_CHANGES_SHIFT_MS: Timestamp = 20 * 60_000;
 const DEPLOYMENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The operator's sync control (the old `SyncControlHandle`, re-added for
-/// `/admin/api/content/sync/{pause,resume,force}`): process state beside the
-/// [`CancellationToken`], never persisted, so a restart resumes syncing.
-/// `pause` holds every *new* pass (a snapshot pass, a pointer-changes pass, a
-/// steady-state round) at [`SyncControl::wait_while_paused`] and stops a
-/// *running* steady-state stream at its next poll: the stream's `should_stop`
-/// reads the flag too, returns its confirmed timestamp (the cursor lands
-/// through `advance_cursor`) and the per-server loop parks at the waiter, so
-/// a paused node makes no peer fetch past the one already in flight. A
-/// snapshot download in flight finishes (its cursors land as usual). `resume`
-/// releases the waiters and the loop restarts the stream from the persisted
-/// cursor. `force` is `resume` plus a wake of the steady-state sleeps, so a
-/// peer in error backoff is polled at once instead of at the end of its wait.
-/// Stop wins over pause: a paused waiter returns when the token fires.
-#[derive(Clone, Default)]
+/// Sync admission uses shared SQL. Local construction and mutation are available
+/// only to tests; production workers construct [`Self::durable`].
+/// A successful read admits the next peer fetch. Work already admitted may finish.
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct SyncControl {
+    pool: Option<sqlx::PgPool>,
     paused: Arc<AtomicBool>,
+    revision: Arc<AtomicI64>,
     notify: Arc<Notify>,
 }
 
 impl SyncControl {
+    pub fn durable(pool: sqlx::PgPool) -> Self {
+        Self {
+            pool: Some(pool),
+            paused: Arc::new(AtomicBool::new(true)),
+            revision: Arc::new(AtomicI64::new(-1)),
+            notify: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Changes a standalone control. Durable edits go through operator_control
+    /// in the same transaction as their audit record.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pause(&self) {
+        assert!(
+            self.pool.is_none(),
+            "durable sync controls require a SQL transaction"
+        );
         self.paused.store(true, SeqCst);
+        self.revision.fetch_add(1, SeqCst);
         self.notify.notify_waiters();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn resume(&self) {
+        assert!(
+            self.pool.is_none(),
+            "durable sync controls require a SQL transaction"
+        );
         self.paused.store(false, SeqCst);
+        self.revision.fetch_add(1, SeqCst);
         self.notify.notify_waiters();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn force(&self) {
         self.resume();
     }
 
+    /// Last local observation, not a current fleet authority read.
     pub fn is_paused(&self) -> bool {
         self.paused.load(SeqCst)
     }
 
-    /// Blocks while paused; `true` when `cancel` fired first (the caller stops).
-    pub async fn wait_while_paused(&self, cancel: &CancellationToken) -> bool {
-        loop {
-            if cancel.is_cancelled() {
-                return true;
+    pub fn observed_revision(&self) -> Option<i64> {
+        let revision = self.revision.load(SeqCst);
+        (revision >= 0).then_some(revision)
+    }
+
+    pub(crate) async fn read(&self) -> sqlx::Result<crate::operator_control::SyncIntent> {
+        let Some(pool) = &self.pool else {
+            return Ok(crate::operator_control::SyncIntent {
+                paused: self.is_paused(),
+                revision: self.revision.load(SeqCst),
+                force_generation: 0,
+            });
+        };
+        match crate::operator_control::read_sync(pool).await {
+            Ok(intent) => {
+                self.paused.store(intent.paused, SeqCst);
+                self.revision.store(intent.revision, SeqCst);
+                Ok(intent)
             }
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !self.is_paused() {
-                return false;
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => return true,
-                _ = &mut notified => {}
+            Err(error) => {
+                self.paused.store(true, SeqCst);
+                Err(error)
             }
         }
     }
 
-    /// Resolves on the next `pause`/`resume`/`force`: the steady-state loop
-    /// selects on it beside its sleep, so `force` cuts a backoff short.
+    /// Blocks until fresh authority permits work; errors keep admission closed.
+    /// Returns true when cancellation wins, including during a SQL wait.
+    pub async fn wait_while_paused(&self, cancel: &CancellationToken) -> bool {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let intent = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return true,
+                intent = self.read() => intent,
+            };
+            if matches!(intent, Ok(ref intent) if !intent.paused) {
+                return false;
+            }
+            if let Err(error) = intent {
+                tracing::warn!(%error, "sync authority unavailable; admission held");
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return true,
+                _ = &mut notified => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.pool.is_some() => {},
+            }
+        }
+    }
+
+    /// Standalone controls notify directly. Production peers each keep their
+    /// own revision, so one peer cannot consume another peer's force wake.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn changed(&self) {
         self.notify.notified().await;
+    }
+
+    async fn changed_since(&self, revision: i64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Ok(intent) = self.read().await
+                && intent.revision != revision
+            {
+                return;
+            }
+            tokio::select! {
+                _ = &mut notified => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.pool.is_some() => {},
+            }
+        }
     }
 }
 
@@ -410,8 +480,10 @@ pub async fn run_sync_job(
             _ = ctx.cancel.cancelled() => break,
             _ = signal.wait_settled(), if !bootstrapped => {
                 bootstrapped = true;
-                if !ctx.cancel.is_cancelled() && status.state() == SyncState::Syncing {
-                    on_bootstrap.take().unwrap()();
+                if !ctx.cancel.is_cancelled() && status.state() == SyncState::Syncing
+                    && let Some(on_bootstrap) = on_bootstrap.take()
+                {
+                    on_bootstrap();
                 }
                 info!("Bootstrap complete, sync is now in steady state");
                 ctx.progress(format!("bootstrapped; {}", status.state_name()));
@@ -465,8 +537,8 @@ struct SyncOrchestratorRefs {
     peers_changed: Arc<Notify>,
     cancel: CancellationToken,
     control: SyncControl,
-    failed_snapshot_hashes: Arc<StdMutex<HashSet<String>>>,
-    unmarked_clean_snapshots: Arc<StdMutex<HashSet<String>>>,
+    failed_snapshot_hashes: Arc<SyncMutex<HashSet<String>>>,
+    unmarked_clean_snapshots: Arc<SyncMutex<HashSet<String>>>,
 }
 
 /// Beats the sync heartbeat every 10 s for as long as it lives. A bootstrap
@@ -497,7 +569,7 @@ fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> HeartbeatGuard {
 }
 
 fn backoff(ms: f64, exponent: f64, max_ms: u64) -> f64 {
-    (ms * exponent).min(max_ms as f64)
+    (ms * exponent).min(max_ms.approx_f64())
 }
 
 impl SyncOrchestratorConfig {
@@ -517,7 +589,7 @@ impl SyncOrchestratorConfig {
                 .max(self.syncing_reconnect_time_ms),
         );
         if !failed || (settled_poll && run >= healthy_run) {
-            self.syncing_reconnect_time_ms as f64
+            self.syncing_reconnect_time_ms.approx_f64()
         } else {
             backoff(
                 backoff_ms,
@@ -550,7 +622,7 @@ impl SyncOrchestratorRefs {
     }
 
     fn bootstrap_backoff_start(&self) -> f64 {
-        self.config.bootstrap_reconnect_time_ms.max(1) as f64
+        self.config.bootstrap_reconnect_time_ms.max(1).approx_f64()
     }
 
     fn bootstrap_backoff(&self, ms: f64) -> f64 {
@@ -666,7 +738,7 @@ impl SyncOrchestratorRefs {
                 Err(SyncError::Stopped) => return Err(SyncError::Stopped),
                 Err(e) => {
                     warn!(error = %e, backoff_ms, "Bootstrap failed; retrying");
-                    if self.sleep_or_stop(backoff_ms as u64).await {
+                    if self.sleep_or_stop(f64_to_u64(backoff_ms)).await {
                         return Err(SyncError::Stopped);
                     }
                     backoff_ms = self.bootstrap_backoff(backoff_ms);
@@ -738,7 +810,7 @@ impl SyncOrchestratorRefs {
             if let Some(state) = servers.get_mut(&peer.url)
                 && state.phase != ServerPhase::Syncing
             {
-                state.retry_at = now + Duration::from_millis(state.retry_delay_ms as u64);
+                state.retry_at = now + Duration::from_millis(f64_to_u64(state.retry_delay_ms));
                 state.retry_delay_ms = self.bootstrap_backoff(state.retry_delay_ms);
             }
         }
@@ -746,8 +818,8 @@ impl SyncOrchestratorRefs {
             .values()
             .all(|state| state.phase == ServerPhase::Syncing)
         {
-            self.failed_snapshot_hashes.lock().unwrap().clear();
-            self.unmarked_clean_snapshots.lock().unwrap().clear();
+            self.failed_snapshot_hashes.lock().clear();
+            self.unmarked_clean_snapshots.lock().clear();
         }
     }
 
@@ -771,7 +843,6 @@ impl SyncOrchestratorRefs {
         };
         if caught_up {
             self.save_frontier().await;
-            self.resolve_deleters().await;
             self.start_steady_state_sync().await?;
         }
         Ok(())
@@ -797,7 +868,6 @@ impl SyncOrchestratorRefs {
             true,
         )
         .await?;
-        self.resolve_deleters().await;
         Ok(())
     }
 
@@ -838,9 +908,6 @@ impl SyncOrchestratorRefs {
         self.bootstrap_from_pointer_changes(peers, allow, true)
             .await?;
         self.save_frontier().await;
-
-        info!("Resolving deleter_deployment for overwritten entities");
-        self.resolve_deleters().await;
         self.check_stopped()?;
 
         self.start_steady_state_sync().await
@@ -910,21 +977,9 @@ impl SyncOrchestratorRefs {
         self.bootstrap_from_pointer_changes(peers, self.config.entity_types.as_ref(), true)
             .await?;
         self.save_frontier().await;
-
-        info!("Phase 6: Resolving deleter_deployment for overwritten entities");
-        self.resolve_deleters().await;
         self.check_stopped()?;
 
         self.start_steady_state_sync().await
-    }
-
-    async fn resolve_deleters(&self) {
-        if let Ok(Err(e)) = self
-            .until_stopped(self.deployment_repo.resolve_deleter_deployments())
-            .await
-        {
-            warn!(error = %e, "Failed to resolve deleter_deployment");
-        }
     }
 
     async fn save_frontier(&self) {
@@ -1084,7 +1139,7 @@ impl SyncOrchestratorRefs {
                 (hash, servers, Arc::new(report))
             })
             .collect();
-        let failed_hashes = StdMutex::new(HashSet::<String>::new());
+        let failed_hashes = SyncMutex::new(HashSet::<String>::new());
 
         if !time_ranges_to_deploy.is_empty() {
             self.deployer
@@ -1104,7 +1159,7 @@ impl SyncOrchestratorRefs {
                         })
                         .collect();
                     if advertisers.is_empty() {
-                        failed_hashes.lock().unwrap().insert(hash.clone());
+                        failed_hashes.lock().insert(hash.clone());
                         return;
                     }
                     if let Err(e) = snapshots::deploy_entities_from_snapshot(
@@ -1127,7 +1182,7 @@ impl SyncOrchestratorRefs {
                     .await
                     {
                         warn!(snapshot_hash = %hash, error = %e, "Snapshot deployment failed");
-                        failed_hashes.lock().unwrap().insert(hash.clone());
+                        failed_hashes.lock().insert(hash.clone());
                     }
                 }
             })
@@ -1137,7 +1192,7 @@ impl SyncOrchestratorRefs {
         self.until_stopped(self.deployer.on_idle()).await??;
         self.check_stopped()?;
 
-        let mut failed_hashes = failed_hashes.into_inner().unwrap();
+        let mut failed_hashes = failed_hashes.into_inner();
         for (hash, _, report) in &pass {
             if !report.is_complete() {
                 warn!(
@@ -1162,8 +1217,8 @@ impl SyncOrchestratorRefs {
         let covers_all =
             pass_covers_all_synced_types(entity_type_filter, self.config.entity_types.as_ref());
         let (held_servers, to_mark) = {
-            let mut failed_global = self.failed_snapshot_hashes.lock().unwrap();
-            let mut clean_unmarked = self.unmarked_clean_snapshots.lock().unwrap();
+            let mut failed_global = self.failed_snapshot_hashes.lock();
+            let mut clean_unmarked = self.unmarked_clean_snapshots.lock();
             let mut held = held_from_fetch;
             let mut to_mark = Vec::new();
             for (hash, servers, _) in &pass {
@@ -1198,8 +1253,8 @@ impl SyncOrchestratorRefs {
         .await??;
         metrics::snapshots_processed("saved", to_mark.len() as u64);
         if !to_mark.is_empty() {
-            let mut failed_global = self.failed_snapshot_hashes.lock().unwrap();
-            let mut clean_unmarked = self.unmarked_clean_snapshots.lock().unwrap();
+            let mut failed_global = self.failed_snapshot_hashes.lock();
+            let mut clean_unmarked = self.unmarked_clean_snapshots.lock();
             for hash in to_mark {
                 failed_global.remove(&hash);
                 clean_unmarked.remove(&hash);
@@ -1287,40 +1342,49 @@ impl SyncOrchestratorRefs {
         futures::stream::iter(bootstrapping)
             .for_each_concurrent(None, |(peer, from_timestamp)| async move {
                 let server = &peer.url;
-                let options = PointerChangesOptions {
-                    from_timestamp,
-                    wait_time_ms: 0,
-                    entity_type_filter,
-                };
-                let progress = AtomicI64::new(from_timestamp);
-                let settled_polls = AtomicU64::new(0);
-                let report = Arc::new(DeploymentReport::new(metrics::SyncSource::pointer_changes(
-                    server,
-                )));
-                let pass = pointer_changes::deploy_entities_from_pointer_changes(
-                    &self.http_client,
-                    server,
-                    &options,
-                    ScheduleTarget {
-                        deployer: self.deployer.as_ref(),
-                        report: &report,
-                    },
-                    persist_cursor.then(|| self.deployment_repo.clone()),
-                    &progress,
-                    &settled_polls,
-                    || peer.cancel.is_cancelled(),
-                );
-                let outcome = tokio::select! {
-                    biased;
-                    _ = peer.cancel.cancelled() => return,
-                    outcome = pass => outcome,
-                };
-                let reached = progress.load(Relaxed);
-                let (ts, failed) = match outcome {
-                    Ok(greatest_ts) => (greatest_ts, false),
-                    Err(e) => {
-                        warn!(server = %server, error = %e, "Pointer-changes bootstrap failed");
-                        (reached, true)
+                let mut from_timestamp = from_timestamp;
+                let (ts, failed) = loop {
+                    if self.control.wait_while_paused(&peer.cancel).await {
+                        return;
+                    }
+                    let options = PointerChangesOptions {
+                        from_timestamp,
+                        wait_time_ms: 0,
+                        entity_type_filter,
+                    };
+                    let progress = AtomicI64::new(from_timestamp);
+                    let settled_polls = AtomicU64::new(0);
+                    let report = Arc::new(DeploymentReport::new(
+                        metrics::SyncSource::pointer_changes(server),
+                    ));
+                    let pass = pointer_changes::deploy_entities_from_pointer_changes(
+                        &self.http_client,
+                        server,
+                        &options,
+                        ScheduleTarget {
+                            deployer: self.deployer.as_ref(),
+                            report: &report,
+                        },
+                        persist_cursor.then(|| self.deployment_repo.clone()),
+                        &progress,
+                        &settled_polls,
+                        &self.control,
+                        || peer.cancel.is_cancelled(),
+                    );
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = peer.cancel.cancelled() => return,
+                        outcome = pass => outcome,
+                    };
+                    match outcome {
+                        Ok(outcome) if outcome.stopped => {
+                            from_timestamp = outcome.confirmed;
+                        }
+                        Ok(outcome) => break (outcome.confirmed, false),
+                        Err(e) => {
+                            warn!(server = %server, error = %e, "Pointer-changes bootstrap failed");
+                            break (progress.load(Relaxed), true);
+                        }
                     }
                 };
                 let mut servers = self.servers.lock().await;
@@ -1364,11 +1428,12 @@ impl SyncOrchestratorRefs {
 
             let handle = tokio::spawn(async move {
                 let cfg = &refs.config;
-                let mut backoff_ms = cfg.syncing_reconnect_time_ms as f64;
+                let mut backoff_ms = cfg.syncing_reconnect_time_ms.approx_f64();
                 loop {
                     if refs.control.wait_while_paused(&cancel).await {
                         return;
                     }
+                    let wake_revision = refs.control.observed_revision().unwrap_or(-1);
                     let options = PointerChangesOptions {
                         from_timestamp,
                         wait_time_ms: cfg.pointer_changes_wait_time_ms,
@@ -1392,6 +1457,7 @@ impl SyncOrchestratorRefs {
                         Some(refs.deployment_repo.clone()),
                         &progress,
                         &settled_polls,
+                        &refs.control,
                         || cancel.is_cancelled() || refs.control.is_paused(),
                     );
                     let outcome = tokio::select! {
@@ -1400,12 +1466,12 @@ impl SyncOrchestratorRefs {
                         outcome = async {
                             let outcome = stream.await;
                             let confirmed = progress.load(Relaxed);
-                            let greatest = outcome.as_ref().copied().unwrap_or(confirmed);
+                            let greatest = outcome.as_ref().map(|outcome| outcome.confirmed).unwrap_or(confirmed);
                             refs.advance_cursor(&server, &mut from_timestamp, greatest.max(confirmed)).await;
                             outcome
                         } => outcome,
                     };
-                    let failed = match outcome {
+                    let failed = match &outcome {
                         Ok(_) => false,
                         Err(e) => {
                             error!(server = %server, error = %e, "Sync stream failed");
@@ -1413,12 +1479,15 @@ impl SyncOrchestratorRefs {
                             true
                         }
                     };
-                    backoff_ms = cfg.next_syncing_backoff(
-                        backoff_ms,
-                        failed,
-                        settled_polls.load(Relaxed) > 0,
-                        run_started.elapsed(),
-                    );
+                    let stopped = outcome.as_ref().is_ok_and(|outcome| outcome.stopped);
+                    if !stopped {
+                        backoff_ms = cfg.next_syncing_backoff(
+                            backoff_ms,
+                            failed,
+                            settled_polls.load(Relaxed) > 0,
+                            run_started.elapsed(),
+                        );
+                    }
                     {
                         let mut servers = refs.servers.lock().await;
                         if !cancel.is_cancelled()
@@ -1430,8 +1499,8 @@ impl SyncOrchestratorRefs {
                     }
                     tokio::select! {
                         _ = cancel.cancelled() => return,
-                        _ = tokio::time::sleep(Duration::from_millis(backoff_ms as u64)) => {}
-                        _ = refs.control.changed() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(f64_to_u64(backoff_ms))) => {}
+                        _ = refs.control.changed_since(wake_revision) => {}
                     }
                 }
             });

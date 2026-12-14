@@ -300,6 +300,10 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                     .expect("failed to send crdt snapshot");
                 continue;
             }
+            Some(RendererResponse::Profile { millis }) => {
+                crate::profile::asked(&mut *op_state.borrow_mut(), millis);
+                continue;
+            }
             Some(RendererResponse::AllocateEntity {
                 component_id,
                 data,
@@ -454,6 +458,8 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
         }
         // GetCrdtSnapshot is handled before this match in the loop above.
         Some(RendererResponse::GetCrdtSnapshot) => unreachable!(),
+        // and so is Profile
+        Some(RendererResponse::Profile { .. }) => unreachable!(),
     };
 
     let mut global_update_receiver =
@@ -485,8 +491,7 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                     results.push(data);
                 }
                 GlobalCrdtStateUpdate::Time(time) => {
-                    let time_of_day = op_state.borrow_mut::<TimeOfDay>();
-                    time_of_day.time = time;
+                    *op_state.borrow_mut::<TimeOfDay>() = time;
                 }
                 GlobalCrdtStateUpdate::CameraFov(fov_y) => {
                     let camera_fov = op_state.borrow_mut::<CameraFov>();

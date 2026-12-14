@@ -4,6 +4,7 @@ use common::sync::MutexExt;
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use bevy::{log::error, platform::collections::HashMap};
@@ -23,11 +24,13 @@ use dcl_types::{
 
 use crate::js::scene_thread;
 
-pub(crate) static VM_HANDLES: Lazy<Mutex<HashMap<SceneId, (IsolateHandle, KillFlag)>>> =
-    Lazy::new(Default::default);
+struct SceneVm {
+    handle: IsolateHandle,
+    kill_flag: KillFlag,
+    terminated_at: Option<Instant>,
+}
 
-// when each scene was force-terminated; entries whose thread has exited are pruned on read
-static TERMINATED: Lazy<Mutex<HashMap<SceneId, std::time::Instant>>> = Lazy::new(Default::default);
+static VM_HANDLES: Lazy<Mutex<HashMap<SceneId, SceneVm>>> = Lazy::new(Default::default);
 
 /// interrupt the scene's isolate even if it is stuck in a JS loop, so the scene
 /// thread unwinds and exits. no-op if the scene thread has already exited. a
@@ -38,56 +41,44 @@ static TERMINATED: Lazy<Mutex<HashMap<SceneId, std::time::Instant>>> = Lazy::new
 /// loop doesn't exit on uncaught errors, so without the flag a deterministic
 /// wedge would just re-enter its loop on the next tick.
 pub fn terminate_scene(scene_id: SceneId) {
-    let running = match VM_HANDLES.lock_ignore_poison().get(&scene_id) {
-        Some((handle, kill_flag)) => {
-            bevy::log::warn!(
-                "[{scene_id:?}] scene thread still running after kill; force-terminating"
-            );
-            kill_flag.kill();
-            handle.terminate_execution();
-            true
-        }
-        None => false,
-    };
-    if running {
-        TERMINATED
-            .lock_ignore_poison()
-            .entry(scene_id)
-            .or_insert_with(std::time::Instant::now);
+    if let Some(vm) = VM_HANDLES.lock_ignore_poison().get_mut(&scene_id) {
+        bevy::log::warn!("[{scene_id:?}] scene thread still running after kill; force-terminating");
+        vm.terminated_at.get_or_insert_with(Instant::now);
+        vm.kill_flag.kill();
+        vm.handle.terminate_execution();
     }
 }
 
 /// Scene threads still running at least `min_age` after [`terminate_scene`] forced them.
-pub fn zombie_scene_count(min_age: std::time::Duration) -> usize {
-    let mut terminated = TERMINATED.lock_ignore_poison();
-    let running = VM_HANDLES.lock_ignore_poison();
-    terminated.retain(|id, _| running.contains_key(id));
-    terminated
+pub fn zombie_scene_count(min_age: Duration) -> usize {
+    VM_HANDLES
+        .lock_ignore_poison()
         .values()
+        .filter_map(|vm| vm.terminated_at)
         .filter(|at| at.elapsed() >= min_age)
         .count()
 }
 
 /// must be called from main thread on linux before any isolates are created
 pub fn init_runtime() {
-    let _ = deno_core::v8::Platform::new(1, false);
+    deno_core::JsRuntime::init_platform(None);
 }
 
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
 /// only on the thread that started V8 and on that thread's children, so on a host with memory
 /// protection keys the second test that builds a runtime stops the process. The tests start V8
-/// with the unprotected platform, which has no such rule.
-#[cfg(test)]
-pub(crate) fn test_platform() {
+/// with the unprotected platform, which has no such rule. Public for the tests of
+/// `dcl_wasmtime`, which run a scene here to compare a guest with.
+pub fn test_platform() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        deno_core::JsRuntime::init_platform(
-            Some(deno_core::v8::new_unprotected_default_platform(0, false).make_shared()),
-            false,
-        );
+        deno_core::JsRuntime::init_platform(Some(
+            deno_core::v8::new_unprotected_default_platform(0, false).make_shared(),
+        ));
     });
 }
 
+/// Starts the scene on a thread of its own. An error is the system's, with no thread started.
 pub fn spawn_scene(
     initial_crdt_store: CrdtStore,
     scene_context: CrdtContext,
@@ -99,11 +90,14 @@ pub fn spawn_scene(
     inspect: bool,
     super_user: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
     scene_origin: bevy::prelude::Vec3,
-) -> UnboundedSender<RendererResponse> {
+) -> std::io::Result<(
+    UnboundedSender<RendererResponse>,
+    std::thread::JoinHandle<()>,
+)> {
     let id = scene_context.scene_id;
     let (main_sx, thread_rx) = tokio::sync::mpsc::unbounded_channel::<RendererResponse>();
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(format!("scene thread {:?}", id.0))
         .stack_size(8388608)
         .spawn(move || {
@@ -128,8 +122,7 @@ pub fn spawn_scene(
             }
 
             VM_HANDLES.lock_ignore_poison().remove(&id);
-        })
-        .unwrap();
+        })?;
 
-    main_sx
+    Ok((main_sx, thread))
 }

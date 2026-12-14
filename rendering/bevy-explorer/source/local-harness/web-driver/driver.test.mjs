@@ -13,9 +13,10 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -127,6 +128,20 @@ describe('findChrome', () => {
   test('takes CHROME_PATH when a file is there, and nothing when it is not', () => {
     assert.equal(findChrome({ CHROME_PATH: process.execPath }), process.execPath);
     assert.equal(findChrome({ CHROME_PATH: path.join(HERE, 'no-such-chrome') }), null);
+  });
+
+  // Only Linux looks through PATH, and root can read every directory.
+  const noClosedDirectory = process.platform !== 'linux' || process.getuid() === 0;
+  test('skips a PATH directory it cannot read', { skip: noClosedDirectory }, () => {
+    const scratch = mkdtempSync(path.join(tmpdir(), 'web-driver-path-'));
+    const closed = path.join(scratch, 'closed');
+    mkdirSync(closed, { mode: 0o000 });
+    try {
+      assert.equal(findChrome({ PATH: closed }), null);
+    } finally {
+      chmodSync(closed, 0o700);
+      rmSync(scratch, { recursive: true });
+    }
   });
 });
 
@@ -408,6 +423,45 @@ for (const isolated of [true, false]) {
     });
   });
 }
+
+// The start screen: the page's commands are there before the engine's console.
+describe('a page whose engine has not started', { skip: noChrome || noStrip }, () => {
+  const page = {};
+  before(
+    async () => {
+      page.server = await serve({ isolated: true });
+      page.driver = await launch({ url: `${page.server.url}/?mode=hud&engine=off`, chrome });
+    },
+    { timeout: 120_000 }
+  );
+  after(async () => {
+    await page.driver?.close();
+    await page.server?.close();
+  });
+
+  test('is not ready for a caller that needs the engine', async () => {
+    await assert.rejects(page.driver.ready({ timeout: 5_000 }), /did not get window\.engine_console_command and window\.__dclTrustedInput/);
+  });
+
+  test('is ready on its start screen for a caller that asks for it', async () => {
+    await page.driver.ready({ timeout: 60_000, startScreen: true });
+  });
+
+  test('runs the page\'s own commands on its start screen', async () => {
+    assert.equal(JSON.parse(await page.driver.console('/fixture_state', { startScreen: true })).value, 'old');
+  });
+
+  test('clicks a control with real input on its start screen', async () => {
+    assert.equal(JSON.parse(await page.driver.console('/hud_click Save', { startScreen: true })).input, 'trusted');
+  });
+
+  test('says an engine command has nowhere to go yet', async () => {
+    await assert.rejects(
+      page.driver.console('/teleport 0 0', { startScreen: true }),
+      /^Error: the engine has not started, and \/teleport is not a page command$/
+    );
+  });
+});
 
 // A frame of another origin has the binding too, and must get nothing from it.
 describe('a frame of another origin', { skip: noChrome }, () => {

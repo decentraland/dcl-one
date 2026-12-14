@@ -2,7 +2,8 @@
 //! the clock.
 
 use bevy::{
-    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    gltf::GltfImageSettings,
+    image::{ImageAddressMode, ImageSamplerDescriptor},
     prelude::*,
     render::render_asset::RenderAssetUsages,
 };
@@ -74,8 +75,8 @@ impl Plugin for SceneEnvironmentPlugin {
                 ("Star brightness", "starsBrightness"),
             ],
             actions: &[
-                ("Midnight", "/time 0 0"),
-                ("Noon", "/time 12 0"),
+                ("Midnight", "/time 0 0 --force"),
+                ("Noon", "/time 12 0 --force"),
                 ("Resume scene time", "/time --resume"),
             ],
             inputs: &[],
@@ -187,16 +188,17 @@ fn load_sky_panoramas(
     }
     for (entity, skybox, context) in &skyboxes {
         let handle = skybox.texture.as_deref().and_then(|src| {
-            ipfs.load_content_file_with_settings::<Image, ImageLoaderSettings>(
+            ipfs.load_image_variant(
                 src,
                 &context.hash,
-                |settings| {
-                    settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                    settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                GltfImageSettings {
+                    is_srgb: true,
+                    sampler: ImageSamplerDescriptor {
                         address_mode_u: ImageAddressMode::Repeat,
                         address_mode_v: ImageAddressMode::ClampToEdge,
                         ..ImageSamplerDescriptor::linear()
-                    });
+                    },
+                    asset_usage: RenderAssetUsages::RENDER_WORLD,
                 },
             )
             .ok()
@@ -333,6 +335,7 @@ fn environment_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::image::ImageSampler;
     use dcl_component::proto_components::{
         common::{Color4, ColorKey},
         sdk::components::pb_skybox,
@@ -462,7 +465,7 @@ mod tests {
         use crate::{
             sky_envmap::{SkyAmbient, SkyEnvmapSettings},
             stylized_sky::StylizedSky,
-            CloudCover, FogDensity, ShadowBiasOverride,
+            CloudCover, FogDensity, LightDirectionHold, ShadowBiasOverride,
         };
         use bevy_atmosphere::prelude::AtmosphereModel;
         use common::structs::{AppConfig, FogSetting};
@@ -473,7 +476,10 @@ mod tests {
         config.graphics.fog = FogSetting::On;
         app.insert_resource(time)
             .insert_resource(config)
-            .insert_resource(TimeOfDay { time: 43200.0 })
+            .insert_resource(TimeOfDay {
+                time: 43200.0,
+                ..Default::default()
+            })
             .init_resource::<FogDensity>()
             .init_resource::<CloudCover>()
             .init_resource::<SkyAmbient>()
@@ -492,6 +498,7 @@ mod tests {
             .init_resource::<AmbientLight>()
             .init_resource::<SkyEnvmapSettings>()
             .init_resource::<ShadowBiasOverride>()
+            .init_resource::<LightDirectionHold>()
             .init_resource::<SceneEnvironment>()
             .add_systems(Update, crate::apply_global_light);
         app
@@ -727,7 +734,7 @@ mod tests {
             PortableSource::new("pid".to_owned(), None, None, true),
         );
         let player = world
-            .spawn((GlobalTransform::default(), OutOfWorld { spawn_point: None }))
+            .spawn((GlobalTransform::default(), OutOfWorld::default()))
             .id();
         world.insert_resource(PrimaryPlayerRes(player));
         app.update();

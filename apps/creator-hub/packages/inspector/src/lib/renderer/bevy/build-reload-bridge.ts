@@ -36,6 +36,25 @@ export function isEditorOutput(file: string): boolean {
   return EDITOR_OUTPUT_FILES.includes(normalized);
 }
 
+/**
+ * Version control, editor and agent folders, the same list `@dcl/sdk-commands` keeps out of
+ * its bundle watcher. Other dot-named folders may hold code the scene imports.
+ */
+const TOOL_FOLDERS = new Set(['.git', '.claude', '.agents', '.editor']);
+
+/**
+ * Is this trigger under a tool folder (`.claude/`, `.agents/`, `.git/`, `.editor/`)? Nothing
+ * there is part of the scene bundle; agent skills synced into those folders would otherwise
+ * reload the scene. Only a scene-relative path is judged: an absolute one (the host could not
+ * strip the scene root) may pass through one of those folders above the scene, and must
+ * still reload.
+ */
+export function isOutsideSceneCode(file: string): boolean {
+  const normalized = file.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)) return false;
+  return normalized.split('/').some(part => TOOL_FOLDERS.has(part));
+}
+
 export interface BuildReloadBridgeOptions {
   /** Subscribe to the relayed bundler events. Returns the unsubscribe. */
   subscribe: (listener: (event: SceneBuildEvent) => void) => () => void;
@@ -115,7 +134,9 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       decide(lastScriptOnly, 'a rebuild queued behind the previous bundle finished');
       return;
     }
-    const changedSources = triggers.filter(file => !isEditorOutput(file) && !isOwnWrite(file));
+    const changedSources = triggers.filter(
+      file => !isEditorOutput(file) && !isOutsideSceneCode(file) && !isOwnWrite(file),
+    );
     const codeChanged = changedSources.length > 0;
     triggers = [];
     if (!codeChanged && !scriptStale && !reloadCarried) {

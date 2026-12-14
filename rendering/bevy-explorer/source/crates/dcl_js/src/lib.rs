@@ -4,8 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use anyhow::anyhow;
 use bevy::log::debug;
+use common::rpc::CancellationToken;
 use common::structs::SceneJsFile;
-use common::structs::{CameraFov, GlobalCrdtStateUpdate, TimeOfDay};
+use common::structs::{CameraFov, GlobalCrdtStateUpdate, TimeOfDay, SYSTEM_SCENE_STORAGE_PREFIX};
 use common::util::AsH160;
 use dcl_component::{
     proto_components::sdk::components::PbPlayerIdentityData, DclReader, FromDclReader,
@@ -32,9 +33,29 @@ pub mod comms_api;
 pub mod ethereum_controller;
 pub mod events;
 pub mod fetch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod fetch_transport;
+pub mod guest_api;
+/// The messages of the scene host's own services (`proto/`), which a guest's runtime calls and
+/// a scene does not.
+pub mod host_proto {
+    include!(concat!(env!("OUT_DIR"), "/explorer.scene_host.rs"));
+}
+pub mod http;
+pub mod intl;
+pub mod local_storage;
 pub mod player;
+pub mod profile;
+pub mod request_policy;
+pub mod scene_credits;
+pub mod scene_storage;
+pub mod socket_policy;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod socket_transport;
+mod source_places;
 pub mod system_api;
 pub mod testing;
+pub mod web_socket;
 
 // signal that the scene should exit. set cooperatively by the ops (renderer channel
 // closed, contract-breach policy kills) or externally by the scene host (watchdog
@@ -42,36 +63,19 @@ pub mod testing;
 // scene may never run an op again. once set, the crdt ops go inert and the scene
 // loop tears the runtime down.
 #[derive(Clone, Default)]
-pub struct KillFlag(std::sync::Arc<KillFlagInner>);
-
-#[derive(Default)]
-struct KillFlagInner {
-    killed: std::sync::atomic::AtomicBool,
-    notify: tokio::sync::Notify,
-}
+pub struct KillFlag(CancellationToken);
 
 impl KillFlag {
     pub fn kill(&self) {
-        self.0
-            .killed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.0.notify.notify_waiters();
+        self.0.cancel();
     }
 
     pub fn killed(&self) -> bool {
-        self.0.killed.load(std::sync::atomic::Ordering::SeqCst)
+        self.0.is_cancelled()
     }
 
-    /// Resolves once the flag is set, including when it was set before the call.
     pub async fn wait(&self) {
-        let notified = self.0.notify.notified();
-        tokio::pin!(notified);
-        // register before checking so a kill between the check and the await still wakes us
-        notified.as_mut().enable();
-        if self.killed() {
-            return;
-        }
-        notified.await;
+        self.0.cancelled().await;
     }
 }
 
@@ -159,9 +163,9 @@ pub trait State {
     fn try_take<T: 'static>(&mut self) -> Option<T>;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "deno", not(target_arch = "wasm32")))]
 use std::ops::{Deref, DerefMut};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "deno", not(target_arch = "wasm32")))]
 impl State for deno_core::OpState {
     fn borrow<T: 'static>(&self) -> &T {
         self.deref().borrow()
@@ -242,7 +246,7 @@ pub fn init_state(
     state.put(scene_context);
     state.put(allocator);
     state.put(scene_js);
-    state.put(storage_root);
+    state.put(StorageRoot(storage_root));
     state.put(crdt_component_interfaces);
     state.put(thread_sx);
     state.put(Arc::new(Mutex::new(thread_rx)));
@@ -254,7 +258,7 @@ pub fn init_state(
     state.put(Vec::<SceneLogMessage>::default());
     state.put(SceneResourceCounters::default());
     state.put(SceneElapsedTime(0.0));
-    state.put(TimeOfDay { time: 0. });
+    state.put(TimeOfDay::default());
     state.put(CameraFov::default());
     state.put(dcl_component::SceneOrigin(scene_origin));
     state.put(kill_flag);
@@ -369,6 +373,19 @@ pub fn storage_address(state: &impl State) -> Result<String, anyhow::Error> {
         .ok_or_else(|| anyhow!("localStorage is not available until the player has signed in"))
 }
 
+/// What the scene's `localStorage` is kept under (`scene_runner::initialize_scene::storage_root`).
+pub struct StorageRoot(pub String);
+
+impl StorageRoot {
+    /// The root as a folder's name. None unless it is a system scene's realm name.
+    pub fn folder(&self) -> Option<&str> {
+        let name = self.0.as_str();
+        let safe_name =
+            name.starts_with(SYSTEM_SCENE_STORAGE_PREFIX) && !name.contains(['/', '\\']);
+        safe_name.then_some(name)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_state {
     use super::State;
@@ -464,6 +481,31 @@ mod storage_address_tests {
         assert!(storage_address(&state(false, None)).is_err());
         assert!(storage_address(&state(false, Some(""))).is_err());
         assert!(storage_address(&state(true, Some(address))).is_err());
+    }
+
+    #[test]
+    fn only_a_system_scene_storage_root_names_a_folder() {
+        let folder = |root: &str| StorageRoot(root.to_owned()).folder().map(str::to_owned);
+        assert_eq!(
+            folder("system-scene.BevyExplorerUI").as_deref(),
+            Some("system-scene.BevyExplorerUI")
+        );
+        assert_eq!(
+            folder("system-scene.a%2Fb").as_deref(),
+            Some("system-scene.a%2Fb")
+        );
+        for root in [
+            "",
+            ".",
+            "..",
+            "urn:decentraland:entity:bafkreione?=&baseUrl=https://play.example/",
+            "urn:decentraland:entity:bafkreione",
+            "a\\b",
+            "system-scene.a/b",
+            "system-scene.a\\b",
+        ] {
+            assert_eq!(folder(root), None, "{root}");
+        }
     }
 }
 
@@ -691,7 +733,9 @@ mod scene_log_budget_tests {
             .expect("subscribe asks the engine for topic messages");
         let mut payload = 1u16.to_le_bytes().to_vec();
         payload.extend(b"thello");
-        inbox.send(("0x1".to_owned(), payload)).unwrap();
+        inbox
+            .send(common::rpc::PeerMessage::new("0x1", payload))
+            .unwrap();
 
         super::engine::crdt_send_to_renderer(state.clone(), &[]);
 
@@ -951,51 +995,5 @@ mod scene_log_budget_tests {
             !state.borrow().borrow::<KillFlag>().killed(),
             "a normal batch must not shut the scene down"
         );
-    }
-}
-
-#[cfg(test)]
-mod kill_flag_tests {
-    use super::KillFlag;
-    use std::future::Future;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    use std::task::{Context, Wake, Waker};
-
-    #[derive(Default)]
-    struct Woken(AtomicBool);
-
-    impl Wake for Woken {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn waiting_on_an_already_killed_flag_resolves_at_once() {
-        let flag = KillFlag::default();
-        flag.kill();
-        let waker = Waker::from(Arc::new(Woken::default()));
-        let mut wait = std::pin::pin!(flag.wait());
-        assert!(wait
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_ready());
-    }
-
-    #[test]
-    fn a_kill_from_another_thread_wakes_a_pending_waiter() {
-        let flag = KillFlag::default();
-        let woken = Arc::new(Woken::default());
-        let waker = Waker::from(woken.clone());
-        let mut cx = Context::from_waker(&waker);
-        let mut wait = std::pin::pin!(flag.wait());
-        assert!(wait.as_mut().poll(&mut cx).is_pending());
-
-        let killer = flag.clone();
-        std::thread::spawn(move || killer.kill()).join().unwrap();
-
-        assert!(woken.0.load(Ordering::SeqCst));
-        assert!(wait.as_mut().poll(&mut cx).is_ready());
     }
 }

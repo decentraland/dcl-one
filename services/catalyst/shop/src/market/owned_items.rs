@@ -26,17 +26,21 @@
 //! the item id decoded from its token id; a v1 token's is its collection's
 //! URN (`shop.collections`) and the wearable id of its Issue log. The
 //! inventory lists also join the item (`shop.items`) for its name, rarity,
-//! category and price, and need the items mirror's first complete pass.
+//! category and price, and need the items mirror's first complete pass, or,
+//! on a network the collections index owns, its descriptive verdict, read in
+//! the same snapshot as the rows.
 //!
 //! Every memo of an answer derived from the index (an owner's copies here,
 //! the lists, the backpack, profiles and outfits) is keyed by the
 //! [`Publications`] it was read under, so a hit serves only while the same
 //! publication stands: a rewind withdraws it (and the read fails closed),
 //! and the refill publishes another, under which the old branch's answer is
-//! never found.
+//! never found. An inventory's key also holds the catalogue copy its items
+//! were named from (the gate's snapshot reads it), so a republication of the
+//! catalogue alone misses it too.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::response::Response;
@@ -47,6 +51,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
 use crate::shared::cache::TtlMap;
 
+use super::catalogue::{self, CatalogueCopies, NetworkState, Purpose};
 use super::chain_walk::{self, ChainNet, Cursor, INDEXER_NFT, READY_WINDOW};
 use super::nft_index::Catalogue;
 use super::{MarketplaceState, Source, is_valid_eth_address, unavailable};
@@ -84,6 +89,11 @@ pub type OwnedTokens = HashMap<String, HashMap<String, Vec<String>>>;
 pub struct Publications {
     pub ethereum: Option<(i64, NaiveDateTime)>,
     pub matic: Option<(i64, NaiveDateTime)>,
+    /// For a read that names its items from the catalogue (an inventory),
+    /// the catalogue copy of each network it read them from
+    /// ([`Publications::naming`]), so a republication of the catalogue alone
+    /// gives the memo a new key.
+    pub catalogue: Option<CatalogueCopies>,
 }
 
 impl Publications {
@@ -108,6 +118,15 @@ impl Publications {
         Ok(out)
     }
 
+    /// These publications, and the catalogue copies `conn`'s snapshot sees:
+    /// the key of an answer that names its items from the catalogue.
+    pub async fn naming(self, conn: &mut PgConnection) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            catalogue: Some(CatalogueCopies::read(conn).await?),
+            ..self
+        })
+    }
+
     /// [`Publications::read`] for a memo's lookup key. A fill is filed under
     /// what its own ownership read observed ([`Observed`]), never under this
     /// key read before it: a withdrawn network's `None` recurs, so a later
@@ -118,8 +137,11 @@ impl Publications {
         if !walks_here(state) {
             return Ok(Self::default());
         }
-        let mut conn = state.pool.acquire().await?;
-        Self::read(&mut conn, state.settings.catalogue()).await
+        crate::db::read_scope::named("publications.current", async {
+            let mut conn = state.pool.acquire().await?;
+            Self::read(&mut conn, state.settings.catalogue()).await
+        })
+        .await
     }
 }
 
@@ -199,18 +221,22 @@ pub fn walks_here(state: &MarketplaceState) -> bool {
     state.settings.walks_catalogue()
 }
 
-/// Why a read did not run.
-#[derive(Debug)]
+/// Why a read did not run. Cloneable, so a memoized read can hand one
+/// failure to every request that waited on it.
+#[derive(Debug, Clone)]
 pub enum ReadError {
     /// The index (or the items mirror, the source named) does not meet the
     /// read's rule.
     NotReady(Source, String),
-    Db(sqlx::Error),
+    Db(std::sync::Arc<sqlx::Error>),
 }
 
+/// A cancelled statement is counted here as the read request's cut
+/// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ReadError {
     fn from(e: sqlx::Error) -> Self {
-        Self::Db(e)
+        crate::db::read_scope::observe(&e);
+        Self::Db(std::sync::Arc::new(e))
     }
 }
 
@@ -247,14 +273,40 @@ pub fn category_networks(category: &str) -> &'static [ChainNet] {
     }
 }
 
-/// `Err(NotReady)` unless `nets` meet `rule` at `now` (and, with `items`,
-/// the items mirror finished a pass on each), on `conn`.
+/// The catalogue state of one network, as the gate reads it, and whether its
+/// items mirror pass marks testnet item rows.
+static ITEMS_STATE_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {columns}, COALESCE(st_mi.marks_item_rows, false) AS marks_item_rows \
+         FROM (SELECT $1::text AS network) AS n {joins}",
+        columns = catalogue::STATE_COLUMNS,
+        joins = *catalogue::STATE_JOINS,
+    )
+});
+
+/// What a read takes from the catalogue besides the nft index.
+#[derive(Clone, Copy)]
+pub enum Naming<'a> {
+    /// Nothing: ownership only.
+    Ownership,
+    /// The items' names, rarities and categories, read on this node: the
+    /// networks it takes from the mirror
+    /// ([`catalogue::expects_projection`]) come from its own settings.
+    Items(&'a MarketplaceState),
+}
+
+/// `Err(NotReady)` unless `nets` meet `rule` at `now` and, when the read
+/// names its items, each one's catalogue can name them: the collections
+/// index owns it and answers a descriptive read, or the items mirror
+/// finished a pass on it. On a network this process takes from the mirror,
+/// that pass must be proven on its chain until the index publishes it
+/// ([`catalogue::takeover_proof`]), as for the catalogue's own reads.
 pub async fn check(
     conn: &mut PgConnection,
     catalogue: Catalogue,
     nets: &[ChainNet],
     rule: Rule,
-    items: bool,
+    items: Naming<'_>,
     now: DateTime<Utc>,
 ) -> Result<(), ReadError> {
     for &net in nets {
@@ -268,21 +320,42 @@ pub async fn check(
                 ),
             ));
         }
-        if items {
-            let mirrored: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM shop.mirror_state WHERE mirror = 'items' AND network = $1 AND (chain_id=$2 OR (chain_id IS NULL AND $3)) AND ($3 OR marks_item_rows) AND last_complete_pass_at IS NOT NULL)",
-            )
-            .bind(net.db_name()).bind(catalogue.chain_id(net)).bind(catalogue == Catalogue::Mainnet)
-            .fetch_one(&mut *conn)
-            .await?;
-            if !mirrored {
-                return Err(ReadError::NotReady(
-                    Source::ItemsMirror,
-                    format!(
-                        "the {} items mirror has not completed a pass: the owned items have no name, rarity or category yet",
-                        net.db_name()
-                    ),
-                ));
+        if let Naming::Items(node) = items {
+            let row = sqlx::query(sqlx::AssertSqlSafe(ITEMS_STATE_SQL.as_str()))
+                .bind(net.db_name())
+                .fetch_one(&mut *conn)
+                .await?;
+            let state = NetworkState::from_row(&row)?;
+            let chain = catalogue.chain_id(net);
+            match state.owned_verdict(chain, Purpose::Describe, now) {
+                Some(verdict) => {
+                    verdict.map_err(|why| ReadError::NotReady(Source::CollectionsIndex, why))?;
+                }
+                None if catalogue::expects_projection(node, net) => {
+                    catalogue::takeover_proof(
+                        net,
+                        chain,
+                        super::mirrors::Mirror::Items,
+                        state.items_pass,
+                        state.items_chain,
+                    )
+                    .map_err(|(source, why)| ReadError::NotReady(source, why))?;
+                }
+                None => {
+                    let mainnet = catalogue == Catalogue::Mainnet;
+                    let bound = state.items_chain == Some(chain)
+                        || (state.items_chain.is_none() && mainnet);
+                    let marks: bool = row.try_get("marks_item_rows")?;
+                    if state.items_pass.is_none() || !bound || !(mainnet || marks) {
+                        return Err(ReadError::NotReady(
+                            Source::ItemsMirror,
+                            format!(
+                                "the {} items mirror has not completed a pass: the owned items have no name, rarity or category yet",
+                                net.db_name()
+                            ),
+                        ));
+                    }
+                }
             }
         }
     }
@@ -296,7 +369,7 @@ pub async fn snapshot(
     catalogue: Catalogue,
     nets: &[ChainNet],
     rule: Rule,
-    items: bool,
+    items: Naming<'_>,
 ) -> Result<Transaction<'static, Postgres>, ReadError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -307,12 +380,13 @@ pub async fn snapshot(
 }
 
 /// A passed inventory gate: the snapshot the gate was checked on, which
-/// [`owned_copies`] reads the rows from. One request opens one.
+/// [`owned_copies`] reads the rows from, and what that snapshot sees of the
+/// nft index and the catalogue. One request opens one.
 pub struct Gate(Transaction<'static, Postgres>, Publications);
 
 impl Gate {
-    /// The publications the gate's snapshot sees: the key of every memo of
-    /// an answer read on it.
+    /// The publications and catalogue copies the gate's snapshot sees: the
+    /// key of every memo of an answer read on it.
     pub fn publications(&self) -> Publications {
         self.1
     }
@@ -339,10 +413,13 @@ pub async fn require_inventory(
             state.settings.catalogue(),
             category_networks(category),
             Rule::Fresh,
-            true,
+            Naming::Items(state),
         )
         .await?;
-        let publications = Publications::read(&mut tx, catalogue).await?;
+        let publications = Publications::read(&mut tx, catalogue)
+            .await?
+            .naming(&mut tx)
+            .await?;
         Ok::<_, ReadError>(Gate(tx, publications))
     };
     gate.await.map_err(|e| {
@@ -387,6 +464,9 @@ pub fn sort_copies(copies: &mut [OwnedCopy]) {
     });
 }
 
+/// The copies [`owned_copies`] memoizes, read as the statement
+/// `owned.copies`: a cut is counted where the read fails, so the memoized
+/// read hands it to the requests that waited on it.
 async fn read_copies(
     conn: &mut PgConnection,
     catalogue: Catalogue,
@@ -397,16 +477,21 @@ async fn read_copies(
         .iter()
         .map(|n| n.db_name())
         .collect();
-    let rows = sqlx::query(COPIES_SQL)
-        .bind(owner)
-        .bind(item_types(category))
-        .bind(&nets)
-        .bind(catalogue.registrar())
-        .bind(catalogue == Catalogue::Mainnet)
-        .bind(catalogue.chain_id(ChainNet::Matic) as i32)
-        .bind(catalogue.chain_id(ChainNet::Ethereum) as i32)
-        .fetch_all(conn)
-        .await?;
+    let rows = crate::db::read_scope::named(
+        "owned.copies",
+        sqlx::query(COPIES_SQL)
+            .bind(owner)
+            .bind(item_types(category))
+            .bind(&nets)
+            .bind(catalogue.registrar())
+            .bind(catalogue == Catalogue::Mainnet)
+            .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
+            .bind(super::casts::to_i32(
+                catalogue.chain_id(ChainNet::Ethereum),
+            )?)
+            .fetch_all(conn),
+    )
+    .await?;
     let mut copies: Vec<OwnedCopy> = rows
         .iter()
         .map(|r| OwnedCopy {
@@ -444,11 +529,11 @@ pub async fn owned_copies(
     let copies = state
         .owned_items
         .owned
-        .get_or_fetch(key, || async {
+        .get_or_fetch_shared(key, || async {
             read_copies(&mut tx, state.settings.catalogue(), &owner, category)
                 .await
                 .map(Arc::new)
-                .map_err(ReadError::Db)
+                .map_err(|e| ReadError::Db(std::sync::Arc::new(e)))
         })
         .await?;
     tx.rollback().await.ok();
@@ -530,18 +615,34 @@ fn parse_catalogue_urn(urn: &str, catalogue: Catalogue) -> Option<ItemRef> {
     }
 }
 
+/// The v2 pairs' tokens, index-only on `nft_owner_items_idx`'s four keys.
+/// `transferred_block >= 0` is that index's predicate (true of every row,
+/// stated only by the profile reads, so no other reader's plan uses it).
 const TOKENS_V2_SQL: &str = "\
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
 FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS r(owner, urn, network, contract, item) \
 JOIN shop.nft n ON n.network = r.network AND n.contract_address = r.contract AND n.item_id = r.item::numeric AND n.owner = r.owner \
+  AND n.transferred_block >= 0 \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
+/// The v1 pairs' tokens. The collections resolve once (`shop.collections`
+/// has no index on `urn`, and Ethereum's are few); each pair then probes
+/// `nft_owner_items_idx` by owner, Ethereum and its collection's contract
+/// behind a fence (`OFFSET 0`), so the planner cannot read an owner's whole
+/// Ethereum range, or a collection's every token, before knowing the
+/// contract (`transferred_block >= 0`: the index's predicate, as in
+/// [`TOKENS_V2_SQL`]). `wearable_id` is compared in full on the row. The
+/// same joins, equalities and order as a plain join of the three.
 const TOKENS_V1_SQL: &str = "\
+WITH r AS MATERIALIZED (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable)), \
+     c AS MATERIALIZED (SELECT c.urn, c.contract_address FROM shop.collections c \
+                        WHERE c.network = 'ethereum' AND c.urn IN (SELECT collection FROM r)) \
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
-FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable) \
-JOIN shop.collections c ON c.network = 'ethereum' AND c.urn = r.collection \
-JOIN shop.nft n ON n.network = 'ethereum' AND n.contract_address = c.contract_address \
-  AND n.wearable_id = r.wearable AND n.owner = r.owner \
+FROM r JOIN c ON c.urn = r.collection \
+CROSS JOIN LATERAL (SELECT n.token_id, n.transferred_block, n.transferred_log FROM shop.nft n \
+                    WHERE n.network = 'ethereum' AND n.contract_address = c.contract_address \
+                      AND n.wearable_id = r.wearable AND n.owner = r.owner AND n.transferred_block >= 0 \
+                    OFFSET 0) n \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
 /// The parseable `(owner, URN)` pairs of `requested`, by kind, and the
@@ -602,14 +703,17 @@ async fn read_tokens(conn: &mut PgConnection, r: &Requests) -> Result<OwnedToken
         }
         // The item ids are canonical decimals of at most 78 digits
         // (`parse_item_urn`), which the statement casts to numeric.
-        let rows = sqlx::query(TOKENS_V2_SQL)
-            .bind(&cols[0])
-            .bind(&cols[1])
-            .bind(&cols[2])
-            .bind(&cols[3])
-            .bind(&cols[4])
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = crate::db::read_scope::named(
+            "profiles.tokens_v2",
+            sqlx::query(TOKENS_V2_SQL)
+                .bind(&cols[0])
+                .bind(&cols[1])
+                .bind(&cols[2])
+                .bind(&cols[3])
+                .bind(&cols[4])
+                .fetch_all(&mut *conn),
+        )
+        .await?;
         collect_tokens(&mut owned, &rows);
     }
     if !r.v1.is_empty() {
@@ -627,13 +731,16 @@ async fn read_tokens(conn: &mut PgConnection, r: &Requests) -> Result<OwnedToken
             cols[2].push(collection_urn.clone());
             cols[3].push(wearable_id.clone());
         }
-        let rows = sqlx::query(TOKENS_V1_SQL)
-            .bind(&cols[0])
-            .bind(&cols[1])
-            .bind(&cols[2])
-            .bind(&cols[3])
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = crate::db::read_scope::named(
+            "profiles.tokens_v1",
+            sqlx::query(TOKENS_V1_SQL)
+                .bind(&cols[0])
+                .bind(&cols[1])
+                .bind(&cols[2])
+                .bind(&cols[3])
+                .fetch_all(&mut *conn),
+        )
+        .await?;
         collect_tokens(&mut owned, &rows);
     }
     Ok(owned)
@@ -676,7 +783,7 @@ pub async fn owned_tokens_observed(
     if r.v2.is_empty() && r.v1.is_empty() {
         return Ok((HashMap::new(), None));
     }
-    let mut tx = snapshot(pool, catalogue, &r.nets, rule, false).await?;
+    let mut tx = snapshot(pool, catalogue, &r.nets, rule, Naming::Ownership).await?;
     let publications = Publications::read(&mut tx, catalogue).await?;
     let owned = read_tokens(&mut tx, &r).await?;
     tx.rollback().await.ok();
@@ -717,7 +824,7 @@ pub async fn owned_tokens_and_names(
     if !nets.contains(&ChainNet::Ethereum) {
         nets.push(ChainNet::Ethereum);
     }
-    let mut tx = snapshot(pool, catalogue, &nets, rule, false).await?;
+    let mut tx = snapshot(pool, catalogue, &nets, rule, Naming::Ownership).await?;
     let publications = Publications::read(&mut tx, catalogue).await?;
     let owned = if r.v2.is_empty() && r.v1.is_empty() {
         HashMap::new()
@@ -759,7 +866,8 @@ pub(crate) mod test_support {
     }
 
     /// Publishes the nft index of `nets` `age` ago (a complete walk at
-    /// block 100) and, with `items`, records the items mirror's pass.
+    /// block 100, its legacy order book folded through it) and, with
+    /// `items`, records the items mirror's pass.
     pub async fn publish(pool: &PgPool, nets: &[ChainNet], items: bool, age: std::time::Duration) {
         for net in nets {
             sqlx::query(
@@ -771,6 +879,24 @@ pub(crate) mod test_support {
             .bind(net.db_name())
             .bind(age.as_secs_f64())
             .bind(net.chain_id())
+            .execute(pool)
+            .await
+            .unwrap();
+            // The fold that published it folded the legacy order book too,
+            // on the branch of the walk's recovery point at block 100.
+            sqlx::query(
+                "INSERT INTO shop.chain_checkpoint (indexer, network, block_number, block_hash, block_time) \
+                 VALUES ('nft', $1, 100, '0x' || repeat('0', 64), 0) ON CONFLICT DO NOTHING",
+            )
+            .bind(net.db_name())
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO shop.legacy_order_cursor (network, folded_through, through_hash) VALUES ($1, 100, '0x' || repeat('0', 64)) \
+                 ON CONFLICT (network) DO UPDATE SET folded_through = 100, through_hash = EXCLUDED.through_hash",
+            )
+            .bind(net.db_name())
             .execute(pool)
             .await
             .unwrap();
@@ -788,6 +914,10 @@ pub(crate) mod test_support {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "owned_items_tests.rs"]
+mod token_read_tests;
 
 #[cfg(test)]
 mod tests {
@@ -842,9 +972,10 @@ mod tests {
         let mut other = cursor(true, Some(100), 100, Some(0));
         other.indexer = chain_walk::INDEXER_SALES.to_string();
         assert!(!Rule::Complete.holds(&other, now));
-        // A publish stamped ahead of the clock is not trusted as fresh.
         let ahead = cursor(true, Some(100), 100, Some(-5));
-        assert!(!Rule::Fresh.holds(&ahead, now));
+        assert!(Rule::Fresh.holds(&ahead, now));
+        let beyond = cursor(true, Some(100), 100, Some(-11));
+        assert!(!Rule::Fresh.holds(&beyond, now));
     }
 
     #[test]
@@ -947,5 +1078,73 @@ mod tests {
                 ("2", 100, "1")
             ]
         );
+    }
+
+    /// The inventories name the items they list: on a network the
+    /// collections index owns, from its descriptive publication, read in
+    /// the snapshot of the check; the items mirror's pass a takeover left
+    /// recorded never stands in for it, and an old publication still serves.
+    #[tokio::test]
+    async fn on_an_owned_network_the_items_follow_the_index() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        use super::super::catalogue::owning;
+        let nets = [ChainNet::Matic];
+        test_support::publish(&pool, &nets, true, std::time::Duration::from_secs(60)).await;
+        // A node that projects nothing: the mirror's rule off the index.
+        let node = MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        );
+        let checked = |pool: PgPool| {
+            let node = &node;
+            async move {
+                let mut conn = pool.acquire().await.unwrap();
+                check(
+                    &mut conn,
+                    Catalogue::Mainnet,
+                    &nets,
+                    Rule::Fresh,
+                    Naming::Items(node),
+                    Utc::now(),
+                )
+                .await
+            }
+        };
+        assert!(
+            checked(pool.clone()).await.is_ok(),
+            "the mirror serves Polygon"
+        );
+
+        // Published two hours ago: a descriptive read still serves it.
+        owning::own(&pool, "matic", 137, 100, 2 * 3600).await;
+        assert!(checked(pool.clone()).await.is_ok());
+
+        // Rewound, or walked on another chain: refused by the index, though
+        // the items mirror's pass is recorded.
+        owning::rewind(&pool, "matic").await;
+        match checked(pool.clone()).await {
+            Err(ReadError::NotReady(Source::CollectionsIndex, _)) => {}
+            other => panic!("rewound: {other:?}"),
+        }
+        owning::own(&pool, "matic", 80002, 100, 60).await;
+        match checked(pool.clone()).await {
+            Err(ReadError::NotReady(Source::CollectionsIndex, _)) => {}
+            other => panic!("another chain: {other:?}"),
+        }
+
+        // Handed back (the hand-back clears the network's rows and the
+        // mirrors' passes with the ownership): the mirror's rule again.
+        assert!(
+            super::super::collections_projection::hand_back(&pool, ChainNet::Matic)
+                .await
+                .unwrap()
+        );
+        match checked(pool.clone()).await {
+            Err(ReadError::NotReady(Source::ItemsMirror, _)) => {}
+            other => panic!("handed back: {other:?}"),
+        }
     }
 }

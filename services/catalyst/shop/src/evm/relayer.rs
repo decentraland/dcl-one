@@ -1,4 +1,4 @@
-//! The OpenZeppelin Defender relayer: submit, poll the status until a hash
+//! The OpenZeppelin Relayer API: submit, poll the status until a hash
 //! is broadcast, cancel on the status-check budget. Every call goes through
 //! the shared guarded client; the API key travels as a bearer and is never
 //! logged.
@@ -29,6 +29,11 @@ const ACCOUNTS_PAGE_SIZE: usize = 50;
 const ACCOUNTS_MAX_PAGES: usize = 40;
 /// How long a fetched list of the relayer accounts is reused before it is read again.
 const ACCOUNTS_REFRESH: Duration = Duration::from_secs(60 * 60);
+/// How long the configured relayer's broadcaster address is reused before it is read again.
+const BROADCASTER_REFRESH: Duration = Duration::from_secs(5 * 60);
+/// How long a failed read of the broadcaster address is not repeated; requests meanwhile use
+/// the last address read, or are refused when none was ever read.
+const BROADCASTER_RETRY: Duration = Duration::from_secs(5);
 /// How often the background pass ([`Relayer::refresh_accounts`]) runs; a failed read is tried
 /// again on the next pass.
 pub const ACCOUNTS_RETRY: Duration = Duration::from_secs(30);
@@ -57,6 +62,21 @@ struct OzTransactionData {
     status: String,
     #[serde(default)]
     status_reason: Option<String>,
+}
+
+impl OzTransactionData {
+    fn broadcast_failure(&self) -> Option<ApiError> {
+        let tx_hash = crate::types::normalize_tx_hash(self.hash.as_ref()?.as_deref()?)?;
+        let reason = self
+            .status_reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or(&self.status);
+        Some(ApiError::BroadcastFailed {
+            message: format!("Transaction {}: {reason}", self.status),
+            tx_hash,
+        })
+    }
 }
 
 /// A 408 or a 499 can come from a proxy in front of the relayer, which gives one when it timed out
@@ -133,6 +153,14 @@ struct StoredAccounts {
     accounts: Option<Arc<HashSet<Address>>>,
 }
 
+#[derive(Clone, Copy)]
+struct StoredBroadcaster {
+    /// The last address read; `None` while no read has succeeded.
+    address: Option<Address>,
+    /// When a request reads it again.
+    until: Instant,
+}
+
 pub struct Relayer {
     http: Outbound,
     base_url: String,
@@ -147,6 +175,10 @@ pub struct Relayer {
     accounts_read: tokio::sync::Mutex<()>,
     /// [`ACCOUNTS_FIRST_WAIT`] unless set with [`Relayer::with_first_wait`].
     first_wait: Duration,
+    /// The configured relayer's broadcaster ([`Relayer::broadcast_address`]).
+    broadcaster: parking_lot::Mutex<Option<StoredBroadcaster>>,
+    /// Held while the broadcaster is read, so concurrent requests wait for one read.
+    broadcaster_read: tokio::sync::Mutex<()>,
 }
 
 impl Relayer {
@@ -170,6 +202,8 @@ impl Relayer {
             accounts: parking_lot::Mutex::new(None),
             accounts_read: tokio::sync::Mutex::new(()),
             first_wait: ACCOUNTS_FIRST_WAIT,
+            broadcaster: parking_lot::Mutex::new(None),
+            broadcaster_read: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -220,7 +254,9 @@ impl Relayer {
         if !due(self.accounts.lock().as_ref()) {
             return Ok(());
         }
-        let error = match self.fetch_accounts().await {
+        let fetched = self.fetch_accounts().await;
+        super::metrics::refresh("relayer_accounts", fetched.is_ok());
+        let error = match fetched {
             Ok(accounts) => {
                 *self.accounts.lock() = Some(StoredAccounts {
                     until: Instant::now() + ACCOUNTS_REFRESH,
@@ -300,6 +336,47 @@ impl Relayer {
         Err(format!("more than {ACCOUNTS_MAX_PAGES} pages of relayers"))
     }
 
+    /// The configured relayer's broadcaster, rather than an arbitrary account
+    /// in the API key's list. A read is reused for [`BROADCASTER_REFRESH`] and
+    /// concurrent callers share one read. A failed read answers the last
+    /// address and is not repeated for [`BROADCASTER_RETRY`]; with no address
+    /// ever read the request is refused, since it cannot safely be simulated.
+    pub(crate) async fn broadcast_address(&self) -> Result<Address, ApiError> {
+        if let Some(answer) = self.stored_broadcaster() {
+            return answer;
+        }
+        let _reading = self.broadcaster_read.lock().await;
+        if let Some(answer) = self.stored_broadcaster() {
+            return answer;
+        }
+        let result = self.fetch_own_account().await;
+        super::metrics::refresh("broadcast_address", matches!(result, Ok(Some(_))));
+        let mut stored = self.broadcaster.lock();
+        let last = stored.and_then(|stored| stored.address);
+        let (address, until) = match result {
+            Ok(Some(address)) => (Some(address), BROADCASTER_REFRESH),
+            Ok(None) => {
+                tracing::warn!("economy: the configured OZ relayer reports no EVM address");
+                (last, BROADCASTER_RETRY)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "economy: could not read the configured OZ relayer's address");
+                (last, BROADCASTER_RETRY)
+            }
+        };
+        *stored = Some(StoredBroadcaster {
+            address,
+            until: Instant::now() + until,
+        });
+        address.ok_or_else(broadcaster_unknown)
+    }
+
+    /// The stored broadcaster while it is current; `None` when it must be read.
+    fn stored_broadcaster(&self) -> Option<Result<Address, ApiError>> {
+        let stored = (*self.broadcaster.lock())?;
+        (Instant::now() < stored.until).then(|| stored.address.ok_or_else(broadcaster_unknown))
+    }
+
     async fn fetch_own_account(&self) -> Result<Option<Address>, String> {
         let answer: OzOneAccount = self
             .get_json(format!(
@@ -345,7 +422,7 @@ impl Relayer {
     }
 
     /// Submits the call and waits for its hash. Only an answer that proves the relayer created no
-    /// transaction is a refusal: a 400 or 422 to the submission (`RelayReverted`), another 4xx
+    /// transaction is a refusal: a 400 or 422 to the submission (`RelayerRefused`), another 4xx
     /// (`RelayerFailed`), or a connection that never opened (`RelayerUnavailable`). Once the
     /// relayer may hold the transaction (a submission cut after it was sent, a 5xx, a hop's 408 or
     /// 499, a 2xx that cannot be read), the outcome is unknown: `RelayerTimeout`. Each of those
@@ -378,7 +455,7 @@ impl Relayer {
         if !status.is_success() {
             let text = String::from_utf8_lossy(&body).into_owned();
             if status.as_u16() == 422 || status.as_u16() == 400 {
-                return Err(ApiError::RelayReverted(text));
+                return Err(ApiError::RelayerRefused(text));
             }
             let message = format!(
                 "The relayer responded with a {} status code: {text}",
@@ -404,21 +481,26 @@ impl Relayer {
                 )));
             }
         };
-        let signed = tx_data.hash.clone().flatten();
-        if let Some(hash) = &signed
-            && BROADCAST_STATUSES.contains(&tx_data.status.as_str())
+        super::metrics::provider_event("oz", &tx_data.status);
+        if FAILED_STATUSES.contains(&tx_data.status.as_str())
+            && let Some(err) = tx_data.broadcast_failure()
         {
-            return Ok(hash.clone());
+            return Err(err);
+        }
+        let signed = tx_data.hash.flatten();
+        if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
+            && let Some(hash) = signed
+        {
+            return Ok(hash);
         }
         self.wait_for_broadcast(&tx_data.id, signed).await
     }
 
     /// Polls `tx_id` until it has a hash in a broadcast status, a terminal status, or the budget
     /// runs out. A status answer is evidence only when it is a success about this transaction;
-    /// any other answer is read as no answer. A terminal status is a refusal (`RelayReverted`,
-    /// nothing went out) only with an explicit `"hash": null` and no hash seen before, in the
-    /// submission or an earlier status. Otherwise the relayer may have signed and sent it, and the
-    /// outcome is unknown: `RelayerTimeout`.
+    /// any other answer is read as no answer. A terminal status carrying a valid hash reports
+    /// `BroadcastFailed` so the relay can record the hash. An explicit `"hash": null` with no hash
+    /// seen before is a refusal (`RelayerRefused`). The remaining terminal cases are indeterminate.
     async fn wait_for_broadcast(
         &self,
         tx_id: &str,
@@ -471,6 +553,10 @@ impl Relayer {
                 continue;
             };
             if FAILED_STATUSES.contains(&data.status.as_str()) {
+                super::metrics::provider_event("oz", &data.status);
+                if let Some(err) = data.broadcast_failure() {
+                    return Err(err);
+                }
                 let reason = data
                     .status_reason
                     .clone()
@@ -480,7 +566,7 @@ impl Relayer {
                 // never signed one.
                 return Err(match (&data.hash, &signed) {
                     (Some(None), None) => {
-                        ApiError::RelayReverted(format!("Transaction {}: {}", data.status, reason))
+                        ApiError::RelayerRefused(format!("Transaction {}: {}", data.status, reason))
                     }
                     _ => ApiError::RelayerTimeout(format!(
                         "Transaction {} after the relayer may have signed it ({}): {reason}",
@@ -531,7 +617,17 @@ impl Relayer {
     }
 }
 
+fn broadcaster_unknown() -> ApiError {
+    ApiError::RelayerUnavailable("Could not read the configured relayer's address.".into())
+}
+
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test support"
+)]
 mod tests {
     use super::*;
 
@@ -654,6 +750,89 @@ mod tests {
         )
     }
 
+    fn expire_broadcaster(relayer: &Relayer) {
+        if let Some(stored) = relayer.broadcaster.lock().as_mut() {
+            stored.until = Instant::now();
+        }
+    }
+
+    /// The configured broadcaster: one shared read, reused until it expires; a
+    /// failed read later answers the last address, and with none ever read it
+    /// refuses without reading again inside the retry delay.
+    #[tokio::test]
+    async fn the_broadcaster_address_is_cached_shared_and_falls_back_to_the_last_read() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        const BROADCASTER: &str = "0x00000000000000000000000000000000000a11ce";
+        let reads = Arc::new(AtomicUsize::new(0));
+        let failing = Arc::new(AtomicBool::new(true));
+        let (counted, fails) = (reads.clone(), failing.clone());
+        let app = axum::Router::new().route(
+            "/api/v1/relayers/rid",
+            axum::routing::get(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let fail = fails.load(Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if fail {
+                        return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    axum::Json(serde_json::json!({
+                        "data": { "address": BROADCASTER, "network_type": "evm" }
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let (url, server) = serve(app).await;
+        let relayer = relayer(&url);
+
+        let cold = relayer.broadcast_address().await;
+        assert!(matches!(cold, Err(ApiError::RelayerUnavailable(_))));
+        assert!(matches!(
+            relayer.broadcast_address().await,
+            Err(ApiError::RelayerUnavailable(_))
+        ));
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "a cold failure is not retried at once"
+        );
+
+        failing.store(false, Ordering::SeqCst);
+        expire_broadcaster(&relayer);
+        let expected: Address = BROADCASTER.parse().unwrap();
+        let concurrent =
+            futures::future::join_all((0..8).map(|_| relayer.broadcast_address())).await;
+        assert!(
+            concurrent
+                .iter()
+                .all(|a| matches!(a, Ok(a) if *a == expected))
+        );
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "concurrent callers share one read"
+        );
+        assert_eq!(relayer.broadcast_address().await.unwrap(), expected);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "a current address is reused"
+        );
+
+        failing.store(true, Ordering::SeqCst);
+        expire_broadcaster(&relayer);
+        assert_eq!(relayer.broadcast_address().await.unwrap(), expected);
+        assert_eq!(relayer.broadcast_address().await.unwrap(), expected);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            3,
+            "the last address covers the retry delay"
+        );
+        server.abort();
+    }
+
     /// While the accounts list cannot be read, concurrent and following callers share one read
     /// instead of each reading it again, and get nothing rather than an empty list while the
     /// configured relayer's own account cannot be read either; the background pass retries it.
@@ -757,8 +936,8 @@ mod tests {
     /// failed read, not a shorter list.
     #[tokio::test]
     async fn an_incomplete_relayer_list_is_a_failed_read() {
-        let full: Vec<_> = (0..ACCOUNTS_PAGE_SIZE as u8)
-            .map(|n| evm(account(n + 1)))
+        let full: Vec<_> = (1..=ACCOUNTS_PAGE_SIZE)
+            .map(|n| evm(account(u8::try_from(n).unwrap_or(u8::MAX))))
             .collect();
         for (pages, total) in [
             (vec![serde_json::json!([evm(account(1))])], Some(3)),
@@ -1071,19 +1250,40 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(result, Err(ApiError::RelayReverted(_))),
+                matches!(result, Err(ApiError::RelayerRefused(_))),
                 "{terminal}: {result:?}"
             );
         }
     }
 
-    /// A terminal status with a hash, or with no `hash` field at all, is no proof that nothing
-    /// was signed: the outcome is unknown.
     #[tokio::test]
-    async fn a_terminal_status_with_a_hash_or_without_the_field_is_in_flight() {
+    async fn terminal_status_with_a_valid_hash_reports_the_broadcast_failure() {
+        for terminal in ["failed", "canceled", "expired"] {
+            let mut answer = status(terminal, Some(Some(HASH)));
+            answer["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove("status_reason");
+            let result = relay(status("pending", Some(None)), vec![answer.clone()]).await;
+            let immediate = relay(answer, vec![status("failed", Some(None))]).await;
+            for result in [result, immediate] {
+                assert!(
+                    matches!(
+                        result,
+                        Err(ApiError::BroadcastFailed { ref message, ref tx_hash })
+                            if tx_hash == HASH && message == &format!("Transaction {terminal}: {terminal}")
+                    ),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_terminal_status_with_a_missing_or_invalid_hash_is_in_flight() {
         for terminal in [
-            status("failed", Some(Some(HASH))),
-            status("expired", Some(Some(HASH))),
+            status("failed", Some(Some(""))),
+            status("expired", Some(Some("0xfeed"))),
             status("failed", None),
         ] {
             let result = relay(status("pending", Some(None)), vec![terminal.clone()]).await;
@@ -1100,7 +1300,7 @@ mod tests {
     async fn a_status_answer_about_something_else_is_no_evidence() {
         let mut refused = status("failed", Some(None));
         refused["success"] = serde_json::json!(false);
-        let mut other = status("failed", Some(None));
+        let mut other = status("failed", Some(Some(HASH)));
         other["data"]["id"] = serde_json::json!("another");
         for answer in [refused, other] {
             let result = relay(status("pending", Some(None)), vec![answer.clone()]).await;
@@ -1149,7 +1349,7 @@ mod tests {
                 "0x12".into(),
             ],
         };
-        // 'r' RelayReverted, 'f' RelayerFailed: no transaction created. 't' RelayerTimeout.
+        // 'r' RelayerRefused, 'f' RelayerFailed: no transaction created. 't' RelayerTimeout.
         for (code, body, expected) in [
             (422u16, "simulation reverted", 'r'),
             (400, "bad request", 'r'),
@@ -1170,7 +1370,7 @@ mod tests {
             let (url, server) = serve(app).await;
             let result = relayer(&url).send_meta_transaction(&tx).await;
             let matched = match expected {
-                'r' => matches!(result, Err(ApiError::RelayReverted(_))),
+                'r' => matches!(result, Err(ApiError::RelayerRefused(_))),
                 'f' => matches!(result, Err(ApiError::RelayerFailed(_))),
                 _ => matches!(result, Err(ApiError::RelayerTimeout(_))),
             };

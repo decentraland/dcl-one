@@ -9,18 +9,10 @@ use futures::{SinkExt, StreamExt};
 use prost::Message as _;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-#[path = "support/archipelago.rs"]
-mod archipelago;
-#[path = "support/db.rs"]
-mod db;
-#[path = "support/fence.rs"]
-mod fence;
-// `fence` loads `gate` for itself; this binary needs it at the top as well.
-#[allow(clippy::duplicate_mod)]
-#[path = "support/gate.rs"]
-mod gate;
-#[path = "support/nats_broker.rs"]
-mod nats_broker;
+use crate::archipelago;
+use crate::fence;
+use crate::gate;
+use crate::nats_broker;
 use fence::Fixture;
 
 type Socket =
@@ -389,7 +381,7 @@ async fn current_owner(
     catalyst::comms::archipelago::control_v4::V4Owner {
         address,
         session,
-        epoch: epoch as u64,
+        epoch: u64::try_from(epoch).unwrap(),
     }
 }
 
@@ -581,26 +573,15 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
     }));
     feed.enable_control_positions("test-realm").unwrap();
     let bus = Arc::new(BrokerBus::new(Some(broker.url()), "catalyst-comms"));
-    use axum::{Json, Router, http::StatusCode, routing::post};
-    let media = Router::new()
-        .route(
-            "/twirp/livekit.RoomService/GetParticipant",
-            post(|| async {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(
-                        serde_json::json!({"code":"not_found","msg":"participant does not exist"}),
-                    ),
-                )
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/RemoveParticipant",
-            post(|| async { Json(serde_json::json!({})) }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let media_url = format!("http://{}", listener.local_addr().unwrap());
-    let media_task = tokio::spawn(async move { axum::serve(listener, media).await.unwrap() });
+    use axum::{Json, routing::post};
+    let rooms =
+        std::sync::Arc::new(catalyst::shared::livekit::test_support::FakeLivekit::default());
+    rooms.host_every_room();
+    let media = rooms.router().route(
+        "/twirp/livekit.RoomService/RemoveParticipant",
+        post(|| async { Json(serde_json::json!({})) }),
+    );
+    let (media_url, media_task) = catalyst::shared::livekit::test_support::serve(media).await;
     let mut gatekeeper = Arc::try_unwrap(archipelago::gatekeeper_with_livekit(
         None,
         archipelago::configured_livekit(&media_url),
@@ -622,9 +603,14 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             .with_bus(bus),
     );
     let jobs = catalyst::jobs::Jobs::new();
-    let state = catalyst::comms::archipelago::build_state(Settings::for_tests(), gatekeeper, &jobs)
-        .await
-        .unwrap();
+    let state = catalyst::comms::archipelago::build_state(
+        Settings::for_tests(),
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &jobs,
+    )
+    .await
+    .unwrap();
     archipelago::start_island_feed(&state, &jobs);
     assert!(state.control_v4.is_available());
     let port = archipelago::serve(state.clone()).await;
@@ -748,13 +734,12 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             tracker.run_pass(&grids, &board, &identity);
             if let Ok(Some(Ok(Message::Binary(bytes)))) =
                 tokio::time::timeout(Duration::from_millis(100), other.next()).await
-            {
-                if matches!(
+                && matches!(
                     pb::ServerPacket::decode(bytes).unwrap().message,
                     Some(pb::server_packet::Message::IslandChanged(_))
-                ) {
-                    break;
-                }
+                )
+            {
+                break;
             }
         }
     })
@@ -802,13 +787,12 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             tracker.run_pass(&grids, &board, &identity);
             if let Ok(Some(Ok(Message::Binary(bytes)))) =
                 tokio::time::timeout(Duration::from_millis(100), other.next()).await
-            {
-                if matches!(
+                && matches!(
                     pb::ServerPacket::decode(bytes).unwrap().message,
                     Some(pb::server_packet::Message::IslandChanged(_))
-                ) {
-                    break;
-                }
+                )
+            {
+                break;
             }
         }
     })
@@ -827,13 +811,12 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             tracker.run_pass(&grids, &board, &identity);
             if let Ok(Some(Ok(Message::Binary(bytes)))) =
                 tokio::time::timeout(Duration::from_millis(100), socket.next()).await
-            {
-                if matches!(
+                && matches!(
                     pb::ServerPacket::decode(bytes).unwrap().message,
                     Some(pb::server_packet::Message::IslandChanged(_))
-                ) {
-                    break;
-                }
+                )
+            {
+                break;
             }
         }
     })
@@ -1171,7 +1154,11 @@ async fn configured_heartbeats_coalesce_legacy_intents_without_per_heartbeat_own
         tracing_subscriber::registry().with(OwnerReads(reads.clone())),
     );
     for sample in 0..20 {
-        send(&mut socket, &heartbeat(sample as f32)).await;
+        send(
+            &mut socket,
+            &heartbeat(f32::from(i16::try_from(sample).unwrap())),
+        )
+        .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     legacy_barrier(&mut socket, 20).await;
@@ -1692,7 +1679,7 @@ async fn common_endpoint_keeps_legacy_bytes_heartbeats_and_invalid_input_bounds(
                 catalyst::comms::protocol::bus::control_position::LegacyRoomIntent::decode(bytes)
             })
             .filter_map(|record| record.position)
-            .last()
+            .next_back()
     };
     let wallet = PrivateKeySigner::random();
     let legacy_wallet = PrivateKeySigner::random();

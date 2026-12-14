@@ -9,16 +9,19 @@
 import { ReactEcsRenderer } from '@dcl/sdk/react-ecs'
 import { startBridge } from './bridge'
 import { registerAvatarPreview } from './domains/avatarPreview'
+import { registerPassportPreview } from './domains/passportPreview'
 import { registerMinimap } from './domains/minimap'
 import { renderSceneUi } from './ui'
 import { registerSession } from './domains/session'
 import { registerConnectivity } from './domains/connectivity'
+import { registerSkyTime } from './domains/skyTime'
 import { registerAnalytics } from './domains/analytics'
 import { registerTextureOptimization } from './domains/textureOptimization'
 import { registerProfile } from './domains/profile'
 import { registerFriends } from './domains/friends'
 import { registerChat } from './domains/chat'
 import { registerDm } from './domains/dm'
+import { registerReactions } from './domains/reactions'
 import { registerNearbyMutes } from './domains/nearbyMutes'
 import { registerUiSound } from './domains/uiSound'
 import { registerEmotes } from './domains/emotes'
@@ -35,7 +38,6 @@ import { registerCommunities } from './domains/communities'
 import { registerEvents } from './domains/events'
 import { registerGallery } from './domains/gallery'
 import { registerPlaces } from './domains/places'
-import { registerLobby } from './domains/lobby'
 import { registerMapPlayers } from './domains/mapPlayers'
 import { registerWorld } from './domains/world'
 import { registerVoice } from './domains/voice'
@@ -52,7 +54,10 @@ import { registerMapPins } from './domains/mapPins'
 import { registerPortables } from './domains/portables'
 import { registerWorldAccess } from './domains/worldAccess'
 import { registerItemPurchase } from './domains/itemPurchase'
+import { registerShopRequest } from './domains/shopRequest'
 import { registerPlatformBan } from './domains/platformBan'
+import { registerAutoGraphics } from './domains/autoGraphics'
+import { registerSceneBan } from './domains/sceneBan'
 import { registerEditor } from './domains/editor'
 
 export function main(): void {
@@ -63,12 +68,14 @@ export function main(): void {
     const avatarModifiers = registerAvatarModifiers(ctx)
     registerSession(ctx)
     registerConnectivity(ctx)
+    registerSkyTime(ctx)
     registerAnalytics(ctx)
     registerTextureOptimization(ctx)
     registerProfile(ctx)
     registerFriends(ctx)
     registerChat(ctx, avatarModifiers)
     registerDm(ctx)
+    registerReactions(ctx)
     registerUiSound(ctx)
     registerVoice(ctx)
     registerNearbyMutes(ctx)
@@ -89,7 +96,6 @@ export function main(): void {
     registerEvents(ctx)
     registerGallery(ctx)
     registerPlaces(ctx)
-    registerLobby(ctx)
     registerMapPlayers(ctx, avatarModifiers)
     registerWorld(ctx)
     registerPointer(ctx)
@@ -103,9 +109,13 @@ export function main(): void {
     registerMapPins(ctx)
     registerWorldAccess(ctx)
     registerItemPurchase(ctx)
+    registerShopRequest(ctx)
     registerPlatformBan(ctx)
+    registerAutoGraphics(ctx)
+    registerSceneBan(ctx)
     registerEditor(ctx)
     registerAvatarPreview(ctx)
+    registerPassportPreview(ctx)
     registerMinimap(ctx)
   })
 
