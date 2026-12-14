@@ -1,7 +1,8 @@
 # Copying production data into another deployment
 
 Use this guide to copy Decentraland production data into another deployment,
-including dcl.dev. It lists what to keep, what to restart, and the order to run
+including dcl.dev. For `.zone` sources or destinations, see
+[Using the .zone environment](#using-the-zone-environment). It lists what to keep, what to restart, and the order to run
 the existing tools. Missing import paths are called out; a completed database
 copy does not mean every feature has its data.
 
@@ -70,6 +71,78 @@ translate Polygon mainnet contracts or URNs. Preserve each source's chain.
 For public catalogues, the development `mirror` profile already downloads data
 and fetches content on request. Follow [Development](development.md). It is not
 an isolated or complete production-data copy.
+
+## Using the .zone environment
+
+The destination's domain does not select the source data or blockchain. Choose
+between these two cases before preparing the target:
+
+| What you want to copy | Configuration and limits |
+| --- | --- |
+| Production `.org` data into a destination served under `.zone` | Follow this guide's production sequence, keep `ETH_NETWORK=mainnet` and the production source accounts/peers, and configure the destination's public URLs for its actual address. A `.zone` hostname does not convert contracts, balances or signed orders to testnet. The restricted-rehearsal and public-copy rules still apply. |
+| Data from the `.zone` test environment into a separate DCL-One deployment | Use that environment's databases, files, content peers and chain settings throughout. Follow the preparation and copy order below, subject to each mapping's network limits; do not combine these rows with a target already holding mainnet data. |
+
+### Copying from .zone
+
+1. **Prepare a separate target.** Use a new database and separate storage,
+   including private item files and badge art. Set `DATABASE_URL` and
+   `TARGET_DATABASE_URL` to that same destination. Keep source connections
+   read-only. The access restrictions, disabled external effects, file checks,
+   cleanup restrictions and paired database/file recovery in this guide also
+   apply to `.zone`; test data can still contain private records and secrets.
+2. **Select the test chains and content peer.** For the Sepolia/Amoy environment,
+   configure the target as follows before the Genesis content copy in step 3:
+
+   ```sh
+   export ETH_NETWORK=sepolia
+   export ETH_RPC_URL=https://rpc.decentraland.org/sepolia
+   export RPC_ENDPOINT_POLYGON=https://rpc.decentraland.org/amoy
+   export SYNC_SOURCE=https://peer.decentraland.zone/content
+   export SYNC_FROM_DAO=false
+   ```
+
+   These select Ethereum Sepolia (11155111) and Polygon Amoy (80002).
+   `SYNC_FROM_DAO=false` keeps the copy on the explicitly selected peer rather
+   than a discovered registry list. Apply step 3's full-copy settings and
+   completion checks as well. Audit explicit Shop/indexer chain IDs, RPCs and
+   contract configuration for the same pair before rebuilding in step 6.
+3. **Point every source at the same environment.** Set each variable in the
+   [source table](#database-sources), such as `PLACES_DATABASE_URL` and
+   `SOCIAL_SERVICE_EA_DATABASE_URL`, to its `.zone` service database or restored
+   snapshot. The variable names and service names are unchanged; the importer
+   has no `.zone` switch. Obtain the actual database addresses, buckets, file
+   exports, blocked-name list, encryption keys and `FORUM_URL` from that
+   environment's operator configuration. Do not derive them by replacing
+   `.org` in production settings. For badge art, community thumbnails and event
+   posters, supply that environment's verified `blobs --from-url` base or
+   `--from-dir` export; their copier defaults point to production CDNs.
+4. **Check mappings before running.** Run `migrate.py check` with the selected
+   source and target connections, then use the same file-before-row and database
+   dependency order in [Run order](#run-order), first with `--dry-run` for each
+   database import. A successful check validates SQL shape, not network
+   compatibility. The current [Builder mapping](../tooling/migration/sources/builder-server/MAPPING.md)
+   constructs Polygon mainnet `matic` URNs and supports import only into
+   `ETH_NETWORK=mainnet`; do not run it against the Sepolia/Amoy target.
+   Testnet Builder SQL import needs a network-aware mapping first. Review the
+   other mappings against the actual `.zone` schema and chain before selecting
+   them. Keep financial sources under their separate handover rules, and
+   preserve saved results rather than SNS/SQS messages.
+5. **Verify the copy without production fallbacks.** Inspect all enabled
+   upstreams, including places, events, Worlds, communities, lists, flags and
+   denylists. Disable feeds for SQL-imported services as step 1 requires; for
+   other required feeds, configure verified environment-specific sources or
+   explicitly record a shared production source. `NODE_POSTURE=mirror` supplies
+   production defaults; `ETH_NETWORK=sepolia` alone does not change them all.
+   Check destination records and file bytes using the verification gates below.
+   Keep the target restricted until omitted sources and failed checks are resolved.
+
+For a local catalogue/trading test rather than a database transfer, use
+`FOUNDATION_DEV_PROFILE=testnet` in a separate worktree as described in
+[Development: data profiles](development.md#data-profiles). This profile selects
+`.zone` Shop trades and content with Sepolia/Amoy, but keeps places, events,
+Worlds and map sources on production. It is neither an all-`.zone` copy nor a
+complete migration. The public-copy exclusions below apply to any public
+destination, including `.zone`.
 
 ## Public development copy exclusions
 
