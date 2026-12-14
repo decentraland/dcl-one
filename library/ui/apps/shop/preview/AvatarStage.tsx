@@ -2,8 +2,9 @@
 // decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview where the
 // `shop-bevy-avatar-preview` flag and the device allow it, then Unity where the `unity-wearable-preview` flag does,
 // Babylon otherwise; a renderer that fails or stays silent is not asked for again for the rest of the stage's life.
-// Bevy whose engine started (`started`) and then could not draw the first options it was sent is not failed: those
-// options get the stage's unavailable state, as a Babylon failure does, and the next ones are drawn with Bevy again.
+// Bevy whose engine started (`started`) and then could not draw the first options it was sent (an error not marked
+// `fatal`) is not failed: those options get the stage's unavailable state, as a Babylon failure does, and the next ones
+// are drawn with Bevy again.
 // Covered until the preview has drawn what it was last sent.
 
 import { useState, type ReactNode } from 'react'
@@ -93,8 +94,8 @@ export function AvatarStage({
           onLoad={() => answer({ drawn: true })}
           // A fresh iframe has drawn nothing yet, even for the same items (Unity booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
-          onError={(_message, contentError) =>
-            renderer === 'bevy' && !contentError
+          onError={(_message, detail) =>
+            renderer === 'bevy' && !detail?.contentError
               ? setBevyFailed(true)
               : renderer === 'unity'
                 ? setUnityFailed(true)

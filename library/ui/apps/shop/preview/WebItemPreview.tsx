@@ -32,8 +32,6 @@ type WebItemPreviewProps = {
 // can wear the item, otherwise a default one of a shape the item fits; the item alone in the item view; an emote on the
 // avatar. The Bevy avatar preview where the `shop-bevy-avatar-preview` flag and this device allow it, then the Unity
 // renderer where the `unity-wearable-preview` flag does, Babylon otherwise; one that fails to load gives way to the next.
-// Bevy whose engine started (`started`) and then could not draw the item is not failed: the item shows its thumbnail with
-// the unavailable note, as for a Babylon failure, and the next item is drawn with Bevy again.
 // Figma's view toggle: Bevy draws it itself (rendering/avatar-preview), so a wearable keeps Bevy's controls; the page
 // draws it over Unity and Babylon, and mounts Unity with `hideControls` so its own switcher stays hidden. An emote keeps
 // Unity's and Bevy's controls, its playback among them; the page's playbar is Babylon's.
@@ -160,13 +158,13 @@ export function WebItemPreview({
             setDrawn(null)
             setReplaced((n) => n + 1)
           }}
-          onError={(_message, contentError) => {
+          onError={() => {
             // The item alone failed where the avatar had drawn: back to the avatar, in a fresh frame. Before the
             // renderer: a preview that asked for Unity and drew with Babylon got this far on Babylon.
             if (itemAlone) {
               setView('avatar')
               setGeneration((n) => n + 1)
-            } else if (drawWith === 'bevy' && !contentError) setBevyFailed(true)
+            } else if (drawWith === 'bevy') setBevyFailed(true)
             else if (drawWith === 'unity') setUnityFailed(true)
             else setFailedFrame(frame)
           }}

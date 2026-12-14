@@ -651,15 +651,14 @@ describe("the Bevy avatar preview", () => {
     expect(frame()!.src.startsWith(`${window.location.origin}/avatar-preview/?`)).toBe(true);
   });
 
-  test("an item whose model fails after `started` shows its thumbnail with the unavailable note, no other renderer; the next item draws with Bevy", () => {
+  test("an item whose model fails after `started` falls back for this item only, as any Bevy error does; the next item draws with Bevy", () => {
     bevy(true);
     const view = render(<ItemPreview item={item()} renderer="full" />);
     fromBevy({ type: "ready" });
     fromBevy({ type: "started" });
     fromBevy({ type: "error", payload: { message: `the requested item's model could not be loaded: ${URN}` } });
-    expect(frame()).toBeNull();
-    expect(thumb()).not.toBeNull();
-    expect(screen.getByRole("status")).toBeTruthy();
+    expect(frame()!.src.startsWith(`${PREVIEW}/?`)).toBe(true);
+    expect(params().get("unity")).toBe("true");
 
     const next = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:1";
     view.rerender(<ItemPreview item={item({ id: "item-1", urn: next })} renderer="full" />);

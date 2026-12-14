@@ -339,6 +339,18 @@ describe("the Bevy avatar preview", () => {
     expect(new URL(frame()!.src).origin).toBe(PREVIEW);
   });
 
+  test("a fatal error after `started` is a failed start: the stage leaves Bevy for good", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
+    const { change } = stage();
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "error", payload: { message: "panicked", fatal: true } });
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+    expect(params().get("unity")).toBe("true");
+    change({ ...OUTFIT, urns: [HAT] });
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+  });
+
   test("an error after a load leaves Bevy as before, `started` or not", () => {
     primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
     const { change } = stage();

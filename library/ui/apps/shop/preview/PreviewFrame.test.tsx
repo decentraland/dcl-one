@@ -607,7 +607,7 @@ describe("the Bevy avatar preview", () => {
       fromBevy({ type: "ready" });
       fromBevy({ type: "started" });
       fromBevy({ type: "error", payload: { message: "the requested item's model could not be loaded: " + HOODIE } });
-      expect(onError.mock.calls).toEqual([["the requested item's model could not be loaded: " + HOODIE, true]]);
+      expect(onError.mock.calls).toEqual([["the requested item's model could not be loaded: " + HOODIE, { contentError: true }]]);
     });
 
     test("an error without it is a failed start, reported as before", () => {
@@ -654,7 +654,7 @@ describe("the Bevy avatar preview", () => {
       fromBevy({ type: "started" });
       fromBevy({ type: "started" });
       fromBevy({ type: "error", payload: { message: "missing model" } });
-      expect(twice.onError.mock.calls).toEqual([["missing model", true]]);
+      expect(twice.onError.mock.calls).toEqual([["missing model", { contentError: true }]]);
       cleanup();
 
       const elsewhere = mount({ urns: [HOODIE], bevy: true });
@@ -665,6 +665,41 @@ describe("the Bevy avatar preview", () => {
       fromPreview({ type: "started" }, MAINNET);
       fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
       expect(elsewhere.onError.mock.calls).toEqual([["renderer failed to start"]]);
+    });
+
+    test("a fatal error after it is a failed start: reported as before, and nothing more is sent", () => {
+      const { onError, change } = mount({ urns: [HOODIE], bevy: true });
+      const posted = vi.spyOn(frame().contentWindow!, "postMessage");
+      fromBevy({ type: "ready" });
+      fromBevy({ type: "started" });
+      change({ urns: [HAT], bevy: true });
+      fromBevy({ type: "error", payload: { message: "panicked at src/host.rs", fatal: true } });
+      expect(onError.mock.calls).toEqual([["panicked at src/host.rs"]]);
+      expect(posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update")).toEqual([]);
+    });
+
+    test("a fatal error after a load is reported as before", () => {
+      const { onError, change } = mount({ urns: [HOODIE], bevy: true });
+      fromBevy({ type: "ready" });
+      fromBevy({ type: "started" });
+      fromBevy({ type: "load", payload: { renderer: "bevy" } });
+      change({ urns: [HAT], bevy: true });
+      fromBevy({ type: "error", payload: { message: "panicked", fatal: true } });
+      expect(onError.mock.calls).toEqual([["panicked"]]);
+    });
+
+    test("a stale one from the iframe a remount retired does not count for the new iframe", () => {
+      const { onError, change } = mount({ urns: [HOODIE], bevy: true });
+      const retired = frame().contentWindow!;
+      fromBevy({ type: "ready" });
+      change({ urns: [TESTNET_HAT], bevy: true });
+      expect(frame().contentWindow).not.toBe(retired);
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data: { type: "started" }, source: retired, origin: BEVY() }));
+      });
+      fromBevy({ type: "ready" });
+      fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
+      expect(onError.mock.calls).toEqual([["renderer failed to start"]]);
     });
 
     test("does not stop the load timeout", () => {
