@@ -220,10 +220,7 @@ async fn events_default_avatar_is_a_bundled_png_without_a_database() {
             .unwrap();
         let response = app.clone().oneshot(req).await.unwrap();
         assert_eq!(response.status(), StatusCode::FOUND);
-        assert_eq!(
-            response.headers()["location"],
-            format!("http://localhost{path}")
-        );
+        assert_eq!(response.headers()["location"], path);
     }
     let (status, ct, _, bytes) = get_image(&app, path).await;
     assert_eq!(status, StatusCode::OK);

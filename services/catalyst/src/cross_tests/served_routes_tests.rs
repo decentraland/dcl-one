@@ -590,8 +590,8 @@ async fn every_blob_route_refuses_a_withheld_hash_and_a_withheld_entity() {
         );
     }
 
-    // Events serves the stored portrait too, but a withheld one gets a
-    // placeholder instead of the 404 expected from the other blob routes.
+    // Check stored portraits here. The Social image tests check the placeholder
+    // on a miss, while the later phases here check that no stored bytes leak.
     for mount in ["", "/profile-images"] {
         for part in ["face", "body"] {
             let path = format!("{mount}/event-avatars/{}/{part}.png", corpus.entity);

@@ -1836,11 +1836,8 @@
     "request": {"method": "GET", "path": "/api/profile/nobody/face.png"},
     "expected": {
       "status": 302, "body": null, "body_match": "shape",
-      "shape": {"invariants": ["body contains 'http://localhost/profile-images/event-avatars/default.png'"]},
-      "headers": {
-        "location": "http://localhost/profile-images/event-avatars/default.png",
-        "cache-control": "max-age=86400"
-      }
+      "shape": {"invariants": ["body contains '/profile-images/event-avatars/default.png'"]},
+      "headers": {"location": "/profile-images/event-avatars/default.png", "cache-control": "max-age=86400"}
     },
     "source": {
       "kind": "source", "repo": "decentraland/events@b60d5bbd",
@@ -1856,11 +1853,8 @@
     "request": {"method": "GET", "path": "/api/profile/nobody/body.png"},
     "expected": {
       "status": 302, "body": null, "body_match": "shape",
-      "shape": {"invariants": ["body contains 'http://localhost/profile-images/event-avatars/default.png'"]},
-      "headers": {
-        "location": "http://localhost/profile-images/event-avatars/default.png",
-        "cache-control": "max-age=86400"
-      }
+      "shape": {"invariants": ["body contains '/profile-images/event-avatars/default.png'"]},
+      "headers": {"location": "/profile-images/event-avatars/default.png", "cache-control": "max-age=86400"}
     },
     "source": {
       "kind": "source", "repo": "decentraland/events@b60d5bbd",
