@@ -866,14 +866,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 - **The player camera turns at this engine's look speed, through unity-explorer's easing.** Each
   zoom level eases its yaw and pitch as unity-explorer's axes do: the acceleration and
-  deceleration times and the slowdown over the last tenth of the pitch range are its own, and the
-  speed is kept per second, so a long frame turns by the motion it carried. The mouse, the gamepad
-  stick and the camera keys turn 0.005 radians per input unit after the sensitivity settings.
-  unity-explorer's mouse gain, a tenth of a degree per unit, is not used: what one unit of mouse
-  motion is in each client (raw device counts or accelerated points, physical or logical pixels,
-  the web build's pointer-lock movement) has not been compared, so the same gain may not turn the
-  same. One Pointer sensitivity setting scales both axes, where unity-explorer has a horizontal
-  and a vertical slider. The Camera smoothing setting stays: Smoothed is unity-explorer's easing,
+  deceleration times are its own, and the speed is kept per second, so a long frame turns by the
+  motion it carried. In first person the pitch eases to 0.87 of its speed over the last tenth of
+  its range, what unity-explorer's slowdown keeps at 60 fps. unity-explorer brakes the speed once a
+  frame there, so it slows more the higher the frame rate; a fixed share slows alike at any. The
+  third-person and drone pitches do not slow: unity-explorer's slow only while a frame moves their
+  0 to 1 axis by more than Cinemachine's damping cutoff, which at 144 fps and above it never does.
+  The mouse, the gamepad stick and the camera keys turn 0.005 radians per input unit after the
+  sensitivity settings. unity-explorer's mouse gain, a tenth of a degree per unit, is not used:
+  what one unit of mouse motion is in each client (raw device counts or accelerated points,
+  physical or logical pixels, the web build's pointer-lock movement) has not been compared, so the
+  same gain may not turn the same. One Pointer sensitivity setting scales both axes, where
+  unity-explorer has a horizontal and a vertical slider. The Camera smoothing setting stays: Smoothed is unity-explorer's easing,
   Raw turns at once and Drunk keeps its heavy filter.
 - **The camera's field of view does not widen while running.** unity-explorer adds up to 15
   degrees in first and third person while the avatar runs.

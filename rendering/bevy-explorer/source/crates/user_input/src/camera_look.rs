@@ -1,6 +1,7 @@
 //! How the player camera turns under look input. Each zoom level runs its yaw and pitch as axes
 //! whose speed eases towards what the input asks for: in over the axis's acceleration time, out
-//! over its deceleration time. A pitch that runs towards the end of its range slows into it.
+//! over its deceleration time. In first person, a pitch that runs into the end of its range
+//! slows over the last tenth of it.
 
 use bevy::prelude::*;
 use common::structs::{CameraSmoothing, CameraZoomLevel, LOOK_RADIANS_PER_UNIT};
@@ -11,6 +12,12 @@ use crate::camera_zoom::pitch_limit;
 const LN_RESIDUAL: f32 = -4.605_170_2;
 /// The part of a pitch range, at either end, over which a pitch running into that end slows.
 const END_SLOWDOWN: f32 = 0.1;
+/// The share of the asked pitch speed the first-person camera eases to over the last tenth of its
+/// range: what unity-explorer's slowdown keeps at 60 fps. unity-explorer brakes once a frame, so
+/// it keeps less at higher frame rates; a fixed share keeps the same at any. Its orbit levels slow
+/// only while a frame moves their 0 to 1 pitch axis by more than Cinemachine's damping cutoff,
+/// which at 144 fps and above is never, so here they do not slow.
+const FIRST_PERSON_END_SHARE: f32 = 0.87;
 const EPSILON: f32 = 0.0001;
 
 /// One axis's easing.
@@ -88,52 +95,43 @@ impl LookAxes {
                     return Vec2::ZERO;
                 }
                 let response = level_response(level);
-                let range = level.map(|level| {
-                    let limit = pitch_limit(level);
-                    (-limit, limit)
-                });
-                let yaw = step(&mut self.speed[0], asked.x / dt, response[0], None, dt);
-                let pitch = step(
-                    &mut self.speed[1],
-                    asked.y / dt,
-                    response[1],
-                    range.map(|range| (pitch, range)),
-                    dt,
-                );
+                let pitch_target = asked.y / dt * end_share(level, pitch, asked.y);
+                let yaw = step(&mut self.speed[0], asked.x / dt, response[0], dt);
+                let pitch = step(&mut self.speed[1], pitch_target, response[1], dt);
                 Vec2::new(yaw, pitch)
             }
         }
     }
 }
 
+/// The share of the asked pitch speed `asked` the pitch eases to at `pitch`: in first person,
+/// [`FIRST_PERSON_END_SHARE`] while it runs into an end from within the last tenth of the range,
+/// and all of it otherwise.
+fn end_share(level: Option<CameraZoomLevel>, pitch: f32, asked: f32) -> f32 {
+    if level != Some(CameraZoomLevel::FirstPerson) || asked == 0.0 {
+        return 1.0;
+    }
+    let limit = pitch_limit(CameraZoomLevel::FirstPerson);
+    let left = if asked > 0.0 {
+        limit - pitch
+    } else {
+        pitch + limit
+    };
+    if left < END_SLOWDOWN * 2.0 * limit {
+        FIRST_PERSON_END_SHARE
+    } else {
+        1.0
+    }
+}
+
 /// Moves `speed` (radians per second) towards `target` and returns the turn it makes in `dt`.
-/// `bounded` is the axis's value and range when it does not wrap: a speed running into an end of
-/// the range from within its last tenth is slowed into it.
-fn step(
-    speed: &mut f32,
-    target: f32,
-    response: AxisResponse,
-    bounded: Option<(f32, (f32, f32))>,
-    dt: f32,
-) -> f32 {
+fn step(speed: &mut f32, target: f32, response: AxisResponse, dt: f32) -> f32 {
     let time = if target.abs() < speed.abs() {
         response.decel
     } else {
         response.accel
     };
     *speed += damp(target - *speed, time, dt);
-
-    if let Some((value, (min, max))) = bounded {
-        let range = max - min;
-        if response.decel > EPSILON && range > EPSILON && speed.abs() > EPSILON {
-            let from = value.clamp(min, max);
-            let to = (from + *speed * dt).clamp(min, max);
-            let left = if *speed > 0.0 { max - to } else { to - min };
-            if left < END_SLOWDOWN * range {
-                *speed = damp(to - from, response.decel, dt) / dt;
-            }
-        }
-    }
     *speed * dt
 }
 
@@ -262,26 +260,69 @@ mod tests {
         assert!(slow.x < -asked && slow.x > -1.05 * asked, "{slow}");
     }
 
-    /// A pitch driven at an end of its range slows over the last tenth of the range, and moving
-    /// away from the end is not slowed.
+    /// The share of the asked speed a pitch running steadily up keeps from the start of the last
+    /// tenth of `level`'s range to 1% short of its end, at `fps`.
+    fn kept_over_the_last_tenth(level: CameraZoomLevel, fps: f32) -> f32 {
+        let limit = pitch_limit(level);
+        let (start, stop) = (0.8 * limit, 0.98 * limit);
+        // half a radian a second, up
+        let asked = 0.5;
+        let input = Vec2::new(0.0, -asked / fps / LOOK_RADIANS_PER_UNIT);
+        let dt = 1.0 / fps;
+        let mut axes = LookAxes::default();
+        let (mut pitch, mut time, mut entered) = (0.0, 0.0, None);
+        for _ in 0..(10.0 * fps) as usize {
+            let turn = axes.turn(Some(level), input, pitch, CameraSmoothing::Smoothed, dt);
+            let next = pitch + turn.y;
+            // the moment within the frame the pitch crosses each mark
+            if entered.is_none() && next >= start {
+                entered = Some(time + dt * (start - pitch) / (next - pitch));
+            }
+            if next >= stop {
+                let left = time + dt * (stop - pitch) / (next - pitch);
+                return (stop - start) / asked / (left - entered.unwrap());
+            }
+            pitch = next;
+            time += dt;
+        }
+        panic!("{level:?} at {fps} fps never reached the end");
+    }
+
+    /// The first-person pitch slows into the end of its range by the same share at any frame
+    /// rate, and the orbit levels do not slow.
     #[test]
-    fn the_pitch_slows_into_the_end_of_its_range() {
-        let level = Some(CameraZoomLevel::ThirdPerson);
-        let up = Vec2::new(0.0, -5.0);
-        let mut axes = LookAxes::default();
-        let mut pitch = 0.0;
-        let free = run(&mut axes, level, 1, up, &mut pitch, FRAME);
+    fn the_pitch_slows_into_the_end_alike_at_any_frame_rate() {
+        for fps in [30.0, 60.0, 144.0, 240.0] {
+            let first = kept_over_the_last_tenth(CameraZoomLevel::FirstPerson, fps);
+            assert!(
+                (first - FIRST_PERSON_END_SHARE).abs() < 0.01,
+                "first person at {fps} fps keeps {first}"
+            );
+            for level in [CameraZoomLevel::ThirdPerson, CameraZoomLevel::Drone] {
+                let kept = kept_over_the_last_tenth(level, fps);
+                assert!(
+                    (kept - 1.0).abs() < 0.01,
+                    "{level:?} at {fps} fps keeps {kept}"
+                );
+            }
+        }
+    }
 
-        let near_end = std::f32::consts::FRAC_PI_2 - 0.05 * std::f32::consts::PI;
-        let mut axes = LookAxes::default();
-        let mut pitch = near_end;
-        let slowed = run(&mut axes, level, 1, up, &mut pitch, FRAME);
-        assert!(slowed.y > 0.0 && slowed.y < 0.9 * free.y, "{free} {slowed}");
-
-        let mut axes = LookAxes::default();
-        let mut pitch = near_end;
-        let away = run(&mut axes, level, 1, -up, &mut pitch, FRAME);
-        assert!((away.y + free.y).abs() < 1e-6, "{free} {away}");
+    /// A first-person pitch within the last tenth of its range slows only while it runs into
+    /// the end, not while it moves away from it.
+    #[test]
+    fn only_a_pitch_running_into_the_end_slows() {
+        let level = Some(CameraZoomLevel::FirstPerson);
+        let near_end = 0.95 * pitch_limit(CameraZoomLevel::FirstPerson);
+        // the pitch turned over three frames from rest, from `pitch`
+        let turn = |mut pitch: f32, input: Vec2| {
+            run(&mut LookAxes::default(), level, 3, input, &mut pitch, FRAME).y
+        };
+        let (down, up) = (Vec2::new(0.0, 5.0), Vec2::new(0.0, -5.0));
+        let (free, away) = (turn(0.0, down), turn(near_end, down));
+        assert!((away - free).abs() < 1e-6, "{free} {away}");
+        let (free, into) = (turn(0.0, up), turn(near_end, up));
+        assert!(into > 0.0 && into < free, "{free} {into}");
     }
 
     /// A change of level starts both axes from rest.
