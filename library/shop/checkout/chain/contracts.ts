@@ -8,7 +8,10 @@ export type MetaTxStyle = "functionData" | "functionSignature";
 export type ContractInfo = {
   address: EvmAddress;
   chainId: ChainId;
+  /** The contract's own name, its EIP-712 domain's: what a signature names, never changed for display. */
   name: string;
+  /** The name a person reads, where `name` is a technical one (one word, the network in it). */
+  displayName?: string;
   version: string;
   metaTx: MetaTxStyle | null;
   label: string;
@@ -40,6 +43,7 @@ const c = (
 
 const market = (chainId: ChainId, label: string, address: string, name: string, couponManager: string | null): OffChainMarketplace => ({
   ...c(chainId, label, address, name, "1.0.0", "functionData"),
+  displayName: "Decentraland Marketplace",
   couponManager: couponManager ? evmAddress(couponManager) : null,
 });
 
