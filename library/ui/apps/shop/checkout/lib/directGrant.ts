@@ -670,8 +670,12 @@ async function grantDirectHeld(opts: DirectGrantOptions): Promise<void> {
   }
   let current = await freshAllowance(auth, account, reader, read.floor, lookup.readMs, sleep);
   if (current === null) throw new AllowanceUnreadError();
-  /** The newest block this attempt proved an approval confirmed or released at. */
-  let proven = 0n;
+  /**
+   * The newest block an approval of this scope is known confirmed or released at: the stored floor to begin with (a
+   * clearing an earlier attempt saw mine keeps its block there), raised by what this attempt proves. Every read this
+   * attempt decides on, the fee checks included, is as of a block no older than it.
+   */
+  let proven = read.floor;
   // Beside a held cap (its record left as it is) a covering allowance is used as it is. Beside a held clearing it isn't:
   // sent from this account, the clearing would mine before the sale.
   if (current >= cap && !(read.state === "held" && read.grant.leg === "reset")) return;

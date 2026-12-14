@@ -1999,6 +1999,40 @@ describe("the network fee, checked before the wallet is asked for each approval"
     expect(record()).toBe(settled(7n));
   });
 
+  it("on the next attempt, never checks the cap's fee as of a block before the clearing an earlier one kept: behind it, nothing is sent", async () => {
+    const s = setup();
+    s.chain.allowances.set(ALLOWANCE, 1n);
+    s.state.block = 7n;
+    // The clearing's own check passes; from then on the account holds enough ETH only before block 7, where it mined.
+    let checks = 0;
+    s.state.fee = { balance: async (block) => (++checks === 1 || block < 7n ? 10n ** 18n : FEE - 1n) };
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason: "short", leg: "cap", cleared: true });
+    expect(amounts(s)).toEqual([0n]);
+    expect(record()).toBe(settled(7n));
+    const handoffs = () => s.wallet.requests.filter((r) => r.method === "eth_sendTransaction").length;
+    const sent = handoffs();
+    // The next attempt: its allowance is read at block 7, then the node falls one block behind the clearing.
+    let heads = 0;
+    s.state.head = () => (heads++ === 0 ? 7n : 6n);
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason: "unread", leg: "cap", cleared: false });
+    expect(handoffs()).toBe(sent);
+    expect(amounts(s)).toEqual([0n]);
+    expect(s.legs).toEqual(["reset"]);
+    expect(record()).toBe(settled(7n));
+    // Caught up, still one wei short: refused as short.
+    s.state.head = () => 8n;
+    await expect(s.grant()).rejects.toMatchObject({ name: "NetworkFeeError", reason: "short", leg: "cap", cleared: false });
+    expect(amounts(s)).toEqual([0n]);
+    expect(record()).toBe(settled(7n));
+    // Funded: only the cap goes out.
+    s.state.fee = null;
+    await s.grant();
+    expect(amounts(s)).toEqual([0n, CAP]);
+    expect(s.legs).toEqual(["reset", "cap"]);
+    // No fee was ever read as of a block before the clearing's.
+    expect(s.reads.fees.filter((r) => !r.startsWith("price")).map((r) => BigInt(r.split(" ").at(-1)!)).every((block) => block >= 7n)).toBe(true);
+  });
+
   it("keeps an error the wallet returns after a fee that checked out held, as before: the check proves nothing the wallet says", async () => {
     const s = setup();
     const request = s.wallet.request;
