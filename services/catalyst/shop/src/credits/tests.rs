@@ -12872,19 +12872,17 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     .expect("pack read must free its backend before the table lock is released")
     .unwrap();
     assert_eq!(after, before);
-    // The settings row arrives before the server ends that query's own
-    // implicit transaction, so the backend can still show one for a moment.
-    // Poll while the table lock is still held: a transaction the pack read left
-    // open would stay open until the lock is released and fail the wait.
-    wait_until("pack authority transaction must be closed", || async {
-        let transaction_open: bool = sqlx::query_scalar(
-            "SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = $1",
+    // A single pg_stat_activity read has intermittently shown an open
+    // transaction after the settings check. Keep the table locked while
+    // waiting for this backend to be idle, including after a rollback.
+    wait_until("pack authority backend must be idle", || async {
+        sqlx::query_scalar(
+            "SELECT state = 'idle' AND backend_xid IS NULL FROM pg_stat_activity WHERE pid = $1",
         )
         .bind(before.0)
         .fetch_one(&db.pool)
         .await
-        .unwrap();
-        !transaction_open
+        .unwrap()
     })
     .await;
     blocker.rollback().await.unwrap();
