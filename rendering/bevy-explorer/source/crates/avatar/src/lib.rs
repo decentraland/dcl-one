@@ -72,6 +72,8 @@ mod hover_glow;
 mod ik_debug;
 #[cfg(feature = "explorer")]
 pub mod jump_marker;
+#[cfg(feature = "explorer")]
+pub(crate) mod link_sim;
 pub mod mask_material;
 pub mod material_cache;
 #[cfg(feature = "explorer")]
@@ -87,6 +89,8 @@ pub mod point_at_marker;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
+#[cfg(feature = "explorer")]
+pub(crate) mod remote_timeline;
 pub mod spring_bones;
 mod two_bone_ik;
 
@@ -94,6 +98,8 @@ mod two_bone_ik;
 mod outline_emission;
 #[cfg(all(test, feature = "explorer"))]
 mod replication_sim;
+#[cfg(feature = "explorer")]
+mod self_replica;
 #[cfg(test)]
 mod tests;
 
@@ -161,6 +167,8 @@ use crate::{
     npc_dynamics::NpcMovementPlugin, point_at_ik::PointAtIkPlugin,
     point_at_marker::PointAtMarkerPlugin,
 };
+#[cfg(feature = "explorer")]
+use colliders::AvatarColliderCorePlugin;
 
 use self::{
     animate::AvatarAnimationPlugin,
@@ -168,8 +176,9 @@ use self::{
 };
 
 /// The render-free part of the avatar stack: what a headless server needs from foreign players
-/// (their bevy transforms, their profile in scene crdt, their emotes reported to scenes) without
-/// spawning an avatar. `AvatarPlugin` builds on it; the headless binary adds it alone.
+/// (their bevy transforms, their colliders for trigger areas, their profile in scene crdt, their
+/// emotes reported to scenes) without spawning an avatar. `AvatarPlugin` builds on it; the
+/// headless binary adds it alone.
 #[cfg(feature = "explorer")]
 pub struct AvatarCorePlugin;
 
@@ -178,6 +187,7 @@ impl Plugin for AvatarCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(PlayerMovementPlugin);
         app.add_plugins(EmoteReportPlugin);
+        app.add_plugins(AvatarColliderCorePlugin);
         app.add_systems(Update, update_avatar_info);
     }
 }
@@ -249,6 +259,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_plugins(max_avatars::MaxAvatarsPlugin);
         app.add_systems(
             Update,
