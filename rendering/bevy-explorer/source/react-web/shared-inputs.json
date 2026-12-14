@@ -12534,6 +12534,10 @@
           "kind": "regular"
         },
         {
+          "name": "isComposingKey.ts",
+          "kind": "regular"
+        },
+        {
           "name": "useSearchOptions.ts",
           "kind": "regular"
         }
@@ -18036,7 +18040,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "988a436ba578aefe8741848b57b7436f1afda1016f8e63d94053a43ff9064225"
+      "sha256": "efad373d73c01574207f58afe8ac8337524f5cd1a364f8b6131714ba1d43c433"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
@@ -18480,7 +18484,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "10f9df14e41d9a774fc7306e0eacdf9b83246659b0f6f83af1f2c225085b75d7"
+      "sha256": "19707e1f9993ec5273659764b45268d5a70629ea83cbf57ac0d5695d0016eeba"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -19312,7 +19316,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "d7c5994f021980f6c3e7624c6f47bfc4e302c3be6374a5c8685204a03f14e66d"
+      "sha256": "b20d1df1181273d7c157a6dee4c0d9ad93e1f9a19a174742dd39e7b92c08fef2"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -22504,15 +22508,19 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "78f6c8ba7ffdfc6d29108aaffe862852e7321f6efa04535f260f2ba7f4101155"
+      "sha256": "aa274e06f1e70007ee19fa410b229310ed4d6d5ba69d54fbba4b82b3c509de43"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "0fee168d7dd68dad6369d0ed9e479fbd6a989ad80cf03adc54b4598dfde8c16e"
+      "sha256": "cfcdd9b26b7fd7a6c98658a9e4800fc145f188219e37c2e4afa8a73ee274195a"
+    },
+    {
+      "path": "library/ui/components/SearchBar/isComposingKey.ts",
+      "sha256": "af062807187fc83b5237584c179d9837209ac6e9c977881f125c746efa556ad6"
     },
     {
       "path": "library/ui/components/SearchBar/useSearchOptions.ts",
-      "sha256": "481426fedb5b45ef6f14754f8a73b17229d83efca3d8e71708fdbab60d36b29c"
+      "sha256": "9c9fca72c17e347f67751db9257aa027754e412d4f030a7680b981aedaacd670"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
@@ -22868,7 +22876,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "2f54975a9f51d699617afdd6042be09052d55eeb1510ebf77deea0b273d50ffd"
+      "sha256": "9c20becc2e04b39345e29aa1df1a600ed23bd593ba10163369e065fa2f0f6c5d"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -54428,6 +54436,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/lib/engineWindow.ts",
       "to": "library/explorer-core/lib/holeClip.ts",
       "kind": "native:runtime"
@@ -86604,6 +86627,21 @@
     },
     {
       "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
       "to": "library/ui/components/SearchBar/SearchBar.module.css",
       "kind": "native:runtime"
     },
@@ -86618,6 +86656,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
       "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
       "kind": "native:runtime"
@@ -89480,6 +89548,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
       "kind": "test:runtime"
     },
     {
@@ -96225,6 +96308,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/SearchBar/isComposingKey.ts",
       "kind": "type"
     },
     {
