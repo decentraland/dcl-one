@@ -1692,6 +1692,13 @@ describe('ui-library-key-scan.yml', () => {
     )
   })
 
+  it('should retain pending scans when a third run arrives for the same commit', () => {
+    expect(workflow).toHaveProperty('concurrency', {
+      group: 'ui-library-key-scan-${{ github.event.workflow_run.head_sha }}',
+      queue: 'max'
+    })
+  })
+
   describe('when a pull request run is cancelled', () => {
     const head = '1'.repeat(40)
     const pr = { number: 7, head: { sha: head }, base: { sha: '2'.repeat(40) } }
@@ -1707,6 +1714,7 @@ describe('ui-library-key-scan.yml', () => {
 
     it.each([
       [peer, true],
+      [{ ...peer, status: 'queued' }, true],
       [{ ...peer, status: 'completed', conclusion: 'success' }, true],
       [{ ...peer, status: 'completed', conclusion: 'failure' }, false],
       [{ ...peer, id: 123 }, false],

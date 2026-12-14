@@ -1710,8 +1710,28 @@ class PlayImportTests(unittest.TestCase):
         with patch.object(play, 'different_bindings', return_value=True) as compare:
             error, downloads = self.non_engine_pr(main, [])
         self.assertIn('Stopped after 50 main revisions', str(error))
+        self.assertIn('Rebase on main', str(error))
+        self.assertIn('regenerate the tracked Sites bindings', str(error))
         self.assertEqual(compare.call_count, 50)
         self.assertEqual(downloads, [])
+
+    def test_incompatible_history_stops_at_the_read_deadline(self):
+        with patch.object(play, 'different_bindings', side_effect=[True, False]) as compare, \
+                patch.object(play.time, 'monotonic', side_effect=[0, 30]):
+            error, downloads = self.non_engine_pr([run(), run(id=43, head_sha='d' * 40)], [self.build], wait=30)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(compare.call_count, 1)
+        self.assertEqual(downloads, [])
+
+    def test_polling_incompatible_revisions_does_not_exhaust_the_history_limit(self):
+        pending = run(status='in_progress', conclusion=None)
+        recent = [run(id=100 + n, head_sha=f'{n:040x}') for n in range(play.MAX_INCOMPATIBLE)]
+        with patch.object(play, 'poll_runs', return_value=iter([*recent, run()])), \
+                patch.object(play, 'different_bindings', side_effect=lambda sha: sha != SHA), \
+                patch.object(play.time, 'sleep'):
+            result, downloads = self.non_engine_pr([pending], [None, self.build], wait=30)
+        self.assertEqual(result, self.build)
+        self.assertEqual(downloads, [42, 42])
 
     def test_binding_comparison_only_excludes_a_confirmed_difference(self):
         for code in (0, 1, 128):
@@ -1721,8 +1741,9 @@ class PlayImportTests(unittest.TestCase):
 
     def test_smoke_reuse_wait_is_bounded_and_never_extends_a_shorter_wait(self):
         pending = run(status='in_progress', conclusion=None)
-        for wait, limit in [(5400, 900), (30, 30)]:
-            with patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='900'), \
+        for cap, wait, limit in [('900', 5400, 900), ('900', 30, 30), ('', 30, 30),
+                                 ('invalid', 30, 30), ('-1', 30, 30)]:
+            with self.subTest(cap=cap, wait=wait), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS=cap), \
                     patch.object(play.time, 'monotonic', side_effect=[0, limit]):
                 error, downloads = self.non_engine_pr([pending], [None], wait=wait)
             self.assertIn(f'after the {limit} s wait', str(error))

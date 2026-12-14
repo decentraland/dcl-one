@@ -400,7 +400,16 @@ def fetch(wait=0, production=False, receipt=None):
     # Only the PR's own runs build its engine change; an unreadable base makes engine_changed() a guess.
     own_only = match_inputs and base_inputs is not None
     if not match_inputs:
-        wait = min(wait, int(os.environ.get('FOUNDATION_PLAY_REUSE_WAIT_SECONDS', wait)))
+        cap = os.environ.get('FOUNDATION_PLAY_REUSE_WAIT_SECONDS', '').strip()
+        if cap:
+            try:
+                seconds = int(cap)
+                if seconds < 0:
+                    raise ValueError
+            except ValueError:
+                print('::warning::Ignoring invalid FOUNDATION_PLAY_REUSE_WAIT_SECONDS. Expected a non-negative integer.')
+            else:
+                wait = min(wait, seconds)
     deadline = time.monotonic() + wait
     read_deadline = deadline if wait > 0 else None
     # Only a non-engine PR takes main builds of other inputs; inputs_at() fetched its base.
@@ -445,7 +454,8 @@ def fetch(wait=0, production=False, receipt=None):
                             incompatible += 1
                             if incompatible == MAX_INCOMPATIBLE:
                                 hint = (f'Stopped after {incompatible} main revisions with incompatible Sites bindings. '
-                                        'Rebase the pull request on main. ')
+                                        'Rebase on main. If this PR edits the bindings, regenerate the tracked '
+                                        'Sites bindings with rendering/bevy-explorer/source/scripts/gen-ts-bindings.sh. ')
                                 break
                             if read_deadline is not None and time.monotonic() >= read_deadline:
                                 raise TimeoutError
