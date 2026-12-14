@@ -704,6 +704,7 @@ fn cloud_strip_bytes(layers: &[&Image]) -> Option<Vec<u8>> {
 pub fn stack_cloud_strips(
     mut commands: Commands,
     strips: Res<CloudStrips>,
+    server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
     mut sky: AtmosphereMut<StylizedSky>,
 ) {
@@ -713,6 +714,14 @@ pub fn stack_cloud_strips(
         .map(|strip| images.get(strip))
         .collect::<Option<Vec<_>>>()
     else {
+        // A later strip may have failed while an earlier one is still loading.
+        for (strip, path) in strips.0.iter().zip(CLOUD_STRIP_PATHS) {
+            if let bevy::asset::LoadState::Failed(error) = server.load_state(strip) {
+                error!("Failed to load cloud strip {path}: {error}. Disabling clouds.");
+                commands.remove_resource::<CloudStrips>();
+                break;
+            }
+        }
         return;
     };
     let Some(data) = cloud_strip_bytes(&layers) else {
@@ -951,13 +960,47 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_cloud_strip_stops_setup_even_when_another_is_pending() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let missing = app
+            .world()
+            .resource::<AssetServer>()
+            .load("missing-cloud-strip.png");
+        let pending = app.world().resource::<Assets<Image>>().reserve_handle();
+        app.insert_resource(CloudStrips([pending.clone(), missing, pending]))
+            .insert_resource(AtmosphereModel::new(StylizedSky::default()))
+            .add_systems(
+                Update,
+                stack_cloud_strips.run_if(resource_exists::<CloudStrips>),
+            );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.world().contains_resource::<CloudStrips>() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "still waiting for a failed strip"
+            );
+            app.update();
+            std::thread::yield_now();
+        }
+        let sky = app
+            .world()
+            .resource::<AtmosphereModel>()
+            .to_ref::<StylizedSky>()
+            .unwrap();
+        assert_eq!(sky.clouds, Handle::default());
+    }
+
+    #[test]
     fn cloud_setup_waits_for_loading_but_stops_on_invalid_pixels() {
         let mut app = App::new();
-        let mut images = Assets::<Image>::default();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
         let pending = images.reserve_handle();
         let strips = CloudStrips([images.add(strip()), pending.clone(), images.add(strip())]);
-        app.insert_resource(images)
-            .insert_resource(strips)
+        app.insert_resource(strips)
             .insert_resource(AtmosphereModel::new(StylizedSky::default()))
             .add_systems(
                 Update,
