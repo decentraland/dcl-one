@@ -8,6 +8,7 @@
 // forward SystemApi results verbatim.
 
 import type {
+  AutoGraphicsNotice,
   Color3,
   CommunityVoiceStatus,
   ConnectivitySnapshot,
@@ -1283,6 +1284,13 @@ export const PLATFORM_BANNED_REFUSAL = 'You are banned from Decentraland'
 export interface PlatformBanMessage {
   kind: 'platformBan'
   ban: PlatformBanNotice
+}
+
+/** What Auto Graphics lowered for the session, when it starts lowering graphics and when it stops
+ *  (scene → page). Not repeated on `hello`. */
+export interface AutoGraphicsMessage {
+  kind: 'autoGraphics'
+  notice: AutoGraphicsNotice
 }
 
 /** Check the platform ban now (a click on a ban notification). Answered by a
@@ -3140,6 +3148,7 @@ export type SceneToPage =
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage
+  | AutoGraphicsMessage
   | PlatformBanCheckedMessage
   | SceneBanMessage
   | EditorSceneResultMessage

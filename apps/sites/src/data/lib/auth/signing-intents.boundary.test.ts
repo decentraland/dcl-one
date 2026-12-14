@@ -55,7 +55,7 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/market/pages/TokenTransfer.tsx`]: { binds: `${SHOP}/market/pages/TokenTransfer.tsx` },
   [`${SITES}/data/lib/creators/sales.ts`]: { binds: `${SITES}/features/creators/hooks/useSales.ts` },
   ["apps/bevy-explorer/src/play/shell/gift/guard.ts"]: { binds: "apps/bevy-explorer/src/play/shell/gift/guard.ts" },
-  // The purchases: the cart and Buy now (Confirm, Resume), Credits and MANA together on the item page, a NAME, and the
+  // The purchases: the cart and Buy now (Confirm, Resume), Credits and MANA together on Buy now, a NAME, and the
   // in-world Shop's Credits and MANA purchases. Each builds its intent from the lines and offers its review showed.
   [`${SHOP}/checkout/useCheckout.ts`]: { binds: `${SHOP}/checkout/useCheckout.ts` },
   [`${SHOP}/detail/components/CombinedBuy.tsx`]: { binds: `${SHOP}/detail/components/CombinedBuy.tsx` },

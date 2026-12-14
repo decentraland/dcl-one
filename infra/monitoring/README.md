@@ -1,5 +1,10 @@
 # Catalyst alerts
 
+The repository structure check runs every rule suite with Prometheus 3.5.0
+when a rule file, its tests or the check's workflow changes. Each `*.rules.yml` file
+requires a corresponding `*.test.yml` file in this directory. The commands
+below run each suite locally.
+
 ## Index alerts
 
 Every `catalyst index` process starts its lag monitor and binds
@@ -67,8 +72,6 @@ sampler's timestamp at the last successful read. Disabled
 jobs have no expected series. The deployment owns target discovery, rule
 loading and receiver configuration.
 
-Run both checks from this directory.
-
 ```sh
 promtool check rules index.rules.yml
 promtool test rules index.test.yml
@@ -118,8 +121,6 @@ A `shared` line has `shared_from`, the id of the request that led the read,
 in place of `bound_ms`.
 In Postgres, a read route's backends carry
 `application_name = 'read <route template>'`.
-
-Run both checks from this directory.
 
 ```sh
 promtool check rules reads.rules.yml

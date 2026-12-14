@@ -44,9 +44,15 @@ const inTheGap = async (entry: ManifestEntry) => {
 let pings = 0
 const POPUP = `<script>opener.postMessage('alive', '*'); setInterval(() => fetch('/popup/alive'), 50)</script>`
 
+/** The request for the page (`/`) that is answered as a download, by its count in the run: the browser loads nothing. */
+let downloadedLoad: number | undefined
+let loads = 0
+const DOWNLOAD = path.resolve('README.md')
+
 const target: CaptureTarget = {
   ...pages,
   serve: (pathname, scratch) => {
+    if (pathname === '/' && ++loads === downloadedLoad) return { file: DOWNLOAD }
     if (pathname === '/late/picture.webp')
       return new Promise((resolve) => setTimeout(() => resolve({ file: LATE_PICTURE }), 1500))
     if (pathname === '/gap/hold') return gap.held.then(() => ({ html: '' }))
@@ -233,6 +239,48 @@ describe('when a flow keeps the rules', () => {
     },
     HARNESS_START_TIMEOUT * 2
   )
+
+  it(
+    'should capture a tapped step only once nothing is drawn pressed, on every run',
+    async () => {
+      // The browser keeps a tapped control pressed for a moment after the tap, so a run captures in it or after it.
+      for (const attempt of [1, 2, 3, 4]) {
+        const manifest = await run('test/flow/pressed', {
+          viewports: 'mobile',
+          out: `pressed-${attempt}`
+        })
+        expect(manifest.captures.at(-1)?.effects, `run ${attempt}`).toEqual({
+          clicked: 1,
+          pressed: 0
+        })
+      }
+    },
+    HARNESS_START_TIMEOUT * 4
+  )
+
+  it(
+    'should turn touch input off for a desktop after a phone, so its pages hover',
+    async () => {
+      const manifest = await run('test/flow/pressed,test/flow/hovers', {
+        viewports: 'mobile,desktop'
+      })
+      expect(
+        manifest.captures
+          .filter((entry) => entry.id === 'test/flow/hovers')
+          .map((entry) => entry.viewport)
+      ).toEqual(['mobile', 'desktop'])
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    'should capture a step once the control it leaves checked is',
+    async () => {
+      const manifest = await run('test/flow/checked')
+      expect(manifest.captures.map((entry) => entry.step)).toEqual(['start', 'pick'])
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
 })
 
 describe('when a flow breaks a rule', () => {
@@ -248,6 +296,16 @@ describe('when a flow breaks a rule', () => {
       'step 2 (twin): button "Twin" matches 2 elements'
     ],
     ['clicks a disabled target', 'disabled', 'step 2 (off): button "Off" is disabled'],
+    [
+      'expects a control checked that its press never checks',
+      'unchecked',
+      'step 2 (pick): checkbox "MANA" is not checked'
+    ],
+    [
+      'expects a control checked that settling unchecks',
+      'unpicked-late',
+      'step 1 (start):\ncheckbox "MANA" is not checked once the page settled'
+    ],
     [
       'clicks a target something covers',
       'covered',
@@ -432,6 +490,53 @@ describe('when a flow breaks a rule', () => {
           onCapture: inTheGap
         }
       )
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it.each([
+    [
+      'the page that lists the flows',
+      1,
+      /^the flows' list: loading the page that lists them: the browser could not load http:\/\/127\.0\.0\.1:\d+\/: net::ERR_/
+    ],
+    [
+      "a flow's page",
+      2,
+      /^desktop test\/flow\/fresh: loading its page: the browser could not load http:\/\/127\.0\.0\.1:\d+\/: net::ERR_/
+    ]
+  ])(
+    'should fail %s the browser could not load where it was loaded, naming it, before any image',
+    async (_, load, message) => {
+      loads = 0
+      downloadedLoad = load
+      try {
+        const error = (await run('test/flow/fresh', { out: 'not-loaded' }).catch(
+          (thrown: unknown) => thrown
+        )) as Error
+        expect(error.message).toMatch(message)
+        expect(error.cause).toBeInstanceOf(Error)
+      } finally {
+        downloadedLoad = undefined
+      }
+      await expect(stat(path.join(scratch, 'not-loaded', 'manifest.json'))).rejects.toThrow()
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
+    "should fail a page that can't list its flows as the flows' list, keeping what it threw, before any image",
+    async () => {
+      const error = (await run('test/flow/fresh', {
+        search: 'broken-list',
+        out: 'broken-list'
+      }).catch((thrown: unknown) => thrown)) as Error
+      expect(error.message).toMatch(
+        /^the flows' list: reading them \(captureFlows\): .*The flows could not be listed/
+      )
+      expect(error.cause).toBeInstanceOf(Error)
+      expect((error.cause as Error).message).toContain('The flows could not be listed')
+      await expect(stat(path.join(scratch, 'broken-list'))).rejects.toThrow()
     },
     HARNESS_START_TIMEOUT * 2
   )
