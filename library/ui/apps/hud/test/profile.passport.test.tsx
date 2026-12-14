@@ -57,11 +57,11 @@ describe('profile passport', () => {
     expect(screen.getByRole('link', { name: /x account/i })).toHaveAttribute('href', 'https://x.com/kurd')
   })
 
-  it('shows up to three mutual friends and how many there are, on another user only', () => {
+  it('shows how many mutual friends there are and then up to three of them, on another user only', () => {
     const mutuals = ['Ana', 'Bo', 'Cy', 'Di'].map((name, i) => ({ address: `0x${i}`, name }))
     const { rerender } = render(<ProfilePassport profile={profile} mutuals={mutuals} onClose={vi.fn()} />)
     const row = screen.getByText('4 Mutual').parentElement as HTMLElement
-    expect(Array.from(row.children).map((el) => el.textContent)).toEqual(['A', 'B', 'C', '4 Mutual'])
+    expect(Array.from(row.children).map((el) => el.textContent)).toEqual(['4 Mutual', 'A', 'B', 'C'])
     rerender(<ProfilePassport profile={profile} mutuals={[]} onClose={vi.fn()} />)
     expect(screen.queryByText(/Mutual/)).toBeNull()
     rerender(<ProfilePassport profile={profile} mutuals={mutuals} isSelf onClose={vi.fn()} />)
@@ -102,11 +102,13 @@ describe('profile passport', () => {
     vi.unstubAllGlobals()
   })
 
-  it('marks an official wallet', () => {
+  it('marks an official wallet with the logo alone, named DCL Foundation', () => {
     const { rerender } = render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
-    expect(screen.queryByText('DCL Foundation')).toBeNull()
+    expect(screen.queryByRole('img', { name: 'DCL Foundation' })).toBeNull()
     rerender(<ProfilePassport profile={{ ...profile, official: true }} onClose={vi.fn()} />)
-    expect(screen.getByText('DCL Foundation')).toBeInTheDocument()
+    const mark = screen.getByRole('img', { name: 'DCL Foundation' })
+    expect(mark.textContent).toBe('')
+    expect(mark.querySelector('svg')).not.toBeNull()
   })
 
   it('orders the header actions: friendship, Chat, Call, Jump to Location, the menu, Close', () => {
@@ -656,7 +658,30 @@ describe('passport equipped items', () => {
     expect(screen.getAllByRole('link', { name: 'View' }).map((a) => a.getAttribute('href'))).toEqual([SHOP_L1, SHOP_ODD])
     await userEvent.click(buttons[0]!)
     await userEvent.click(buttons[1]!)
-    expect(onShopItem.mock.calls).toEqual([[tiara.urn], [disco.urn]])
+    // each in its own catalogue: the tiara in Wearables, the Disco emote in Emotes
+    expect(onShopItem.mock.calls).toEqual([[tiara.urn, 'wearable'], [disco.urn, 'emote']])
+    // picking the card does the same; the cards whose items it can't list have no such button
+    await userEvent.click(screen.getByRole('button', { name: 'Open Neon Tiara in the Shop' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Open Disco in the Shop' }))
+    expect(onShopItem.mock.calls.slice(2)).toEqual([[tiara.urn, 'wearable'], [disco.urn, 'emote']])
+    expect(screen.queryByRole('button', { name: 'Open Top Hat in the Shop' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open Odd Cape in the Shop' })).toBeNull()
+  })
+
+  it("opens a listed emote in the Shop when its card is picked, and still plays a base emote's", async () => {
+    const C = '0xc0ffee0000000000000000000000000000000000'
+    const disco: Emote = { ...DISCO, urn: `urn:decentraland:matic:collections-v2:${C}:1` }
+    const slot = vi.fn((_: PassportAvatarSlot) => <div data-testid="live-avatar" />)
+    const onShopItem = vi.fn()
+    const onPlayEmote = vi.fn()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedEmotes: [disco, WAVE] }} avatar={slot} onPlayEmote={onPlayEmote} onShopItem={onShopItem} onClose={vi.fn()} />)
+    act(() => slot.mock.calls[0][0].onReady(true))
+    expect(screen.queryByRole('button', { name: 'Play Disco' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Open Disco in the Shop' }))
+    expect(onShopItem).toHaveBeenCalledWith(disco.urn, 'emote')
+    await userEvent.click(screen.getByRole('button', { name: 'Play Wave' }))
+    expect(onPlayEmote).toHaveBeenCalledWith(WAVE.urn)
+    expect(onPlayEmote).toHaveBeenCalledTimes(1)
   })
 
   it('gives an item with no listing no action', () => {
@@ -718,8 +743,45 @@ describe('passport equipped items', () => {
     const onShopItem = vi.fn()
     render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [tiara], equippedEmotes: [] }} onShopItem={onShopItem} onClose={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Buy' }))
-    expect(onShopItem).toHaveBeenCalledWith(tiara.urn)
+    expect(onShopItem).toHaveBeenCalledWith(tiara.urn, 'wearable')
     expect(screen.getByRole('link', { name: 'Open Neon Tiara on the web' }).getAttribute('href')).toBe(SHOP_TIARA)
+  })
+
+  it('buys an item on sale right over the passport from BUY where the host can, saying how BUY was pressed', async () => {
+    const C = '0xc0ffee0000000000000000000000000000000000'
+    const tiara: Wearable = { ...TIARA, urn: `urn:decentraland:matic:collections-v2:${C}:3` }
+    const disco: Emote = { ...DISCO, urn: `urn:decentraland:matic:collections-v2:${C}:1` }
+    stubSales([
+      { urn: tiara.urn, isOnSale: true, priceCredits: 13 },
+      { urn: disco.urn, isOnSale: true, priceCredits: 5 }
+    ])
+    const onShopItem = vi.fn()
+    const onBuyItem = vi.fn()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [tiara], equippedEmotes: [disco] }} onShopItem={onShopItem} onBuyItem={onBuyItem} onClose={vi.fn()} />)
+    const [tiaraBuy, discoBuy] = await screen.findAllByRole('button', { name: 'Buy' })
+    await userEvent.click(tiaraBuy!)
+    discoBuy!.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(onBuyItem.mock.calls).toEqual([
+      [tiara.urn, 'wearable', 'pointer'],
+      [disco.urn, 'emote', 'keyboard']
+    ])
+    expect(onShopItem).not.toHaveBeenCalled()
+    // the card itself still opens the item in the Shop
+    await userEvent.click(screen.getByRole('button', { name: 'Open Neon Tiara in the Shop' }))
+    expect(onShopItem).toHaveBeenCalledWith(tiara.urn, 'wearable')
+  })
+
+  it('opens an item off sale in the Shop from VIEW, never its purchase', async () => {
+    const C = '0xc0ffee0000000000000000000000000000000000'
+    const tiara: Wearable = { ...TIARA, urn: `urn:decentraland:matic:collections-v2:${C}:3` }
+    stubSales([{ urn: tiara.urn, isOnSale: false, priceCredits: 0 }])
+    const onShopItem = vi.fn()
+    const onBuyItem = vi.fn()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [tiara], equippedEmotes: [] }} onShopItem={onShopItem} onBuyItem={onBuyItem} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'View' }))
+    expect(onShopItem).toHaveBeenCalledWith(tiara.urn, 'wearable')
+    expect(onBuyItem).not.toHaveBeenCalled()
   })
 
   it('leaves every card on VIEW when the sale lookup fails, and logs the failure', async () => {

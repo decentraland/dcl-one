@@ -11,6 +11,8 @@ export type CustomNotificationType =
   | { type: 'deploy'; path: string; running?: boolean }
   // The editor realm's Multiplayer Server kept stopping and main gave up restarting it.
   | { type: 'realm-server-stopped'; path: string }
+  // The scene opened in Babylon because its SDK predates the Bevy editor.
+  | { type: 'bevy-unsupported-sdk'; path: string }
   | { type: 'external-agent-access' };
 
 export type Opts = {

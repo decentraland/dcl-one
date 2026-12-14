@@ -481,6 +481,7 @@ describe('snackbar slice', () => {
           ),
         );
         push(createCustomNotification({ type: 'realm-server-stopped', path: PATH }));
+        push(createCustomNotification({ type: 'bevy-unsupported-sdk', path: PATH }));
         push(createGenericNotification('success', 'Dependencies updated', { scene: PATH }));
         push(createGenericNotification('error', 'Preview failed', { scene: PATH, duration: 0 }));
         leave();

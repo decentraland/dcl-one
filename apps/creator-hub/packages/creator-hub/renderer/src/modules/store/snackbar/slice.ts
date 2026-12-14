@@ -38,6 +38,7 @@ function closesWithScene(notification: Notification): boolean {
     case 'new-dependency-version':
     case 'sdk-skills':
     case 'realm-server-stopped':
+    case 'bevy-unsupported-sdk':
       return true;
     case 'deploy':
       return !notification.running;
