@@ -10,10 +10,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
-import { ItemPreviewSession } from "@dcl/one-ui/apps/shop/preview";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetMeasuredLinkForTests } from "../lib/previewDevice";
-import ItemPreview from "./ItemPreview";
+import ItemPreview, { ItemPreviewSession } from "./ItemPreview";
 
 const PREVIEW = "https://wearable-preview.decentraland.org";
 const ACCOUNT = "0x1111111111111111111111111111111111111111";
