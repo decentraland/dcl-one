@@ -132,7 +132,7 @@
   color: var(--dcl-text-secondary);
 }
 
-/* A card's own action across its actions row, Add to cart's icon at the end. */
+/* A card's own action across its actions row, Add to cart's square at the end. */
 .cardActions {
   display: flex;
   gap: var(--dcl-space-8);
@@ -142,13 +142,6 @@
 .cardActions > :first-child {
   flex: 1;
   min-width: 0;
-}
-/* Add to cart's icon: the primary button as a 40px square, the actions row's height. */
-.cardCart {
-  flex: 0 0 40px;
-  width: 40px;
-  min-width: 40px;
-  padding-inline: 0;
 }
 
 /* My lists: the lists as cards on the Shop's card grid. */

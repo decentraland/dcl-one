@@ -159,6 +159,20 @@ type DefaultLook = (
         viewport?: never
         tone?: never
       }
+    | {
+        /**
+         * The primary Button as a 40px square holding one glyph, beside a `md` Button in a row of
+         * actions: Figma's `button`, primary at md (its fill, hover, press and 12px corners), with
+         * its 20px icon. Figma's `button-icon` set has no primary fill, so it is the only size.
+         */
+        square: 'md'
+        round?: never
+        iconOnly: true
+        variant: 'primary'
+        size?: never
+        viewport?: never
+        tone?: never
+      }
   ) &
   (
     | { iconSize?: never }

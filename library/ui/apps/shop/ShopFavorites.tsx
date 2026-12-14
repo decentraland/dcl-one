@@ -204,8 +204,9 @@ export function ShopFavoriteCardActions({ action, cart }: { action?: ShopFavorit
           {action.label}
         </Button>
         <Button
-          size="md"
-          className={styles.cardCart}
+          variant="primary"
+          iconOnly
+          square="md"
           aria-label={cartName}
           title={cart.full ? cart.fullLabel : cart.label}
           disabled={cart.full}
