@@ -1,8 +1,10 @@
-import { Button, EmptyState, Spinner } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, ProgressBar, Spinner, Tooltip } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
-import { Icon, showConfirm } from '../../design'
+import { showConfirm } from '../../design'
+import emptyPicture from '../../assets/camera-reel/empty.png'
+import warningIcon from '../../assets/startup/warning.png'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
@@ -29,6 +31,8 @@ const GALLERY_LAYOUT: ReelGridLayout = {
   scrollThumb: true
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
+
+const storageFullText = (total: number, max: number): string => `Your Gallery is full: ${total}/${max}. Please download/delete some photos to restore Camera access.`
 
 export function GalleryPage({
   gallery,
@@ -211,21 +215,39 @@ export function GalleryPage({
   if (!active) return null
 
   const p = profile.data
-  const pct = list.max > 0 ? Math.min(100, (list.total / list.max) * 100) : 0
+  // Until the service has answered with a limit, the meter reads -/- over an empty bar.
+  const counted = list.loaded && list.max > 0
 
   const body = (
     <>
       <div className={styles.head}>
         <h1 className={styles.title}>Gallery</h1>
-        {list.loaded && list.max > 0 && (
-          <div className={styles.storage} title={`${list.total} of ${list.max} photos used`}>
-            <span className={styles.storageText}>
-              Storage {list.total}/{list.max} photos taken
+        <div className={styles.storage}>
+          <span className={styles.storageText}>
+            Storage {counted ? list.total : '-'}/{counted ? list.max : '-'} photos taken
+          </span>
+          <ProgressBar
+            className={styles.storageBar}
+            aria-label="Storage"
+            aria-valuetext={counted ? `${list.total} of ${list.max} photos` : 'Unknown'}
+            value={counted ? list.total : 0}
+            max={counted ? list.max : 1}
+          />
+        </div>
+        {counted && list.total >= list.max && (
+          // The mark's name is the sentence; the tip repeats it for the eye only.
+          <Tooltip
+            appearance="hud"
+            side="right"
+            multiline
+            content={<span aria-hidden="true">{storageFullText(list.total, list.max)}</span>}
+            className={styles.full}
+            tipClassName={styles.fullTip}
+          >
+            <span className={styles.fullMark} role="img" aria-label={storageFullText(list.total, list.max)}>
+              <MaskIcon src={warningIcon} size={18} />
             </span>
-            <div className={styles.storageBar}>
-              <div className={styles.storageFill} style={{ '--fill': `${pct}%` } as React.CSSProperties} />
-            </div>
-          </div>
+          </Tooltip>
         )}
         {((list.loaded && list.photos.length > 0) || picked != null) && (
           <div className={styles.actions}>
@@ -235,7 +257,7 @@ export function GalleryPage({
               </Button>
             ) : (
               <>
-                <span className={styles.storageText} role="status">
+                <span className={styles.selected} role="status">
                   {picked.size} selected
                 </span>
                 <Button appearance="hud" variant="secondary" size="sm" disabled={selectingAll || (busy && !allPicked)} onClick={() => (allPicked ? setPicked(new Set()) : void selectAll())}>
@@ -258,7 +280,7 @@ export function GalleryPage({
 
       {!list.loaded ? (
         <div className={styles.center}>
-          <Spinner variant="thin" />
+          <Spinner variant="chase" size={60} />
         </div>
       ) : list.error && list.photos.length === 0 ? (
         <EmptyState
@@ -271,8 +293,8 @@ export function GalleryPage({
       ) : list.photos.length === 0 ? (
         <EmptyState
           variant="screen"
-          iconWash
-          icon={<Icon name="gallery" size={56} />}
+          className={styles.empty}
+          icon={<img src={emptyPicture} alt="" width={100} height={100} />}
           title="There are no photos yet"
           subtitle={
             <span className={styles.emptyBody}>

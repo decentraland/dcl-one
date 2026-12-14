@@ -1,8 +1,10 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 
 /* Not in Figma, but for `lg`: the Explorer HUD's empty and error state. A caller sets `--es-pad`, `--es-screen-h` or
-   `--es-screen-bg` on an ancestor to change its padding, or the height and fill of the `screen` variant. Its
-   translucent whites, its hover ruby and its 10px and 14px corners have no token. */
+   `--es-screen-bg` on an ancestor to change its padding, or the height and fill of the `screen` variant, and on that
+   variant `--es-icon-size`, `--es-icon-gap` (the space under the icon), `--es-sub-size`, `--es-sub-width` and
+   `--es-screen-opacity` (of its icon, title and subtitle). Its translucent whites, its hover ruby and its 10px and
+   14px corners have no token. */
 @layer dcl.components {
   .root {
     display: flex;
@@ -35,10 +37,10 @@
     overflow: hidden;
   }
   .screen .icon {
-    width: 120px;
-    height: 120px;
-    opacity: 0.8;
-    margin-bottom: 24px;
+    width: var(--es-icon-size, 120px);
+    height: var(--es-icon-size, 120px);
+    opacity: var(--es-screen-opacity, 0.8);
+    margin-bottom: var(--es-icon-gap, 24px);
   }
   .screen .icon svg {
     width: 100%;
@@ -46,12 +48,13 @@
   }
   .screen .title {
     font-size: 24px;
-    opacity: 0.8;
+    opacity: var(--es-screen-opacity, 0.8);
   }
   .screen .sub {
-    max-width: 480px;
+    max-width: var(--es-sub-width, 480px);
+    font-size: var(--es-sub-size, var(--dcl-font-size-body-sm));
     line-height: 24px;
-    opacity: 0.8;
+    opacity: var(--es-screen-opacity, 0.8);
   }
 
   .icon {

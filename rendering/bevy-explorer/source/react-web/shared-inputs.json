@@ -2240,6 +2240,10 @@
           "kind": "regular"
         },
         {
+          "name": "empty.png",
+          "kind": "regular"
+        },
+        {
           "name": "hide-show.png",
           "kind": "regular"
         },
@@ -15543,6 +15547,10 @@
       "sha256": "473c78dd4e392b061c4c0996d9f3ad2b6f05bf3c954ebf024aa5df7b65ce44c8"
     },
     {
+      "path": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "sha256": "0872ace6df0f5410536871907407dba52f3bd838a69662b7e6a9081ed8de0b9f"
+    },
+    {
       "path": "library/ui/apps/hud/assets/camera-reel/hide-show.png",
       "sha256": "0acc7a86f2cdf40e4c65d06c560ca239f5bd22edd6da3745fd4932cfc690166c"
     },
@@ -17612,11 +17620,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.module.css",
-      "sha256": "10f08ecdf517246c6de08eeb24c4ba7f099e081cab805f457fc9e36c42bbb42a"
+      "sha256": "da33d6884bf38113e6fb01177ff18c4ef4a2e16f156ef605840473566ea0a7e8"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "sha256": "eef7e23827f2f3e3ab753af3d6533760711cabc1ab72b69fdecb5302ad31e23f"
+      "sha256": "6fc2f95a2925e2f3e1862480eaabf78e59bda0533d15df1d78491dcccdc750f1"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PassportPhotos.module.css",
@@ -18996,7 +19004,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "ba5be474af27067eb59adb6e57a5626385f460fc164d7a06ec13948fe69e1219"
+      "sha256": "b786e28ffbd112a470a20b419d9d8b8ff05acfb8d30c33d8938fe3c357068b91"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
@@ -22104,7 +22112,7 @@
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
-      "sha256": "da81061b0e5a5cb543724d84eb9f3362ce04ec1401efaeed4ad31bc5056c7feb"
+      "sha256": "9d7f6e8da46afdc7b26494a751ffa4689607182a9a9238b55be49827fd19f133"
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",
@@ -37712,6 +37720,36 @@
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
       "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/startup/warning.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/startup/warning.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/assets/startup/warning.png",
       "kind": "test:runtime"
     },
     {
@@ -97867,6 +97905,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/camera-reel/download.png",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
       "kind": "test:asset"
     },
     {
