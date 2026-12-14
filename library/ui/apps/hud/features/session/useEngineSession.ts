@@ -50,7 +50,7 @@ import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, key
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
-import { COMMUNITY_REQUEST_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
+import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
@@ -1994,6 +1994,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     communityBrowseRef.current = next(communityBrowseRef.current)
     setCommunityBrowse(communityBrowseRef.current)
   }, [])
+  // A deleted community's card closes as it opens, so no list keeps the community.
+  const dropCommunity = useCallback((id: string) => {
+    if (communityBrowseRef.current.items.some((c) => c.id === id)) {
+      updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== id), total: Math.max(0, prev.total - 1) }))
+    }
+    setCommunityCards((prev) => {
+      if (prev[id] == null) return prev
+      const { [id]: _gone, ...rest } = prev
+      return rest
+    })
+    setCommunities((prev) => (prev.some((c) => c.id === id) ? prev.filter((c) => c.id !== id) : prev))
+  }, [updateCommunityBrowse])
   // The open card's announcements, and the page read last (0: none yet).
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
@@ -2677,12 +2689,24 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunities' })
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
-            const open = detailWanted.current
-            if (open != null && joined.includes(open)) {
+          }
+          const deleted = new Set(fresh.filter((n) => COMMUNITY_DELETED_NOTIFICATIONS.has(n.type)).map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string'))
+          deleted.forEach(dropCommunity)
+          // the open card: a request accepted or the ownership handed to the user reads the
+          // community again, and its detail when the card had it (a private community's card has
+          // none until the user is in, and asks for it once the community says they are); a
+          // community deleted closes it
+          const open = openCard.current
+          if (open != null) {
+            const about = (types: ReadonlySet<string>): boolean => fresh.some((n) => types.has(n.type) && n.metadata?.communityId === open)
+            if (about(COMMUNITY_REREAD_NOTIFICATIONS)) {
               driverRef.current?.send({ kind: 'getCommunity', id: open })
-              driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
-              driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              if (detailWanted.current === open) {
+                driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
+                driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              }
             }
+            if (about(COMMUNITY_DELETED_NOTIFICATIONS)) setDeletedCommunity(open)
           }
           // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
           // which opens its popup.
@@ -2969,13 +2993,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityDeleted':
           setDeletedCommunity(msg.id)
-          if (communityBrowseRef.current.items.some((c) => c.id === msg.id)) {
-            updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== msg.id), total: Math.max(0, prev.total - 1) }))
-          }
-          setCommunityCards((prev) => {
-            const { [msg.id]: _gone, ...rest } = prev
-            return rest
-          })
+          dropCommunity(msg.id)
           break
         case 'communityDetail':
           // only the card open now: a re-read for a card already closed must not replace its detail

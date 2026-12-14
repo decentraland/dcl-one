@@ -67,9 +67,10 @@ export interface ContextMenuProps {
   onBack?: () => void
   /**
    * `menu` (the default) is the design system's bold/menu surface. `panel` is the Explorer Annex's me-panel: 16px
-   * padding, no border and no shadow, its separators 8px from what they divide.
+   * padding, no border and no shadow, its separators 8px from what they divide. `user` is the Explorer's menu on
+   * another player: 250px wide, its rows 5px apart with a 22px icon, its separators from edge to edge.
    */
-  surface?: 'menu' | 'panel'
+  surface?: 'menu' | 'panel' | 'user'
   /** Drawn under the rows across the surface's full width, outside the rows the arrow keys move between. */
   footer?: ReactNode
 }
@@ -126,7 +127,7 @@ export function ContextMenu({
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
   const tabIndex = (index: number): number => (index === stop ? 0 : -1)
-  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, scroll && styles.scroll)
+  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, surface === 'user' && styles.user, scroll && styles.scroll)
   const surfaceStyle = width != null ? ({ '--menu-width': `${width}px` } as CSSProperties) : undefined
   const menu = (
       <div
