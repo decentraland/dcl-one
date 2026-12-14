@@ -1,8 +1,8 @@
 SELECT a.id,a.kind,a.dedupe_key,
        (a.status='sent' OR ($2 AND a.payload ? 'activityKey' AND EXISTS (
            SELECT FROM credits.alerts sent WHERE sent.status='sent'
-           AND sent.kind IN ('pack_credited','pack_reversed') AND sent.kind=a.kind
-           AND sent.payload->>'activityKey'=a.payload->>'activityKey'
+           AND sent.kind IN ('pack_credited','pack_reversed','repeated_expiry') AND sent.kind=a.kind
+           AND COALESCE(sent.payload->>'activityKey',sent.payload->>'newest')=a.payload->>'activityKey'
        ))) AS delivered,a.payload || CASE WHEN a.kind='pack_reversed' AND a.payload->>'reversalKind'='chargeback'
           THEN jsonb_build_object('amount',s.payload->'data'->'object'->'amount') ELSE '{}'::jsonb END payload,floor(extract(epoch FROM a.created_at))::bigint AS created,
        CASE WHEN s.payload->>'created' ~ '^[0-9]{1,12}$' THEN (s.payload->>'created')::bigint END AS stripe_time

@@ -1609,8 +1609,8 @@ CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canon
 CREATE INDEX shop_activity_receipt_idx ON credits.shop_activity
     (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
 CREATE INDEX shop_activity_batch_idx ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
-CREATE INDEX alerts_activity_sent_idx ON credits.alerts (kind,(payload->>'activityKey'))
-    WHERE status='sent' AND kind IN ('pack_credited','pack_reversed');
+CREATE INDEX alerts_activity_sent_idx ON credits.alerts (kind,(COALESCE(payload->>'activityKey',payload->>'newest')))
+    WHERE status='sent' AND kind IN ('pack_credited','pack_reversed','repeated_expiry');
 CREATE INDEX alerts_activity_created_idx ON credits.alerts (created_at,id)
     WHERE kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary');
 

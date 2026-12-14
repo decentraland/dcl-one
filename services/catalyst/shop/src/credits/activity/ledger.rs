@@ -103,7 +103,7 @@ struct Fact {
 async fn episode(
     pool: &mut sqlx::PgConnection,
     data: &Value,
-) -> sqlx::Result<Option<(String, i64, i64)>> {
+) -> sqlx::Result<Option<(String, i64, i64, bool)>> {
     sqlx::query_as(include_str!("episode.sql"))
         .bind(data["address"].as_str())
         .bind(
@@ -193,7 +193,9 @@ pub(in super::super) async fn activity_owns(
     // Older writers did not include enough evidence to safely route a
     // grant or reversal. A new overlapping handoff is rejected at startup.
     // The prior owner must still be able to finish those rows.
-    if (created < start && data.get("activityKey").is_none())
+    if (created < start
+        && data.get("activityKey").is_none()
+        && !(kind == alerts::REPEATED_EXPIRY && data["newest"].is_string()))
         || (kind == alerts::PACK_CREDITED && data.get("stripeEvent").is_none())
         || (kind == alerts::PACK_REVERSED && data.get("reversalKind").is_none())
     {
@@ -228,9 +230,10 @@ pub(in super::super) async fn activity_owns(
         }
         alerts::REPEATED_EXPIRY => {
             // A successful sibling or a resolved episode suppresses both messages.
-            let Some((first, at, _)) = episode(pool, data).await? else {
+            let Some((first, at, _, sent)) = episode(pool, data).await? else {
                 return Ok(Some(true));
             };
+            delivered = sent;
             key = format!(
                 "repeated_expiry:{}:{}:{first}",
                 data["address"], data["item"]
@@ -253,7 +256,7 @@ pub(in super::super) async fn activity_owns(
 pub(super) async fn unresolved(pool: &PgPool, e: &Event) -> Result<bool> {
     Ok(episode(&mut *pool.acquire().await?, &e.data)
         .await?
-        .is_some_and(|(first, _, _)| e.data["first"] == first))
+        .is_some_and(|(first, _, _, _)| e.data["first"] == first))
 }
 
 pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> {
@@ -306,6 +309,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
             continue;
         }
         processed.push(fact.id);
+        let mut delivered = fact.delivered;
         let mut data = fact.payload;
         let mut id = format!("{}:{}", fact.kind, fact.dedupe_key);
         let occurred = match fact.kind.as_str() {
@@ -347,11 +351,12 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
             }
             alerts::REPEATED_EXPIRY => {
                 data["sourceItem"] = data["item"].clone();
-                let Some((first, expired, attempts)) =
+                let Some((first, expired, attempts, sent)) =
                     episode(&mut *pool.acquire().await?, &data).await?
                 else {
                     continue;
                 };
+                delivered |= sent;
                 id = format!(
                     "repeated_expiry:{}:{}:{first}",
                     data["address"], data["sourceItem"]
@@ -403,7 +408,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
                 occurred,
                 start,
                 fact.created,
-                fact.delivered,
+                delivered,
             )
             .await?;
             tx.commit().await?;

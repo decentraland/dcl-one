@@ -6365,8 +6365,8 @@ holds at most five purchases. A partial index serves the next pending
 batch. The time index serves the daily recap, and a batch index serves
 outcome updates. A partial creation-time index on `credits.alerts` limits
 the payment scan to recent activity independently of webhook lease state.
-A partial lookup on sent payment keys checks for completed delivery across
-the activation boundary without scanning old alerts.
+A partial lookup on sent payment keys and expiry attempts checks for
+completed delivery across the activation boundary without scanning old alerts.
 The reversal index on `credits.stripe_events` finds the earliest actionable provider
 event even if webhooks arrived out of order. The transaction index and the
 partial GIN index on released buy hashes in `shop.broker_purchases`

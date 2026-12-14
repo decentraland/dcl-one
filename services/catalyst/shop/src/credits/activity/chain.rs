@@ -626,6 +626,64 @@ struct Search {
     hint: Option<i64>,
 }
 
+async fn checked_tip(
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+) -> Result<(crate::chain_index::rpc::BlockHeader, Option<String>)> {
+    let (id, tip) = tokio::join!(usage::chain_id(rpc), rpc.finalized_header_with_parent());
+    ensure!(id? == net.chain_id(), "wrong activity chain");
+    Ok(tip?)
+}
+
+// Read one copy of each requested height. Refuse an inconsistent
+// parent link even when both timestamps look plausible in isolation.
+async fn search_round(
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    search: &Search,
+    s: &Settings,
+    probe: i64,
+    next: i64,
+) -> Result<(i64, bool, bool, bool)> {
+    let optional = |height: i64, needed: bool| async move {
+        if !needed {
+            return Ok::<_, anyhow::Error>(None);
+        }
+        Ok(Some(
+            rpc.block_header_with_parent(u64::try_from(height)?).await?,
+        ))
+    };
+    let (tip, anchor, left, right) = tokio::join!(
+        checked_tip(rpc, net),
+        rpc.block_header_with_parent(u64::try_from(search.anchor)?),
+        optional(probe, probe >= 0 && probe != search.anchor),
+        optional(next, next != search.anchor)
+    );
+    let ((tip, parent), anchor, left, right) = (tip?, anchor?, left?, right?);
+    let left = left.as_ref().unwrap_or(&anchor);
+    let right = right.as_ref().unwrap_or(&anchor);
+    let height = i64::try_from(tip.number)?;
+    let linked = |parent: &str, child: &Option<String>| {
+        child
+            .as_ref()
+            .is_none_or(|hash| hash.eq_ignore_ascii_case(parent))
+    };
+    let same = anchor.0.hash == search.hash
+        && height >= search.anchor
+        && (height != search.anchor
+            || (tip == anchor.0
+                && !matches!((&parent,&anchor.1),(Some(a),Some(b)) if !a.eq_ignore_ascii_case(b))))
+        && (height - search.anchor != 1 || linked(&anchor.0.hash, &parent))
+        && tip.timestamp >= anchor.0.timestamp
+        && anchor.0.timestamp >= right.0.timestamp
+        && (probe < 0 || next == probe || linked(&left.0.hash, &right.1))
+        && (search.anchor - next != 1 || linked(&right.0.hash, &anchor.1))
+        && (probe < 0 || left.0.timestamp <= right.0.timestamp);
+    let earlier = probe < 0 || left.0.timestamp < s.activation;
+    let found = earlier && (right.0.timestamp >= s.activation || probe == search.anchor);
+    Ok((height, same, earlier, found))
+}
+
 async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> Result<i64> {
     let keys = ["sale", "raw", "collection"].map(|lane| format!("{}:{lane}", net.db_name()));
     let count: i64 = sqlx::query_scalar(
@@ -635,7 +693,7 @@ async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> 
     .fetch_one(pool)
     .await?;
     if count == 3 {
-        return Ok(i64::try_from(rpc.finalized_header().await?.number)?);
+        return Ok(i64::try_from(checked_tip(rpc, net).await?.0.number)?);
     }
     let key = format!("seed:{}", net.db_name());
     let saved=sqlx::query_as::<_,Search>(
@@ -646,7 +704,7 @@ async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> 
     let mut search = if let Some(row) = saved {
         row
     } else {
-        let tip = rpc.finalized_header().await?;
+        let (tip, _) = checked_tip(rpc, net).await?;
         let anchor = i64::try_from(tip.number)?;
         // Cadence affects the first guess only. Even a single successful
         // header per tick advances the search. No guessed block is served.
@@ -683,22 +741,9 @@ async fn live_tip(pool: &PgPool, s: &Settings, net: ChainNet, rpc: &Rpc<'_>) -> 
         let next = (probe.saturating_add(1)).min(search.anchor);
         // Keep all prerequisites within one header round trip. A failed
         // read cannot persist any narrower interval, including on resume.
-        let (tip, anchor, left, right) = tokio::try_join!(
-            rpc.finalized_header(),
-            rpc.block_header(u64::try_from(search.anchor)?),
-            rpc.block_header(u64::try_from(probe.max(0))?),
-            rpc.block_header(u64::try_from(next)?)
-        )?;
-        let height = i64::try_from(tip.number)?;
-        let same = anchor.hash == search.hash
-            && height >= search.anchor
-            && (height != search.anchor || tip == anchor)
-            && (probe != search.anchor || left == anchor)
-            && (next != search.anchor || right == anchor);
-        let earlier = probe < 0 || left.timestamp < s.activation;
-        let found = earlier && (right.timestamp >= s.activation || probe == search.anchor);
+        let (height, same, earlier, found) =
+            search_round(rpc, net, &search, s, probe, next).await?;
         let valid = same
-            && (probe < 0 || left.timestamp <= right.timestamp)
             && (found
                 || (earlier && next < search.high)
                 || (!earlier && probe > search.low && probe < search.high));
@@ -754,15 +799,11 @@ pub(super) async fn scan(
     rpc: &Rpc<'_>,
     start: i64,
 ) -> Result<()> {
-    ensure!(
-        usage::chain_id(rpc).await? == net.chain_id(),
-        "wrong activity chain"
-    );
     let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
         live_tip(pool, s, net, rpc).await?
     } else {
-        i64::try_from(rpc.finalized_header().await?.number)?
+        i64::try_from(checked_tip(rpc, net).await?.0.number)?
     };
     let now = Utc::now().timestamp();
     observe(pool, s, net, start, tip, now).await?;

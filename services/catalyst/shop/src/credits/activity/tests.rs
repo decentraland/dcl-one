@@ -2783,6 +2783,67 @@ async fn sent_grant_has_one_acknowledgement_across_both_senders_but_still_counts
         .unwrap();
     assert_eq!(pass.sent, 1);
     assert_eq!(posts.load(Ordering::SeqCst), 5);
+    for n in 1..=4 {
+        let expiry = start - 4 + n;
+        sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,contract_address,item_id,status,expires_at,created_at)
+            VALUES($1,$2,500,40,$2,'42','expired',to_timestamp($3::bigint) AT TIME ZONE 'UTC',(to_timestamp($3::bigint) AT TIME ZONE 'UTC')-interval '60 seconds')")
+            .bind(format!("attempt{n}")).bind(ADDRESS).bind(expiry).execute(pool).await.unwrap();
+        if n >= 3 {
+            sqlx::query("INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at)
+             VALUES('repeated_expiry',$1,$2,to_timestamp($3::bigint) AT TIME ZONE 'UTC')")
+             .bind(format!("episode{n}")).bind(json!({"address":ADDRESS,"item":format!("{ADDRESS}:42"),"newest":format!("attempt{n}")}))
+             .bind(if n==3 {start-1}else{start+1}).execute(pool).await.unwrap();
+        }
+    }
+    let pass = legacy
+        .run_pass(
+            &credits,
+            chrono::DateTime::from_timestamp(now + 30, 0)
+                .unwrap()
+                .naive_utc(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((pass.sent, pass.skipped), (1, 1));
+    ledger::intake(pool, &s, start, now + 30).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM credits.shop_activity WHERE kind='repeated_expiry'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(posts.load(Ordering::SeqCst), 6);
+    // The old sender had already posted the third expiry. The fourth
+    // source was queued after activation. Neither reader may repeat it.
+    for (item, bot_first) in [("43", false), ("44", true)] {
+        sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,contract_address,item_id,status,expires_at,created_at)
+            SELECT id||$1,address,usd_cents,amount_wei,contract_address,$1,'expired',expires_at,created_at
+            FROM credits.authorizations WHERE item_id='42'").bind(item).execute(pool).await.unwrap();
+        for (n, status, at) in [(3, "sent", start - 1), (4, "pending", start + 1)] {
+            sqlx::query("INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,status)
+              VALUES('repeated_expiry',$1,$2,to_timestamp($3::bigint) AT TIME ZONE 'UTC',$4)")
+              .bind(format!("prior-{item}-{n}")).bind(json!({"address":ADDRESS,"item":format!("{ADDRESS}:{item}"),"newest":format!("attempt{n}{item}")}))
+              .bind(at).bind(status).execute(pool).await.unwrap();
+        }
+        if bot_first {
+            ledger::intake(pool, &s, start, now + 30).await.unwrap();
+        }
+        let pass = legacy
+            .run_pass(
+                &credits,
+                chrono::DateTime::from_timestamp(now + 30, 0)
+                    .unwrap()
+                    .naive_utc(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((pass.sent, pass.skipped), (0, 1));
+        ledger::intake(pool, &s, start, now + 30).await.unwrap();
+        assert_eq!(posts.load(Ordering::SeqCst), 6);
+    }
     task.abort();
     db.drop().await;
 }
@@ -2888,21 +2949,23 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
     let start = Utc::now().timestamp() - 800;
     let s = simulated_live(start);
     handoff(pool, &s, start + 800).await.unwrap();
-    let height = Arc::new(AtomicU64::new(1000));
+    let height = Arc::new(AtomicU64::new(998));
     let current = height.clone();
     let app=axum::Router::new().route("/",axum::routing::post(move|axum::Json(q):axum::Json<Value>| {
         let tip=current.load(Ordering::SeqCst);
         async move {
-            let result=if q["method"]=="eth_chainId"{json!("0x89")}else{
+            if matches!(tip,1000|1010) {tokio::time::sleep(Duration::from_millis(10250)).await;}
+            let result=if q["method"]=="eth_chainId"{if tip==998 {json!("0x1")}else{json!("0x89")}}else{
                 let tag=q["params"][0].as_str().unwrap();
                 let n=if tag=="finalized"{tip}else{u64::from_str_radix(&tag[2..],16).unwrap()};
                 if tip==1005 && tag=="0x3e8" {
                     return axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":null}));
                 }
-                if tip!=1005 {tokio::time::sleep(Duration::from_millis(10250)).await;}
                 let first=if tip==1005 {999}else{600};
                 let time=start+(i64::try_from(n).unwrap()-first)*2;
-                json!({"number":format!("0x{n:x}"),"hash":format!("0x{n:064x}"),"timestamp":format!("0x{time:x}")})
+                let hash=if tip==999 && n==599 {n+10000}else{n};
+                let parent=if tip==997 && tag=="finalized" {12345}else{hash.saturating_sub(1)};
+                json!({"number":format!("0x{n:x}"),"hash":format!("0x{hash:064x}"),"parentHash":format!("0x{parent:064x}"),"timestamp":format!("0x{time:x}")})
             };
             axum::Json(json!({"jsonrpc":"2.0","id":q["id"],"result":result}))
         }
@@ -2918,6 +2981,20 @@ async fn search_resumes_below_the_same_anchor_after_a_slow_tick_and_advancing_ti
             chain::scan(pool, &s, ChainNet::Matic, &rpc, start),
         )
     };
+    // Wrong chain, then a stale numbered header whose hash contradicts
+    // the next block's parent. Neither can publish a lane or checkpoint.
+    for phase in [998, 999] {
+        height.store(phase, Ordering::SeqCst);
+        assert!(scan().await.unwrap().is_err());
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM credits.shop_activity_progress WHERE source LIKE 'matic:%' OR source='seed:matic'").fetch_one(pool).await.unwrap(),0);
+    }
+    // The finalized tip can also contradict its direct parent.
+    height.store(997, Ordering::SeqCst);
+    sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position,revision,seek_low,seek_high)
+        VALUES(true,'seed:matic',996,$1,599,600)").bind(format!("0x{:064x}",996)).execute(pool).await.unwrap();
+    assert!(scan().await.unwrap().is_err());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM credits.shop_activity_progress WHERE source LIKE 'matic:%' OR source='seed:matic'").fetch_one(pool).await.unwrap(),0);
+    height.store(1000, Ordering::SeqCst);
     assert!(scan().await.is_err());
     let pending: (i64, i64) = sqlx::query_as(
         "SELECT position,seek_high FROM credits.shop_activity_progress WHERE source='seed:matic'",

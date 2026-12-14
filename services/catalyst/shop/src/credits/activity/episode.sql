@@ -24,6 +24,10 @@ WITH attempts AS (
     FROM numbered WHERE NOT succeeded AND episode=(SELECT max(episode) FROM numbered)
 )
 SELECT (SELECT id FROM active ORDER BY created_at,id LIMIT 1) AS first_id,
-       floor(extract(epoch FROM expires_at))::bigint AS occurred, attempts
+       floor(extract(epoch FROM expires_at))::bigint AS occurred, attempts,
+       EXISTS (SELECT FROM credits.alerts sent JOIN active member
+         ON COALESCE(sent.payload->>'activityKey',sent.payload->>'newest')=member.id
+         WHERE sent.status='sent' AND sent.kind='repeated_expiry'
+           AND sent.payload->>'address'=$1 AND sent.payload->>'item'=$2) AS delivered
 FROM active WHERE attempts >= $4 AND EXISTS (SELECT FROM active WHERE id=$5)
 ORDER BY created_at,id LIMIT 1
