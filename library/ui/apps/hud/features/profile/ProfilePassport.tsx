@@ -24,13 +24,15 @@ import {
   type FriendCTALabels
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Avatar, BlockUserIcon, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
+import { Avatar, BlockUserIcon, Check, Chip, ColorPicker, ContextMenu, ControlButton, Icon, Kebab, Pencil, ReportFlag, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
 import giftIcon from '../../assets/gifting/gift.png'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import callIcon from '../../assets/voice/call.png'
 import chatIcon from '../../assets/passport/chat.png'
 import colorIcon from '../../assets/passport/color.png'
 import copyIcon from '../../assets/passport/copy.png'
+import emptyCreationsIcon from '../../assets/passport/empty-creations.png'
+import emptyPhotosIcon from '../../assets/passport/empty-photos.png'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { track } from '@explorer-core/lib/analytics'
 import { fetchCatalogItemsByUrn, fetchCreations, inWorldShopItem, marketplaceUrl, type CreationItem, type Creations } from '@explorer-core/features/shop/shopApi'
@@ -524,15 +526,7 @@ function CreationsSection({ address, actions }: { address: string; actions: Shop
   if (wearables.length === 0 && emotes.length === 0) {
     return (
       <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
-        <EmptyState
-          size="lg"
-          icon={
-            <span className={styles.emptyIcon}>
-              <Search size={34} />
-            </span>
-          }
-          title="There are no creations to show yet"
-        />
+        <EmptyState size="lg" className={`${styles.empty} ${styles.emptyCreations}`} icon={<MaskIcon src={emptyCreationsIcon} size={70} />} title="There are no creations to show yet" />
       </section>
     )
   }
@@ -540,13 +534,13 @@ function CreationsSection({ address, actions }: { address: string; actions: Shop
     <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow} ${styles.creationsCard}`}>
       {wearables.length > 0 && (
         <>
-          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables:</h2>
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables</h2>
           <EquippedRow tiles={wearables.map((w) => creationTile(w, false, actions))} />
         </>
       )}
       {emotes.length > 0 && (
         <>
-          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Emotes:</h2>
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Emotes</h2>
           <EquippedRow tiles={emotes.map((e) => creationTile(e, true, actions))} />
         </>
       )}
@@ -1138,11 +1132,8 @@ export function ProfilePassport({
                   <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
                     <EmptyState
                       size="lg"
-                      icon={
-                        <span className={`${styles.emptyIcon} ${styles.emptyIconLg}`}>
-                          <Icon name="gallery" size={44} />
-                        </span>
-                      }
+                      className={`${styles.empty} ${styles.emptyPhotos}`}
+                      icon={<MaskIcon src={emptyPhotosIcon} size={90} />}
                       title="No photos here yet!"
                       subtitle={isSelf ? '✨ Set your photos as public to make them visible in your Profile & Communities ✨' : undefined}
                     />

@@ -258,24 +258,24 @@
   height: 30px;
 }
 /* --- tabs ----------------------------------------------------------------- */
-/* The shared underline strip, sized for the passport: 16px labels in 90px tabs on a
-   2px hairline, the selected one over a 3px brand bar. */
+/* The shared underline strip, sized for the passport: 16px labels in 90px tabs, centred on the
+   46px strip, over a 2px hairline, the selected one over a 4px brand bar. */
 .tabs.tabs {
   flex: none;
   margin: 40px 36px 0 0;
-  height: 45px;
+  height: 46px;
   gap: 30px;
   align-items: stretch;
-  border-bottom: 2px solid var(--white-10);
+  border-bottom: 2px solid var(--dcl-transparencies-white-20);
 }
 .tabs.tabs [role='tab'] {
   min-width: 90px;
   justify-content: center;
-  padding: 0 1px;
+  padding: 2px 1px 0;
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0;
-  color: var(--white-30);
+  color: var(--white-50);
 }
 /* The shared strip's rules sit in a cascade layer, so the dimmed colour above would hold on hover. */
 .tabs.tabs [role='tab']:hover:not(:disabled),
@@ -284,7 +284,7 @@
 }
 .tabs.tabs [role='tab']::after {
   bottom: -2px;
-  height: 3px;
+  height: 4px;
 }
 
 /* --- sections ------------------------------------------------------------- */
@@ -294,7 +294,7 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  margin-top: 20px;
+  margin-top: 19px;
   display: flex;
 }
 .content {
@@ -710,22 +710,36 @@
   color: var(--passport-link);
 }
 
-/* An empty tab's mark, passed to the shared empty state: an outlined 70px tile around its glyph. */
-.emptyIcon {
-  width: 70px;
-  height: 70px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 3px solid var(--white);
-  border-radius: 14px;
+/* An empty Photos or Creations tab, over the shared empty state: a white picture, then 20px text,
+   each a set distance from the card's middle whether or not a second line follows. */
+.empty {
+  gap: 0;
   color: var(--white);
 }
-/* The Photos tab's is 90px. */
-.emptyIconLg {
-  width: 90px;
-  height: 90px;
-  border-radius: 18px;
+.empty > p {
+  max-width: none;
+  color: var(--text);
+  font-size: var(--type-20);
+  line-height: 24px;
+}
+.emptyPhotos {
+  --es-pad: 0 20px 17.5px;
+}
+.emptyPhotos > div:first-child {
+  margin-bottom: 30.5px;
+}
+.emptyPhotos > p + p {
+  margin: 11.5px 0 -35.5px;
+  font-size: var(--type-16);
+}
+.emptyCreations {
+  --es-pad: 0 20px 40px;
+}
+.emptyCreations > div:first-child {
+  margin-bottom: 22.5px;
+}
+.emptyCreations > p {
+  font-weight: var(--fw-regular);
 }
 /* The header's options menu (⋯): Block and Report, dropped below the button. */
 .menuWrap {
