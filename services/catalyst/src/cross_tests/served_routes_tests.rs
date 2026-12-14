@@ -590,6 +590,20 @@ async fn every_blob_route_refuses_a_withheld_hash_and_a_withheld_entity() {
         );
     }
 
+    // Events serves the stored portrait too, but a withheld one gets a
+    // placeholder instead of the 404 expected from the other blob routes.
+    for mount in ["", "/profile-images"] {
+        for part in ["face", "body"] {
+            let path = format!("{mount}/event-avatars/{}/{part}.png", corpus.entity);
+            let (status, body) = rig.get("profile_images", mount, &path).await;
+            assert_eq!(
+                (status, &body[..]),
+                (StatusCode::OK, &blob[..]),
+                "open: {path}"
+            );
+        }
+    }
+
     // Phase 2: the hash on the operator's half; no route hands the bytes out.
     denylist.operator_insert(&corpus.hash);
     for (module, mount, path) in &routes {
