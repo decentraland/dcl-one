@@ -707,12 +707,13 @@ class CatalystJobTest(unittest.TestCase):
     def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
         self.assertIn('\n    continue-on-error: true\n', self.job('catalyst'))
 
-    def test_the_wearable_validator_neither_holds_nor_fails_the_profile_images_image(self):
-        # Its own job after `build`, outside the run's conclusion, which the APIs pairing reads; `build` hands
-        # item_render over only after the profile-images image's artifact, and a failed hand-over fails nothing.
+    def test_the_wearable_validator_fails_only_a_pull_request_and_never_holds_the_profile_images_image(self):
+        # Its own job after `build`, outside the run's conclusion, which the APIs pairing reads, except on a pull
+        # request; `build` hands item_render over only after the profile-images image's artifact, and a failed
+        # hand-over fails nothing.
         validator = self.job('wearable-validator')
         self.assertTrue(validator.startswith('    needs: build\n'), validator[:40])
-        self.assertIn('\n    continue-on-error: true\n', validator)
+        self.assertIn("\n    continue-on-error: ${{ github.event_name != 'pull_request' }}\n", validator)
         self.assertNotIn('wearable-validator', self.job('publish'))
         build = self.job('build')
         self.assertNotIn('image-wearable-validator', build)

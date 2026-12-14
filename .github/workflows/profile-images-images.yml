@@ -489,14 +489,14 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: ignore
           retention-days: 7
-  # The wearable validator's image (infra/containers/wearable-validator.nix): the job and `build`'s item_render. Like
-  # `catalyst`, its failure leaves the run's conclusion, which the APIs pairing reads, to `build` and `publish`;
-  # `publish-wearable-validator` publishes only what this job tested.
+  # The wearable validator's image (infra/containers/wearable-validator.nix): the job and `build`'s item_render. A
+  # broken image fails a pull request; elsewhere, like `catalyst`, its failure leaves the run's conclusion, which the
+  # APIs pairing reads, to `build` and `publish`. `publish-wearable-validator` publishes only what this job tested.
   wearable-validator:
     needs: build
     runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
     timeout-minutes: 45
-    continue-on-error: true
+    continue-on-error: ${{ github.event_name != 'pull_request' }}
     outputs:
       tested: ${{ steps.tested.outputs.tested }}
     steps:
