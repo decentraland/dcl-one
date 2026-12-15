@@ -649,3 +649,94 @@ describe('DateRangePicker with month and year selects', () => {
     expect([valid, noMin, noMax, light, day]).toHaveLength(5)
   })
 })
+
+describe('DateRangePicker resized after moving to another month', () => {
+  const props = {
+    locale: 'en-US',
+    min: '2025-01-01',
+    max: '2026-12-31',
+    value: { start: '2026-11-15', end: '2026-11-15' },
+    onCancel: vi.fn()
+  }
+  const apply = vi.fn()
+  const grids = () => screen.getAllByRole('grid')
+  const tabStops = () => grids().flatMap((grid) => [...grid.querySelectorAll<HTMLElement>('[tabindex="0"]')].map((day) => day.dataset.date))
+  let user: UserEvent
+
+  beforeEach(() => {
+    apply.mockClear()
+    user = userEvent.setup()
+  })
+
+  describe.each([
+    { layout: 'with month and year selects', monthSelect: true as const },
+    { layout: 'with the month named by text', monthSelect: false as const }
+  ])('$layout', ({ monthSelect }) => {
+    it('should keep the focused day when the last month moves to the second column', async () => {
+      const { rerender } = render(<DateRangePicker {...props} monthSelect={monthSelect} compact onApply={apply} />)
+      await user.click(screen.getByRole('button', { name: 'Next month' }))
+      act(() => screen.getByRole('button', { name: 'Previous month' }).focus())
+      while (!(document.activeElement as HTMLElement).dataset.date) await user.tab()
+      expect(document.activeElement).toHaveAccessibleName('Tuesday, December 1, 2026')
+      rerender(<DateRangePicker {...props} monthSelect={monthSelect} onApply={apply} />)
+      expect(grids()[0]).toHaveAccessibleName('November 2026')
+      expect(document.activeElement).toHaveAccessibleName('Tuesday, December 1, 2026')
+      expect(tabStops()).toEqual(['2026-12-01'])
+    })
+
+    it('should keep the focused day of the second month when it narrows, though the range ends later', async () => {
+      const { rerender } = render(<DateRangePicker {...props} monthSelect={monthSelect} onApply={apply} />)
+      await user.click(screen.getByRole('button', { name: 'Previous month' }))
+      await user.click(screen.getByRole('button', { name: 'Previous month' }))
+      const day = screen.getByRole('button', { name: 'Wednesday, September 30, 2026' })
+      expect(tabStops()).toEqual(['2026-09-30'])
+      act(() => day.focus())
+      rerender(<DateRangePicker {...props} monthSelect={monthSelect} compact onApply={apply} />)
+      expect(grids()).toHaveLength(1)
+      expect(grids()[0]).toHaveAccessibleName('September 2026')
+      expect(document.activeElement).toHaveAccessibleName('Wednesday, September 30, 2026')
+      expect(tabStops()).toEqual(['2026-09-30'])
+    })
+
+    it('should keep the month and the focus on an arrow when it narrows', async () => {
+      const { rerender } = render(<DateRangePicker {...props} monthSelect={monthSelect} onApply={apply} />)
+      const previous = screen.getByRole('button', { name: 'Previous month' })
+      await user.click(previous)
+      await user.click(previous)
+      rerender(<DateRangePicker {...props} monthSelect={monthSelect} compact onApply={apply} />)
+      expect(grids()[0]).toHaveAccessibleName('August 2026')
+      expect(previous).toHaveFocus()
+    })
+  })
+
+  describe.each([
+    { name: 'Year', option: '2025', month: 'October 2025' },
+    { name: 'Month', option: 'March', month: 'March 2026' }
+  ])('when $option was picked in the $name select', ({ name, option, month }) => {
+    it('should keep that month, the focus on the select and the draft as it narrows and widens', async () => {
+      const { rerender } = render(<DateRangePicker {...props} monthSelect onApply={apply} />)
+      await user.click(screen.getByRole('button', { name: 'Monday, November 9, 2026' }))
+      await user.click(screen.getByRole('button', { name: 'Thursday, November 12, 2026' }))
+      const select = screen.getByRole('combobox', { name })
+      await user.selectOptions(select, option)
+      rerender(<DateRangePicker {...props} monthSelect compact onApply={apply} />)
+      expect(grids()).toHaveLength(1)
+      expect(grids()[0]).toHaveAccessibleName(month)
+      expect(select).toHaveFocus()
+      rerender(<DateRangePicker {...props} monthSelect onApply={apply} />)
+      expect(grids()[0]).toHaveAccessibleName(month)
+      expect(select).toHaveFocus()
+      await user.click(screen.getByRole('button', { name: 'Apply' }))
+      expect(apply).toHaveBeenCalledWith({ start: '2026-11-09', end: '2026-11-12' })
+    })
+  })
+
+  it('should keep the first month when it narrows with the focus on an untouched select', () => {
+    const { rerender } = render(<DateRangePicker {...props} monthSelect onApply={apply} />)
+    const select = screen.getByRole('combobox', { name: 'Month' })
+    act(() => select.focus())
+    rerender(<DateRangePicker {...props} monthSelect compact onApply={apply} />)
+    expect(grids()[0]).toHaveAccessibleName('October 2026')
+    expect(select).toHaveFocus()
+  })
+})

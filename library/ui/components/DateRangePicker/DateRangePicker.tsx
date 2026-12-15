@@ -334,24 +334,30 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   const focusActive = useRef(false)
   const footer = useRef<HTMLDivElement>(null)
   const customButton = useRef<HTMLButtonElement>(null)
-  // Narrowed while the focus is in the calendar or its buttons: they stay, as if Custom were chosen, on the month of
-  // the active day, and a day that had the focus passes it to that day instead of dropping it to the document.
+  // A resize across the two layouts keeps the day or the control that has the focus, and the month it is in. The days
+  // of the second column change place, so a focused day becomes the active one and takes the focus again.
   const [laidOutCompact, setLaidOutCompact] = useState(compact)
   if (laidOutCompact !== compact) {
     setLaidOutCompact(compact)
     const focused = document.activeElement
-    if (compact && (calendar.current?.contains(focused) || footer.current?.contains(focused))) {
+    const inCalendar = Boolean(calendar.current?.contains(focused))
+    const day = inCalendar && focused instanceof HTMLElement ? focused.dataset.date : undefined
+    if (day) {
+      setActive(day)
+      focusActive.current = true
+    }
+    if (compact && (inCalendar || footer.current?.contains(focused))) {
+      // The calendar stays, as if Custom were chosen: on its second month when the active day is there, unless the focus
+      // is on a select, which names the first one.
       setCustom(true)
-      if (active > lastDay(month)) setMonth(moveMonth(active, 0))
-      if (calendar.current?.contains(focused)) focusActive.current = true
+      const kept = day ?? active
+      const inSecondMonth = kept > lastDay(month) && kept <= lastDay(moveMonth(month, 1))
+      if (inSecondMonth && !(focused instanceof HTMLSelectElement)) setMonth(moveMonth(kept, 0))
     }
     // Widened while Custom has the focus: Custom goes, and the calendar's active day takes the focus.
     if (!compact && focused != null && focused === customButton.current) focusActive.current = true
     // Widened on the last month: it moves to the second column, so the calendar never opens past `max`.
-    if (!compact && max && month > firstMonth(max, false, min, max)) {
-      setMonth(firstMonth(max, false, min, max))
-      if (focused instanceof HTMLElement && focused.dataset.date && calendar.current?.contains(focused)) focusActive.current = true
-    }
+    if (!compact && max && month > firstMonth(max, false, min, max)) setMonth(firstMonth(max, false, min, max))
   }
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
