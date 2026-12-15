@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000
+Subject: Share immutable single-level web BC7 uploads across embedded images
+Date: 2026-12-14T23:01:26+00:00
+
+---
+diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..d25ce07f2b11db550a527debcb95a1c398770713 100644
+--- a/crates/bevy_gltf/src/loader/mod.rs
++++ b/crates/bevy_gltf/src/loader/mod.rs
+@@ -2309,6 +2309,23 @@
+     ) {
+         let handle = match self {
+             ImageOrPath::Image { label, image } => {
++                // Embedded BC7 images are sampled only. Replacements get fresh
++                // storage so the renderer can share matching immutable uploads.
++                #[cfg(target_arch = "wasm32")]
++                let image = {
++                    use bevy_render::render_resource::{TextureFormat, TextureUsages};
++                    let mut image = image;
++                    let desc = &mut image.texture_descriptor;
++                    if matches!(
++                        desc.format,
++                        TextureFormat::Bc7RgbaUnorm | TextureFormat::Bc7RgbaUnormSrgb
++                    ) && desc.usage == (TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST)
++                        && image.data.as_ref().is_some_and(|data| data.len() >= 65536)
++                    {
++                        desc.usage = TextureUsages::TEXTURE_BINDING;
++                    }
++                    image
++                };
+                 load_context.add_labeled_asset(label.to_string(), image)
+             }
+             ImageOrPath::Path {
+diff --git a/crates/bevy_render/Cargo.toml b/crates/bevy_render/Cargo.toml
+index cbf081ea86121491d39aac9f163a5cfca44ed835..ad7e93dc08b2ba3220d3375ca53145173e96b952 100644
+--- a/crates/bevy_render/Cargo.toml
++++ b/crates/bevy_render/Cargo.toml
+@@ -131,6 +131,7 @@ naga_oil = { version = "0.17", default-features = false, features = [
+ proptest = "1"
+ 
+ [target.'cfg(target_arch = "wasm32")'.dependencies]
++blake3 = "1.5"
+ naga_oil = "0.17"
+ js-sys = "0.3"
+ wasm-bindgen-futures = "0.4"
+diff --git a/crates/bevy_render/src/render_resource/texture.rs b/crates/bevy_render/src/render_resource/texture.rs
+index f975fc18f31e6b2b4524ba23f8f49d72198380d4..6ad5dddc028ffdd4c2a25eff1bb75691f708214d 100644
+--- a/crates/bevy_render/src/render_resource/texture.rs
++++ b/crates/bevy_render/src/render_resource/texture.rs
+@@ -22,10 +22,28 @@ define_atomic_id!(TextureId);
+ #[derive(Clone, Debug)]
+ pub struct Texture {
+     id: TextureId,
++    #[cfg(not(target_arch = "wasm32"))]
+     value: WgpuWrapper<wgpu::Texture>,
++    #[cfg(target_arch = "wasm32")]
++    value: std::sync::Arc<WgpuWrapper<wgpu::Texture>>,
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(crate) struct WeakTexture(TextureId, std::sync::Weak<WgpuWrapper<wgpu::Texture>>);
++
++#[cfg(target_arch = "wasm32")]
++impl WeakTexture {
++    pub(crate) fn upgrade(&self) -> Option<Texture> {
++        self.1.upgrade().map(|value| Texture { id: self.0, value })
++    }
+ }
+ 
+ impl Texture {
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) fn downgrade(&self) -> WeakTexture {
++        WeakTexture(self.id, std::sync::Arc::downgrade(&self.value))
++    }
++
+     /// Returns the [`TextureId`].
+     #[inline]
+     pub fn id(&self) -> TextureId {
+@@ -42,7 +60,10 @@ impl From<wgpu::Texture> for Texture {
+     fn from(value: wgpu::Texture) -> Self {
+         Texture {
+             id: TextureId::new(),
++            #[cfg(not(target_arch = "wasm32"))]
+             value: WgpuWrapper::new(value),
++            #[cfg(target_arch = "wasm32")]
++            value: std::sync::Arc::new(WgpuWrapper::new(value)),
+         }
+     }
+ }
+diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..19213677f04be2a697536b54676f387f81ce9d88 100644
+--- a/crates/bevy_render/src/texture/gpu_image.rs
++++ b/crates/bevy_render/src/texture/gpu_image.rs
+@@ -25,12 +25,50 @@ pub struct GpuImage {
+     pub texture_view_descriptor: Option<TextureViewDescriptor<Option<&'static str>>>,
+ }
+ 
++/// Per-render-world index of immutable uploads. Weak entries never pin a texture.
++#[derive(Default)]
++pub struct SampledTextureIndex {
++    #[cfg(target_arch = "wasm32")]
++    entries: bevy_platform::collections::HashMap<
++        (u32, u32, TextureFormat, [u8; 32]),
++        crate::render_resource::WeakTexture,
++    >,
++}
++
++#[cfg(target_arch = "wasm32")]
++impl SampledTextureIndex {
++    fn upload(&mut self, image: &Image, data: &[u8], create: impl FnOnce() -> Texture) -> Texture {
++        let desc = &image.texture_descriptor;
++        let size = desc.size;
++        if !shareable_bc7(image, data.len()) {
++            return create();
++        }
++        let key = (
++            size.width,
++            size.height,
++            desc.format,
++            *blake3::hash(data).as_bytes(),
++        );
++        if let Some(texture) = self.entries.get(&key).and_then(|entry| entry.upgrade()) {
++            return texture;
++        }
++        let texture = create();
++        // Bound stale metadata even across repeated realm changes.
++        if self.entries.len() == 2048 {
++            self.entries.clear();
++        }
++        self.entries.insert(key, texture.downgrade());
++        texture
++    }
++}
++
+ impl RenderAsset for GpuImage {
+     type SourceAsset = Image;
+     type Param = (
+         SRes<RenderDevice>,
+         SRes<RenderQueue>,
+         SRes<DefaultImageSampler>,
++        bevy_ecs::system::Local<'static, SampledTextureIndex>,
+     );
+ 
+     #[inline]
+@@ -63,7 +101,7 @@ impl RenderAsset for GpuImage {
+     fn prepare_asset(
+         image: Self::SourceAsset,
+         _id: AssetId<Self::SourceAsset>,
+-        (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
++        (render_device, render_queue, default_sampler, _index): &mut SystemParamItem<Self::Param>,
+         previous_gpu_asset: Option<&Self>,
+     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
+         let had_data = image.data.is_some();
+@@ -99,13 +137,23 @@ impl RenderAsset for GpuImage {
+             prev.texture.clone()
+         } else {
+             if let Some(ref data) = image.data {
+-                render_device.create_texture_with_data(
+-                    render_queue,
+-                    &image.texture_descriptor,
+-                    // TODO: Is this correct? Do we need to use `MipMajor` if it's a ktx2 file?
+-                    wgpu::util::TextureDataOrder::default(),
+-                    data,
+-                )
++                let create = || {
++                    render_device.create_texture_with_data(
++                        render_queue,
++                        &image.texture_descriptor,
++                        // TODO: Is this correct? Do we need to use `MipMajor` if it's a ktx2 file?
++                        wgpu::util::TextureDataOrder::default(),
++                        data,
++                    )
++                };
++                #[cfg(target_arch = "wasm32")]
++                {
++                    _index.upload(&image, data, create)
++                }
++                #[cfg(not(target_arch = "wasm32"))]
++                {
++                    create()
++                }
+             } else {
+                 render_device.create_texture(&image.texture_descriptor)
+             }
+@@ -168,3 +216,51 @@ impl GpuImage {
+         )
+     }
+ }
++
++#[cfg(any(target_arch = "wasm32", test))]
++fn shareable_bc7(image: &Image, bytes: usize) -> bool {
++    let desc = &image.texture_descriptor;
++    let size = desc.size;
++    !(desc.usage != TextureUsages::TEXTURE_BINDING
++        || !matches!(
++            desc.format,
++            TextureFormat::Bc7RgbaUnorm | TextureFormat::Bc7RgbaUnormSrgb
++        )
++        || desc.dimension != wgpu::TextureDimension::D2
++        || desc.sample_count != 1
++        || desc.mip_level_count != 1
++        || size.depth_or_array_layers != 1
++        || !desc.view_formats.is_empty()
++        || bytes < 65536
++        || size.width % 4 != 0
++        || size.height % 4 != 0
++        || u64::from(size.width) * u64::from(size.height) != bytes as u64)
++}
++
++#[cfg(test)]
++mod sharing_tests {
++    use super::*;
++
++    #[test]
++    fn sharing_requires_exact_immutable_single_level_bc7_data() {
++        let mut image = Image::default();
++        image.texture_descriptor.size = Extent3d {
++            width: 256,
++            height: 256,
++            depth_or_array_layers: 1,
++        };
++        image.texture_descriptor.format = TextureFormat::Bc7RgbaUnormSrgb;
++        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING;
++        assert!(shareable_bc7(&image, 65536));
++        assert!(!shareable_bc7(&image, 65535));
++        assert!(!shareable_bc7(&image, 65537));
++        image.texture_descriptor.usage |= TextureUsages::COPY_DST;
++        assert!(!shareable_bc7(&image, 65536));
++        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING;
++        image.texture_descriptor.mip_level_count = 2;
++        assert!(!shareable_bc7(&image, 65536));
++        image.texture_descriptor.mip_level_count = 1;
++        image.texture_descriptor.format = TextureFormat::Rgba8Unorm;
++        assert!(!shareable_bc7(&image, 65536));
++    }
++}

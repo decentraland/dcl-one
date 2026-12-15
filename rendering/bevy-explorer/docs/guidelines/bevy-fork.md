@@ -12,6 +12,13 @@ If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
 on any migration.
 
+## Texture sharing
+
+- On web, embedded BC7 images of at least 64 KiB can use sampled-only storage.
+  The render world shares matching single-level uploads by dimensions, format
+  and BLAKE3 digest. The index holds weak references. Replacing these images
+  requires fresh storage so other owners continue to see the original contents.
+
 ## Web workers and threading (`web-worker` feature)
 
 Stock bevy on wasm is single-threaded on the page's main thread. The fork runs the engine
