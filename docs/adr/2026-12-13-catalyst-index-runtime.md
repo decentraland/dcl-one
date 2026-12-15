@@ -188,10 +188,12 @@ checks whether the projections can share this window.
 3. Members commit in order, each under its own ownership check. They can
    finish folding and publishing at different times.
 
-A filter that constrains later topic positions needs a solo walk. A writer
-can also request one for backfill. After a shared read fails, a fallback
-uses the remaining budget and the next full attempt runs alone. This gives
-the projection a chance to progress even when a combined query keeps failing.
+A filter that cannot be expressed as allowed first topics per contract
+needs a solo walk. A writer can also request one for backfill. After a
+shared window read fails, a fallback uses the remaining budget and the
+next full attempt runs alone. A failed chain ID, checkpoint header or
+head read instead clears each member's checkpoint and applies failure
+backoff. Each member gets a fresh budget on its next attempt.
 
 ## Interfaces in the implementation
 
