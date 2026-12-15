@@ -20,6 +20,11 @@
   flex: none;
   padding-inline-end: var(--menu-title-end, 20px);
 }
+/* In the lobby's section modal the bar ends clear of its close button (46px, 20px in). */
+.compact .header {
+  padding-inline-end: 86px;
+  background: var(--lobby-black-40);
+}
 .filterWrap {
   position: relative;
 }

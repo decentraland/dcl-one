@@ -87,6 +87,7 @@ function openLink(url: string): void {
 export function PlacesBrowser({
   account,
   columns,
+  compact = false,
   analyticsSource,
   isStartup = false,
   onTravel,
@@ -95,6 +96,7 @@ export function PlacesBrowser({
   account?: string | null
   /** The results grid's column count; unset, the page's five. */
   columns?: number
+  compact?: boolean
   analyticsSource?: PlaceCardOrigin['source']
   isStartup?: boolean
   onTravel?: (place: DiscoverPlace, origin?: PlaceCardOrigin) => boolean
@@ -217,7 +219,7 @@ export function PlacesBrowser({
   )
 
   return (
-    <div className={styles.browser}>
+    <div className={compact ? `${styles.browser} ${styles.compact}` : styles.browser}>
       <TitleBar
         variant="places"
         headingLevel={1}
