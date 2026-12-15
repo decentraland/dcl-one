@@ -1,7 +1,7 @@
 //! Shared scheduling primitives used by Shop's network supervisor. LAND
 //! uses the scan budget independently and does not require this slot model.
-//! The caller supplies lease health,
-//! compatible sources and the checkpoint that proves two jobs can share work.
+//! The caller supplies lease health, compatible sources and the checkpoint
+//! that proves two jobs can share work.
 
 use std::time::Duration;
 use tokio::time::Instant;
