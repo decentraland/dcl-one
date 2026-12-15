@@ -17,14 +17,17 @@ An automated reviewer runs these rules as [the review procedure](review-procedur
 3. **Correctness.** Bugs, races, leaks, ordering, platform behaviour. For every value whose
    behaviour the PR changes (a diagnostic, component, event, stream or setting), list everything
    in the workspace that reads it, not only the readers in the diff, and check that each still
-   holds.
+   holds. Readers include those that reach the value through an accessor: follow every method
+   that returns or forwards it, and the callers of those in turn, until each path ends where the
+   value is used (compared, joined, sent, rendered or stored). List each reader with its
+   behaviour before and after; "nothing else reads it" needs that list behind it.
 4. **The rules on this page.** Work through every rule against the diff; do not sample. A rule
    with no hit is not reported.
 5. **Consolidation.** Check every new path against what already exists, by the search R3
    describes. Always include an **Existing paths checked** section: one row per new item, the
    searches run at the merge base, and the existing path found or "none found". A review without
    that section does not approve. A row where an existing path fits is a P1 finding, not a
-   suggestion; only a small helper repeated where no shared one exists is P2.
+   suggestion, except the P2 cases R3 lists.
 6. **Structural changes.** Always include a section listing each top-level structural change and
    whether the PR justifies it. See R17.
 7. **Earlier review rounds.** On a re-review, check that each earlier finding, the bot's included,
@@ -35,6 +38,13 @@ An automated reviewer runs these rules as [the review procedure](review-procedur
    against it: an existing path it names that the code does not use, a new item it does not
    list, or a behaviour or out-of-scope item it contradicts is a P1 finding unless the note
    was updated first. A PR without a note is reviewed as usual; its absence is not a finding.
+9. **Behaviour changes.** Report this section first, before any walkthrough of the code. List
+   every change a player can see as before → after. For each, say what triggers it, what that
+   trigger actually measures (read the definition of any flag or state it reuses), and what the
+   player can do when it fires. Every new gate, hold, timeout or dialog the player cannot
+   dismiss gets a worst-case line: what the player sees when everything it waits on fails.
+   Judge whether each change should exist, not only whether it is built right; say the PR does
+   what it claims only after this section.
 
 The description's account of where the risk lies is a claim to check, not the bounds of the
 review. State what was built or run and what was only read. Leave mergeability checks and merge-conflict
@@ -111,6 +121,8 @@ Reading the diff does not settle R3; search the workspace at the merge base:
 - A duplicate finding names the existing piece by path and item. "May duplicate" without one is
   an unfinished search, not a finding.
 - Repeated test scaffolding (a child-process runner, a fixture builder) is P2.
+- A duplicate confined to an offline tool (a capture or bake binary, a script under
+  `tooling/`) that changes nothing the client does is P2.
 
 ### Security and untrusted input
 
