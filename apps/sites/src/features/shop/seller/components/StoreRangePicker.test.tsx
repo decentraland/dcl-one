@@ -63,6 +63,20 @@ describe("StoreRangePicker", () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ key: "custom", from: at(2022, 3, 4), to: at(2022, 4, 9) });
   });
 
+  it("should keep days picked by hand fixed, even when they are also the last seven", async () => {
+    const picker = await open({ key: "30d" }, "Last 30 days");
+    await user.click(picker.getByRole("button", { name: "Wednesday, December 9, 2026" }));
+    await user.click(picker.getByRole("button", { name: "Tuesday, December 15, 2026" }));
+    await user.click(picker.getByRole("button", { name: "Apply" }));
+    const custom = { key: "custom", from: at(2026, 12, 9), to: at(2026, 12, 15) } as const;
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(custom);
+    cleanup();
+    const reopened = await open(custom, "Dec 9 – Dec 15, 2026");
+    expect(reopened.getByRole("button", { name: "Last 7 days" })).toHaveAttribute("aria-pressed", "false");
+    await user.click(reopened.getByRole("button", { name: "Apply" }));
+    expect(onChange).toHaveBeenLastCalledWith(custom);
+  });
+
   it("should name a custom period by its days and open on them", async () => {
     const picker = await open({ key: "custom", from: at(2022, 3, 4), to: at(2022, 4, 9) }, "Mar 4 – Apr 9, 2022");
     expect([shown(picker, "Month"), shown(picker, "Year")]).toEqual(["March", "2022"]);
