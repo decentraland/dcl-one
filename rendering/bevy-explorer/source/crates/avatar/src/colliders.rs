@@ -368,7 +368,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     address,
@@ -443,7 +443,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(NetworkUpdate::PlayerLeft {
+            .send(NetworkUpdate::PlayerLeft {
                 transport_id: pulse,
                 address,
             })

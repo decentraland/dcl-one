@@ -152,21 +152,16 @@ mod tests {
             .world()
             .resource::<Events<AssetEvent<Image>>>()
             .get_cursor();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            app.update();
-            if cursor
+        pipeline_test::update_until(&mut app, |app| {
+            let loaded = cursor
                 .read(app.world().resource::<Events<AssetEvent<Image>>>())
-                .any(|event| event.is_loaded_with_dependencies(&handle))
-            {
-                break;
+                .any(|event| event.is_loaded_with_dependencies(&handle));
+            if loaded {
+                vec![]
+            } else {
+                vec![handle.id()]
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "screenshot did not load"
-            );
-            std::thread::yield_now();
-        }
+        });
         // Allow cleanup to observe the load and process any next-frame retry.
         app.update();
         app.update();

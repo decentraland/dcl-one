@@ -312,9 +312,9 @@ pub struct GlobalCrdtState {
     /// scene-room hash this context serves; `None` = the shared context
     pub room: Option<String>,
     // receiver from sockets
-    ext_receiver: mpsc::Receiver<NetworkUpdate>,
+    ext_receiver: mpsc::UnboundedReceiver<NetworkUpdate>,
     // sender for sockets to post to
-    ext_sender: mpsc::Sender<NetworkUpdate>,
+    ext_sender: mpsc::UnboundedSender<NetworkUpdate>,
     // sender for broadcast updates
     int_sender: broadcast::Sender<GlobalCrdtStateUpdate>,
     allocator: PlayerIdAllocator,
@@ -327,7 +327,7 @@ pub struct GlobalCrdtState {
 
 impl GlobalCrdtState {
     pub fn new(room: Option<String>) -> Self {
-        let (ext_sender, ext_receiver) = mpsc::channel(1000);
+        let (ext_sender, ext_receiver) = mpsc::unbounded_channel();
         let (int_sender, _) = broadcast::channel(1000);
         Self {
             room,
@@ -357,7 +357,7 @@ pub struct TransportSenders<'w, 's> {
 }
 
 impl TransportSenders<'_, '_> {
-    pub fn get(&self, transport: Entity) -> Option<mpsc::Sender<NetworkUpdate>> {
+    pub fn get(&self, transport: Entity) -> Option<mpsc::UnboundedSender<NetworkUpdate>> {
         let transport = self.transports.get(transport).ok()?;
         Some(self.contexts.get(transport.context).ok()?.get_sender())
     }
@@ -439,8 +439,8 @@ impl CrdtContexts {
 }
 
 impl GlobalCrdtState {
-    // get a channel to which updates can be sent
-    pub fn get_sender(&self) -> mpsc::Sender<NetworkUpdate> {
+    /// The context's update channel, drained every frame; sends fail only once it is gone.
+    pub fn get_sender(&self) -> mpsc::UnboundedSender<NetworkUpdate> {
         self.ext_sender.clone()
     }
 
@@ -2224,7 +2224,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::Joined,
@@ -2246,7 +2246,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::PlayerData(Message::Scene(rfc4::Scene {
@@ -2299,7 +2299,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 NonPlayerUpdate {
                     transport_id: transport,
                     address: identity.to_owned(),
@@ -2894,7 +2894,7 @@ mod tests {
                 .get::<GlobalCrdtState>(context)
                 .unwrap()
                 .get_sender()
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id: transport,
                         message: PlayerMessage::Movement {
@@ -2957,7 +2957,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::PlayerData(Message::Reaction(reaction.clone())),
@@ -2982,6 +2982,48 @@ mod tests {
         assert_eq!(raised[0].reaction, reaction);
     }
 
+    #[test]
+    fn more_than_a_thousand_updates_between_frames_arrive_in_order_before_the_leave() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let transport = spawn_transport(&mut app, context);
+        let sender = app
+            .world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender();
+        queue_joined(&mut app, context, transport, peer);
+        for n in 1..=1500 {
+            let chat = rfc4::Chat {
+                message: n.to_string(),
+                timestamp: f64::from(n),
+                ..Default::default()
+            };
+            let update = PlayerUpdate {
+                transport_id: transport,
+                message: PlayerMessage::PlayerData(Message::Chat(chat)),
+                address: peer,
+            };
+            sender.send(update.into()).unwrap();
+        }
+        sender
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: transport,
+                address: peer,
+            })
+            .unwrap();
+        app.update();
+
+        let heard = app
+            .world()
+            .resource::<Events<ChatEvent>>()
+            .iter_current_update_events()
+            .map(|chat| chat.timestamp)
+            .collect::<Vec<_>>();
+        assert_eq!(heard, (1..=1500).map(f64::from).collect::<Vec<_>>());
+        assert!(foreign_players(&mut app).is_empty());
+    }
+
     /// The standalone animation packet is the carrier only while the Pulse server carries no
     /// scene-driven animation: while it does, the packet raises nothing.
     #[test]
@@ -3002,7 +3044,7 @@ mod tests {
                 .get::<GlobalCrdtState>(context)
                 .unwrap()
                 .get_sender()
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id: transport,
                         message: PlayerMessage::PlayerData(Message::SceneDrivenAnimation(packet)),
@@ -3045,7 +3087,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::Movement {
@@ -3104,7 +3146,7 @@ mod tests {
                 .get::<GlobalCrdtState>(context)
                 .unwrap()
                 .get_sender()
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id: room,
                         message: PlayerMessage::PlayerData(message),

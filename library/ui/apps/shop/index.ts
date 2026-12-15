@@ -156,6 +156,7 @@ export {
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
+  type ShopEthereumRefusal,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
   type ShopEthereumSentStep
@@ -171,3 +172,10 @@ export {
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'
+export {
+  ShopStoreSettingsForm,
+  ShopStoreSettingsPage,
+  type ShopStoreCover,
+  type ShopStoreLinkField,
+  type ShopStoreLinkType
+} from './ShopStoreSettings'

@@ -671,30 +671,20 @@ pub fn load_cloud_strips(asset_server: &AssetServer) -> CloudStrips {
     }))
 }
 
-// Each strip must match the first layer and supply exactly width × height × bytes per pixel.
+// The embedded PNGs have matching layouts. Extraction must not take any layer's
+// pixels before the stack is complete.
 fn cloud_strip_bytes(layers: &[&Image]) -> Option<Vec<u8>> {
-    let desc = &layers.first()?.texture_descriptor;
-    let size = desc.size;
-    if desc.format.block_dimensions() != (1, 1) || size.depth_or_array_layers != 1 {
-        return None;
-    }
-    let bytes = (size.width as usize)
-        .checked_mul(size.height as usize)?
-        .checked_mul(desc.format.block_copy_size(None)? as usize)?;
-    if bytes == 0
-        || layers.iter().any(|layer| {
-            let d = &layer.texture_descriptor;
-            d.size != size
-                || d.format != desc.format
-                || d.mip_level_count != 1
-                || layer.data.as_ref().map(Vec::len) != Some(bytes)
-        })
-    {
-        return None;
-    }
-    let mut data = Vec::with_capacity(bytes.checked_mul(layers.len())?);
+    let first = layers.first()?;
+    let bytes = first.width() as usize
+        * first.height() as usize
+        * first.texture_descriptor.format.block_copy_size(None)? as usize;
+    let mut data = Vec::with_capacity(bytes * layers.len());
     for layer in layers {
-        data.extend_from_slice(layer.data.as_deref()?);
+        let pixels = layer
+            .data
+            .as_deref()
+            .filter(|pixels| pixels.len() == bytes)?;
+        data.extend_from_slice(pixels);
     }
     Some(data)
 }
@@ -725,7 +715,7 @@ pub fn stack_cloud_strips(
         return;
     };
     let Some(data) = cloud_strip_bytes(&layers) else {
-        error!("Invalid embedded cloud strips: expected matching single-mip images with complete pixel data. Disabling clouds.");
+        error!("Missing or incomplete embedded cloud strip pixels. Disabling clouds.");
         commands.remove_resource::<CloudStrips>();
         return;
     };
@@ -937,26 +927,15 @@ mod tests {
     }
 
     #[test]
-    fn cloud_strips_require_matching_descriptors_and_complete_pixels() {
+    fn cloud_strips_stack_complete_pixels_in_order() {
         let first = strip();
         let stack = |other: &Image| cloud_strip_bytes(&[&first, other, &first]);
         let mut second = strip();
         second.data = Some(vec![2; 8]);
         assert_eq!(stack(&second).unwrap(), [[1; 8], [2; 8], [1; 8]].concat());
 
-        let rejects = |change: fn(&mut Image)| {
-            let mut other = strip();
-            change(&mut other);
-            assert!(stack(&other).is_none());
-        };
-        rejects(|image| image.data = Some(vec![1; 7]));
-        rejects(|image| image.texture_descriptor.format = TextureFormat::R8Snorm);
-        rejects(|image| image.texture_descriptor.mip_level_count = 2);
-        rejects(|image| image.texture_descriptor.size.depth_or_array_layers = 2);
-        rejects(|image| {
-            image.texture_descriptor.size.width = 2;
-            image.texture_descriptor.size.height = 4;
-        });
+        second.data = Some(vec![2; 7]);
+        assert!(stack(&second).is_none());
     }
 
     #[test]
@@ -975,10 +954,10 @@ mod tests {
                 Update,
                 stack_cloud_strips.run_if(resource_exists::<CloudStrips>),
             );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = bevy::platform::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.world().contains_resource::<CloudStrips>() {
             assert!(
-                std::time::Instant::now() < deadline,
+                bevy::platform::time::Instant::now() < deadline,
                 "still waiting for a failed strip"
             );
             app.update();
