@@ -366,11 +366,6 @@ const ROWS: &[Row] = &[
     ),
     upstream(
         "mirrors",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-        "https://assets-cdn.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
         "EXPLORER_LISTS_SOURCE_URL",
         "https://dcl-lists.decentraland.org",
     ),

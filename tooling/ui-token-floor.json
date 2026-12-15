@@ -459,10 +459,6 @@
     "primitives": 0,
     "tokens": 54
   },
-  "apps/sites/src/features/shop/market/components/SavedBy.module.css": {
-    "primitives": 0,
-    "tokens": 8
-  },
   "apps/sites/src/features/shop/market/frames/assetactionlayout.css": {
     "primitives": 0,
     "tokens": 16
@@ -475,9 +471,13 @@
     "primitives": 1,
     "tokens": 0
   },
+  "apps/sites/src/features/shop/names/NameKind.module.css": {
+    "primitives": 0,
+    "tokens": 2
+  },
   "apps/sites/src/features/shop/names/names.css": {
     "primitives": 0,
-    "tokens": 12
+    "tokens": 10
   },
   "apps/sites/src/features/social/report/ReportForm.module.css": {
     "primitives": 0,

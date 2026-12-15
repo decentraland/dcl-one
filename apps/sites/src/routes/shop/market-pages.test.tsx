@@ -239,6 +239,24 @@ describe("My items", () => {
     expect(screen.getByTestId("browse-sidebar")).not.toHaveAttribute("data-open");
   });
 
+  it("NAMEs show as the NAMEs page's resale cards: the NAME's art and full name, its price or Not for Sale", async () => {
+    const unlisted = nftRow({ tokenId: "43", name: "Pepin", category: "ens" });
+    mountShop({ path: "/shop/my-items?section=names", who: "web3", routes: [nfts([unlisted]), importable(0)] });
+    const listed = await screen.findByRole("link", { name: "Nacho.dcl.eth" });
+    const cards = screen.getAllByTestId("shop-asset-tile");
+    expect(cards).toHaveLength(2);
+    const [onSale, notOnSale] = ["Nacho.dcl.eth", "Pepin.dcl.eth"].map((name) => cards.find((c) => c.textContent?.includes(name))!);
+    for (const card of [onSale!, notOnSale!]) {
+      expect(within(card).getByTestId("name-card-art")).toBeInTheDocument();
+      expect(within(card).getByText("Decentraland Name")).toBeInTheDocument();
+      expect(within(card).queryByText(/^ens$/i)).toBeNull();
+    }
+    expect(within(onSale!).getByTestId("shop-asset-price")).toHaveTextContent("500");
+    expect(within(onSale!).queryByText("Not for Sale")).toBeNull();
+    expect(within(notOnSale!).getByText("Not for Sale")).toBeInTheDocument();
+    expect(listed.getAttribute("href")).toContain("/42");
+  });
+
   it("an empty list says what is empty: nothing owned, nothing matching the filters, nothing on sale", async () => {
     const none: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [], total: 0 } }) };
     const m = mountShop({ path: "/shop/my-items?section=names", who: "web3", routes: [none, importable(0)] });

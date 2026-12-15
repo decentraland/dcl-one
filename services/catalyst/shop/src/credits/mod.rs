@@ -299,7 +299,7 @@ pub struct RawSettings {
     pub name_route_across_api_url: String,
     /// `CREDITS_NAME_ROUTE_ACROSS_INTEGRATOR_ID` (`0xdc1d`).
     pub name_route_across_integrator_id: String,
-    /// `CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA` (40): below the NAME price.
+    /// `CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA` (40): from 2 to 50 MANA.
     pub name_route_max_overhead_mana: u32,
     /// `CREDITS_NAME_ROUTE_RATE_TOLERANCE_BPS` (1000).
     pub name_route_rate_tolerance_bps: u32,
