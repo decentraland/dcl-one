@@ -55,8 +55,6 @@ export type ContextMenuItem =
     }
 
 export interface ContextMenuProps {
-  /** Focus the first enabled row on mount or when this becomes true. */
-  focusFirst?: boolean
   items: ContextMenuItem[]
   'aria-label'?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
@@ -104,9 +102,6 @@ function rowsOf(menu: HTMLElement): HTMLElement[] {
   )
 }
 
-/** The first enabled row of a list, where the focus goes as the keyboard opens it. */
-export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
-
 // A disabled-only menu must receive Escape. Make its surface focusable only for that
 // keyboard interaction, so clicking empty space cannot take the game's movement keys.
 export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): void {
@@ -115,11 +110,15 @@ export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): vo
   const first = rowsOf(menu)[0]
   if (first) first.focus(options)
   else {
+    if (menu === document.activeElement) return
     menu.tabIndex = -1
     menu.addEventListener('blur', () => menu.removeAttribute('tabindex'), { once: true })
     menu.focus(options)
   }
 }
+
+/** The first enabled row of a list, where the focus goes as the keyboard opens it. */
+export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
 
 /**
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
@@ -129,7 +128,6 @@ export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): vo
  */
 export function ContextMenu({
   items,
-  focusFirst = false,
   scroll = false,
   width,
   whileSubmenuOpen,
@@ -139,10 +137,6 @@ export function ContextMenu({
   'aria-label': ariaLabel
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
-  const root = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    if (focusFirst) focusMenu(root.current, { preventScroll: true })
-  }, [focusFirst])
   const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
@@ -153,7 +147,6 @@ export function ContextMenu({
   const menu = (
       <div
         {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
-        ref={root}
         role="menu"
         aria-label={ariaLabel}
         onFocus={(event) => {
