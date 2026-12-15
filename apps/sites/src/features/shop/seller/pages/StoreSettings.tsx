@@ -123,6 +123,8 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
     reads.current++;
     setReading(false);
     setUploadError(null);
+    // The cover already chosen stays as it is, so clicking it again leaves a clean form clean.
+    if (key === selected) return;
     if (key === CUSTOM_COVER) {
       if (!customCover) return;
       setChosen(CUSTOM_COVER);

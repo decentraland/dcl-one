@@ -272,6 +272,28 @@ describe("Store settings: the owner's own store", () => {
     expect(screen.getByRole("radio", { name: "Template cover 1" })).not.toBeChecked();
   });
 
+  it("keeps the saved template and a clean form when that template is clicked again, also over a pending upload", async () => {
+    const held = holdFileReads();
+    const hash = await hashV1(templateBytes("template-cover-1.jpeg"));
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/content/entities/active")
+        ? Response.json([{ content: [{ file: "cover/saved.jpeg", hash }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/saved.jpeg" }], links: [] } }])
+        : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked());
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 1" }));
+    expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("mine.png", "MINE")] } });
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 1" }));
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Your cover" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("checks a saved picture of the creator's own uploaded under a template's name as theirs", async () => {
     const hash = await hashV1(new TextEncoder().encode("LOOKALIKE"));
     const answer = globalThis.fetch;
