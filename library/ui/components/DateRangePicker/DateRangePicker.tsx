@@ -211,10 +211,10 @@ function MonthSelects({
   )
   return (
     <div className={styles.monthSelects}>
-      <WebSelect rootClassName={styles.monthSelect} aria-label={labels.month} value={month} onChange={(event) => onMove(event.target.value)}>
+      <WebSelect rootClassName={styles.monthSelect} className={styles.monthControl} aria-label={labels.month} value={month} onChange={(event) => onMove(event.target.value)}>
         {months.map((value) => <option key={value} value={value}>{monthName.format(parse(value))}</option>)}
       </WebSelect>
-      <WebSelect rootClassName={styles.monthSelect} aria-label={labels.year} value={month} onChange={(event) => onMove(event.target.value)}>
+      <WebSelect rootClassName={styles.monthSelect} className={styles.monthControl} aria-label={labels.year} value={month} onChange={(event) => onMove(event.target.value)}>
         {years.map((value) => <option key={value} value={value}>{yearName.format(parse(value))}</option>)}
       </WebSelect>
     </div>
@@ -436,7 +436,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     }
   }
   return (
-    <div className={styles.picker} data-theme={theme} data-compact={compact || undefined}>
+    <div className={styles.picker} data-theme={theme} data-compact={compact || undefined} data-month-select={Boolean(selects) || undefined}>
       {presets.length > 0 && (!compact || !showCalendar) && (
         <div className={styles.presets}>
           {presets.filter(({ range }) => usable(range)).map(({ id, label, range }) => (

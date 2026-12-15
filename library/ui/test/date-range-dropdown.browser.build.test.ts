@@ -208,3 +208,57 @@ describe.each(['text', 'select'])(
     })
   }
 )
+
+describe('when the first month is named by its month and year selects', () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  // A select's scrollWidth says nothing about its text, so each is compared with the width its longest option asks for.
+  const selects = () =>
+    b.evaluate<{ count: number; clipped: string[]; underArrow: boolean; scroll: number }>(`
+      (() => {
+        const dialog = document.querySelector('[role="dialog"]')
+        const all = [...dialog.querySelectorAll('select')]
+        const clipped = all.filter(select => {
+          const natural = select.cloneNode(true)
+          natural.style.cssText = 'position: absolute; visibility: hidden; flex: none; width: max-content'
+          select.parentElement.append(natural)
+          const asked = natural.getBoundingClientRect().width
+          natural.remove()
+          return select.getBoundingClientRect().width < asked - 0.5
+        })
+        const frames = all.map(select => select.parentElement.getBoundingClientRect())
+        const arrows = [...dialog.querySelectorAll('button[aria-label="Previous month"], button[aria-label="Next month"]')]
+          .map(arrow => arrow.getBoundingClientRect())
+        return {
+          count: all.length,
+          clipped: clipped.map(select => select.getAttribute('aria-label')),
+          underArrow: arrows.some(a => frames.some(f => a.left < f.right && f.left < a.right && a.top < f.bottom && f.top < a.bottom)),
+          scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth
+        }
+      })()
+    `)
+  const whole = { count: 2, clipped: [], underArrow: false, scroll: 0 }
+
+  // Spanish has the longest month name of the languages tried: septiembre.
+  it.each([320, 360, 390, 767, 768, 820, 1023, 1024, 1440])(
+    'should show them whole and clear of the arrows beside the presets at %ipx',
+    async (width) => {
+      await open(width, 'start', '&months=select&presets=1&min=2020-01-01&locale=es')
+      await b.evaluate(
+        '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
+      )
+      await frames()
+      expect(await selects()).toEqual(whole)
+    }
+  )
+
+  it.each([320, 360, 390, 641, 767])(
+    'should show them whole in the two-month layout a host keeps at %ipx',
+    async (width) => {
+      await open(width, 'start', '&months=select&presets=1&min=2020-01-01&locale=es&compact=0')
+      expect(await selects()).toEqual(whole)
+    }
+  )
+})
