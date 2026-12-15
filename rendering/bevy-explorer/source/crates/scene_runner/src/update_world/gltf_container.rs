@@ -103,8 +103,8 @@ impl GltfDefinition {
 
 /// The mesh/skin/material/animation names a scene sees in `GltfContainerLoadingState`.
 ///
-/// Extract the four lists once and drop the source document. Later containers
-/// sharing the same asset read the cached names after the document is gone.
+/// Cache these four lists because a second container can share this asset
+/// after the first has released its source document.
 #[derive(Clone, Default)]
 pub struct GltfNames {
     pub meshes: Vec<String>,
@@ -221,8 +221,8 @@ fn maintain_gltf_name_cache(
 }
 
 /// Without a renderer the names a scene is told are the only thing read from a glTF's source, so
-/// they are cached as soon as it loads and the document and GLB blob released. Otherwise a model
-/// the scene only preloads (`AssetLoad`) keeps both for as long as it stays loaded.
+/// they are cached as soon as it loads and the document released. Otherwise a model
+/// the scene only preloads (`AssetLoad`) keeps the document for as long as it stays loaded.
 fn release_gltf_sources(
     mut events: EventReader<AssetEvent<Gltf>>,
     mut cache: ResMut<GltfNameCache>,
@@ -1808,7 +1808,7 @@ pub(crate) fn update_ready_gltfs(
         scene_spawner.despawn_instance(instance);
     }
 
-    // now that nothing borrows `gltfs`, release the parsed documents + GLB blobs whose
+    // now that nothing borrows `gltfs`, release the parsed documents whose
     // names we just cached. `get_mut` marks the asset Modified; nothing listens for that
     // on Gltf, and maintain_gltf_name_cache distinguishes it from a real reload.
     for id in drop_sources {

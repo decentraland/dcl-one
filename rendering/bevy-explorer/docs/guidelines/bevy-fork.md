@@ -12,12 +12,6 @@ If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
 on any migration.
 
-## Memory retention
-
-- `GltfLoaderSettings::include_document` retains glTF metadata without its binary GLB
-  chunk. A request for `include_source` still keeps both. The loader moves the binary
-  payload into its temporary buffers whenever full source retention is disabled.
-
 ## Web workers and threading (`web-worker` feature)
 
 Stock bevy on wasm is single-threaded on the page's main thread. The fork runs the engine
@@ -159,6 +153,12 @@ across workers:
   NaN.
 
 ## glTF and images
+
+- Settings on the first load of a path decide what `Gltf::source` retains. Use
+  `include_document` for scene names and wearable emissive strengths. The loader moves the
+  BIN chunk into the mesh buffers. Keeping upstream's `include_source` flag preserves API
+  compatibility across upgrades. It takes precedence and retains both document and BIN
+  when set on that first load.
 
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
