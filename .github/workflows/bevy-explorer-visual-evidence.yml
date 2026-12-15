@@ -23,6 +23,10 @@ name: Bevy Explorer / visual evidence
       - '!rendering/bevy-explorer/source/**/tests.rs'
       - '!rendering/bevy-explorer/source/**/tests/**'
 permissions: {}
+# Repeated description edits replace the run in flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   evidence:
     name: Before/after pictures
@@ -41,8 +45,8 @@ jobs:
             exit 0
           fi
           # HTML comments are dropped so the template's hidden text never counts.
-          visible=$(printf '%s' "${PR_BODY:-}" | perl -0777 -pe 's/<!--.*?-->//gs')
-          if printf '%s' "$visible" | grep -qiE '!\[[^]]*\]\([^)]+\)|<img[[:space:]]|<video[[:space:]]|github\.com/user-attachments/|user-images\.githubusercontent\.com/'; then
+          visible=$(python3 -c 'import os, re; print(re.sub(r"<!--.*?-->", "", os.environ.get("PR_BODY", ""), flags=re.S))')
+          if printf '%s' "$visible" | grep -qiE '!\[[^]]*\]\([^)]+\)|<img[[:space:]]|<video[[:space:]]|github\.com/user-attachments/assets/|user-images\.githubusercontent\.com/'; then
             echo "Found a picture or video in the description."
             exit 0
           fi
