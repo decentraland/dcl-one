@@ -2,6 +2,7 @@
 """Check mandatory inventory and explicitly provisioned external libtests."""
 import argparse
 from collections import Counter
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -319,10 +320,10 @@ MANDATORY_ARCHIPELAGO = {
 TEST_SCRIPT = [
     'durations="$root/tooling/catalyst-test-durations.tsv"',
     'inventory=',
-    'targets=(--lib --bins)',
+    'extra_tests=()',
     'if [ "${1:-}" = "--write-inventory" ]; then',
     'inventory="$2"',
-    'cargo test --locked "$@" --no-run --message-format=json-render-diagnostics | tee "${inventory:-/dev/null}" | python3 -c \'',
+    'cargo test --locked "$@" --no-run --message-format=json-render-diagnostics | tee -a "${inventory:-/dev/null}" | python3 -c \'',
     'if artifact.get("executable") and artifact.get("profile", {}).get("test"):',
     'print(os.path.relpath(target["src_path"]), ",".join(target["kind"]), artifact["executable"], sep="\\t")',
     'python3 "$root/tooling/catalyst-test-targets.py" plan "$@" > "$logs/binaries"',
@@ -349,9 +350,8 @@ TEST_SCRIPT = [
     'for row in order(shards[index - 1]):',
     'print(row[2])',
     '\' "$index" "$total" "$durations" > "$logs/shard"',
-    '*) targets+=(--test "${target#test/}") ;;',
-    'done < "$logs/shard"',
-    'build_targets "$@" "${targets[@]}" > "$logs/artifacts"',
+    'build_targets "${cmd_args[@]}" >> "$logs/artifacts"',
+    'done < <(python3 "$root/tooling/catalyst-test-targets.py" commands "$logs/shard" "$logs/binaries" ${extra_tests[@]+"${extra_tests[@]}"} -- "$@")',
     'python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"',
     'mv "$logs/executables" "$logs/shard"',
     'if [ -n "$inventory" ]; then exit 0; fi',
@@ -532,9 +532,18 @@ def run(command, cwd=ROOT):
     return result.stdout
 
 
+def scoped_selection(selected, arguments, cwd):
+    spec = importlib.util.spec_from_file_location("catalyst_test_targets", ROOT / "tooling/catalyst-test-targets.py")
+    planner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(planner)
+    return planner.scoped_selection(selected, arguments, cwd=cwd)
+
+
 def compiled_targets(arguments, cwd, *, selected=None, kind=None):
     if selected and kind == "lib":
-        arguments = [*arguments, "--lib"]
+        scoped = (scoped_selection({(name, "lib") for name in selected}, arguments, cwd)
+                  if arguments[:1] == ["--workspace"] else None)
+        arguments = scoped if scoped is not None else [*arguments, "--lib"]
     output = run(["cargo", "test", "--locked", *arguments, "--no-run", "--message-format=json-render-diagnostics"], cwd)
     return artifact_targets(output, selected, kind=kind)
 
@@ -629,13 +638,17 @@ def check_external():
     version = subprocess.run([binary, "--version"], text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, check=True, timeout=10)
     print(version.stdout, flush=True)
-    # Preserve the broad runner's feature graph; choose targets from this exact build.
+    # Preserve the broad runner's feature graph while compiling only the inspected targets.
     selected = external_targets()
-    filters = ["--lib"]
-    for name, kind in sorted(selected):
-        if kind != "lib":
-            filters.extend([f"--{kind}", name])
-    output = run(["cargo", "test", "--locked", *SELECTION.split(), *filters, "--no-run",
+    selection_args = SELECTION.split()
+    scoped = scoped_selection(selected, selection_args, ROOT / "services/catalyst")
+    if scoped is None:
+        filters = ["--lib"]
+        for name, kind in sorted(selected):
+            if kind != "lib":
+                filters.extend([f"--{kind}", name])
+        scoped = [*selection_args, *filters]
+    output = run(["cargo", "test", "--locked", *scoped, "--no-run",
                   "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)

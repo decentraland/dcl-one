@@ -126,7 +126,7 @@ dcl-scene-cli = { path = "../../apps/dcl-scene-cli" }
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["multipart", "ws"] }
 tower-http = { version = "0.7", features = ["cors", "trace", "timeout", "fs", "normalize-path"] }
-sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "chrono", "macros", "uuid"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "chrono", "derive", "uuid"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -160,9 +160,9 @@ sha1 = "0.11"
 sha2 = "0.11"
 bs58 = "0.5"
 data-encoding = "2"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "stream"] }
 flate2 = "1.1.10"
-url = "2.5.8"
+url = { version = "2.5.8", features = ["serde"] }
 feruca = "0.12.0"
 regex = "1.13.1"
 tiny-skia = "0.12.0"
@@ -191,7 +191,7 @@ aes-gcm = "0.11.1"
 rand = "0.10.3"
 rusty_enet = { path = "../../library/vendor/rusty_enet", version = "0.4.0" }
 web-transport-quinn = "0.14.0"
-rustls = "0.23.46"
+rustls = { version = "0.23.46", features = ["ring"] }
 rustls-native-certs = "0.8.5"
 rustls-pemfile = "2.2.0"
 rustls-pki-types = "1.15.1"
@@ -307,7 +307,7 @@ tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 alloy = { version = "2", default-features = false, features = ["std", "signer-local"] }
 regex = "1.13.1"
-tokio-tungstenite.workspace = true
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 rcgen = "0.14.10"
 rustls = { workspace = true, features = ["ring"] }
 tokio-rustls = "0.26.6"
@@ -322,11 +322,9 @@ debug = "line-tables-only"
 debug = false
 opt-level = 1
 
-# These crates run in build scripts and procedural macros during a node build.
-[profile.dev.package.cc]
-opt-level = 0
-
-[profile.dev.package.syn]
+# Build scripts and procedural macros run during compilation; keeping them at O0
+# avoids optimizing host-only crates (sqlx-macros, serde_derive, prost-build, protox, cc, syn).
+[profile.dev.build-override]
 opt-level = 0
 
 # The scene CLI is one binary people download: its symbol table is 13 MB of a

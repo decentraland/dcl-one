@@ -386,10 +386,20 @@ class InventoryTests(unittest.TestCase):
         output = "\n".join(map(json.dumps, artifacts))
         required = {(entry["target"]["name"], entry["target"]["kind"][0]): [f"required_{index}"]
                     for index, entry in enumerate(artifacts) if entry["executable"] not in ("root-bin", "retry-lib")}
+        expected_scoped = guard.scoped_selection(
+            set(required) | {(n, k) for n, k, _ in guard.EXTERNAL},
+            guard.SELECTION.split(),
+            ROOT / "services/catalyst",
+        )
+        self.assertIsNotNone(expected_scoped)
+        self.assertNotIn("--workspace", expected_scoped)
+        self.assertNotIn("catalyst-shop", expected_scoped)
+        self.assertNotIn("catalyst-social", expected_scoped)
         with mock.patch.object(guard, "MANDATORY_ARCHIPELAGO", required), \
              mock.patch.dict(guard.os.environ, {}, clear=True), \
              mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
              mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")), \
+             mock.patch.object(guard, "scoped_selection", return_value=expected_scoped), \
              mock.patch.object(guard, "run", return_value=output) as build, \
              mock.patch.object(guard, "check_executable") as mandatory, \
              mock.patch.object(guard, "run_external") as execute:
@@ -398,17 +408,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in execute.call_args_list], [entry[2] for entry in guard.EXTERNAL])
         self.assertEqual([call.args[0] for call in mandatory.call_args_list], list(required.values()))
         self.assertEqual([call.args[1] for call in mandatory.call_args_list], ["unit", "socket", "config", "auth", "owner", "content", "root", "retry"])
-        expected = ["cargo", "test", "--locked", *guard.SELECTION.split(), "--lib"]
-        for name, kind in sorted(set(required) | {(n, k) for n, k, _ in guard.EXTERNAL}):
-            if kind == "test":
-                expected.extend(["--test", name])
-        self.assertEqual(build.call_args.args[0], [*expected, "--no-run", "--message-format=json-render-diagnostics"])
+        self.assertEqual(build.call_args.args[0], ["cargo", "test", "--locked", *expected_scoped, "--no-run", "--message-format=json-render-diagnostics"])
         for absent, kind in (("content", "lib"), ("root", "lib"), ("retry", "test")):
             incomplete = "\n".join(json.dumps(entry) for entry in artifacts if entry["executable"] != absent)
             with self.subTest(absent=absent), mock.patch.object(guard, "MANDATORY_ARCHIPELAGO", required), \
                  mock.patch.dict(guard.os.environ, {}, clear=True), \
                  mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
                  mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")), \
+                 mock.patch.object(guard, "scoped_selection", return_value=expected_scoped), \
                  mock.patch.object(guard, "run", return_value=incomplete), \
                  mock.patch.object(guard, "check_executable"), mock.patch.object(guard, "run_external") as execute, \
                  self.assertRaisesRegex(ValueError, f"missing provisioned {kind} target"):
@@ -417,6 +424,7 @@ class InventoryTests(unittest.TestCase):
         with mock.patch.dict(guard.os.environ, {}, clear=True), \
              mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
              mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")), \
+             mock.patch.object(guard, "scoped_selection", return_value=expected_scoped), \
              mock.patch.object(guard, "run", return_value=""), self.assertRaisesRegex(ValueError, "missing provisioned"):
             guard.check_external()
 
@@ -454,6 +462,7 @@ class InventoryTests(unittest.TestCase):
                  mock.patch.dict(guard.os.environ, environment, clear=True), \
                  mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
                  mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")) as process, \
+                 mock.patch.object(guard, "scoped_selection", return_value=["-p", "catalyst-comms", "--lib", "--test", "sockets_3"]), \
                  mock.patch.object(guard, "run", side_effect=lambda command, *rest: output if command[0] == "cargo" else listed) as called, \
                  mock.patch.object(guard, "check_executable") as mandatory, \
                  mock.patch.object(guard, "run_external") as execute:

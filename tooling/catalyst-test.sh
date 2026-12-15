@@ -39,21 +39,21 @@ trap report EXIT
 # The regression guard builds its inventory and this shard together so Cargo can schedule
 # their common prerequisites and links in one invocation.
 inventory=
-targets=(--lib --bins)
+extra_tests=()
 if [ "${1:-}" = "--write-inventory" ]; then
   usage='usage: catalyst-test.sh --write-inventory FILE [TEST ...] -- [CARGO_ARGS ...]'
   [ -n "${2:-}" ] && [ "$2" != "--" ] || { echo "$usage" >&2; exit 2; }
   inventory="$2"
   shift 2
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
-    targets+=(--test "$1")
+    extra_tests+=("$1")
     shift
   done
   [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
   shift
 fi
 build_targets() {
-  cargo test --locked "$@" --no-run --message-format=json-render-diagnostics | tee "${inventory:-/dev/null}" | python3 -c '
+  cargo test --locked "$@" --no-run --message-format=json-render-diagnostics | tee -a "${inventory:-/dev/null}" | python3 -c '
 import json, os, sys
 for line in sys.stdin:
     artifact = json.loads(line)
@@ -67,6 +67,7 @@ if [ "${CATALYST_TEST_SHARD:-1/1}" != 1/1 ]; then
   python3 "$root/tooling/catalyst-test-targets.py" plan "$@" > "$logs/binaries"
   if [ -s "$logs/binaries" ]; then planned=true; fi
 fi
+if [ -n "$inventory" ]; then : > "$inventory"; fi
 if [ "$planned" = false ]; then build_targets "$@" > "$logs/binaries"; fi
 phase="selecting the test binaries"
 [ -s "$logs/binaries" ] || { echo "catalyst-test: no test binaries found" >&2; exit 1; }
@@ -155,17 +156,14 @@ for row in order(shards[index - 1]):
 ' "$index" "$total" "$durations" > "$logs/shard"
 if [ "$planned" = true ]; then
   phase="building the test binaries"
-  while IFS=$'\t' read -r target _; do
-    case "$target" in
-      test/*)
-        case " ${targets[*]} " in
-          *" --test ${target#test/} "*) ;;
-          *) targets+=(--test "${target#test/}") ;;
-        esac
-        ;;
-    esac
-  done < "$logs/shard"
-  build_targets "$@" "${targets[@]}" > "$logs/artifacts"
+  : > "$logs/artifacts"
+  while IFS= read -r cmd_json; do
+    cmd_args=()
+    while IFS= read -r -d '' arg; do
+      cmd_args+=("$arg")
+    done < <(python3 -c 'import json, sys; sys.stdout.write("\0".join(json.loads(sys.argv[1])) + "\0")' "$cmd_json")
+    build_targets "${cmd_args[@]}" >> "$logs/artifacts"
+  done < <(python3 "$root/tooling/catalyst-test-targets.py" commands "$logs/shard" "$logs/binaries" ${extra_tests[@]+"${extra_tests[@]}"} -- "$@")
   python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"
   mv "$logs/executables" "$logs/shard"
 fi

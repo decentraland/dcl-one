@@ -163,3 +163,51 @@ class TargetPlanTests(unittest.TestCase):
             combined = "\n".join(outputs)
             for part in range(1, 7):
                 self.assertIn(f"[{part}/6]: ok.", combined)
+
+    def test_sharded_build_compiles_only_assigned_crate_libs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tooling = root / "tooling"
+            tooling.mkdir()
+            for name in ("catalyst-test.sh", "catalyst-test-targets.py"):
+                shutil.copy2(ROOT / "tooling" / name, tooling / name)
+            workspace = root / "services/catalyst"
+            (workspace / "alpha/src").mkdir(parents=True)
+            (workspace / "beta/src").mkdir(parents=True)
+            (workspace / "beta/tests").mkdir(parents=True)
+            (workspace / "Cargo.toml").write_text(
+                '[workspace]\nresolver="3"\nmembers=["alpha","beta"]\n'
+            )
+            (workspace / "alpha/Cargo.toml").write_text(
+                '[package]\nname="alpha"\nversion="0.1.0"\nedition="2024"\n[features]\nextra=[]\n'
+            )
+            (workspace / "beta/Cargo.toml").write_text(
+                '[package]\nname="beta"\nversion="0.1.0"\nedition="2024"\n'
+            )
+            (workspace / "alpha/src/lib.rs").write_text(
+                '#[cfg(all(test, not(feature = "extra")))] compile_error!("missing alpha/extra feature");\n'
+                '#[test] fn alpha_unit() {}\n'
+            )
+            # Round-robin over sorted paths puts alpha/src/lib.rs (0) and beta/tests/integration.rs (2)
+            # in shard 1/2, and beta/src/lib.rs (1) in shard 2/2. Even while building beta's integration
+            # test, shard 1/2 must not compile beta's lib test harness.
+            (workspace / "beta/src/lib.rs").write_text(
+                '#[cfg(test)] compile_error!("unassigned crate lib test harness compiled");\n'
+            )
+            (workspace / "beta/tests/integration.rs").write_text('#[test] fn beta_it() {}\n')
+            (tooling / "catalyst-test-durations.tsv").touch()
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace, check=True)
+            inventory = root / "artifacts.jsonl"
+            subprocess.run(
+                [tooling / "catalyst-test.sh", "--write-inventory", inventory, "--",
+                 "--workspace", "--features", "alpha/extra"],
+                env={**os.environ, "CATALYST_TEST_SHARD": "1/2", "CATALYST_TEST_DOC_SHARD": "1",
+                     "CARGO_TARGET_DIR": str(workspace / "target")},
+                check=True,
+            )
+            libs = {
+                unit["target"]["name"]
+                for line in inventory.read_text().splitlines()
+                if (unit := json.loads(line)).get("executable") and unit["target"]["kind"] == ["lib"]
+            }
+            self.assertEqual(libs, {"alpha"})
