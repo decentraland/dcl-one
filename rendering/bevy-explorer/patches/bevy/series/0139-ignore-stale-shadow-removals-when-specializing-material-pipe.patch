@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000
+Subject: Ignore stale shadow removals when specializing material pipelines
+Date: 2026-12-14T22:58:49+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
+index 4f4b0d7490312f896e1c379341c5353eaf6804ab..57c39f31e74e6f6451c39a43afb4d1148613c0e1 100644
+--- a/crates/bevy_pbr/src/render/light.rs
++++ b/crates/bevy_pbr/src/render/light.rs
+@@ -1717,13 +1717,18 @@ pub fn check_light_entities_needing_specialization<M: Material>(
+     needs_specialization: Query<Entity, (With<MeshMaterial3d<M>>, Changed<NotShadowCaster>)>,
+     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
+     mut removed_components: RemovedComponents<NotShadowCaster>,
++    materials: Query<(), With<MeshMaterial3d<M>>>,
+ ) {
+     for entity in &needs_specialization {
+         entities_needing_specialization.push(entity);
+     }
+ 
+     for removed in removed_components.read() {
+-        entities_needing_specialization.entities.push(removed);
++        // Removal also fires on despawn and is broadcast to every material type.
++        // Re-inserting those ticks after material cleanup would retain dead entities.
++        if materials.contains(removed) {
++            entities_needing_specialization.entities.push(removed);
++        }
+     }
+ }
+ 
+@@ -2402,3 +2407,35 @@ impl ShadowPassNode {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod shadow_removal_tests {
++    use super::*;
++    use crate::StandardMaterial;
++
++    #[test]
++    fn removed_shadow_marker_only_invalidates_live_matching_materials() {
++        let mut world = World::new();
++        world.init_resource::<EntitiesNeedingSpecialization<StandardMaterial>>();
++        let matching = MeshMaterial3d::<StandardMaterial>::default;
++        let visible = world.spawn((matching(), NotShadowCaster)).id();
++        let other = world.spawn(NotShadowCaster).id();
++        let gone = world.spawn((matching(), NotShadowCaster)).id();
++        let changed = world.spawn((matching(), NotShadowCaster)).id();
++        world.entity_mut(visible).remove::<NotShadowCaster>();
++        world.entity_mut(other).remove::<NotShadowCaster>();
++        world.entity_mut(gone).despawn();
++        world
++            .entity_mut(changed)
++            .remove::<(NotShadowCaster, MeshMaterial3d<StandardMaterial>)>();
++        let mut schedule = Schedule::default();
++        schedule.add_systems(check_light_entities_needing_specialization::<StandardMaterial>);
++        schedule.run(&mut world);
++        assert_eq!(
++            world
++                .resource::<EntitiesNeedingSpecialization<StandardMaterial>>()
++                .entities,
++            [visible]
++        );
++    }
++}

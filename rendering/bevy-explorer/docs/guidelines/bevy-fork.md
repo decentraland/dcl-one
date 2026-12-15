@@ -12,6 +12,13 @@ If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
 on any migration.
 
+## Memory retention
+
+- Shadow marker removals invalidate specialization only for entities still carrying the
+  matching material. Despawning can remove both components in the same frame. Queuing
+  the marker removal unconditionally reinserted stale entity ticks after cleanup, once
+  for every registered material type.
+
 ## Web workers and threading (`web-worker` feature)
 
 Stock bevy on wasm is single-threaded on the page's main thread. The fork runs the engine
