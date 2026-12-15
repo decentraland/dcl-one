@@ -53,13 +53,15 @@ bundle-native: ts-bindings
 # as a module of its own (scene_rewrite.wasm), its tables (tables.txt) and library (library.js).
 # The rewrite module is built from its own folder: built from here it would take the engine's
 # wasm flags (threads, a memory handed in). The guest needs the wasm32-unknown-unknown target and a C compiler that targets
-# wasm32 (see ../scene-runtime/build_js_guest.sh); the library needs node and the SDK's packages
-# installed in library/js-sdk-toolchain (see ../scene-runtime/rewrite-library/build.js).
+# wasm32 (see ../scene-runtime/build_js_guest.sh); the library, and the codecs of the SDK the
+# tables are packed with (../scene-runtime/tools/learn_in_tree.sh), need node and the SDK's
+# packages installed and built in library/js-sdk-toolchain (see ../scene-runtime/rewrite-library/build.js).
 scene-runtime:
     sh ../scene-runtime/build_js_guest.sh
     mkdir -p assets/scene-runtime
     cp ../scene-runtime/built/js_guest.wasm assets/scene-runtime/js_guest.wasm
-    cargo run --release --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml -- pack ../scene-runtime/scene_rewrite/tables assets/scene-runtime/tables.txt
+    sh ../scene-runtime/tools/learn_in_tree.sh ../scene-runtime/built/rewrite/work/in-tree/tables
+    cargo run --release --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml -- pack ../scene-runtime/built/rewrite/work/in-tree/tables assets/scene-runtime/tables.txt
     node ../scene-runtime/rewrite-library/build.js
     cp ../scene-runtime/rewrite-library/out/library.js assets/scene-runtime/library.js
     cd ../scene-runtime/scene_rewrite && cargo build --release --lib --target wasm32-unknown-unknown

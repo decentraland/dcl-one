@@ -1042,6 +1042,9 @@ class SelectionTest(unittest.TestCase):
                      'rendering/bevy-explorer/scene-runtime/scene_rewrite/tables/7.31.0/Engine',
                      'rendering/bevy-explorer/scene-runtime/scenes/ui-compare/src/index.ts',
                      'library/js-sdk-toolchain/packages/@dcl/ecs/src/engine/index.ts',
+                     # the SDK the rewrite's tables learn the codecs of, bundled as a scene of it is
+                     'library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/index.ts',
+                     'rendering/bevy-explorer/scene-runtime/tools/learn_in_tree.sh',
                      'library/js-sdk-toolchain/pnpm-lock.yaml',
                      'apps/bevy-explorer/build-scene-runtime.py'):
             with self.subTest(path=name):
@@ -1052,7 +1055,7 @@ class SelectionTest(unittest.TestCase):
                                   if selected[lane]}, {'test', 'headless', 'web', 'scenes'})
         # The SDK's other packages are no input of it.
         before = self.git('rev-parse', 'HEAD')
-        self.write('library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/index.ts', 'changed')
+        self.write('library/js-sdk-toolchain/packages/@dcl/playground-assets/src/index.ts', 'changed')
         selected = ci.select(before, self.commit())
         self.assertFalse(any(selected[lane] for lane in (*ci.LANES, 'native-matrix', 'scenes')))
 

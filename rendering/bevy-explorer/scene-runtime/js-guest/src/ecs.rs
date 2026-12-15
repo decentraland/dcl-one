@@ -28,6 +28,7 @@ use rquickjs::{
 use crate::{
     component_bytes,
     decode::Decoder,
+    shape,
     store::{self, Key, Mix, Odd, Ordered, Raw},
 };
 
@@ -85,19 +86,23 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
-    /// For a component of that kind, `'transform'` or the name of a protobuf message, if the
+    /// For a component of that kind, `'transform'`, the name of a protobuf message, or the
+    /// name and the shape the bundle's own SDK has it in (`name:shape`, `shape.rs`), if the
     /// core can write it.
     pub(crate) fn of(kind: &str) -> Option<Self> {
-        let writer =
-            match kind {
-                "transform" => Writer::Transform,
-                name => Writer::Message(MESSAGES.with(|messages| {
-                    messages.get_message_by_name(&format!("{COMPONENTS}.{name}"))
+        let (name, writer) = match kind.split_once(':') {
+            _ if kind == "transform" => (kind, Writer::Transform),
+            Some((name, shape)) => (name, Writer::Message(shape::descriptor(shape)?)),
+            None => (
+                kind,
+                Writer::Message(MESSAGES.with(|messages| {
+                    messages.get_message_by_name(&format!("{COMPONENTS}.{kind}"))
                 })?),
-            };
+            ),
+        };
         let make = match &writer {
-            Writer::Transform => Decoder::of(kind, None),
-            Writer::Message(descriptor) => Decoder::of(kind, Some(descriptor)),
+            Writer::Transform => Decoder::of(name, None),
+            Writer::Message(descriptor) => Decoder::of(name, Some(descriptor)),
         };
         Some(Self {
             writer,

@@ -153,7 +153,10 @@ def build(output, with_sdk):
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(RUNTIME / 'built/js_guest.wasm', output / 'js_guest.wasm')
     rewrite = RUNTIME / 'scene_rewrite'
-    run('cargo', 'run', '--release', '--locked', '--', 'pack', rewrite / 'tables', output / 'tables.txt',
+    # the tables with the codecs of this repository's SDK learnt into them (learn_in_tree.sh)
+    tables = RUNTIME / 'built/rewrite/work/in-tree/tables'
+    run('sh', RUNTIME / 'tools/learn_in_tree.sh', tables, cwd=RUNTIME, env=env)
+    run('cargo', 'run', '--release', '--locked', '--', 'pack', tables, output / 'tables.txt',
         cwd=rewrite, env=env)
     run('node', RUNTIME / 'rewrite-library/build.js', cwd=RUNTIME, env=env)
     shutil.copy2(RUNTIME / 'rewrite-library/out/library.js', output / 'library.js')

@@ -1,0 +1,173 @@
+//! A component's message as a bundle's own SDK has it, from the shape the rewrite learnt of
+//! that SDK's codec (`scene_rewrite/src/codecs.rs`), in place of the engine's own descriptor.
+//!
+//! The core writes a value with a descriptor, reading each field off the object by its name,
+//! and makes an object from bytes with one. With the engine's descriptor, a field the protocol
+//! has renamed, renumbered, retyped, added or removed since the bundle's SDK was built is
+//! written and read otherwise than that SDK's codec does. With the SDK's own shape it is
+//! written as the SDK writes it: the same bytes the bundle sends without the core.
+//!
+//! A shape is its messages, `|` between, the component's first; a message is its fields in
+//! the order the codec writes them, `,` between; a field is `number:property:how:type`, where
+//! the property is `oneof.member` for a member of a oneof, `how` is when it is written
+//! (`default`, `present`, `oneof`, `repeated`, `packed`) and the type is the writer's method
+//! (`float`, `string` ...) or `#<message>`.
+
+use std::{cell::RefCell, collections::HashMap};
+
+use prost_reflect::{
+    prost_types::{
+        field_descriptor_proto::{Label, Type},
+        DescriptorProto, FieldDescriptorProto, FieldOptions, FileDescriptorProto,
+        FileDescriptorSet, OneofDescriptorProto,
+    },
+    DescriptorPool, MessageDescriptor,
+};
+
+const PACKAGE: &str = "shape";
+
+thread_local! {
+    // each shape's descriptor, made once
+    static MADE: RefCell<HashMap<String, Option<MessageDescriptor>>> = RefCell::default();
+}
+
+/// The descriptor of a shape's component message: none for a shape that is not whole.
+///
+/// Each shape's messages are in a package of their own (`shape<n>`, `n` counting the shapes
+/// made): the writer and the reader keep what they make of a message by its full name.
+pub(crate) fn descriptor(shape: &str) -> Option<MessageDescriptor> {
+    MADE.with(|made| {
+        let mut made = made.borrow_mut();
+        if let Some(descriptor) = made.get(shape) {
+            return descriptor.clone();
+        }
+        let descriptor = made_of(shape, &format!("{PACKAGE}{}", made.len()));
+        made.insert(shape.to_owned(), descriptor.clone());
+        descriptor
+    })
+}
+
+fn scalar(method: &str) -> Option<Type> {
+    Some(match method {
+        "double" => Type::Double,
+        "float" => Type::Float,
+        "int32" => Type::Int32,
+        "int64" => Type::Int64,
+        "uint32" => Type::Uint32,
+        "uint64" => Type::Uint64,
+        "sint32" => Type::Sint32,
+        "sint64" => Type::Sint64,
+        "fixed32" => Type::Fixed32,
+        "fixed64" => Type::Fixed64,
+        "sfixed32" => Type::Sfixed32,
+        "sfixed64" => Type::Sfixed64,
+        "bool" => Type::Bool,
+        "string" => Type::String,
+        "bytes" => Type::Bytes,
+        _ => return None,
+    })
+}
+
+fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto> {
+    let mut made = DescriptorProto::default();
+    let mut unions: Vec<String> = Vec::new();
+    let mut optionals: Vec<String> = Vec::new();
+    for field in fields.split(',').filter(|field| !field.is_empty()) {
+        let [number, property, how, kind] = field.split(':').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let mut proto = FieldDescriptorProto {
+            number: Some(number.parse().ok()?),
+            label: Some(Label::Optional as i32),
+            ..FieldDescriptorProto::default()
+        };
+        match kind.strip_prefix('#') {
+            Some(at) => {
+                let at: usize = at.parse().ok()?;
+                (at < count).then_some(())?;
+                proto.set_type(Type::Message);
+                proto.type_name = Some(format!(".{package}.M{at}"));
+            }
+            None => proto.set_type(scalar(kind)?),
+        }
+        let name = match how {
+            "oneof" => {
+                let (union, member) = property.split_once('.')?;
+                let at = match unions.iter().position(|of| of == union) {
+                    Some(at) => at,
+                    None => {
+                        unions.push(union.to_owned());
+                        unions.len() - 1
+                    }
+                };
+                proto.oneof_index = Some(at as i32);
+                member
+            }
+            "present" if !matches!(proto.r#type(), Type::Message) => {
+                // an `optional` field: a oneof of its own, after the real ones
+                optionals.push(property.to_owned());
+                proto.proto3_optional = Some(true);
+                property
+            }
+            "present" | "default" => property,
+            "repeated" | "packed" => {
+                proto.set_label(Label::Repeated);
+                let packable =
+                    !matches!(proto.r#type(), Type::Message | Type::String | Type::Bytes);
+                if packable {
+                    proto.options = Some(FieldOptions {
+                        packed: Some(how == "packed"),
+                        ..FieldOptions::default()
+                    });
+                } else if how == "packed" {
+                    return None;
+                }
+                property
+            }
+            _ => return None,
+        };
+        if name.is_empty() || name.contains('.') {
+            return None;
+        }
+        proto.name = Some(name.to_owned());
+        proto.json_name = Some(name.to_owned());
+        made.field.push(proto);
+    }
+    // the oneofs of `optional` fields come after the real ones
+    let real = unions.len();
+    for (at, optional) in optionals.iter().enumerate() {
+        let field = made
+            .field
+            .iter_mut()
+            .find(|field| field.name() == optional)?;
+        field.oneof_index = Some((real + at) as i32);
+    }
+    made.oneof_decl = unions
+        .into_iter()
+        .map(|name| name.to_owned())
+        .chain(optionals.iter().map(|name| format!("_{name}")))
+        .map(|name| OneofDescriptorProto {
+            name: Some(name),
+            ..OneofDescriptorProto::default()
+        })
+        .collect();
+    Some(made)
+}
+
+fn made_of(shape: &str, package: &str) -> Option<MessageDescriptor> {
+    let messages = shape.split('|').collect::<Vec<_>>();
+    let mut file = FileDescriptorProto {
+        name: Some("shape.proto".to_owned()),
+        package: Some(package.to_owned()),
+        syntax: Some("proto3".to_owned()),
+        ..FileDescriptorProto::default()
+    };
+    for (at, fields) in messages.iter().enumerate() {
+        let mut made = message(fields, messages.len(), package)?;
+        made.name = Some(format!("M{at}"));
+        file.message_type.push(made);
+    }
+    let pool =
+        DescriptorPool::from_file_descriptor_set(FileDescriptorSet { file: vec![file] }).ok()?;
+    pool.get_message_by_name(&format!("{package}.M0"))
+}

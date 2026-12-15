@@ -27,7 +27,7 @@
 use std::path::Path;
 
 use crate::{
-    carried,
+    carried, codecs,
     print::{CLOSE, OPEN},
     read::Form,
     seams::{is, Script},
@@ -289,6 +289,8 @@ pub fn learn(reference: &str, version: &str, tables: &str) -> Result<(), String>
         let path = directory.join(name);
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
+    // its codecs, which are known apart from the rest (`codecs.rs`)
+    let learnt_codecs = codecs_learnt(&reference, version, tables)?;
     println!(
         "sdk {version}: learnt; {CONTAINER} is {BEFORE}'s name {container} and has {}; config `{config}`; {}; {}",
         if has_number {
@@ -306,6 +308,44 @@ pub fn learn(reference: &str, version: &str, tables: &str) -> Result<(), String>
         } else {
             "its adapter of React is learnt"
         }
+    );
+    println!(
+        "sdk {version}: {} codecs, {} of them components",
+        learnt_codecs.len(),
+        learnt_codecs
+            .iter()
+            .filter(|codec| codec.component().is_some())
+            .count()
+    );
+    Ok(())
+}
+
+/// Write the codecs of one version of the SDK, `tables/codecs/<version>`.
+fn codecs_learnt(
+    reference: &Script,
+    version: &str,
+    tables: &str,
+) -> Result<Vec<codecs::Codec>, String> {
+    let learnt = codecs::learnt(reference)?;
+    let directory = Path::new(tables).join(CODECS);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    let path = directory.join(version);
+    std::fs::write(&path, codecs::written(&learnt))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(learnt)
+}
+
+/// Write the codecs of one version of the SDK alone, for a table learnt before there were any.
+pub fn learn_codecs(reference: &str, version: &str, tables: &str) -> Result<(), String> {
+    let learnt = codecs_learnt(&Script::open(reference)?, version, tables)?;
+    println!(
+        "sdk {version}: {} codecs, {} of them components",
+        learnt.len(),
+        learnt
+            .iter()
+            .filter(|codec| codec.component().is_some())
+            .count()
     );
     Ok(())
 }
@@ -349,13 +389,60 @@ impl Known {
     }
 }
 
-/// What is known of every SDK there is a table for, and of every release of a library a
-/// scene may carry (`carried.rs`).
-pub struct Tables(Vec<Known>, Vec<carried::Known>);
+/// What is known of every SDK there is a table for, of every release of a library a scene may
+/// carry (`carried.rs`), and of the shapes of the SDKs' components' codecs (`codecs.rs`).
+pub struct Tables(Vec<Known>, Vec<carried::Known>, codecs::Natives);
+
+/// The folder of the tables that has each SDK's codecs, a file to an SDK, and the name the
+/// packed tables give what is made of them.
+const CODECS: &str = "codecs";
+const NATIVES: &str = "natives";
+
+/// The codecs of every SDK in the tables, by its table's name.
+#[cfg(not(target_arch = "wasm32"))]
+fn codecs_known(tables: &str) -> Result<Vec<(String, Vec<codecs::Codec>)>, String> {
+    let directory = Path::new(tables).join(CODECS);
+    let failed = |error: std::io::Error| format!("{}: {error}", directory.display());
+    let mut all = Vec::new();
+    if !directory.is_dir() {
+        return Ok(all);
+    }
+    for entry in std::fs::read_dir(&directory).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        all.push((
+            name,
+            codecs::parsed(&text).map_err(|error| format!("{}: {error}", path.display()))?,
+        ));
+    }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(all)
+}
+
+/// The shapes of the codecs in the tables, and the prints that tell them.
+#[cfg(not(target_arch = "wasm32"))]
+fn natives(tables: &str) -> Result<codecs::Natives, String> {
+    Ok(codecs::natives(&codecs_known(tables)?))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn natives(_: &str) -> Result<codecs::Natives, String> {
+    Err("the codecs are made shapes of only where the tables are packed".to_owned())
+}
 
 impl Tables {
     pub fn open(tables: &str) -> Result<Self, String> {
-        Ok(Self(known(tables)?, carried_known(tables)?))
+        Ok(Self(
+            known(tables)?,
+            carried_known(tables)?,
+            natives(tables)?,
+        ))
     }
 
     /// The tables of a folder as one text, for where there are no folders to read: each file
@@ -385,6 +472,8 @@ impl Tables {
                 ));
             }
         }
+        let text = natives(tables)?.written();
+        packed.push_str(&format!("{CODECS}\t{NATIVES}\t{}\n{text}\n", text.len()));
         Ok(packed)
     }
 
@@ -403,7 +492,15 @@ impl Tables {
             rest = after[length..].strip_prefix('\n').ok_or_else(broken)?;
             files.push((version, name, text));
         }
-        let mut versions: Vec<&str> = files.iter().map(|(version, ..)| *version).collect();
+        let natives = match files.iter().find(|(version, ..)| *version == CODECS) {
+            Some((.., text)) => codecs::Natives::parsed(text)?,
+            None => codecs::Natives::default(),
+        };
+        let mut versions: Vec<&str> = files
+            .iter()
+            .map(|(version, ..)| *version)
+            .filter(|version| *version != CODECS)
+            .collect();
         versions.dedup();
         let (releases, versions): (Vec<&str>, Vec<&str>) = versions
             .into_iter()
@@ -430,7 +527,7 @@ impl Tables {
             })?);
         }
         all.sort_by(|a, b| a.version.cmp(&b.version));
-        Ok(Self(all, libraries))
+        Ok(Self(all, libraries, natives))
     }
 }
 
@@ -512,6 +609,8 @@ pub struct Rewritten {
     /// the methods of libraries it carries that are now the library's to answer, each as
     /// what it was, of which release, and what it is now
     pub carried: Vec<String>,
+    /// the components the core writes in the bundle's own shapes of them
+    pub native: Vec<String>,
 }
 
 fn known(tables: &str) -> Result<Vec<Known>, String> {
@@ -531,7 +630,7 @@ fn known(tables: &str) -> Result<Vec<Known>, String> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if version.contains(carried::OF_A_LIBRARY) {
+        if version.contains(carried::OF_A_LIBRARY) || version == CODECS {
             continue;
         }
         all.push(one(version, file)?);
@@ -560,6 +659,43 @@ fn carried_known(tables: &str) -> Result<Vec<carried::Known>, String> {
     }
     all.sort_by(|a, b| a.release.cmp(&b.release));
     Ok(all)
+}
+
+/// What is put at the start of a bundle for the core to write each component the bundle's own
+/// SDK has a codec of in that codec's shape (`codecs.rs`): the core `~system/EngineApi` offers,
+/// wrapped so that the protobuf message it is given for such a component is that message's
+/// shape, or nothing where its shape is not known, which leaves the component to the bundle's
+/// own codec. Any other component (the transform, those the library itself defines) is given as
+/// it is. Where nothing offers a core, it does nothing.
+fn shaped(native: &[(&str, Option<&str>)]) -> String {
+    let shapes = native
+        .iter()
+        .map(|(name, shape)| match shape {
+            Some(shape) => format!("\"{name}\":\"{name}:{shape}\""),
+            None => format!("\"{name}\":null"),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "(function(m,s){{var c=m&&m.ecs;if(!c)return;var h=Object.prototype.hasOwnProperty,t=c.store,l=Array.prototype.slice;\
+function k(a){{var n=a[1];if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n]===null?void 0:s[n];return a}}\
+var w=Object.assign({{}},c);\
+if(c.component)w.component=function(){{var a=k(l.call(arguments));return a[1]===void 0&&arguments[1]!==void 0?false:c.component.apply(c,a)}};\
+if(t)w.store=Object.assign({{}},t,{{take:function(){{return t.take.apply(t,k(l.call(arguments)))}}}});\
+m.ecs=w}})({HOST},{{{shapes}}});"
+    )
+}
+
+/// The names of the components the core writes in the bundle's shapes, and how many are left to
+/// the bundle's own codecs.
+fn written_and_left(native: &[(&str, Option<&str>)]) -> (Vec<String>, usize) {
+    let written = native
+        .iter()
+        .filter(|(_, shape)| shape.is_some())
+        .map(|(name, _)| (*name).to_owned())
+        .collect::<Vec<_>>();
+    let left = native.len() - written.len();
+    (written, left)
 }
 
 fn refused(why: impl AsRef<str>) -> String {
@@ -770,6 +906,7 @@ pub fn rewritten(
     odd: Odd,
 ) -> Result<Rewritten, String> {
     let libraries = &known.1;
+    let native = codecs::native_in(bundle, &known.2);
     let known = &known.0;
     let text = &bundle.text;
 
@@ -808,6 +945,34 @@ pub fn rewritten(
         is = Some(found);
         versions.push(version.version.as_str());
     }
+    let asks = text.match_indices(HOST).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_ascii_alphanumeric() || before == '_')
+    });
+    // A bundle of an SDK that offers its engine the core itself (this repository's) keeps its
+    // engine, and is given the shapes of its components' codecs, where any is known.
+    if is.is_none() && asks && !native.is_empty() {
+        let mut changed = text.clone();
+        changed.insert_str(STRICT.len(), &shaped(&native));
+        let (written, left) = written_and_left(&native);
+        return Ok(Rewritten {
+            said: format!(
+                "its engine left as it is; components the core writes in the bundle's shapes: {}, left to its own codecs: {left}\n{} bytes -> {} bytes",
+                written.len(),
+                text.len(),
+                changed.len()
+            ),
+            text: changed,
+            versions: Vec::new(),
+            tween: false,
+            pointer: false,
+            ui: false,
+            carried: Vec::new(),
+            native: written,
+        });
+    }
     let Some(is) = is else {
         return Err(refused(format!(
             "the bundle is not of a known sdk ({})",
@@ -837,12 +1002,6 @@ pub fn rewritten(
     if argument == "require" || argument == LIBRARY {
         return Err(refused(format!("Engine's argument is called {argument}")));
     }
-    let asks = text.match_indices(HOST).any(|(at, _)| {
-        !text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|before| before.is_ascii_alphanumeric() || before == '_')
-    });
     if !asks {
         return Err(refused(
             "the bundle never asks for ~system/EngineApi with a plain require",
@@ -907,7 +1066,8 @@ pub fn rewritten(
     );
 
     // what is put in the bundle, last first, so that no place moves before it is written to
-    let mut puts = vec![(start, end, body.clone())];
+    let at = STRICT.len() as u32;
+    let mut puts = vec![(start, end, body.clone()), (at, at, shaped(&native))];
     puts.extend(tween.clone());
     puts.extend(pointer.iter().cloned());
     puts.extend(ui.iter().flatten().cloned());
@@ -928,8 +1088,9 @@ pub fn rewritten(
         rewritten.push('\n');
     }
     rewritten.push_str(&changed);
+    let (written, left) = written_and_left(&native);
     let said = format!(
-        "Engine of sdk {} at {}..{} as `{}`\nbody {} bytes -> {} bytes: {body}\ntween system: {}\ninput and pointer-event systems: {}\nuser interface: {}\nlibraries: {}\n{} bytes -> {} bytes",
+        "Engine of sdk {} at {}..{} as `{}`\nbody {} bytes -> {} bytes: {body}\ntween system: {}\ninput and pointer-event systems: {}\nuser interface: {}\nlibraries: {}\ncomponents the core writes in the bundle's shapes: {}, left to its own codecs: {}\n{} bytes -> {} bytes",
         versions.join(", "),
         function.start,
         function.end,
@@ -969,6 +1130,8 @@ pub fn rewritten(
                 .collect::<Vec<_>>()
                 .join("; ")
         },
+        written.len(),
+        left,
         text.len(),
         rewritten.len()
     );
@@ -980,5 +1143,6 @@ pub fn rewritten(
         pointer: !pointer.is_empty(),
         ui: ui.is_some(),
         carried: carried.into_iter().map(|(.., said)| said).collect(),
+        native: written,
     })
 }

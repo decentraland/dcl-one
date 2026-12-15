@@ -833,9 +833,6 @@ type Sdk = (u32, u32, u32);
 ///
 /// - 7.13.0: the older tween system waited three frames before it said a tween was completed;
 ///   the library's says so the frame the engine does.
-/// - 7.22.2: an entry of `PointerEvents` says how its entity is interacted with, a 0 that an
-///   older SDK has no field for. Other bytes with the same meaning; these are the cases in
-///   which nothing else differs.
 /// - 7.28.0: the input system stops reading a frame's commands at the first one from an earlier
 ///   frame; the older one read on to the first press or release that was no newer than the one
 ///   it held for that button.
@@ -853,10 +850,6 @@ const SYSTEMS_DIFFER: &[(Sdk, &[&str])] = &[
             "tween-odd-fraction",
             "tween-two-systems",
         ],
-    ),
-    (
-        (7, 22, 2),
-        &["interaction", "input-flood", "input-two-systems"],
     ),
     ((7, 28, 0), &["input-odd-values"]),
     (
@@ -899,6 +892,8 @@ fn differing_for_its_systems(sdk: Sdk, cases: &[Case]) -> Vec<String> {
 /// `SYSTEMS_DIFFER`, each is with the release whose adapter does the same; without a core the
 /// bundle's own adapter renders it, and none of these differs.
 ///
+/// - 7.20.4: the older adapter sent an input the value the engine reported for it, as the
+///   input's own `value`; the core sends an input a value only when the scene sets one.
 /// - 7.22.3: an SDK from before it sends every component a scene takes to change, changed or
 ///   not, and its adapter takes a `UiTransform` to change that it then leaves as it was. The
 ///   core sends a user interface's components when their values change.
@@ -910,6 +905,7 @@ fn differing_for_its_systems(sdk: Sdk, cases: &[Case]) -> Vec<String> {
 ///   `UiTransform`'s `elementId` and scroll position, a `UiText`'s outline, a `UiInput`'s
 ///   `multiLine`), and for a release older still those its adapter has not yet.
 const INTERFACE_DIFFERS: &[(Sdk, &[&str])] = &[
+    ((7, 20, 4), &["interaction"]),
     ((7, 22, 3), &["keyed", "hooks"]),
     ((7, 24, 2), &["props", "inputs", "sweep-background"]),
     ((7, 29, 0), &["renderers"]),

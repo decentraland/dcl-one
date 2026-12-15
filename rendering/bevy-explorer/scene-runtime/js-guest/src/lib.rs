@@ -77,6 +77,7 @@ mod number;
 mod places;
 mod profile;
 mod receive;
+mod shape;
 mod store;
 mod tween;
 mod ui;

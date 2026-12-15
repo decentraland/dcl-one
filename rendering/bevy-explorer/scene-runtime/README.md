@@ -87,7 +87,18 @@ its engine is a known build's; its tween system, its input system with its point
 system, and its adapter of React are each replaced only where that function is in some table
 too. So a scene built with an SDK that changed one of them since the tables were learnt keeps
 its own, as script, and nothing reports it: the scene runs, and costs more. Nothing learns a
-table when an SDK is published.
+table when an SDK is published, but its codecs (below): the SDK's release workflow learns those
+of each build it publishes, and opens a pull request where they are new.
+
+The core writes and reads a component in the shape the bundle's own SDK has it: the bundle's
+codec of it, known by its print from `scene_rewrite/tables/codecs` (a file to a build of the
+SDK), is made a shape when the tables are packed, and the rewrite gives the core that shape
+(`scene_rewrite/src/codecs.rs`, `js-guest/src/shape.rs`), so the core sends the bytes the
+bundle would. A component whose codec the bundle has but whose shape its prints do not settle
+is written by the bundle's own codec. One the bundle has no codec of (one the library itself
+defines) is written as the engine has it. The tables a client is packed with also have the
+codecs of the SDK in this repository, learnt as they are packed (`tools/learn_in_tree.sh`); a
+bundle of that SDK keeps its engine and is given its shapes only.
 
 To see what a bundle got, rewrite it and look for the calls of the library it was given:
 

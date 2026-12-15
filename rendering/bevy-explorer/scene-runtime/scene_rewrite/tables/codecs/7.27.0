@@ -1,0 +1,743 @@
+codec	PBAnimator	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/animator.gen.js	141
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.states)F1.encode(L2,L1.uint32(10).fork()).ldelim();return L1}
+field	1	states	repeated	@1
+codec	PBAnimationState	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/animator.gen.js	401
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.clip!==``&&L1.uint32(18).string(L0.clip),L0.playing!==void 0&&L1.uint32(24).bool(L0.playing),L0.weight!==void 0&&L1.uint32(37).float(L0.weight),L0.speed!==void 0&&L1.uint32(45).float(L0.speed),L0.loop!==void 0&&L1.uint32(48).bool(L0.loop),L0.shouldReset!==void 0&&L1.uint32(56).bool(L0.shouldReset),L1}
+field	2	clip	default	string
+field	3	playing	present	bool
+field	4	weight	present	float
+field	5	speed	present	float
+field	6	loop	present	bool
+field	7	shouldReset	present	bool
+codec	PBAssetLoad	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/asset_load.gen.js	120
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.assets)L1.uint32(10).string(L2);return L1}
+field	1	assets	repeated	string
+codec	PBAssetLoadLoadingState	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/asset_load_loading_state.gen.js	237
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.currentState!==0&&L1.uint32(8).int32(L0.currentState),L0.asset!==``&&L1.uint32(18).string(L0.asset),L0.timestamp!==0&&L1.uint32(24).uint32(L0.timestamp),L1}
+field	1	currentState	default	int32
+field	2	asset	default	string
+field	3	timestamp	default	uint32
+codec	PBAudioAnalysis	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/audio_analysis.gen.js	722
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.mode!==0&&L1.uint32(8).int32(L0.mode),L0.amplitudeGain!==void 0&&L1.uint32(805).float(L0.amplitudeGain),L0.bandsGain!==void 0&&L1.uint32(813).float(L0.bandsGain),L0.amplitude!==0&&L1.uint32(1605).float(L0.amplitude),L0.band0!==0&&L1.uint32(1613).float(L0.band0),L0.band1!==0&&L1.uint32(1621).float(L0.band1),L0.band2!==0&&L1.uint32(1629).float(L0.band2),L0.band3!==0&&L1.uint32(1637).float(L0.band3),L0.band4!==0&&L1.uint32(1645).float(L0.band4),L0.band5!==0&&L1.uint32(1653).float(L0.band5),L0.band6!==0&&L1.uint32(1661).float(L0.band6),L0.band7!==0&&L1.uint32(1669).float(L0.band7),L1}
+field	1	mode	default	int32
+field	100	amplitudeGain	present	float
+field	101	bandsGain	present	float
+field	200	amplitude	default	float
+field	201	band0	default	float
+field	202	band1	default	float
+field	203	band2	default	float
+field	204	band3	default	float
+field	205	band4	default	float
+field	206	band5	default	float
+field	207	band6	default	float
+field	208	band7	default	float
+codec	PBAudioEvent	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/audio_event.gen.js	171
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.state!==0&&L1.uint32(8).int32(L0.state),L0.timestamp!==0&&L1.uint32(16).uint32(L0.timestamp),L1}
+field	1	state	default	int32
+field	2	timestamp	default	uint32
+codec	PBAudioSource	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/audio_source.gen.js	473
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.playing!==void 0&&L1.uint32(8).bool(L0.playing),L0.volume!==void 0&&L1.uint32(21).float(L0.volume),L0.loop!==void 0&&L1.uint32(24).bool(L0.loop),L0.pitch!==void 0&&L1.uint32(37).float(L0.pitch),L0.audioClipUrl!==``&&L1.uint32(42).string(L0.audioClipUrl),L0.currentTime!==void 0&&L1.uint32(53).float(L0.currentTime),L0.global!==void 0&&L1.uint32(56).bool(L0.global),L1}
+field	1	playing	present	bool
+field	2	volume	present	float
+field	3	loop	present	bool
+field	4	pitch	present	float
+field	5	audioClipUrl	default	string
+field	6	currentTime	present	float
+field	7	global	present	bool
+codec	PBAudioStream	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/audio_stream.gen.js	445
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.playing!==void 0&&L1.uint32(8).bool(L0.playing),L0.volume!==void 0&&L1.uint32(21).float(L0.volume),L0.url!==``&&L1.uint32(26).string(L0.url),L0.spatial!==void 0&&L1.uint32(32).bool(L0.spatial),L0.spatialMinDistance!==void 0&&L1.uint32(45).float(L0.spatialMinDistance),L0.spatialMaxDistance!==void 0&&L1.uint32(53).float(L0.spatialMaxDistance),L1}
+field	1	playing	present	bool
+field	2	volume	present	float
+field	3	url	default	string
+field	4	spatial	present	bool
+field	5	spatialMinDistance	present	float
+field	6	spatialMaxDistance	present	float
+codec	PBAvatarAttach	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_attach.gen.js	191
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.avatarId!==void 0&&L1.uint32(10).string(L0.avatarId),L0.anchorPointId!==0&&L1.uint32(16).int32(L0.anchorPointId),L1}
+field	1	avatarId	present	string
+field	2	anchorPointId	default	int32
+codec	Color3	@dcl/ecs/dist/components/generated/pb/decentraland/common/colors.gen.js	189
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.r!==0&&L1.uint32(13).float(L0.r),L0.g!==0&&L1.uint32(21).float(L0.g),L0.b!==0&&L1.uint32(29).float(L0.b),L1}
+field	1	r	default	float
+field	2	g	default	float
+field	3	b	default	float
+codec	Color4	@dcl/ecs/dist/components/generated/pb/decentraland/common/colors.gen.js	231
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.r!==0&&L1.uint32(13).float(L0.r),L0.g!==0&&L1.uint32(21).float(L0.g),L0.b!==0&&L1.uint32(29).float(L0.b),L0.a!==0&&L1.uint32(37).float(L0.a),L1}
+field	1	r	default	float
+field	2	g	default	float
+field	3	b	default	float
+field	4	a	default	float
+codec	ColorRange	@dcl/ecs/dist/components/generated/pb/decentraland/common/colors.gen.js	213
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.start!==void 0&&F1.encode(L0.start,L1.uint32(10).fork()).ldelim(),L0.end!==void 0&&F1.encode(L0.end,L1.uint32(18).fork()).ldelim(),L1}
+field	1	start	present	@10
+field	2	end	present	@10
+codec	PBAvatarBase	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_base.gen.js	434
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.skinColor!==void 0&&F1.encode(L0.skinColor,L1.uint32(10).fork()).ldelim(),L0.eyesColor!==void 0&&F1.encode(L0.eyesColor,L1.uint32(18).fork()).ldelim(),L0.hairColor!==void 0&&F1.encode(L0.hairColor,L1.uint32(26).fork()).ldelim(),L0.bodyShapeUrn!==``&&L1.uint32(34).string(L0.bodyShapeUrn),L0.name!==``&&L1.uint32(42).string(L0.name),L1}
+field	1	skinColor	present	@9
+field	2	eyesColor	present	@9
+field	3	hairColor	present	@9
+field	4	bodyShapeUrn	default	string
+field	5	name	default	string
+codec	PBAvatarEmoteCommand	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_emote_command.gen.js	336
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.emoteUrn!==``&&L1.uint32(10).string(L0.emoteUrn),L0.loop===!0&&L1.uint32(16).bool(L0.loop),L0.timestamp!==0&&L1.uint32(24).uint32(L0.timestamp),L0.mask!==void 0&&L1.uint32(32).int32(L0.mask),L0.state!==void 0&&L1.uint32(40).int32(L0.state),L1}
+field	1	emoteUrn	default	string
+field	2	loop	default	bool
+field	3	timestamp	default	uint32
+field	4	mask	present	int32
+field	5	state	present	int32
+codec	PBAvatarEquippedData	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_equipped_data.gen.js	186
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.wearableUrns)L1.uint32(10).string(L2);for(let L3 of L0.emoteUrns)L1.uint32(18).string(L3);return L1}
+field	1	wearableUrns	repeated	string
+field	2	emoteUrns	repeated	string
+codec	PBAvatarLocomotionSettings	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_locomotion_settings.gen.js	696
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.walkSpeed!==void 0&&L1.uint32(13).float(L0.walkSpeed),L0.jogSpeed!==void 0&&L1.uint32(21).float(L0.jogSpeed),L0.runSpeed!==void 0&&L1.uint32(29).float(L0.runSpeed),L0.jumpHeight!==void 0&&L1.uint32(37).float(L0.jumpHeight),L0.runJumpHeight!==void 0&&L1.uint32(45).float(L0.runJumpHeight),L0.hardLandingCooldown!==void 0&&L1.uint32(53).float(L0.hardLandingCooldown),L0.doubleJumpHeight!==void 0&&L1.uint32(61).float(L0.doubleJumpHeight),L0.glidingSpeed!==void 0&&L1.uint32(69).float(L0.glidingSpeed),L0.glidingFallingSpeed!==void 0&&L1.uint32(77).float(L0.glidingFallingSpeed),L1}
+field	1	walkSpeed	present	float
+field	2	jogSpeed	present	float
+field	3	runSpeed	present	float
+field	4	jumpHeight	present	float
+field	5	runJumpHeight	present	float
+field	6	hardLandingCooldown	present	float
+field	7	doubleJumpHeight	present	float
+field	8	glidingSpeed	present	float
+field	9	glidingFallingSpeed	present	float
+codec	Position	@dcl/ecs/dist/components/generated/pb/decentraland/common/vectors.gen.js	189
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.x!==0&&L1.uint32(13).float(L0.x),L0.y!==0&&L1.uint32(21).float(L0.y),L0.z!==0&&L1.uint32(29).float(L0.z),L1}
+field	1	x	default	float
+field	2	y	default	float
+field	3	z	default	float
+codec	Vector3	@dcl/ecs/dist/components/generated/pb/decentraland/common/vectors.gen.js	189
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.x!==0&&L1.uint32(13).float(L0.x),L0.y!==0&&L1.uint32(21).float(L0.y),L0.z!==0&&L1.uint32(29).float(L0.z),L1}
+field	1	x	default	float
+field	2	y	default	float
+field	3	z	default	float
+codec	Vector2	@dcl/ecs/dist/components/generated/pb/decentraland/common/vectors.gen.js	147
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.x!==0&&L1.uint32(13).float(L0.x),L0.y!==0&&L1.uint32(21).float(L0.y),L1}
+field	1	x	default	float
+field	2	y	default	float
+codec	Quaternion	@dcl/ecs/dist/components/generated/pb/decentraland/common/vectors.gen.js	231
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.x!==0&&L1.uint32(13).float(L0.x),L0.y!==0&&L1.uint32(21).float(L0.y),L0.z!==0&&L1.uint32(29).float(L0.z),L0.w!==0&&L1.uint32(37).float(L0.w),L1}
+field	1	x	default	float
+field	2	y	default	float
+field	3	z	default	float
+field	4	w	default	float
+codec	PBAvatarModifierArea	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_modifier_area.gen.js	284
+Dfunction(L0,L1=F0.default.Writer.create()){L0.area!==void 0&&F1.encode(L0.area,L1.uint32(10).fork()).ldelim();for(let L2 of L0.excludeIds)L1.uint32(18).string(L2);L1.uint32(26).fork();for(let L3 of L0.modifiers)L1.int32(L3);return L1.ldelim(),L1}
+field	1	area	present	@17
+field	2	excludeIds	repeated	string
+field	3	modifiers	packed	int32
+codec	PBAvatarShape	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/avatar_shape.gen.js	914
+Dfunction(L0,L1=F0.default.Writer.create()){L0.id!==``&&L1.uint32(10).string(L0.id),L0.name!==void 0&&L1.uint32(18).string(L0.name),L0.bodyShape!==void 0&&L1.uint32(26).string(L0.bodyShape),L0.skinColor!==void 0&&F1.encode(L0.skinColor,L1.uint32(34).fork()).ldelim(),L0.hairColor!==void 0&&F1.encode(L0.hairColor,L1.uint32(42).fork()).ldelim(),L0.eyeColor!==void 0&&F1.encode(L0.eyeColor,L1.uint32(50).fork()).ldelim(),L0.expressionTriggerId!==void 0&&L1.uint32(58).string(L0.expressionTriggerId),L0.expressionTriggerTimestamp!==void 0&&L1.uint32(64).int64(L0.expressionTriggerTimestamp),L0.talking!==void 0&&L1.uint32(72).bool(L0.talking);for(let L2 of L0.wearables)L1.uint32(82).string(L2);for(let L3 of L0.emotes)L1.uint32(90).string(L3);return L0.showOnlyWearables!==void 0&&L1.uint32(96).bool(L0.showOnlyWearables),L1}
+field	1	id	default	string
+field	2	name	present	string
+field	3	bodyShape	present	string
+field	4	skinColor	present	@9
+field	5	hairColor	present	@9
+field	6	eyeColor	present	@9
+field	7	expressionTriggerId	present	string
+field	8	expressionTriggerTimestamp	present	int64
+field	9	talking	present	bool
+field	10	wearables	repeated	string
+field	11	emotes	repeated	string
+field	12	showOnlyWearables	present	bool
+codec	PBBillboard	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/billboard.gen.js	203
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.billboardMode!==void 0&&L1.uint32(8).int32(L0.billboardMode),L0.targetEntity!==void 0&&L1.uint32(16).uint32(L0.targetEntity),L1}
+field	1	billboardMode	present	int32
+field	2	targetEntity	present	uint32
+codec	PBCameraMode	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/camera_mode.gen.js	110
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.mode!==0&&L1.uint32(8).int32(L0.mode),L1}
+field	1	mode	default	int32
+codec	PBCameraModeArea	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/camera_mode_area.gen.js	186
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.area!==void 0&&F1.encode(L0.area,L1.uint32(10).fork()).ldelim(),L0.mode!==0&&L1.uint32(16).int32(L0.mode),L1}
+field	1	area	present	@17
+field	2	mode	default	int32
+codec	PBEngineInfo	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/engine_info.gen.js	312
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.frameNumber!==0&&L1.uint32(8).uint32(L0.frameNumber),L0.totalRuntime!==0&&L1.uint32(21).float(L0.totalRuntime),L0.tickNumber!==0&&L1.uint32(24).uint32(L0.tickNumber),L0.sceneHidden===!0&&L1.uint32(32).bool(L0.sceneHidden),L1}
+field	1	frameNumber	default	uint32
+field	2	totalRuntime	default	float
+field	3	tickNumber	default	uint32
+field	4	sceneHidden	default	bool
+codec	PBExplorerUiEventsResult	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/explorer_ui_events_result.gen.js	355
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.ui!==0&&L1.uint32(8).int32(L0.ui),L0.timestamp!==0&&L1.uint32(16).uint32(L0.timestamp),L0.event?.$case){case`opened`:F1.encode(L0.event.opened,L1.uint32(82).fork()).ldelim();break;case`closed`:F2.encode(L0.event.closed,L1.uint32(90).fork()).ldelim();break}return L1}
+field	1	ui	default	int32
+field	2	timestamp	default	uint32
+field	10	event.opened	oneof	@27
+field	11	event.closed	oneof	@28
+codec	PBExplorerUiEventsResult_UiOpened	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/explorer_ui_events_result.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBExplorerUiEventsResult_UiClosed	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/explorer_ui_events_result.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBGltfContainer	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/gltf_container.gen.js	311
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.src!==``&&L1.uint32(10).string(L0.src),L0.visibleMeshesCollisionMask!==void 0&&L1.uint32(32).uint32(L0.visibleMeshesCollisionMask),L0.invisibleMeshesCollisionMask!==void 0&&L1.uint32(40).uint32(L0.invisibleMeshesCollisionMask),L1}
+field	1	src	default	string
+field	4	visibleMeshesCollisionMask	present	uint32
+field	5	invisibleMeshesCollisionMask	present	uint32
+codec	PBGltfContainerLoadingState	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/gltf_container_loading_state.gen.js	126
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.currentState!==0&&L1.uint32(8).int32(L0.currentState),L1}
+field	1	currentState	default	int32
+codec	Texture	@dcl/ecs/dist/components/generated/pb/decentraland/common/texture.gen.js	395
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.src!==``&&L1.uint32(10).string(L0.src),L0.wrapMode!==void 0&&L1.uint32(16).int32(L0.wrapMode),L0.filterMode!==void 0&&L1.uint32(24).int32(L0.filterMode),L0.offset!==void 0&&F1.encode(L0.offset,L1.uint32(34).fork()).ldelim(),L0.tiling!==void 0&&F1.encode(L0.tiling,L1.uint32(42).fork()).ldelim(),L1}
+field	1	src	default	string
+field	2	wrapMode	present	int32
+field	3	filterMode	present	int32
+field	4	offset	present	@18
+field	5	tiling	present	@18
+codec	AvatarTexture	@dcl/ecs/dist/components/generated/pb/decentraland/common/texture.gen.js	243
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.userId!==``&&L1.uint32(10).string(L0.userId),L0.wrapMode!==void 0&&L1.uint32(16).int32(L0.wrapMode),L0.filterMode!==void 0&&L1.uint32(24).int32(L0.filterMode),L1}
+field	1	userId	default	string
+field	2	wrapMode	present	int32
+field	3	filterMode	present	int32
+codec	VideoTexture	@dcl/ecs/dist/components/generated/pb/decentraland/common/texture.gen.js	263
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.videoPlayerEntity!==0&&L1.uint32(8).uint32(L0.videoPlayerEntity),L0.wrapMode!==void 0&&L1.uint32(16).int32(L0.wrapMode),L0.filterMode!==void 0&&L1.uint32(24).int32(L0.filterMode),L1}
+field	1	videoPlayerEntity	default	uint32
+field	2	wrapMode	present	int32
+field	3	filterMode	present	int32
+codec	TextureUnion	@dcl/ecs/dist/components/generated/pb/decentraland/common/texture.gen.js	355
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.tex?.$case){case`texture`:F1.encode(L0.tex.texture,L1.uint32(10).fork()).ldelim();break;case`avatarTexture`:F2.encode(L0.tex.avatarTexture,L1.uint32(18).fork()).ldelim();break;case`videoTexture`:F3.encode(L0.tex.videoTexture,L1.uint32(26).fork()).ldelim();break}return L1}
+field	1	tex.texture	oneof	@31
+field	2	tex.avatarTexture	oneof	@32
+field	3	tex.videoTexture	oneof	@33
+codec	PBMaterial	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/material.gen.js	254
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.material?.$case){case`unlit`:F1.encode(L0.material.unlit,L1.uint32(10).fork()).ldelim();break;case`pbr`:F2.encode(L0.material.pbr,L1.uint32(18).fork()).ldelim();break}return L1}
+field	1	material.unlit	oneof	@36
+field	2	material.pbr	oneof	@37
+codec	PBMaterial_UnlitMaterial	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/material.gen.js	455
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.texture!==void 0&&F1.encode(L0.texture,L1.uint32(10).fork()).ldelim(),L0.alphaTest!==void 0&&L1.uint32(21).float(L0.alphaTest),L0.castShadows!==void 0&&L1.uint32(24).bool(L0.castShadows),L0.diffuseColor!==void 0&&F2.encode(L0.diffuseColor,L1.uint32(34).fork()).ldelim(),L0.alphaTexture!==void 0&&F1.encode(L0.alphaTexture,L1.uint32(42).fork()).ldelim(),L1}
+field	1	texture	present	@34
+field	2	alphaTest	present	float
+field	3	castShadows	present	bool
+field	4	diffuseColor	present	@10
+field	5	alphaTexture	present	@34
+codec	PBMaterial_PbrMaterial	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/material.gen.js	1271
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.texture!==void 0&&F1.encode(L0.texture,L1.uint32(10).fork()).ldelim(),L0.alphaTest!==void 0&&L1.uint32(21).float(L0.alphaTest),L0.castShadows!==void 0&&L1.uint32(24).bool(L0.castShadows),L0.alphaTexture!==void 0&&F1.encode(L0.alphaTexture,L1.uint32(34).fork()).ldelim(),L0.emissiveTexture!==void 0&&F1.encode(L0.emissiveTexture,L1.uint32(42).fork()).ldelim(),L0.bumpTexture!==void 0&&F1.encode(L0.bumpTexture,L1.uint32(50).fork()).ldelim(),L0.albedoColor!==void 0&&F2.encode(L0.albedoColor,L1.uint32(58).fork()).ldelim(),L0.emissiveColor!==void 0&&F3.encode(L0.emissiveColor,L1.uint32(66).fork()).ldelim(),L0.reflectivityColor!==void 0&&F3.encode(L0.reflectivityColor,L1.uint32(74).fork()).ldelim(),L0.transparencyMode!==void 0&&L1.uint32(80).int32(L0.transparencyMode),L0.metallic!==void 0&&L1.uint32(93).float(L0.metallic),L0.roughness!==void 0&&L1.uint32(101).float(L0.roughness),L0.specularIntensity!==void 0&&L1.uint32(117).float(L0.specularIntensity),L0.emissiveIntensity!==void 0&&L1.uint32(125).float(L0.emissiveIntensity),L0.directIntensity!==void 0&&L1.uint32(133).float(L0.directIntensity),L1}
+field	1	texture	present	@34
+field	2	alphaTest	present	float
+field	3	castShadows	present	bool
+field	4	alphaTexture	present	@34
+field	5	emissiveTexture	present	@34
+field	6	bumpTexture	present	@34
+field	7	albedoColor	present	@10
+field	8	emissiveColor	present	@9
+field	9	reflectivityColor	present	@9
+field	10	transparencyMode	present	int32
+field	11	metallic	present	float
+field	12	roughness	present	float
+field	14	specularIntensity	present	float
+field	15	emissiveIntensity	present	float
+field	16	directIntensity	present	float
+codec	PBGltfNodeModifiers	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/gltf_node_modifiers.gen.js	144
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.modifiers)F1.encode(L2,L1.uint32(10).fork()).ldelim();return L1}
+field	1	modifiers	repeated	@39
+codec	PBGltfNodeModifiers_GltfNodeModifier	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/gltf_node_modifiers.gen.js	262
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.path!==``&&L1.uint32(10).string(L0.path),L0.castShadows!==void 0&&L1.uint32(16).bool(L0.castShadows),L0.material!==void 0&&F1.encode(L0.material,L1.uint32(26).fork()).ldelim(),L1}
+field	1	path	default	string
+field	2	castShadows	present	bool
+field	3	material	present	@35
+codec	PBInputModifier	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/input_modifier.gen.js	173
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.mode?.$case){case`standard`:F1.encode(L0.mode.standard,L1.uint32(10).fork()).ldelim();break}return L1}
+field	1	mode.standard	oneof	@41
+codec	PBInputModifier_StandardInput	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/input_modifier.gen.js	604
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.disableAll!==void 0&&L1.uint32(8).bool(L0.disableAll),L0.disableWalk!==void 0&&L1.uint32(16).bool(L0.disableWalk),L0.disableJog!==void 0&&L1.uint32(24).bool(L0.disableJog),L0.disableRun!==void 0&&L1.uint32(32).bool(L0.disableRun),L0.disableJump!==void 0&&L1.uint32(40).bool(L0.disableJump),L0.disableEmote!==void 0&&L1.uint32(48).bool(L0.disableEmote),L0.disableDoubleJump!==void 0&&L1.uint32(56).bool(L0.disableDoubleJump),L0.disableGliding!==void 0&&L1.uint32(64).bool(L0.disableGliding),L1}
+field	1	disableAll	present	bool
+field	2	disableWalk	present	bool
+field	3	disableJog	present	bool
+field	4	disableRun	present	bool
+field	5	disableJump	present	bool
+field	6	disableEmote	present	bool
+field	7	disableDoubleJump	present	bool
+field	8	disableGliding	present	bool
+codec	PBLightSource	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/light_source.gen.js	651
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.active!==void 0&&L1.uint32(8).bool(L0.active),L0.color!==void 0&&F1.encode(L0.color,L1.uint32(18).fork()).ldelim(),L0.intensity!==void 0&&L1.uint32(29).float(L0.intensity),L0.range!==void 0&&L1.uint32(37).float(L0.range),L0.shadow!==void 0&&L1.uint32(40).bool(L0.shadow),L0.shadowMaskTexture!==void 0&&F2.encode(L0.shadowMaskTexture,L1.uint32(50).fork()).ldelim(),L0.type?.$case){case`point`:F3.encode(L0.type.point,L1.uint32(58).fork()).ldelim();break;case`spot`:F4.encode(L0.type.spot,L1.uint32(66).fork()).ldelim();break}return L1}
+field	1	active	present	bool
+field	2	color	present	@9
+field	3	intensity	present	float
+field	4	range	present	float
+field	5	shadow	present	bool
+field	6	shadowMaskTexture	present	@34
+field	7	type.point	oneof	@43
+field	8	type.spot	oneof	@44
+codec	PBLightSource_Point	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/light_source.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBLightSource_Spot	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/light_source.gen.js	193
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.innerAngle!==void 0&&L1.uint32(77).float(L0.innerAngle),L0.outerAngle!==void 0&&L1.uint32(85).float(L0.outerAngle),L1}
+field	9	innerAngle	present	float
+field	10	outerAngle	present	float
+codec	PBMainCamera	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/main_camera.gen.js	146
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.virtualCameraEntity!==void 0&&L1.uint32(8).uint32(L0.virtualCameraEntity),L1}
+field	1	virtualCameraEntity	present	uint32
+codec	PBMeshCollider	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_collider.gen.js	479
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.collisionMask!==void 0&&L1.uint32(8).uint32(L0.collisionMask),L0.mesh?.$case){case`box`:F1.encode(L0.mesh.box,L1.uint32(18).fork()).ldelim();break;case`sphere`:F2.encode(L0.mesh.sphere,L1.uint32(26).fork()).ldelim();break;case`cylinder`:F3.encode(L0.mesh.cylinder,L1.uint32(34).fork()).ldelim();break;case`plane`:F4.encode(L0.mesh.plane,L1.uint32(42).fork()).ldelim();break}return L1}
+field	1	collisionMask	present	uint32
+field	2	mesh.box	oneof	@47
+field	3	mesh.sphere	oneof	@50
+field	4	mesh.cylinder	oneof	@48
+field	5	mesh.plane	oneof	@49
+codec	PBMeshCollider_BoxMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_collider.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBMeshCollider_CylinderMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_collider.gen.js	195
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.radiusTop!==void 0&&L1.uint32(13).float(L0.radiusTop),L0.radiusBottom!==void 0&&L1.uint32(21).float(L0.radiusBottom),L1}
+field	1	radiusTop	present	float
+field	2	radiusBottom	present	float
+codec	PBMeshCollider_PlaneMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_collider.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBMeshCollider_SphereMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_collider.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBMeshRenderer	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_renderer.gen.js	408
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.mesh?.$case){case`box`:F1.encode(L0.mesh.box,L1.uint32(10).fork()).ldelim();break;case`sphere`:F2.encode(L0.mesh.sphere,L1.uint32(18).fork()).ldelim();break;case`cylinder`:F3.encode(L0.mesh.cylinder,L1.uint32(26).fork()).ldelim();break;case`plane`:F4.encode(L0.mesh.plane,L1.uint32(34).fork()).ldelim();break}return L1}
+field	1	mesh.box	oneof	@52
+field	2	mesh.sphere	oneof	@55
+field	3	mesh.cylinder	oneof	@53
+field	4	mesh.plane	oneof	@54
+codec	PBMeshRenderer_BoxMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_renderer.gen.js	142
+Dfunction(L0,L1=F0.default.Writer.create()){L1.uint32(10).fork();for(let L2 of L0.uvs)L1.float(L2);return L1.ldelim(),L1}
+field	1	uvs	packed	float
+codec	PBMeshRenderer_CylinderMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_renderer.gen.js	195
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.radiusTop!==void 0&&L1.uint32(13).float(L0.radiusTop),L0.radiusBottom!==void 0&&L1.uint32(21).float(L0.radiusBottom),L1}
+field	1	radiusTop	present	float
+field	2	radiusBottom	present	float
+codec	PBMeshRenderer_PlaneMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_renderer.gen.js	142
+Dfunction(L0,L1=F0.default.Writer.create()){L1.uint32(10).fork();for(let L2 of L0.uvs)L1.float(L2);return L1.ldelim(),L1}
+field	1	uvs	packed	float
+codec	PBMeshRenderer_SphereMesh	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/mesh_renderer.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBNftShape	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/nft_shape.gen.js	243
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.urn!==``&&L1.uint32(10).string(L0.urn),L0.style!==void 0&&L1.uint32(16).int32(L0.style),L0.color!==void 0&&F1.encode(L0.color,L1.uint32(26).fork()).ldelim(),L1}
+field	1	urn	default	string
+field	2	style	present	int32
+field	3	color	present	@9
+codec	FloatRange	@dcl/ecs/dist/components/generated/pb/decentraland/common/floats.gen.js	159
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.start!==0&&L1.uint32(13).float(L0.start),L0.end!==0&&L1.uint32(21).float(L0.end),L1}
+field	1	start	default	float
+field	2	end	default	float
+codec	PBParticleSystem	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	2291
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.active!==void 0&&L1.uint32(8).bool(L0.active),L0.rate!==void 0&&L1.uint32(21).float(L0.rate),L0.maxParticles!==void 0&&L1.uint32(24).uint32(L0.maxParticles),L0.lifetime!==void 0&&L1.uint32(37).float(L0.lifetime),L0.gravity!==void 0&&L1.uint32(45).float(L0.gravity),L0.additionalForce!==void 0&&F1.encode(L0.additionalForce,L1.uint32(50).fork()).ldelim(),L0.initialSize!==void 0&&F2.encode(L0.initialSize,L1.uint32(58).fork()).ldelim(),L0.sizeOverTime!==void 0&&F2.encode(L0.sizeOverTime,L1.uint32(66).fork()).ldelim(),L0.initialRotation!==void 0&&F3.encode(L0.initialRotation,L1.uint32(74).fork()).ldelim(),L0.rotationOverTime!==void 0&&F3.encode(L0.rotationOverTime,L1.uint32(82).fork()).ldelim(),L0.faceTravelDirection!==void 0&&L1.uint32(224).bool(L0.faceTravelDirection),L0.initialColor!==void 0&&F4.encode(L0.initialColor,L1.uint32(90).fork()).ldelim(),L0.colorOverTime!==void 0&&F4.encode(L0.colorOverTime,L1.uint32(98).fork()).ldelim(),L0.initialVelocitySpeed!==void 0&&F2.encode(L0.initialVelocitySpeed,L1.uint32(106).fork()).ldelim(),L0.texture!==void 0&&F5.encode(L0.texture,L1.uint32(114).fork()).ldelim(),L0.blendMode!==void 0&&L1.uint32(120).int32(L0.blendMode),L0.billboard!==void 0&&L1.uint32(128).bool(L0.billboard),L0.spriteSheet!==void 0&&F6.encode(L0.spriteSheet,L1.uint32(138).fork()).ldelim(),L0.shape?.$case){case`point`:F7.encode(L0.shape.point,L1.uint32(146).fork()).ldelim();break;case`sphere`:F8.encode(L0.shape.sphere,L1.uint32(154).fork()).ldelim();break;case`cone`:F9.encode(L0.shape.cone,L1.uint32(162).fork()).ldelim();break;case`box`:F10.encode(L0.shape.box,L1.uint32(170).fork()).ldelim();break}return L0.loop!==void 0&&L1.uint32(192).bool(L0.loop),L0.prewarm!==void 0&&L1.uint32(200).bool(L0.prewarm),L0.simulationSpace!==void 0&&L1.uint32(216).int32(L0.simulationSpace),L0.limitVelocity!==void 0&&F11.encode(L0.limitVelocity,L1.uint32(210).fork()).ldelim(),L0.playbackState!==void 0&&L1.uint32(176).int32(L0.playbackState),L0.bursts!==void 0&&F12.encode(L0.bursts,L1.uint32(234).fork()).ldelim(),L1}
+field	1	active	present	bool
+field	2	rate	present	float
+field	3	maxParticles	present	uint32
+field	4	lifetime	present	float
+field	5	gravity	present	float
+field	6	additionalForce	present	@17
+field	7	initialSize	present	@57
+field	8	sizeOverTime	present	@57
+field	9	initialRotation	present	@19
+field	10	rotationOverTime	present	@19
+field	28	faceTravelDirection	present	bool
+field	11	initialColor	present	@11
+field	12	colorOverTime	present	@11
+field	13	initialVelocitySpeed	present	@57
+field	14	texture	present	@31
+field	15	blendMode	present	int32
+field	16	billboard	present	bool
+field	17	spriteSheet	present	@59
+field	18	shape.point	oneof	@61
+field	19	shape.sphere	oneof	@62
+field	20	shape.cone	oneof	@63
+field	21	shape.box	oneof	@64
+field	24	loop	present	bool
+field	25	prewarm	present	bool
+field	27	simulationSpace	present	int32
+field	26	limitVelocity	present	@60
+field	22	playbackState	present	int32
+field	29	bursts	present	@65
+codec	PBParticleSystem_SpriteSheetAnimation	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	243
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.tilesX!==0&&L1.uint32(8).uint32(L0.tilesX),L0.tilesY!==0&&L1.uint32(16).uint32(L0.tilesY),L0.framesPerSecond!==void 0&&L1.uint32(29).float(L0.framesPerSecond),L1}
+field	1	tilesX	default	uint32
+field	2	tilesY	default	uint32
+field	3	framesPerSecond	present	float
+codec	PBParticleSystem_LimitVelocity	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	170
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.speed!==0&&L1.uint32(13).float(L0.speed),L0.dampen!==void 0&&L1.uint32(21).float(L0.dampen),L1}
+field	1	speed	default	float
+field	2	dampen	present	float
+codec	PBParticleSystem_Point	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	63
+Dfunction(L0,L1=F0.default.Writer.create()){return L1}
+codec	PBParticleSystem_Sphere	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	120
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.radius!==void 0&&L1.uint32(13).float(L0.radius),L1}
+field	1	radius	present	float
+codec	PBParticleSystem_Cone	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	175
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.angle!==void 0&&L1.uint32(13).float(L0.angle),L0.radius!==void 0&&L1.uint32(21).float(L0.radius),L1}
+field	1	angle	present	float
+field	2	radius	present	float
+codec	PBParticleSystem_Box	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	138
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.size!==void 0&&F1.encode(L0.size,L1.uint32(10).fork()).ldelim(),L1}
+field	1	size	present	@17
+codec	PBParticleSystem_BurstConfiguration	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	141
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.values)F1.encode(L2,L1.uint32(10).fork()).ldelim();return L1}
+field	1	values	repeated	@66
+codec	PBParticleSystem_Burst	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/particle_system.gen.js	347
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.time!==0&&L1.uint32(13).float(L0.time),L0.count!==0&&L1.uint32(16).uint32(L0.count),L0.cycles!==void 0&&L1.uint32(24).int32(L0.cycles),L0.interval!==void 0&&L1.uint32(37).float(L0.interval),L0.probability!==void 0&&L1.uint32(45).float(L0.probability),L1}
+field	1	time	default	float
+field	2	count	default	uint32
+field	3	cycles	present	int32
+field	4	interval	present	float
+field	5	probability	present	float
+codec	PBPhysicsCombinedForce	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/physics_combined_force.gen.js	142
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.vector!==void 0&&F1.encode(L0.vector,L1.uint32(10).fork()).ldelim(),L1}
+field	1	vector	present	@17
+codec	PBPhysicsCombinedImpulse	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/physics_combined_impulse.gen.js	197
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.vector!==void 0&&F1.encode(L0.vector,L1.uint32(10).fork()).ldelim(),L0.eventId!==0&&L1.uint32(16).uint32(L0.eventId),L1}
+field	1	vector	present	@17
+field	2	eventId	default	uint32
+codec	PBPlayerIdentityData	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/player_identity_data.gen.js	173
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.address!==``&&L1.uint32(10).string(L0.address),L0.isGuest===!0&&L1.uint32(24).bool(L0.isGuest),L1}
+field	1	address	default	string
+field	3	isGuest	default	bool
+codec	PBPointerEvents	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/pointer_events.gen.js	148
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.pointerEvents)F1.encode(L2,L1.uint32(10).fork()).ldelim();return L1}
+field	1	pointerEvents	repeated	@72
+codec	PBPointerEvents_Info	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/pointer_events.gen.js	529
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.button!==void 0&&L1.uint32(8).int32(L0.button),L0.hoverText!==void 0&&L1.uint32(18).string(L0.hoverText),L0.maxDistance!==void 0&&L1.uint32(29).float(L0.maxDistance),L0.showFeedback!==void 0&&L1.uint32(32).bool(L0.showFeedback),L0.showHighlight!==void 0&&L1.uint32(40).bool(L0.showHighlight),L0.maxPlayerDistance!==void 0&&L1.uint32(53).float(L0.maxPlayerDistance),L0.priority!==void 0&&L1.uint32(56).uint32(L0.priority),L1}
+field	1	button	present	int32
+field	2	hoverText	present	string
+field	3	maxDistance	present	float
+field	4	showFeedback	present	bool
+field	5	showHighlight	present	bool
+field	6	maxPlayerDistance	present	float
+field	7	priority	present	uint32
+codec	PBPointerEvents_Entry	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/pointer_events.gen.js	280
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.eventType!==0&&L1.uint32(8).int32(L0.eventType),L0.eventInfo!==void 0&&F1.encode(L0.eventInfo,L1.uint32(18).fork()).ldelim(),L0.interactionType!==void 0&&L1.uint32(24).int32(L0.interactionType),L1}
+field	1	eventType	default	int32
+field	2	eventInfo	present	@71
+field	3	interactionType	present	int32
+codec	RaycastHit	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/common/raycast_hit.gen.js	583
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.position!==void 0&&F1.encode(L0.position,L1.uint32(10).fork()).ldelim(),L0.globalOrigin!==void 0&&F1.encode(L0.globalOrigin,L1.uint32(18).fork()).ldelim(),L0.direction!==void 0&&F1.encode(L0.direction,L1.uint32(26).fork()).ldelim(),L0.normalHit!==void 0&&F1.encode(L0.normalHit,L1.uint32(34).fork()).ldelim(),L0.length!==0&&L1.uint32(45).float(L0.length),L0.meshName!==void 0&&L1.uint32(50).string(L0.meshName),L0.entityId!==void 0&&L1.uint32(56).uint32(L0.entityId),L1}
+field	1	position	present	@17
+field	2	globalOrigin	present	@17
+field	3	direction	present	@17
+field	4	normalHit	present	@17
+field	5	length	default	float
+field	6	meshName	present	string
+field	7	entityId	present	uint32
+codec	PBPointerEventsResult	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/pointer_events_result.gen.js	414
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.button!==0&&L1.uint32(8).int32(L0.button),L0.hit!==void 0&&F1.encode(L0.hit,L1.uint32(18).fork()).ldelim(),L0.state!==0&&L1.uint32(32).int32(L0.state),L0.timestamp!==0&&L1.uint32(40).uint32(L0.timestamp),L0.analog!==void 0&&L1.uint32(53).float(L0.analog),L0.tickNumber!==0&&L1.uint32(56).uint32(L0.tickNumber),L1}
+field	1	button	default	int32
+field	2	hit	present	@73
+field	4	state	default	int32
+field	5	timestamp	default	uint32
+field	6	analog	present	float
+field	7	tickNumber	default	uint32
+codec	PBPointerLock	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/pointer_lock.gen.js	132
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.isPointerLocked===!0&&L1.uint32(8).bool(L0.isPointerLocked),L1}
+field	1	isPointerLocked	default	bool
+codec	PBPrimaryPointerInfo	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/primary_pointer_info.gen.js	420
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.pointerType!==void 0&&L1.uint32(8).int32(L0.pointerType),L0.screenCoordinates!==void 0&&F1.encode(L0.screenCoordinates,L1.uint32(18).fork()).ldelim(),L0.screenDelta!==void 0&&F1.encode(L0.screenDelta,L1.uint32(26).fork()).ldelim(),L0.worldRayDirection!==void 0&&F2.encode(L0.worldRayDirection,L1.uint32(34).fork()).ldelim(),L1}
+field	1	pointerType	present	int32
+field	2	screenCoordinates	present	@18
+field	3	screenDelta	present	@18
+field	4	worldRayDirection	present	@17
+codec	PBRaycast	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/raycast.gen.js	884
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.timestamp!==void 0&&L1.uint32(8).uint32(L0.timestamp),L0.originOffset!==void 0&&F1.encode(L0.originOffset,L1.uint32(18).fork()).ldelim(),L0.direction?.$case){case`localDirection`:F1.encode(L0.direction.localDirection,L1.uint32(50).fork()).ldelim();break;case`globalDirection`:F1.encode(L0.direction.globalDirection,L1.uint32(26).fork()).ldelim();break;case`globalTarget`:F1.encode(L0.direction.globalTarget,L1.uint32(58).fork()).ldelim();break;case`targetEntity`:L1.uint32(80).uint32(L0.direction.targetEntity);break}return L0.maxDistance!==0&&L1.uint32(37).float(L0.maxDistance),L0.queryType!==0&&L1.uint32(40).int32(L0.queryType),L0.continuous!==void 0&&L1.uint32(64).bool(L0.continuous),L0.collisionMask!==void 0&&L1.uint32(72).uint32(L0.collisionMask),L1}
+field	1	timestamp	present	uint32
+field	2	originOffset	present	@17
+field	6	direction.localDirection	oneof	@17
+field	3	direction.globalDirection	oneof	@17
+field	7	direction.globalTarget	oneof	@17
+field	10	direction.targetEntity	oneof	uint32
+field	4	maxDistance	default	float
+field	5	queryType	default	int32
+field	8	continuous	present	bool
+field	9	collisionMask	present	uint32
+codec	PBRaycastResult	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/raycast_result.gen.js	439
+Dfunction(L0,L1=F0.default.Writer.create()){L0.timestamp!==void 0&&L1.uint32(8).uint32(L0.timestamp),L0.globalOrigin!==void 0&&F1.encode(L0.globalOrigin,L1.uint32(18).fork()).ldelim(),L0.direction!==void 0&&F1.encode(L0.direction,L1.uint32(26).fork()).ldelim();for(let L2 of L0.hits)F2.encode(L2,L1.uint32(34).fork()).ldelim();return L0.tickNumber!==0&&L1.uint32(40).uint32(L0.tickNumber),L1}
+field	1	timestamp	present	uint32
+field	2	globalOrigin	present	@17
+field	3	direction	present	@17
+field	4	hits	repeated	@73
+field	5	tickNumber	default	uint32
+codec	PBRealmInfo	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/realm_info.gen.js	499
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.baseUrl!==``&&L1.uint32(10).string(L0.baseUrl),L0.realmName!==``&&L1.uint32(18).string(L0.realmName),L0.networkId!==0&&L1.uint32(24).int32(L0.networkId),L0.commsAdapter!==``&&L1.uint32(34).string(L0.commsAdapter),L0.isPreview===!0&&L1.uint32(40).bool(L0.isPreview),L0.room!==void 0&&L1.uint32(50).string(L0.room),L0.isConnectedSceneRoom!==void 0&&L1.uint32(56).bool(L0.isConnectedSceneRoom),L1}
+field	1	baseUrl	default	string
+field	2	realmName	default	string
+field	3	networkId	default	int32
+field	4	commsAdapter	default	string
+field	5	isPreview	default	bool
+field	6	room	present	string
+field	7	isConnectedSceneRoom	present	bool
+codec	PBSkyboxTime	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/skybox_time.gen.js	194
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.fixedTime!==0&&L1.uint32(8).uint32(L0.fixedTime),L0.transitionMode!==void 0&&L1.uint32(16).int32(L0.transitionMode),L1}
+field	1	fixedTime	default	uint32
+field	2	transitionMode	present	int32
+codec	PBTextShape	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/text_shape.gen.js	1491
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.text!==``&&L1.uint32(10).string(L0.text),L0.font!==void 0&&L1.uint32(16).int32(L0.font),L0.fontSize!==void 0&&L1.uint32(29).float(L0.fontSize),L0.fontAutoSize!==void 0&&L1.uint32(32).bool(L0.fontAutoSize),L0.textAlign!==void 0&&L1.uint32(40).int32(L0.textAlign),L0.width!==void 0&&L1.uint32(53).float(L0.width),L0.height!==void 0&&L1.uint32(61).float(L0.height),L0.paddingTop!==void 0&&L1.uint32(69).float(L0.paddingTop),L0.paddingRight!==void 0&&L1.uint32(77).float(L0.paddingRight),L0.paddingBottom!==void 0&&L1.uint32(85).float(L0.paddingBottom),L0.paddingLeft!==void 0&&L1.uint32(93).float(L0.paddingLeft),L0.lineSpacing!==void 0&&L1.uint32(101).float(L0.lineSpacing),L0.lineCount!==void 0&&L1.uint32(104).int32(L0.lineCount),L0.textWrapping!==void 0&&L1.uint32(112).bool(L0.textWrapping),L0.shadowBlur!==void 0&&L1.uint32(125).float(L0.shadowBlur),L0.shadowOffsetX!==void 0&&L1.uint32(133).float(L0.shadowOffsetX),L0.shadowOffsetY!==void 0&&L1.uint32(141).float(L0.shadowOffsetY),L0.outlineWidth!==void 0&&L1.uint32(149).float(L0.outlineWidth),L0.shadowColor!==void 0&&F1.encode(L0.shadowColor,L1.uint32(154).fork()).ldelim(),L0.outlineColor!==void 0&&F1.encode(L0.outlineColor,L1.uint32(162).fork()).ldelim(),L0.textColor!==void 0&&F2.encode(L0.textColor,L1.uint32(170).fork()).ldelim(),L1}
+field	1	text	default	string
+field	2	font	present	int32
+field	3	fontSize	present	float
+field	4	fontAutoSize	present	bool
+field	5	textAlign	present	int32
+field	6	width	present	float
+field	7	height	present	float
+field	8	paddingTop	present	float
+field	9	paddingRight	present	float
+field	10	paddingBottom	present	float
+field	11	paddingLeft	present	float
+field	12	lineSpacing	present	float
+field	13	lineCount	present	int32
+field	14	textWrapping	present	bool
+field	15	shadowBlur	present	float
+field	16	shadowOffsetX	present	float
+field	17	shadowOffsetY	present	float
+field	18	outlineWidth	present	float
+field	19	shadowColor	present	@9
+field	20	outlineColor	present	@9
+field	21	textColor	present	@10
+codec	PBTouchScreenControls	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/touch_screen_controls.gen.js	341
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.touchInputs)F1.encode(L2,L1.uint32(10).fork()).ldelim();return L0.mainAction!==void 0&&L1.uint32(16).int32(L0.mainAction),L0.hideJoystick===!0&&L1.uint32(24).bool(L0.hideJoystick),L0.hideCrosshair===!0&&L1.uint32(32).bool(L0.hideCrosshair),L1}
+field	1	touchInputs	repeated	@83
+field	2	mainAction	present	int32
+field	3	hideJoystick	default	bool
+field	4	hideCrosshair	default	bool
+codec	PBTouchScreenControls_TouchInput	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/touch_screen_controls.gen.js	247
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.inputAction!==0&&L1.uint32(8).int32(L0.inputAction),L0.hide===!0&&L1.uint32(16).bool(L0.hide),L0.icon!==void 0&&F1.encode(L0.icon,L1.uint32(26).fork()).ldelim(),L1}
+field	1	inputAction	default	int32
+field	2	hide	default	bool
+field	3	icon	present	@34
+codec	PBTriggerArea	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/trigger_area.gen.js	187
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.mesh!==void 0&&L1.uint32(8).int32(L0.mesh),L0.collisionMask!==void 0&&L1.uint32(16).uint32(L0.collisionMask),L1}
+field	1	mesh	present	int32
+field	2	collisionMask	present	uint32
+codec	PBTriggerAreaResult	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/trigger_area_result.gen.js	557
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.triggeredEntity!==0&&L1.uint32(8).uint32(L0.triggeredEntity),L0.triggeredEntityPosition!==void 0&&F1.encode(L0.triggeredEntityPosition,L1.uint32(18).fork()).ldelim(),L0.triggeredEntityRotation!==void 0&&F2.encode(L0.triggeredEntityRotation,L1.uint32(26).fork()).ldelim(),L0.eventType!==0&&L1.uint32(32).int32(L0.eventType),L0.timestamp!==0&&L1.uint32(40).uint32(L0.timestamp),L0.trigger!==void 0&&F3.encode(L0.trigger,L1.uint32(50).fork()).ldelim(),L1}
+field	1	triggeredEntity	default	uint32
+field	2	triggeredEntityPosition	present	@17
+field	3	triggeredEntityRotation	present	@19
+field	4	eventType	default	int32
+field	5	timestamp	default	uint32
+field	6	trigger	present	@86
+codec	PBTriggerAreaResult_Trigger	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/trigger_area_result.gen.js	411
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.entity!==0&&L1.uint32(8).uint32(L0.entity),L0.layers!==0&&L1.uint32(16).uint32(L0.layers),L0.position!==void 0&&F1.encode(L0.position,L1.uint32(26).fork()).ldelim(),L0.rotation!==void 0&&F2.encode(L0.rotation,L1.uint32(34).fork()).ldelim(),L0.scale!==void 0&&F1.encode(L0.scale,L1.uint32(42).fork()).ldelim(),L1}
+field	1	entity	default	uint32
+field	2	layers	default	uint32
+field	3	position	present	@17
+field	4	rotation	present	@19
+field	5	scale	present	@17
+codec	PBTween	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	1073
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.duration!==0&&L1.uint32(13).float(L0.duration),L0.easingFunction!==0&&L1.uint32(16).int32(L0.easingFunction),L0.mode?.$case){case`move`:F1.encode(L0.mode.move,L1.uint32(26).fork()).ldelim();break;case`rotate`:F2.encode(L0.mode.rotate,L1.uint32(34).fork()).ldelim();break;case`scale`:F3.encode(L0.mode.scale,L1.uint32(42).fork()).ldelim();break;case`textureMove`:F4.encode(L0.mode.textureMove,L1.uint32(66).fork()).ldelim();break;case`rotateContinuous`:F5.encode(L0.mode.rotateContinuous,L1.uint32(74).fork()).ldelim();break;case`moveContinuous`:F6.encode(L0.mode.moveContinuous,L1.uint32(82).fork()).ldelim();break;case`textureMoveContinuous`:F7.encode(L0.mode.textureMoveContinuous,L1.uint32(90).fork()).ldelim();break;case`moveRotateScale`:F8.encode(L0.mode.moveRotateScale,L1.uint32(98).fork()).ldelim();break}return L0.playing!==void 0&&L1.uint32(48).bool(L0.playing),L0.currentTime!==void 0&&L1.uint32(61).float(L0.currentTime),L1}
+field	1	duration	default	float
+field	2	easingFunction	default	int32
+field	3	mode.move	oneof	@88
+field	4	mode.rotate	oneof	@89
+field	5	mode.scale	oneof	@90
+field	8	mode.textureMove	oneof	@92
+field	9	mode.rotateContinuous	oneof	@93
+field	10	mode.moveContinuous	oneof	@94
+field	11	mode.textureMoveContinuous	oneof	@95
+field	12	mode.moveRotateScale	oneof	@91
+field	6	playing	present	bool
+field	7	currentTime	present	float
+codec	Move	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	283
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.start!==void 0&&F1.encode(L0.start,L1.uint32(10).fork()).ldelim(),L0.end!==void 0&&F1.encode(L0.end,L1.uint32(18).fork()).ldelim(),L0.faceDirection!==void 0&&L1.uint32(24).bool(L0.faceDirection),L1}
+field	1	start	present	@17
+field	2	end	present	@17
+field	3	faceDirection	present	bool
+codec	Rotate	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	213
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.start!==void 0&&F1.encode(L0.start,L1.uint32(10).fork()).ldelim(),L0.end!==void 0&&F1.encode(L0.end,L1.uint32(18).fork()).ldelim(),L1}
+field	1	start	present	@19
+field	2	end	present	@19
+codec	Scale	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	213
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.start!==void 0&&F1.encode(L0.start,L1.uint32(10).fork()).ldelim(),L0.end!==void 0&&F1.encode(L0.end,L1.uint32(18).fork()).ldelim(),L1}
+field	1	start	present	@17
+field	2	end	present	@17
+codec	MoveRotateScale	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	597
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.positionStart!==void 0&&F1.encode(L0.positionStart,L1.uint32(10).fork()).ldelim(),L0.positionEnd!==void 0&&F1.encode(L0.positionEnd,L1.uint32(18).fork()).ldelim(),L0.rotationStart!==void 0&&F2.encode(L0.rotationStart,L1.uint32(26).fork()).ldelim(),L0.rotationEnd!==void 0&&F2.encode(L0.rotationEnd,L1.uint32(34).fork()).ldelim(),L0.scaleStart!==void 0&&F1.encode(L0.scaleStart,L1.uint32(42).fork()).ldelim(),L0.scaleEnd!==void 0&&F1.encode(L0.scaleEnd,L1.uint32(50).fork()).ldelim(),L1}
+field	1	positionStart	present	@17
+field	2	positionEnd	present	@17
+field	3	rotationStart	present	@19
+field	4	rotationEnd	present	@19
+field	5	scaleStart	present	@17
+field	6	scaleEnd	present	@17
+codec	TextureMove	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	282
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.start!==void 0&&F1.encode(L0.start,L1.uint32(10).fork()).ldelim(),L0.end!==void 0&&F1.encode(L0.end,L1.uint32(18).fork()).ldelim(),L0.movementType!==void 0&&L1.uint32(24).int32(L0.movementType),L1}
+field	1	start	present	@18
+field	2	end	present	@18
+field	3	movementType	present	int32
+codec	RotateContinuous	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	198
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.direction!==void 0&&F1.encode(L0.direction,L1.uint32(10).fork()).ldelim(),L0.speed!==0&&L1.uint32(21).float(L0.speed),L1}
+field	1	direction	present	@19
+field	2	speed	default	float
+codec	MoveContinuous	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	198
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.direction!==void 0&&F1.encode(L0.direction,L1.uint32(10).fork()).ldelim(),L0.speed!==0&&L1.uint32(21).float(L0.speed),L1}
+field	1	direction	present	@17
+field	2	speed	default	float
+codec	TextureMoveContinuous	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween.gen.js	267
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.direction!==void 0&&F1.encode(L0.direction,L1.uint32(10).fork()).ldelim(),L0.speed!==0&&L1.uint32(21).float(L0.speed),L0.movementType!==void 0&&L1.uint32(24).int32(L0.movementType),L1}
+field	1	direction	present	@18
+field	2	speed	default	float
+field	3	movementType	present	int32
+codec	PBTweenSequence	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween_sequence.gen.js	196
+Dfunction(L0,L1=F0.default.Writer.create()){for(let L2 of L0.sequence)F1.encode(L2,L1.uint32(10).fork()).ldelim();return L0.loop!==void 0&&L1.uint32(16).int32(L0.loop),L1}
+field	1	sequence	repeated	@87
+field	2	loop	present	int32
+codec	PBTweenState	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/tween_state.gen.js	174
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.state!==0&&L1.uint32(8).int32(L0.state),L0.currentTime!==0&&L1.uint32(21).float(L0.currentTime),L1}
+field	1	state	default	int32
+field	2	currentTime	default	float
+codec	BorderRect	@dcl/ecs/dist/components/generated/pb/decentraland/common/border_rect.gen.js	259
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.top!==0&&L1.uint32(13).float(L0.top),L0.left!==0&&L1.uint32(21).float(L0.left),L0.right!==0&&L1.uint32(29).float(L0.right),L0.bottom!==0&&L1.uint32(37).float(L0.bottom),L1}
+field	1	top	default	float
+field	2	left	default	float
+field	3	right	default	float
+field	4	bottom	default	float
+codec	Rect	@dcl/ecs/dist/components/generated/pb/decentraland/common/border_rect.gen.js	249
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.x!==0&&L1.uint32(13).float(L0.x),L0.y!==0&&L1.uint32(21).float(L0.y),L0.width!==0&&L1.uint32(29).float(L0.width),L0.height!==0&&L1.uint32(37).float(L0.height),L1}
+field	1	x	default	float
+field	2	y	default	float
+field	3	width	default	float
+field	4	height	default	float
+codec	PBUiBackground	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_background.gen.js	455
+Dfunction(L0,L1=F0.default.Writer.create()){L0.color!==void 0&&F1.encode(L0.color,L1.uint32(10).fork()).ldelim(),L0.texture!==void 0&&F2.encode(L0.texture,L1.uint32(18).fork()).ldelim(),L0.textureMode!==0&&L1.uint32(24).int32(L0.textureMode),L0.textureSlices!==void 0&&F3.encode(L0.textureSlices,L1.uint32(34).fork()).ldelim(),L1.uint32(42).fork();for(let L2 of L0.uvs)L1.float(L2);return L1.ldelim(),L1}
+field	1	color	present	@10
+field	2	texture	present	@34
+field	3	textureMode	default	int32
+field	4	textureSlices	present	@98
+field	5	uvs	packed	float
+codec	PBUiCanvasInformation	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_canvas_information.gen.js	433
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.devicePixelRatio!==0&&L1.uint32(13).float(L0.devicePixelRatio),L0.width!==0&&L1.uint32(16).int32(L0.width),L0.height!==0&&L1.uint32(24).int32(L0.height),L0.interactableArea!==void 0&&F1.encode(L0.interactableArea,L1.uint32(34).fork()).ldelim(),L0.screenInsetArea!==void 0&&F1.encode(L0.screenInsetArea,L1.uint32(42).fork()).ldelim(),L1}
+field	1	devicePixelRatio	default	float
+field	2	width	default	int32
+field	3	height	default	int32
+field	4	interactableArea	present	@98
+field	5	screenInsetArea	present	@98
+codec	PBUiDropdown	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_dropdown.gen.js	629
+Dfunction(L0,L1=F0.default.Writer.create()){L0.acceptEmpty===!0&&L1.uint32(8).bool(L0.acceptEmpty),L0.emptyLabel!==void 0&&L1.uint32(18).string(L0.emptyLabel);for(let L2 of L0.options)L1.uint32(26).string(L2);return L0.selectedIndex!==void 0&&L1.uint32(32).int32(L0.selectedIndex),L0.disabled===!0&&L1.uint32(40).bool(L0.disabled),L0.color!==void 0&&F1.encode(L0.color,L1.uint32(50).fork()).ldelim(),L0.textAlign!==void 0&&L1.uint32(80).int32(L0.textAlign),L0.font!==void 0&&L1.uint32(88).int32(L0.font),L0.fontSize!==void 0&&L1.uint32(96).int32(L0.fontSize),L1}
+field	1	acceptEmpty	default	bool
+field	2	emptyLabel	present	string
+field	3	options	repeated	string
+field	4	selectedIndex	present	int32
+field	5	disabled	default	bool
+field	6	color	present	@10
+field	10	textAlign	present	int32
+field	11	font	present	int32
+field	12	fontSize	present	int32
+codec	PBUiDropdownResult	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_dropdown_result.gen.js	112
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.value!==0&&L1.uint32(8).int32(L0.value),L1}
+field	1	value	default	int32
+codec	PBUiInput	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_input.gen.js	593
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.placeholder!==``&&L1.uint32(10).string(L0.placeholder),L0.color!==void 0&&F1.encode(L0.color,L1.uint32(18).fork()).ldelim(),L0.placeholderColor!==void 0&&F1.encode(L0.placeholderColor,L1.uint32(26).fork()).ldelim(),L0.disabled===!0&&L1.uint32(32).bool(L0.disabled),L0.textAlign!==void 0&&L1.uint32(80).int32(L0.textAlign),L0.font!==void 0&&L1.uint32(88).int32(L0.font),L0.fontSize!==void 0&&L1.uint32(96).int32(L0.fontSize),L0.value!==void 0&&L1.uint32(106).string(L0.value),L1}
+field	1	placeholder	default	string
+field	2	color	present	@10
+field	3	placeholderColor	present	@10
+field	4	disabled	default	bool
+field	10	textAlign	present	int32
+field	11	font	present	int32
+field	12	fontSize	present	int32
+field	13	value	present	string
+codec	PBUiInputBinding	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_input_binding.gen.js	146
+Dfunction(L0,L1=F0.default.Writer.create()){L1.uint32(10).fork();for(let L2 of L0.actions)L1.int32(L2);return L1.ldelim(),L1}
+field	1	actions	packed	int32
+codec	PBUiInputResult	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_input_result.gen.js	175
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.value!==``&&L1.uint32(10).string(L0.value),L0.isSubmit!==void 0&&L1.uint32(16).bool(L0.isSubmit),L1}
+field	1	value	default	string
+field	2	isSubmit	present	bool
+codec	PBUiText	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_text.gen.js	430
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.value!==``&&L1.uint32(10).string(L0.value),L0.color!==void 0&&F1.encode(L0.color,L1.uint32(18).fork()).ldelim(),L0.textAlign!==void 0&&L1.uint32(24).int32(L0.textAlign),L0.font!==void 0&&L1.uint32(32).int32(L0.font),L0.fontSize!==void 0&&L1.uint32(40).int32(L0.fontSize),L0.textWrap!==void 0&&L1.uint32(48).int32(L0.textWrap),L1}
+field	1	value	default	string
+field	2	color	present	@10
+field	3	textAlign	present	int32
+field	4	font	present	int32
+field	5	fontSize	present	int32
+field	6	textWrap	present	int32
+codec	PBUiTransform	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/ui_transform.gen.js	5299
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.parent!==0&&L1.uint32(8).int32(L0.parent),L0.rightOf!==0&&L1.uint32(16).int32(L0.rightOf),L0.alignContent!==void 0&&L1.uint32(24).int32(L0.alignContent),L0.alignItems!==void 0&&L1.uint32(32).int32(L0.alignItems),L0.flexWrap!==void 0&&L1.uint32(40).int32(L0.flexWrap),L0.flexShrink!==void 0&&L1.uint32(53).float(L0.flexShrink),L0.positionType!==0&&L1.uint32(56).int32(L0.positionType),L0.alignSelf!==0&&L1.uint32(64).int32(L0.alignSelf),L0.flexDirection!==0&&L1.uint32(72).int32(L0.flexDirection),L0.justifyContent!==0&&L1.uint32(80).int32(L0.justifyContent),L0.overflow!==0&&L1.uint32(88).int32(L0.overflow),L0.display!==0&&L1.uint32(96).int32(L0.display),L0.flexBasisUnit!==0&&L1.uint32(104).int32(L0.flexBasisUnit),L0.flexBasis!==0&&L1.uint32(117).float(L0.flexBasis),L0.flexGrow!==0&&L1.uint32(125).float(L0.flexGrow),L0.widthUnit!==0&&L1.uint32(128).int32(L0.widthUnit),L0.width!==0&&L1.uint32(141).float(L0.width),L0.heightUnit!==0&&L1.uint32(144).int32(L0.heightUnit),L0.height!==0&&L1.uint32(157).float(L0.height),L0.minWidthUnit!==0&&L1.uint32(160).int32(L0.minWidthUnit),L0.minWidth!==0&&L1.uint32(173).float(L0.minWidth),L0.minHeightUnit!==0&&L1.uint32(176).int32(L0.minHeightUnit),L0.minHeight!==0&&L1.uint32(189).float(L0.minHeight),L0.maxWidthUnit!==0&&L1.uint32(192).int32(L0.maxWidthUnit),L0.maxWidth!==0&&L1.uint32(205).float(L0.maxWidth),L0.maxHeightUnit!==0&&L1.uint32(208).int32(L0.maxHeightUnit),L0.maxHeight!==0&&L1.uint32(221).float(L0.maxHeight),L0.positionLeftUnit!==0&&L1.uint32(224).int32(L0.positionLeftUnit),L0.positionLeft!==0&&L1.uint32(237).float(L0.positionLeft),L0.positionTopUnit!==0&&L1.uint32(240).int32(L0.positionTopUnit),L0.positionTop!==0&&L1.uint32(253).float(L0.positionTop),L0.positionRightUnit!==0&&L1.uint32(256).int32(L0.positionRightUnit),L0.positionRight!==0&&L1.uint32(269).float(L0.positionRight),L0.positionBottomUnit!==0&&L1.uint32(272).int32(L0.positionBottomUnit),L0.positionBottom!==0&&L1.uint32(285).float(L0.positionBottom),L0.marginLeftUnit!==0&&L1.uint32(288).int32(L0.marginLeftUnit),L0.marginLeft!==0&&L1.uint32(301).float(L0.marginLeft),L0.marginTopUnit!==0&&L1.uint32(304).int32(L0.marginTopUnit),L0.marginTop!==0&&L1.uint32(317).float(L0.marginTop),L0.marginRightUnit!==0&&L1.uint32(320).int32(L0.marginRightUnit),L0.marginRight!==0&&L1.uint32(333).float(L0.marginRight),L0.marginBottomUnit!==0&&L1.uint32(336).int32(L0.marginBottomUnit),L0.marginBottom!==0&&L1.uint32(349).float(L0.marginBottom),L0.paddingLeftUnit!==0&&L1.uint32(352).int32(L0.paddingLeftUnit),L0.paddingLeft!==0&&L1.uint32(365).float(L0.paddingLeft),L0.paddingTopUnit!==0&&L1.uint32(368).int32(L0.paddingTopUnit),L0.paddingTop!==0&&L1.uint32(381).float(L0.paddingTop),L0.paddingRightUnit!==0&&L1.uint32(384).int32(L0.paddingRightUnit),L0.paddingRight!==0&&L1.uint32(397).float(L0.paddingRight),L0.paddingBottomUnit!==0&&L1.uint32(400).int32(L0.paddingBottomUnit),L0.paddingBottom!==0&&L1.uint32(413).float(L0.paddingBottom),L0.pointerFilter!==void 0&&L1.uint32(416).int32(L0.pointerFilter),L0.borderLeftWidthUnit!==void 0&&L1.uint32(424).int32(L0.borderLeftWidthUnit),L0.borderLeftWidth!==void 0&&L1.uint32(437).float(L0.borderLeftWidth),L0.borderTopWidthUnit!==void 0&&L1.uint32(440).int32(L0.borderTopWidthUnit),L0.borderTopWidth!==void 0&&L1.uint32(453).float(L0.borderTopWidth),L0.borderRightWidthUnit!==void 0&&L1.uint32(456).int32(L0.borderRightWidthUnit),L0.borderRightWidth!==void 0&&L1.uint32(469).float(L0.borderRightWidth),L0.borderBottomWidthUnit!==void 0&&L1.uint32(472).int32(L0.borderBottomWidthUnit),L0.borderBottomWidth!==void 0&&L1.uint32(485).float(L0.borderBottomWidth),L0.borderTopLeftRadiusUnit!==void 0&&L1.uint32(488).int32(L0.borderTopLeftRadiusUnit),L0.borderTopLeftRadius!==void 0&&L1.uint32(501).float(L0.borderTopLeftRadius),L0.borderTopRightRadiusUnit!==void 0&&L1.uint32(504).int32(L0.borderTopRightRadiusUnit),L0.borderTopRightRadius!==void 0&&L1.uint32(517).float(L0.borderTopRightRadius),L0.borderBottomLeftRadiusUnit!==void 0&&L1.uint32(520).int32(L0.borderBottomLeftRadiusUnit),L0.borderBottomLeftRadius!==void 0&&L1.uint32(533).float(L0.borderBottomLeftRadius),L0.borderBottomRightRadiusUnit!==void 0&&L1.uint32(536).int32(L0.borderBottomRightRadiusUnit),L0.borderBottomRightRadius!==void 0&&L1.uint32(549).float(L0.borderBottomRightRadius),L0.borderTopColor!==void 0&&F1.encode(L0.borderTopColor,L1.uint32(554).fork()).ldelim(),L0.borderBottomColor!==void 0&&F1.encode(L0.borderBottomColor,L1.uint32(562).fork()).ldelim(),L0.borderLeftColor!==void 0&&F1.encode(L0.borderLeftColor,L1.uint32(570).fork()).ldelim(),L0.borderRightColor!==void 0&&F1.encode(L0.borderRightColor,L1.uint32(578).fork()).ldelim(),L0.opacity!==void 0&&L1.uint32(589).float(L0.opacity),L0.zIndex!==void 0&&L1.uint32(616).int32(L0.zIndex),L1}
+field	1	parent	default	int32
+field	2	rightOf	default	int32
+field	3	alignContent	present	int32
+field	4	alignItems	present	int32
+field	5	flexWrap	present	int32
+field	6	flexShrink	present	float
+field	7	positionType	default	int32
+field	8	alignSelf	default	int32
+field	9	flexDirection	default	int32
+field	10	justifyContent	default	int32
+field	11	overflow	default	int32
+field	12	display	default	int32
+field	13	flexBasisUnit	default	int32
+field	14	flexBasis	default	float
+field	15	flexGrow	default	float
+field	16	widthUnit	default	int32
+field	17	width	default	float
+field	18	heightUnit	default	int32
+field	19	height	default	float
+field	20	minWidthUnit	default	int32
+field	21	minWidth	default	float
+field	22	minHeightUnit	default	int32
+field	23	minHeight	default	float
+field	24	maxWidthUnit	default	int32
+field	25	maxWidth	default	float
+field	26	maxHeightUnit	default	int32
+field	27	maxHeight	default	float
+field	28	positionLeftUnit	default	int32
+field	29	positionLeft	default	float
+field	30	positionTopUnit	default	int32
+field	31	positionTop	default	float
+field	32	positionRightUnit	default	int32
+field	33	positionRight	default	float
+field	34	positionBottomUnit	default	int32
+field	35	positionBottom	default	float
+field	36	marginLeftUnit	default	int32
+field	37	marginLeft	default	float
+field	38	marginTopUnit	default	int32
+field	39	marginTop	default	float
+field	40	marginRightUnit	default	int32
+field	41	marginRight	default	float
+field	42	marginBottomUnit	default	int32
+field	43	marginBottom	default	float
+field	44	paddingLeftUnit	default	int32
+field	45	paddingLeft	default	float
+field	46	paddingTopUnit	default	int32
+field	47	paddingTop	default	float
+field	48	paddingRightUnit	default	int32
+field	49	paddingRight	default	float
+field	50	paddingBottomUnit	default	int32
+field	51	paddingBottom	default	float
+field	52	pointerFilter	present	int32
+field	53	borderLeftWidthUnit	present	int32
+field	54	borderLeftWidth	present	float
+field	55	borderTopWidthUnit	present	int32
+field	56	borderTopWidth	present	float
+field	57	borderRightWidthUnit	present	int32
+field	58	borderRightWidth	present	float
+field	59	borderBottomWidthUnit	present	int32
+field	60	borderBottomWidth	present	float
+field	61	borderTopLeftRadiusUnit	present	int32
+field	62	borderTopLeftRadius	present	float
+field	63	borderTopRightRadiusUnit	present	int32
+field	64	borderTopRightRadius	present	float
+field	65	borderBottomLeftRadiusUnit	present	int32
+field	66	borderBottomLeftRadius	present	float
+field	67	borderBottomRightRadiusUnit	present	int32
+field	68	borderBottomRightRadius	present	float
+field	69	borderTopColor	present	@10
+field	70	borderBottomColor	present	@10
+field	71	borderLeftColor	present	@10
+field	72	borderRightColor	present	@10
+field	73	opacity	present	float
+field	77	zIndex	present	int32
+codec	PBVideoEvent	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/video_event.gen.js	360
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.timestamp!==0&&L1.uint32(8).uint32(L0.timestamp),L0.tickNumber!==0&&L1.uint32(16).uint32(L0.tickNumber),L0.currentOffset!==0&&L1.uint32(29).float(L0.currentOffset),L0.videoLength!==0&&L1.uint32(37).float(L0.videoLength),L0.state!==0&&L1.uint32(40).int32(L0.state),L1}
+field	1	timestamp	default	uint32
+field	2	tickNumber	default	uint32
+field	3	currentOffset	default	float
+field	4	videoLength	default	float
+field	5	state	default	int32
+codec	PBVideoPlayer	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/video_player.gen.js	628
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.src!==``&&L1.uint32(10).string(L0.src),L0.playing!==void 0&&L1.uint32(16).bool(L0.playing),L0.position!==void 0&&L1.uint32(29).float(L0.position),L0.volume!==void 0&&L1.uint32(37).float(L0.volume),L0.playbackRate!==void 0&&L1.uint32(45).float(L0.playbackRate),L0.loop!==void 0&&L1.uint32(48).bool(L0.loop),L0.spatial!==void 0&&L1.uint32(56).bool(L0.spatial),L0.spatialMinDistance!==void 0&&L1.uint32(69).float(L0.spatialMinDistance),L0.spatialMaxDistance!==void 0&&L1.uint32(77).float(L0.spatialMaxDistance),L1}
+field	1	src	default	string
+field	2	playing	present	bool
+field	3	position	present	float
+field	4	volume	present	float
+field	5	playbackRate	present	float
+field	6	loop	present	bool
+field	7	spatial	present	bool
+field	8	spatialMinDistance	present	float
+field	9	spatialMaxDistance	present	float
+codec	CameraTransition	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/common/camera_transition.gen.js	230
+Dfunction(L0,L1=F0.default.Writer.create()){switch(L0.transitionMode?.$case){case`time`:L1.uint32(13).float(L0.transitionMode.time);break;case`speed`:L1.uint32(21).float(L0.transitionMode.speed);break}return L1}
+field	1	transitionMode.time	oneof	float
+field	2	transitionMode.speed	oneof	float
+codec	PBVirtualCamera	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/virtual_camera.gen.js	285
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.defaultTransition!==void 0&&F1.encode(L0.defaultTransition,L1.uint32(10).fork()).ldelim(),L0.lookAtEntity!==void 0&&L1.uint32(16).uint32(L0.lookAtEntity),L0.fov!==void 0&&L1.uint32(29).float(L0.fov),L1}
+field	1	defaultTransition	present	@111
+field	2	lookAtEntity	present	uint32
+field	3	fov	present	float
+codec	PBVisibilityComponent	@dcl/ecs/dist/components/generated/pb/decentraland/sdk/components/visibility_component.gen.js	202
+Dfunction(L0,L1=F0.default.Writer.create()){return L0.visible!==void 0&&L1.uint32(8).bool(L0.visible),L0.propagateToChildren!==void 0&&L1.uint32(16).bool(L0.propagateToChildren),L1}
+field	1	visible	present	bool
+field	2	propagateToChildren	present	bool

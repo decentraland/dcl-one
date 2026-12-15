@@ -4,6 +4,7 @@ use scene_rewrite::{carried, census, core, fit, seams};
 
 const USAGE: &str = "usage:
   scene_rewrite learn <the sdk, names kept> <sdk version> <tables>
+  scene_rewrite learn-codecs <the sdk, names kept> <sdk version> <tables>
   scene_rewrite learn-carried <a library, names kept> <its file> <name@version> <tables>
   scene_rewrite rewrite <bundle> <tables> <library> <out> [--core-writes-ui] [--no-composite-number] [--takes-the-fix] [--no-authoritative-puts]
   scene_rewrite pack <tables> <out>
@@ -30,6 +31,9 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>();
     let done = match plain.as_slice() {
         ["learn", reference, version, tables] => core::learn(reference, version, tables),
+        ["learn-codecs", reference, version, tables] => {
+            core::learn_codecs(reference, version, tables)
+        }
         ["learn-carried", reference, file, release, tables] => {
             carried::learn(reference, file, release, tables)
         }
