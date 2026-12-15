@@ -227,7 +227,7 @@ describe('lobby controls', () => {
       render(lobbyWithPopups(session))
       fireEvent.click(screen.getByRole('button', { name: 'Places' }))
       const browser = within(await screen.findByRole('dialog', { name: 'Places' }))
-      fireEvent.click(browser.getByRole('tab', { name: 'Recent' }))
+      fireEvent.click(within(browser.getByRole('group', { name: 'Places sections' })).getByRole('button', { name: 'Recent' }))
       fireEvent.click(await browser.findByRole('button', { name: 'Public Plaza' }))
       const detail = within(await screen.findByRole('dialog', { name: 'Public Plaza' }))
       fireEvent.click(detail.getByRole('button', { name: 'Jump in to Public Plaza' }))
