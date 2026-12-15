@@ -1118,6 +1118,15 @@
 .nameBannerCta:hover {
   transform: scale(1.05);
 }
+/* Where it opens the in-world Shop it is a button, drawn as the link is. */
+button.nameBannerCta {
+  padding: 0;
+  border: 0;
+  font-family: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
 .nameBannerArt {
   position: absolute;
   /* The art overhangs the banner's right edge. */
@@ -1181,6 +1190,15 @@
 }
 .emptyLink:hover {
   text-decoration: underline;
+}
+/* Where it opens the in-world Shop it is a button, drawn as the link is. */
+button.emptyLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
 }
 
 /* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */

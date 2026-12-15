@@ -76,6 +76,7 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   rarityOf: 'a rarity art lookup the cards use',
   rarityPanel: 'a rarity art lookup the cards use',
   rarityTile: 'a rarity art lookup the cards use',
+  requestCloseAllPopups: 'the popup layer API, which PopupHost draws',
   resetPopups: 'the popup layer API, which PopupHost draws',
   showConfirm: 'opens a dialog on the popup layer: the Dialogs section calls it',
   showDialog: 'opens a dialog on the popup layer: the Dialogs section calls it',
