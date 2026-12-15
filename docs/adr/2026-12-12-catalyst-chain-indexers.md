@@ -156,6 +156,21 @@ across retries. Repeated timeouts without new hints or cursor progress
 warrant pausing rollout and checking RPC latency, batch support and
 database timing.
 
+For example, a cold Polygon gate with one populated factory can need
+four setup requests and two batches of 100 addresses before its first
+commit. At 13 seconds per response that takes at least 78 seconds.
+A shared timeout can therefore leave no rows even when every request
+succeeds. Check the subsequent solo attempt for new finalized rows in
+`shop.collection_hint`. In a solo gate, a non-null RPC result can
+extend the idle timer within the five-minute cap. Only committed rows
+survive cancellation.
+
+On a provider that refuses batches, 200 individual reads at 1.6 seconds
+each need at least 320 seconds. The early commits let the next attempt
+resume from the saved finalized positions. Check for new rows even if
+the gate reaches its five-minute limit. Repeatedly seeing the same
+positions can indicate invalid replies or a rewind.
+
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
 strict cap. Neither policy changes the configured scan width. Shared Shop

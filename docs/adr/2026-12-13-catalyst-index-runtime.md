@@ -156,9 +156,14 @@ process runs all its configured projections and still checks cursor ownership.
   at 60 seconds to bound the delay for peers. A solo gate times out
   after 60 seconds without progress or five minutes total. Only the
   Collections gate reports intermediate progress. A timeout cancels
-  the check and retries that projection after backoff. The timers end
-  at admission. See the [gate and retry rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
-- In-flight lease requests can finish during shutdown so the supervisor
+  the check and retries that projection after backoff. The gate timers
+  end at admission. Shared walks retain separate member deadlines for
+  opening, filters, commit and close. A later change to a prerequisite
+  does not revoke admission. Recheck mutable prerequisites at the write boundary when
+  correctness depends on them. Walk and cursor commits check ownership.
+  Collections gate writes use the reads lock and rewind token.
+  See the [gate and retry rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
+- In-flight lease requests can finish during shutdown so the driver
   can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. Only independent Committee passes can slow their polling when
