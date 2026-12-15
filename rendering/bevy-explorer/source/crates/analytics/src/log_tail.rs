@@ -15,7 +15,7 @@ use std::{
 
 use bevy::log::{
     tracing::{Event, Subscriber},
-    tracing_subscriber::{filter::LevelFilter, layer::Context, Layer},
+    tracing_subscriber::{filter::LevelFilter, layer::Context, registry::LookupSpan, Layer},
 };
 use common::sync::MutexExt;
 use perf_output::layer::{unix_milliseconds, RecordedEvent};
@@ -136,8 +136,8 @@ impl<S: Subscriber> Layer<S> for TailLayer {
 }
 
 /// The layer that keeps the tail, INFO and above; none in a build with no bug report destination,
-/// which would never send it.
-pub fn layer<S: Subscriber>() -> Option<impl Layer<S>> {
+/// which would never send it. Its level is a per-layer filter, which needs a span registry.
+pub fn layer<S: Subscriber + for<'a> LookupSpan<'a>>() -> Option<impl Layer<S>> {
     crate::bug_report::destination_configured().then(|| TailLayer.with_filter(LevelFilter::INFO))
 }
 
