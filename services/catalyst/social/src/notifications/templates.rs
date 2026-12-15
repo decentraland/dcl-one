@@ -324,6 +324,35 @@ mod tests {
     }
 
     #[test]
+    fn event_emails_render_a_poster_only_when_present() {
+        let poster = "https://node.example/events/assets/event-default.webp";
+        for kind in [
+            "event_approved",
+            "event_rejected",
+            "events_started",
+            "events_starts_soon",
+        ] {
+            let render_event = |image: &str| {
+                render(
+                    kind,
+                    "0xa",
+                    &json!({"title": "Local event", "name": "Local event", "image": image}),
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            let without_poster = render_event("");
+            assert!(without_poster.contains("Local event"), "{kind}");
+            assert!(!without_poster.contains("<img"), "{kind}");
+            assert!(
+                render_event(poster).contains(&format!("src=\"{poster}\"")),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
     fn tip_email_formats_the_wei_amount() {
         let r = render(
             "tip_received",
