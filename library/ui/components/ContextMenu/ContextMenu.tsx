@@ -102,21 +102,6 @@ function rowsOf(menu: HTMLElement): HTMLElement[] {
   )
 }
 
-// A disabled-only menu must receive Escape. Make its surface focusable only for that
-// keyboard interaction, so clicking empty space cannot take the game's movement keys.
-export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): void {
-  const menu = layer?.matches('[role="menu"]') ? layer : layer?.querySelector<HTMLElement>('[role="menu"]')
-  if (!menu) return
-  const first = rowsOf(menu)[0]
-  if (first) first.focus(options)
-  else {
-    if (menu === document.activeElement) return
-    menu.tabIndex = -1
-    menu.addEventListener('blur', () => menu.removeAttribute('tabindex'), { once: true })
-    menu.focus(options)
-  }
-}
-
 /** The first enabled row of a list, where the focus goes as the keyboard opens it. */
 export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
 
@@ -316,7 +301,6 @@ function ToggleItem({
   }
   // The keys whose keydown the row took, so it takes their keyup and no other.
   const taken = useRef(new Set<string>())
-  const pointerDown = useRef(false)
   const change = (next: boolean): void => {
     if (item.disabled === true) return
     setOn(next)
@@ -338,9 +322,7 @@ function ToggleItem({
       onClick={(event) => {
         const label = (event.target as HTMLElement).closest('label')
         if (!label || !event.currentTarget.contains(label)) change(!on)
-        const source = pressedWith(event, pointerDown.current)
-        pointerDown.current = false
-        if (source === 'pointer') {
+        if (pressedWith(event) === 'pointer') {
           // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
           const row = event.currentTarget
           setTimeout(() => {
@@ -348,8 +330,6 @@ function ToggleItem({
           })
         }
       }}
-      onPointerDown={(event) => { pointerDown.current = event.button === 0 }}
-      onPointerCancel={() => { pointerDown.current = false }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         // A held key toggles once, as a native switch does; its repeats are taken all the same.
@@ -455,7 +435,7 @@ export function Submenu({
   // Once the list is placed, so the focus does not scroll a clipping ancestor towards where it would have been.
   useLayoutEffect(() => {
     if (flip == null || !focusFirst) return
-    focusMenu(flyout.current)
+    flyout.current?.querySelector<HTMLElement>(FIRST_ROW)?.focus()
     setFocusFirst(false)
   }, [flip, focusFirst])
   const close = (): void => {

@@ -517,7 +517,7 @@ function dispatchClick(target: Element, x: number, y: number, which: MouseButton
   const up = { ...mouse, button, detail: 1 }
   const click = new MouseEvent(which === 'left' ? 'click' : which === 'middle' ? 'auxclick' : 'contextmenu', up)
   // `pressedWith` treats a nonzero-detail click with null sourceCapabilities as assistive technology.
-  // Only primary clicks activate menu rows. Leave auxiliary clicks and context menus unchanged.
+  // Mark every automated primary click as mouse input. Leave auxiliary clicks and context menus unchanged.
   const Capabilities = (globalThis as typeof globalThis & {
     InputDeviceCapabilities?: new (init: { firesTouchEvents: boolean }) => unknown
   }).InputDeviceCapabilities

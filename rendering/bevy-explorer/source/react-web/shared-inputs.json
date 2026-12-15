@@ -13724,7 +13724,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "32aab632d4d13e40a986f59952e70e7391bd0a3fdf5b19366499095797fe6bf3"
+      "sha256": "b612a92b84214d77c5adaaeb3a1cdb21a7bf3863a98454a5fde87c634661c2e1"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14120,7 +14120,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "6772c3a5539d395f5113e6eac83095e4e34fcb3b12bdd65e79435649b27ff8e7"
+      "sha256": "7658cbc72d38a223fae4dd947cddbcdb887d8367c873d5da89bb49cac999a2eb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -15074,7 +15074,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "c8d90d0d392dca33460d1b6f4c4a409df533e7b0bec8fdea7a6a45360c81d3f6"
+      "sha256": "11beccbd9dead856723c4c81b5ba2f49425d533a4e651dca8be69a21b0752592"
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
@@ -17406,7 +17406,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "ddc9964939779be1b836dd14bc0eca0466b46332c9e910559ab45089b040ec4e"
+      "sha256": "e4c3bd36be7bbfe2b0d3eeff08deec1b98b7cd85e8e402e21f5e0c26ee60c743"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -22286,7 +22286,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "9fcff055cc776e39470ed5e649b075fbe10fe898527aa506a3c940db0777b317"
+      "sha256": "0529d912e8ccd4669d568319e38fd71682c7d1614d84b7f87f9d49391af83884"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
@@ -22294,7 +22294,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "c09883547a8565d967a05cab1ee99eebafd86e47f4e5518c9da1d19a72f62a0a"
+      "sha256": "f223edc312cba15bbf6c9b88091ef4dc145057f97ab50896e432cdbf5e4c04b6"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -22310,7 +22310,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
-      "sha256": "f9a09a4e02d19c52b6e6d47f06e770082bbda3ce9ba32e1ea8cfc6f8bf58cfc1"
+      "sha256": "f00c0b64be635cee30f9c02ce7e75d6acd5bccbaf0c736c0c632d3564746db26"
     },
     {
       "path": "library/ui/components/CopyFeedback/CopyFeedback.module.css",
@@ -23250,7 +23250,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "74235ad74a37500acdc482cacbcc63467adeb7c748cdc330bd2ea9a26d1b1a5c"
+      "sha256": "99068f1db7d4356fd2abe6282f915bf424e7b09c59df27d1b243a1fe4fefe2ce"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -93201,18 +93201,8 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "to": "library/explorer-core/lib/cancelLayers.ts",
-      "kind": "test:dynamic"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "to": "library/ui/apps/hud/test/harness.tsx",
-      "kind": "test:dynamic"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
