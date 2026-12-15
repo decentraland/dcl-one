@@ -62,6 +62,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/names/NameBuyModal.tsx`]: { binds: `${SHOP}/names/NameBuyModal.tsx` },
   [`${PLAY_SHOP}/purchase.ts`]: { binds: `${PLAY_SHOP}/purchase.ts` },
   [`${PLAY_SHOP}/manaFlow.ts`]: { binds: `${PLAY_SHOP}/manaFlow.ts` },
+  // An email account's purchase on Ethereum, paid from its own ETH and MANA: the review's Confirm, and the confirmation of
+  // a moved fee, each build the intent from what the screen showed (`confirm`, `confirmFee`).
+  [`${SHOP}/market/ethereum/purchase.ts`]: { binds: `${SHOP}/market/ethereum/purchase.ts` },
 };
 
 // Every way a trade, an NFT transfer or a purchase gets signed, with the only modules that may use it: a confirmation
@@ -134,6 +137,13 @@ describe("signing intents", () => {
 
   it("register a bound entry only for the in-app wallet", () => {
     expect(users("registerBoundSigner", "library/shop/market/lib/intentProvider.ts")).toEqual([`${SITES}/data/lib/auth/shop-wallet.ts`]);
+    expect(users("registerBoundSender", "library/shop/market/lib/intentProvider.ts")).toEqual([`${SITES}/data/lib/auth/shop-wallet.ts`]);
+  });
+  it("send an Ethereum purchase only through the in-app wallet's sender, built in one place", () => {
+    expect(users("createEthereumSender", `${SHOP}/market/ethereum/sender.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    // Only the web Shop's host hands the in-app wallet a sender: the in-world Shop, /play and the creators' pages don't.
+    expect(users("defaultEthereumSend", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
+    expect(users("thirdwebSigner", `${SHOP}/market/ethereum/thirdweb.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
   });
 
   it("set where a browser wallet's mismatches are counted in one place", () => {
