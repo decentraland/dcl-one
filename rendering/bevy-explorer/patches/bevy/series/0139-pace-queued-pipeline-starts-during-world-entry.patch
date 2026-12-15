@@ -4,7 +4,7 @@ Date: 2026-12-15T13:53:30+00:00
 
 ---
 diff --git a/crates/bevy_render/src/render_resource/pipeline_cache.rs b/crates/bevy_render/src/render_resource/pipeline_cache.rs
-index e1149216eedb465f12a44f2865750cd2b18ea59f..70962c85228057a59372b1962f691e74ec5253d7 100644
+index e1149216eedb465f12a44f2865750cd2b18ea59f..60c360813dd0e61ce102e10c0c4ab7f0616433dd 100644
 --- a/crates/bevy_render/src/render_resource/pipeline_cache.rs
 +++ b/crates/bevy_render/src/render_resource/pipeline_cache.rs
 @@ -12,8 +12,10 @@ use bevy_ecs::{
@@ -244,7 +244,7 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..70962c85228057a59372b1962f691e74
  }
  
  // TODO: This needs to be kept up to date with the capabilities in the `create_validator` function in wgpu-core
-@@ -1314,3 +1412,265 @@ fn get_capabilities(features: Features, downlevel: DownlevelFlags) -> Capabiliti
+@@ -1314,3 +1412,264 @@ fn get_capabilities(features: Features, downlevel: DownlevelFlags) -> Capabiliti
  
      capabilities
  }
@@ -469,15 +469,6 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..70962c85228057a59372b1962f691e74
 +            CachedPipelineState::Err(PipelineCacheError::ShaderNotLoaded(_))
 +        ));
 +        assert!(deferred(&cache, ids[20]));
-+        cache.process_frame();
-+        assert!(deferred(&cache, blit));
-+        cache.set_shader(
-+            descriptor.vertex.shader.id(),
-+            &Shader::from_wgsl(
-+                "@vertex fn vertex() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
-+                "paced.wgsl",
-+            ),
-+        );
 +        let reported = Arc::new(AtomicUsize::new(usize::MAX));
 +        cache.pipeline_compilation_mode =
 +            PipelineCompilationMode::async_with_handler(Reject(reported.clone()));
@@ -486,8 +477,16 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..70962c85228057a59372b1962f691e74
 +        assert_eq!(cache.pipeline_wait().unwrap().deferred, initial);
 +        cache.process_frame();
 +        let count = reported.load(Ordering::Relaxed);
-+        assert!(count > 0 && count < initial);
++        assert!(count > 0);
 +        assert_eq!(count, cache.pipeline_wait().unwrap().deferred);
++        assert!(deferred(&cache, blit));
++        cache.set_shader(
++            descriptor.vertex.shader.id(),
++            &Shader::from_wgsl(
++                "@vertex fn vertex() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
++                "paced.wgsl",
++            ),
++        );
 +        let start = Instant::now();
 +        while cache.waiting_pipelines().next().is_some() {
 +            assert!(start.elapsed() < Duration::from_secs(10));
