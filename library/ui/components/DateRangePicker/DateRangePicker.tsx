@@ -24,7 +24,7 @@ const defaults: DateRangeLabels = {
   apply: 'Apply',
   cancel: 'Cancel',
   keyboardHint:
-    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.'
 }
 const DAY = 86_400_000
 // The popover's distance from the viewport's edges, as the picker's width keeps it (100vw - 2 x 16px).
@@ -259,7 +259,8 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   const { min, max, locale, theme = 'dark' } = props
   const labels = { ...defaults, ...props.labels }
   const single = props.selection === 'day'
-  const compact = single || Boolean(props.compact)
+  const requestedCompact = single || Boolean(props.compact)
+  const [compact, setCompact] = useState(requestedCompact)
   const presets = single ? [] : (props.presets ?? [])
   const value = single ? { start: props.value, end: props.value } : props.value
   const opening = (!single && props.openOn) || value.end
@@ -276,28 +277,35 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   const focusActive = useRef(false)
   const footer = useRef<HTMLDivElement>(null)
   const customButton = useRef<HTMLButtonElement>(null)
-  // Narrowed while the focus is in the calendar or its buttons: they stay, as if Custom were chosen, on the month of
-  // the active day, and a day that had the focus passes it to that day instead of dropping it to the document.
-  const [laidOutCompact, setLaidOutCompact] = useState(compact)
-  if (laidOutCompact !== compact) {
-    setLaidOutCompact(compact)
-    const focused = document.activeElement
-    if (compact && (calendar.current?.contains(focused) || footer.current?.contains(focused))) {
-      setCustom(true)
-      if (active > lastDay(month)) setMonth(moveMonth(active, 0))
-      if (calendar.current?.contains(focused)) focusActive.current = true
-    }
-    // Widened while Custom has the focus: Custom goes, and the calendar's active day takes the focus.
-    if (!compact && focused != null && focused === customButton.current) focusActive.current = true
-  }
+  const presetList = useRef<HTMLDivElement>(null)
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
   const focusable = clamp(clamp(active, month, lastDay(lastVisible)), min, max)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusActive.current) return
     focusActive.current = false
     calendar.current?.querySelector<HTMLElement>(`[data-date="${focusable}"]`)?.focus()
   })
+  // Read focus in the previous layout before the new layout removes presets or the second month.
+  useLayoutEffect(() => {
+    if (compact === requestedCompact) return
+    const focused = document.activeElement
+    if (requestedCompact) {
+      if (presetList.current?.contains(focused)) {
+        setCustom(false)
+      } else if (calendar.current?.contains(focused) || footer.current?.contains(focused)) {
+        // Paging with the month buttons can put the Tab stop on a different day from the selection.
+        const day = focused?.getAttribute('data-date') ?? focusable
+        setCustom(true)
+        setActive(day)
+        setMonth(moveMonth(day, 0))
+        if (calendar.current?.contains(focused)) focusActive.current = true
+      }
+    } else if (focused && focused === customButton.current) {
+      focusActive.current = true
+    }
+    setCompact(requestedCompact)
+  }, [compact, requestedCompact, focusable])
   const cancel = () => {
     setDraft(value)
     setChoosingEnd(false)
@@ -307,6 +315,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     if (!single) props.onCancel()
   }
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
     const from = (event.target as HTMLElement).dataset.date
     const to = from && keyTarget(from, event.key, event.shiftKey)
     if (!from || !to) return
@@ -348,7 +357,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   return (
     <div className={styles.picker} data-theme={theme} data-compact={compact || undefined}>
       {presets.length > 0 && (!compact || !showCalendar) && (
-        <div className={styles.presets}>
+        <div ref={presetList} className={styles.presets}>
           {presets.filter(({ range }) => usable(range)).map(({ id, label, range }) => (
             <DatePresetItem key={id} selected={range.start === draft.start && range.end === draft.end} onClick={() => choosePreset(range)}>{label}</DatePresetItem>
           ))}
