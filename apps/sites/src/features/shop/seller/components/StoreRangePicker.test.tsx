@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -82,5 +82,25 @@ describe("StoreRangePicker", () => {
     await user.click(picker.getByRole("button", { name: "Cancel" }));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Last 30 days" })).toHaveFocus();
+  });
+
+  describe("on 7 January, when this year is also the last seven days", () => {
+    beforeEach(() => {
+      vi.setSystemTime(new Date(2026, 0, 7, 18, 30));
+    });
+
+    it.each([
+      ["This year", "year"],
+      ["Last 7 days", "7d"],
+    ] as const)("should apply %s as the one chosen, and reopen on it alone", async (label, key) => {
+      const picker = await open({ key: "30d" }, "Last 30 days");
+      await user.click(picker.getByRole("button", { name: label }));
+      await user.click(picker.getByRole("button", { name: "Apply" }));
+      expect(onChange).toHaveBeenCalledExactlyOnceWith({ key });
+      cleanup();
+      const reopened = await open({ key }, label);
+      const pressed = ["Last 7 days", "Last 30 days", "Last 90 days", "This year", "All time"].filter((name) => reopened.getByRole("button", { name }).getAttribute("aria-pressed") === "true");
+      expect(pressed).toEqual([label]);
+    });
   });
 });

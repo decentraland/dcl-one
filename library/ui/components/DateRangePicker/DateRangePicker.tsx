@@ -177,9 +177,12 @@ type PickerProps = MonthSelectProps & {
   variant?: 'default' | 'shop'
   /** Date-only ISO strings (YYYY-MM-DD). The start and end are inclusive. */
   value: DateRange
-  onApply: (range: DateRange) => void
+  /** The applied days, and the id of the preset they were chosen as, if any: two presets may cover the same days. */
+  onApply: (range: DateRange, presetId?: string) => void
   onCancel: () => void
   presets?: readonly DateRangePreset[]
+  /** The preset `value` was chosen as. Without it, a preset is marked when it alone covers those days. */
+  presetId?: string
   locale?: string
   labels?: DateRangeLabels
   /** The day the calendar opens on and the keyboard starts from, when not the end of `value` (for a value that spans far ahead). */
@@ -326,6 +329,10 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   const value = single ? { start: props.value, end: props.value } : props.value
   const opening = (!single && props.openOn) || value.end
   const [draft, setDraft] = useState(value)
+  // The preset chosen, which days picked by hand clear. Its days alone don't name it: two may cover the same ones.
+  const [chosen, setChosen] = useState(single ? undefined : props.presetId)
+  const covering = presets.filter(({ range }) => range.start === draft.start && range.end === draft.end)
+  const marked = (covering.find(({ id }) => id === chosen) ?? (covering.length === 1 ? covering[0] : undefined))?.id
   const [choosingEnd, setChoosingEnd] = useState(false)
   const [month, setMonth] = useState(() => firstMonth(opening, compact, min, max))
   // Whether the phone layout's Custom was chosen; the wide layout and a picker without presets always show the calendar.
@@ -394,6 +401,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   })
   const cancel = () => {
     setDraft(value)
+    if (!single) setChosen(props.presetId)
     setChoosingEnd(false)
     setMonth(firstMonth(opening, compact, min, max))
     setActive(clamp(opening, min, max))
@@ -419,6 +427,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
       return
     }
     setActive(date)
+    setChosen(undefined)
     if (choosingEnd) {
       setDraft(date < draft.start ? { start: date, end: draft.start } : { start: draft.start, end: date })
       setChoosingEnd(false)
@@ -428,12 +437,13 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     }
   }
   const usable = (range: DateRange) => (!min || range.start >= min) && (!max || range.end <= max)
-  const choosePreset = (range: DateRange) => {
+  const choosePreset = ({ id, range }: DateRangePreset) => {
     if (single || !usable(range)) return
     if (compact) {
-      props.onApply(range)
+      props.onApply(range, id)
     } else {
       setDraft(range)
+      setChosen(id)
       setChoosingEnd(false)
       setMonth(firstMonth(range.end, false, min, max))
       setActive(range.end)
@@ -443,8 +453,8 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     <div className={styles.picker} data-theme={theme} data-variant={props.variant === 'shop' ? 'shop' : undefined} data-compact={compact || undefined} data-month-select={Boolean(selects) || undefined}>
       {presets.length > 0 && (!compact || !showCalendar) && (
         <div className={styles.presets}>
-          {presets.filter(({ range }) => usable(range)).map(({ id, label, range }) => (
-            <DatePresetItem key={id} selected={range.start === draft.start && range.end === draft.end} onClick={() => choosePreset(range)}>{label}</DatePresetItem>
+          {presets.filter(({ range }) => usable(range)).map((preset) => (
+            <DatePresetItem key={preset.id} selected={preset.id === marked} onClick={() => choosePreset(preset)}>{preset.label}</DatePresetItem>
           ))}
           {compact && (
             <DatePresetItem
@@ -476,7 +486,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
               <>
                 <span aria-live="polite">{formatDateRange(draft, locale)}</span>
                 <Button size={compact ? 'md' : 'sm'} viewport={compact ? 'mobile' : 'desktop'} variant={theme === 'light' ? 'outlineOnLight' : 'outline'} onClick={cancel}>{labels.cancel}</Button>
-                <Button size={compact ? 'md' : 'sm'} viewport={compact ? 'mobile' : 'desktop'} variant={theme === 'light' ? 'secondary' : 'primary'} disabled={choosingEnd || !usable(draft)} onClick={() => props.onApply(draft)}>{labels.apply}</Button>
+                <Button size={compact ? 'md' : 'sm'} viewport={compact ? 'mobile' : 'desktop'} variant={theme === 'light' ? 'secondary' : 'primary'} disabled={choosingEnd || !usable(draft)} onClick={() => (marked === undefined ? props.onApply(draft) : props.onApply(draft, marked))}>{labels.apply}</Button>
               </>
             )}
           </div>
@@ -552,7 +562,7 @@ export function DateRangeDropdown(picker: (RangeProps | SingleDayProps) & { trig
           {picker.selection === 'day' ? (
             <CalendarPicker {...picker} onSelect={(date: string) => { close(); picker.onSelect(date) }} />
           ) : (
-            <DateRangePicker {...picker} compact={picker.compact ?? narrow} onCancel={() => { close(); picker.onCancel() }} onApply={(range) => { close(); picker.onApply(range) }} />
+            <DateRangePicker {...picker} compact={picker.compact ?? narrow} onCancel={() => { close(); picker.onCancel() }} onApply={(...applied) => { close(); picker.onApply(...applied) }} />
           )}
         </div>
       )}

@@ -45,6 +45,7 @@ export default function StoreRangePicker({ range, onChange }: { range: StoreRang
         min={EARLIEST}
         max={dayOf(now)}
         presets={presets}
+        presetId={range.key}
         locale={LOCALE}
         labels={{
           previousMonth: t("myStore.rangePrevMonth"),
@@ -55,9 +56,9 @@ export default function StoreRangePicker({ range, onChange }: { range: StoreRang
           apply: t("myStore.rangeApply"),
           cancel: t("myStore.rangeCancel"),
         }}
-        onApply={({ start, end }) => {
-          // Days that match a preset are that preset, so it keeps moving with today and the figures name it.
-          const preset = presets.find((option) => option.range.start === start && option.range.end === end);
+        onApply={({ start, end }, presetId) => {
+          // A preset stays one, so it keeps moving with today and the figures name it.
+          const preset = presets.find((option) => option.id === presetId);
           onChange(preset ? { key: preset.key } : { key: "custom", from: startOf(start), to: startOf(end) });
         }}
         onCancel={() => undefined}
