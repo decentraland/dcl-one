@@ -1742,9 +1742,18 @@ pub(super) async fn current(
 
 pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
     let live = s.live;
+    // Bound the backend as well as dispatch's wall clock. Delay optional
+    // profile work until the sale changes are visible.
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT set_config('statement_timeout','1s',true),set_config('lock_timeout','100ms',true)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let mut decorate = Vec::new();
     let pending=sqlx::query_as::<_,Event>("SELECT identity,kind,occurred,due,data||jsonb_build_object('validation',canonical) AS data,batch FROM credits.shop_activity
         WHERE live=$1 AND epoch=$2 AND state='pending' AND kind='sale' AND data?'funding' AND jsonb_typeof(canonical->'funding')='object' AND batch IS NULL ORDER BY due LIMIT 50")
-        .bind(live).bind(s.activation).fetch_all(pool).await?;
+        .bind(live).bind(s.activation).fetch_all(&mut *tx).await?;
     for e in pending {
         let funding = &e.data["validation"]["funding"];
         let salts: Vec<_> = funding["salts"]
@@ -1775,7 +1784,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
             AND EXISTS (SELECT FROM expected) AND NOT EXISTS ((TABLE expected EXCEPT ALL SELECT contract,item FROM authorized)
                UNION ALL (SELECT contract,item FROM authorized EXCEPT ALL TABLE expected))")
             .bind(salts).bind(e.field("hash")).bind(buyer).bind(e.data["validation"]["block"].as_i64()).bind(funding["manager"].as_str())
-            .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).bind(e.data["marketplace"].as_str()).bind(e.data["signer"].as_str()).fetch_optional(pool).await?;
+            .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).bind(e.data["marketplace"].as_str()).bind(e.data["signer"].as_str()).fetch_optional(&mut *tx).await?;
         let Some(total) = total else { continue };
         let topup = funding["topup"].as_str().context("missing top-up")?;
         let (method, payment) = if topup == "0" {
@@ -1788,10 +1797,14 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
         };
         let patch = json!({"method":method,"payment":payment,"address":buyer});
         let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND epoch=$4 AND identity=$2 AND state='pending' AND batch IS NULL AND canonical=$5 AND data?'funding'")
-            .bind(live).bind(&e.identity).bind(patch).bind(s.activation).bind(&e.data["validation"]).execute(pool).await?;
+            .bind(live).bind(&e.identity).bind(patch).bind(s.activation).bind(&e.data["validation"]).execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
-            super::cards::decorate(pool.clone(), live, e.identity, buyer.to_owned())
+            decorate.push((e.identity, buyer.to_owned()));
         }
+    }
+    tx.commit().await?;
+    for (identity, buyer) in decorate {
+        super::cards::decorate(pool.clone(), live, identity, buyer);
     }
     Ok(())
 }

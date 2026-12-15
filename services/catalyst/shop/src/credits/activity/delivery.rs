@@ -2,11 +2,67 @@ use super::{DEADLINE_REASON, Event, FINANCIAL, FINANCIAL_WINDOW, FRESH, Settings
 use crate::http::Outbound;
 use anyhow::{Result, ensure};
 use chrono::Utc;
-use sqlx::PgPool;
+use sqlx::{Acquire, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_SHARED_PAUSE: i64 = 30 * 60;
+// Far longer than the 10-second outer POST bound. An abandoned activity
+// reservation can close only as uncertain, never as deliverable.
+const RESERVATION_GRACE: i64 = 120;
+const NO_ACK: &str = "No recorded acknowledgement within 120s of reservation";
+
+fn destination(kind: &str) -> &'static str {
+    if matches!(
+        kind,
+        "sale" | "collection" | "daily_summary" | "pack_credited"
+    ) {
+        "activity"
+    } else {
+        "private_ops"
+    }
+}
+
+fn definitive_refusal(code: &str) -> Option<&'static str> {
+    // Only allowlisted, documented non-acceptance. Never retry
+    // internal_error, fatal_error or an unknown provider response.
+    const CODES: &[&str] = &[
+        "access_denied",
+        "account_inactive",
+        "app_access_restricted",
+        "channel_not_found",
+        "ekm_access_denied",
+        "enterprise_is_restricted",
+        "invalid_auth",
+        "invalid_blocks",
+        "invalid_blocks_format",
+        "invalid_arguments",
+        "invalid_metadata_format",
+        "invalid_metadata_schema",
+        "is_archived",
+        "markdown_text_conflict",
+        "missing_argument",
+        "missing_scope",
+        "msg_blocks_too_long",
+        "msg_too_long",
+        "no_permission",
+        "no_text",
+        "not_allowed_token_type",
+        "not_authed",
+        "not_in_channel",
+        "org_login_required",
+        "posting_to_channel_denied",
+        "restricted_action",
+        "restricted_action_read_only_channel",
+        "restricted_action_thread_only_channel",
+        "team_access_not_granted",
+        "team_not_found",
+        "token_expired",
+        "token_revoked",
+        "too_many_attachments",
+    ];
+    CODES.iter().copied().find(|&reason| reason == code)
+}
 
 pub(super) enum Outcome {
     Sent(String),
@@ -55,28 +111,37 @@ async fn post(http: &Outbound, endpoint: &str, token: &str, body: serde_json::Va
         (Some(true), _) if status.is_success() => {
             Outcome::Sent(answer["ts"].as_str().unwrap_or("").to_owned())
         }
-        (Some(false), Some("not_in_channel")) => Outcome::Rejected("not_in_channel", delay),
-        (Some(false), Some("channel_not_found")) => Outcome::Rejected("channel_not_found", delay),
-        (Some(false), Some("invalid_auth")) => Outcome::Rejected("invalid_auth", delay),
-        (Some(false), Some("missing_scope")) => Outcome::Rejected("missing_scope", delay),
-        (Some(false), Some("token_revoked")) => Outcome::Rejected("token_revoked", delay),
-        (Some(false), Some("invalid_blocks")) => Outcome::Rejected("invalid_blocks", delay),
+        (Some(false), Some(code)) => definitive_refusal(code)
+            .map_or(Outcome::Uncertain, |reason| {
+                Outcome::Rejected(reason, delay)
+            }),
         _ => Outcome::Uncertain,
     }
 }
 
-// One lock for both channels also serializes retries and rate limits across
-// replicas. Once committed, a reservation has no automatic expiry.
+#[cfg(test)]
 pub(super) async fn reserve(
     pool: &PgPool,
     s: &Settings,
     now: i64,
     verified: Option<&[Event]>,
 ) -> Result<Vec<Event>> {
+    reserve_for(pool, s, now, verified, false).await
+}
+
+// One lock for both channels serializes retries and rate limits across
+// replicas. Repeat the same selection after the header check.
+async fn reserve_for(
+    pool: &PgPool,
+    s: &Settings,
+    now: i64,
+    verified: Option<&[Event]>,
+    financial_only: bool,
+) -> Result<Vec<Event>> {
     if verified.is_some_and(<[Event]>::is_empty) {
         return Ok(Vec::new());
     }
-    match reserve_snapshot(pool, s, now, verified).await {
+    match reserve_snapshot(pool, s, now, verified, financial_only).await {
         // Never carry this snapshot through contention. PostgreSQL
         // aborted the reservation. Revalidate on the next pass.
         Err(error)
@@ -129,11 +194,51 @@ async fn freeze_payment(conn: &mut sqlx::PgConnection, row: &mut Event, live: bo
     Ok(())
 }
 
+// A locked sale must not hold up refunds, deadlines or handback.
+// Keep a refused batch together by rolling back the whole activity sweep.
+async fn sweep_activity(
+    conn: &mut sqlx::PgConnection,
+    s: &Settings,
+    now: i64,
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query("SET LOCAL lock_timeout='100ms'")
+        .execute(&mut *conn)
+        .await?;
+    // While reserved, due is the time of reservation. Reconcile
+    // abandoned activity even during a cooldown and with no new work.
+    let abandoned = sqlx::query_as::<_, (Uuid, String)>(
+        "UPDATE credits.shop_activity SET state='uncertain',
+             data=data||jsonb_build_object('terminalReason',$4::text)
+             WHERE live=$1 AND state='reserved' AND due<=$2 AND kind<>ALL($3)
+             RETURNING batch,kind",
+    )
+    .bind(s.live)
+    .bind(now - RESERVATION_GRACE)
+    .bind(&FINANCIAL[..])
+    .bind(NO_ACK)
+    .fetch_all(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE credits.shop_activity SET state='expired',
+            due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
+         WHERE live=$1 AND state='pending' AND kind<>ALL($3) AND (occurred <= $2 OR batch IN
+           (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
+              AND batch IS NOT NULL AND occurred <= $2))",
+    )
+    .bind(s.live)
+    .bind(now - FRESH)
+    .bind(&FINANCIAL[..])
+    .execute(&mut *conn)
+    .await?;
+    Ok(abandoned)
+}
+
 async fn reserve_snapshot(
     pool: &PgPool,
     s: &Settings,
     now: i64,
     verified: Option<&[Event]>,
+    mut financial_only: bool,
 ) -> Result<Vec<Event>> {
     let mut tx = pool.begin().await?;
     if verified.is_some() {
@@ -146,13 +251,14 @@ async fn reserve_snapshot(
         "SELECT EXISTS(SELECT FROM credits.shop_activity
         WHERE live=$1 AND state='pending' AND (due<=$2 OR occurred<=$3))
         OR EXISTS(SELECT FROM credits.shop_activity WHERE live=$1 AND state='reserved'
-            AND occurred<=$4 AND kind=ANY($5))",
+            AND ((occurred<=$4 AND kind=ANY($5)) OR (due<=$6 AND kind<>ALL($5))))",
     )
     .bind(s.live)
     .bind(now)
     .bind(now - FRESH)
     .bind(now - FINANCIAL_WINDOW)
     .bind(&FINANCIAL[..])
+    .bind(now - RESERVATION_GRACE)
     .fetch_one(&mut *tx)
     .await?;
     if !due {
@@ -170,8 +276,24 @@ async fn reserve_snapshot(
     .await?;
     // A refused batch can be retried only while every member is eligible.
     if verified.is_none() {
-        // A crash after reservation is never proof of non-delivery.
-        // Close those records as uncertain and keep the original batch.
+        let mut check = tx.begin().await?;
+        match sweep_activity(&mut check, s, now).await {
+            Ok(abandoned) => {
+                check.commit().await?;
+                for (batch, kind) in abandoned {
+                    tracing::warn!(%batch,kind,destination=destination(&kind),reason=NO_ACK, "Shop activity outcome uncertain");
+                }
+            }
+            Err(error) => {
+                check.rollback().await?;
+                let state = error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .unwrap_or_default();
+                tracing::warn!(sqlstate=%state,"Shop activity cleanup deferred, continuing financial dispatch");
+                financial_only = true;
+            }
+        }
         let overdue = sqlx::query_as::<_, (String, String, i64)>(
             "UPDATE credits.shop_activity SET
                state=CASE WHEN state='reserved' THEN 'uncertain' ELSE 'expired' END,
@@ -195,32 +317,21 @@ async fn reserve_snapshot(
                 "Shop financial notice reached its deadline"
             );
         }
-        sqlx::query(
-            "UPDATE credits.shop_activity SET state='expired',
-            due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
-         WHERE live=$1 AND state='pending' AND kind<>ALL($3) AND (occurred <= $2 OR batch IN
-           (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
-              AND batch IS NOT NULL AND occurred <= $2))",
-        )
-        .bind(s.live)
-        .bind(now - FRESH)
-        .bind(&FINANCIAL[..])
-        .execute(&mut *tx)
-        .await?;
     }
     if next > now {
         tx.commit().await?;
         return Ok(vec![]);
     }
     let mut rows=sqlx::query_as::<_,Event>(
-        "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2 ORDER BY due,identity LIMIT 1)
+        "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2
+             AND (NOT $4 OR kind=ANY($5)) ORDER BY (kind=ANY($5)) DESC,due,identity LIMIT 1)
          SELECT a.identity,a.kind,a.occurred,a.due,a.data||jsonb_build_object('validation',a.canonical) AS data,a.batch FROM credits.shop_activity a,head h
          WHERE a.live=$1 AND a.epoch=$3 AND a.state='pending' AND a.due<=$2
          AND (a.identity=h.identity OR (h.batch IS NOT NULL AND a.batch=h.batch)
             OR (h.batch IS NULL AND a.batch IS NULL AND h.kind='sale' AND a.kind='sale' AND a.data->>'window'=h.data->>'window'))
          ORDER BY a.occurred,a.data->>'network',(a.data->>'block')::bigint,
                   (a.data->>'index')::integer,a.identity LIMIT 5 FOR UPDATE OF a NOWAIT")
-        .bind(s.live).bind(now).bind(s.activation).fetch_all(&mut *tx).await?;
+        .bind(s.live).bind(now).bind(s.activation).bind(financial_only).bind(&FINANCIAL[..]).fetch_all(&mut *tx).await?;
     if rows.is_empty() {
         tx.commit().await?;
         return Ok(rows);
@@ -256,7 +367,7 @@ async fn reserve_snapshot(
     let keys = rows.iter().map(|r| r.identity.as_str()).collect::<Vec<_>>();
     let frozen: Vec<_> = rows.iter().map(|r| r.data.clone()).collect();
     let n = sqlx::query(
-        "UPDATE credits.shop_activity a SET state='reserved',batch=$1,
+        "UPDATE credits.shop_activity a SET state='reserved',batch=$1,due=$5,
         data=f.data-'validation',canonical=canonical-'pendingHeader'
         FROM unnest($3::text[],$4::jsonb[]) AS f(identity,data)
         WHERE live=$2 AND a.identity=f.identity AND state='pending'",
@@ -265,6 +376,7 @@ async fn reserve_snapshot(
     .bind(s.live)
     .bind(keys)
     .bind(frozen)
+    .bind(now)
     .execute(&mut *tx)
     .await?;
     ensure!(
@@ -349,16 +461,9 @@ pub(super) async fn finish(
                 .fetch_all(&mut *tx).await?;
             tx.commit().await?;
             for (kind, state) in result {
-                let destination = if matches!(
-                    kind.as_str(),
-                    "sale" | "collection" | "daily_summary" | "pack_credited"
-                ) {
-                    "activity"
-                } else {
-                    "private_ops"
-                };
+                let destination = destination(&kind);
                 tracing::warn!(
-                    reason,
+                    %batch,kind,reason,
                     destination,
                     state,
                     "Shop activity could not be posted"
@@ -368,31 +473,41 @@ pub(super) async fn finish(
         }
         Outcome::Uncertain => "uncertain",
     };
-    sqlx::query(
+    let kinds=sqlx::query_scalar::<_,String>(
         "UPDATE credits.shop_activity SET
             state=CASE WHEN $2='pending' AND kind=ANY($5) AND occurred<=$6 THEN 'expired' ELSE $2 END,
             data=CASE WHEN $2='sent' THEN data-'terminalReason'
                 WHEN $2='pending' AND kind=ANY($5) AND occurred<=$6 THEN data||jsonb_build_object('terminalReason',$7::text)
                 ELSE data END,
-            slack_ts=$3 WHERE batch=$1 AND live=$4 AND (state='reserved' OR (state='uncertain' AND $2='sent'))",
+            slack_ts=$3 WHERE batch=$1 AND live=$4 AND (state='reserved' OR (state='uncertain' AND $2='sent')) RETURNING kind",
     )
     .bind(batch)
     .bind(state)
     .bind(ts)
     .bind(s.live).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW).bind(DEADLINE_REASON)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     if !matches!(state, "sent" | "shadow") {
-        tracing::warn!(state, "Shop activity delivery outcome")
+        for kind in kinds {
+            tracing::warn!(%batch,kind,destination=destination(&kind),state,"Shop activity delivery outcome");
+        }
     }
     Ok(())
 }
 
 pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize> {
+    // A stalled or invalid sale must not prevent a refund or expiry.
+    let financial_only = !matches!(
+        tokio::time::timeout(Duration::from_secs(3), super::chain::resolve(pool, s)).await,
+        Ok(Ok(()))
+    );
+    if financial_only {
+        tracing::warn!("Shop sale enrichment deferred, continuing financial dispatch");
+    }
     let now = Utc::now().timestamp();
     let mut verified = Vec::new();
-    for row in reserve(pool, s, now, None).await? {
+    for row in reserve_for(pool, s, now, None, financial_only).await? {
         let valid = tokio::time::timeout(
             Duration::from_secs(3),
             super::chain::current(pool, s, http, &row),
@@ -435,7 +550,7 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
         return Ok(0);
     }
     let now = Utc::now().timestamp();
-    let rows = reserve(pool, s, now, Some(&verified)).await?;
+    let rows = reserve_for(pool, s, now, Some(&verified), financial_only).await?;
     let Some(head) = rows.first() else {
         return Ok(0);
     };
@@ -455,7 +570,17 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
         let endpoint = "https://slack.com/api/chat.postMessage";
         #[cfg(test)]
         let endpoint = s.test_endpoint.as_deref().unwrap_or(endpoint);
-        post(http, endpoint, &s.token, body).await
+        if Utc::now().timestamp() >= now + RESERVATION_GRACE - 15 {
+            // A delayed commit must never start a POST near reconciliation.
+            return Ok(0);
+        }
+        // Include DNS and reading the response in the outer deadline.
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            post(http, endpoint, &s.token, body),
+        )
+        .await
+        .unwrap_or(Outcome::Uncertain)
     } else {
         Outcome::Shadow
     };

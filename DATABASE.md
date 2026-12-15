@@ -6447,6 +6447,25 @@ failures stay uncertain. At 24 hours the worker warns and
 records `data.terminalReason`. Pending rows expire. A reservation with
 no recorded reply becomes uncertain and cannot be sent again.
 
+A reservation sets `due` to the reservation second. The activity worker
+checks the partial reserved index even during a cooldown. After 120 seconds
+without a recorded result, a sale, collection or public recap moves to
+`uncertain`. The ten-second POST limit includes address resolution and
+reading the response. The batch, identities and covered salts stay frozen.
+The reason is stored with the row. A late confirmed acknowledgement can
+mark the batch sent, even after handback. No other outcome reopens it.
+Inspect the batch ID, kind and logical destination in the warning log.
+
+The sale enrichment pass checks up to 50 candidates in one transaction
+with a 100 ms lock timeout, a one-second statement timeout and a three-second
+caller deadline. On failure it defers sales and still runs expiry and
+financial dispatch. Nonfinancial cleanup uses a savepoint and a 100 ms
+lock timeout. A blocked sweep leaves its batches intact. Due financial
+notices take priority within the pending queue. A
+[documented refusal](https://docs.slack.dev/reference/methods/chat.postMessage/#errors)
+such as an archived destination can retry a financial batch. Unknown errors
+and responses that may have partial effects remain uncertain.
+
 ### Return Shop financial delivery to the Credits webhook
 
 Changing mode alone leaves migrated alerts with the current live owner.
@@ -6486,6 +6505,11 @@ review. Ordinary legacy alerts keep their previous delivery policy.
 Check late payments against prior decisions, private
 reports by identity and settlements by the indexed network and
 transaction hash plus the authorization salt frozen at reservation.
+Handback reopens recent skipped settlements for that check. A sent or
+uncertain match suppresses the payment again. A separate uncovered debit
+in the same transaction stays with the ordinary webhook and keeps its
+original first-delivery behavior. The five migrated financial kinds follow
+the original transition clock described above.
 A salt absent from a prior dispatch still follows the usage block
 time while a live sender owns the feed. A matching frozen salt in
 any epoch prevents a duplicate. Missing evidence on an old receipt holds an

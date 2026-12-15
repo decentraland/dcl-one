@@ -313,6 +313,41 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     Ok(row.rows_affected() == 1)
 }
 
+async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize> {
+    let at = Utc::now().timestamp();
+    // The first pass of each mode starts at its own cutover, never
+    // promoting shadow rows or rebuilding history after a restart.
+    let start = tokio::time::timeout(
+        Duration::from_secs(3),
+        ledger::start(pool, s.live, at, s.activation),
+    )
+    .await??;
+    let ledger = ledger::intake(pool, s, start, at).await;
+    // Dispatch already due work before potentially slow receipt reconciliation.
+    let sent = delivery::dispatch(pool, s, http).await?;
+    for (i, net) in [
+        crate::market::chain_walk::ChainNet::Ethereum,
+        crate::market::chain_walk::ChainNet::Matic,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rpc = crate::chain_index::rpc::Rpc::at(http, &s.endpoints[i]);
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                chain::scan(pool, s, net, &rpc, start)
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!(network = net.db_name(), "Shop activity scan deferred");
+        }
+    }
+    ledger?;
+    Ok(sent)
+}
+
 pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Settings>) {
     jobs.spawn_periodic_leased(
         settings.job_name(JOB),
@@ -320,39 +355,8 @@ pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Set
         move |ctx: JobContext| {
             let (pool, http, s) = (pool.clone(), http.clone(), settings.clone());
             async move {
-                let at = Utc::now().timestamp();
-                // The first pass of each mode starts at its own cutover, never
-                // promoting shadow rows or rebuilding history after a restart.
-                let start = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    ledger::start(&pool, s.live, at, s.activation),
-                )
-                .await??;
-                let ledger = ledger::intake(&pool, &s, start, at).await;
-                // Dispatch already due work before potentially slow receipt reconciliation.
-                chain::resolve(&pool, &s).await?;
-                let sent = delivery::dispatch(&pool, &s, &http).await?;
-                for (i, net) in [
-                    crate::market::chain_walk::ChainNet::Ethereum,
-                    crate::market::chain_walk::ChainNet::Matic,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let rpc = crate::chain_index::rpc::Rpc::at(&http, &s.endpoints[i]);
-                    if !matches!(
-                        tokio::time::timeout(
-                            Duration::from_secs(20),
-                            chain::scan(&pool, &s, net, &rpc, start)
-                        )
-                        .await,
-                        Ok(Ok(()))
-                    ) {
-                        tracing::warn!(network = net.db_name(), "Shop activity scan deferred");
-                    }
-                }
+                let sent = run_pass(&pool, &s, &http).await?;
                 ctx.progress(format!("Shop activity batches {sent}, live {}", s.live));
-                ledger?;
                 Ok(())
             }
         },

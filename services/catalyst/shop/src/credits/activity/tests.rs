@@ -3057,6 +3057,358 @@ async fn settled_usage(conn: &mut sqlx::PgConnection, hash: &str, salt: &str, in
 }
 
 #[tokio::test]
+async fn abandoned_activity_keeps_salts_closed_through_handback_and_accepts_late_ack() {
+    let Some(db) = OwnDatabase::create("shop_abandoned").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let credits = super::super::Credits::new(pool.clone());
+    let at = Utc::now().timestamp();
+    let time = |t| chrono::DateTime::from_timestamp(t, 0).unwrap().naive_utc();
+    let epoch = at - 100;
+    let live = simulated_live(epoch);
+    handoff(pool, &live, at).await.unwrap();
+    let hash = format!("0x{}", "ae".repeat(32));
+    let salt = |n: u32| format!("0x{n:064x}");
+    let mut sale = event("covered", at - 10);
+    sale.data["hash"] = json!(hash);
+    admit(pool, &live, &sale).await.unwrap();
+    sqlx::query("UPDATE credits.shop_activity SET canonical=$1 WHERE identity='covered'")
+        .bind(json!({"funding":{"salts":[salt(1)]}}))
+        .execute(pool)
+        .await
+        .unwrap();
+    let batch = reserve(pool, &live, at).await.unwrap()[0].batch.unwrap();
+    let mut unrelated = event("no-salt", at - 1);
+    unrelated.kind = "collection".into();
+    admit(pool, &live, &unrelated).await.unwrap();
+    let other = reserve(pool, &live, at + 10).await.unwrap()[0]
+        .batch
+        .unwrap();
+    let (url, calls, task) = delivery_probe(false).await;
+    let legacy = alerts::Delivery::new(Some(url), "", Outbound::for_tests());
+    let writer = legacy.clone().with_activity(Some(live.clone()));
+    let record = |n| {
+        let hash = hash.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at)
+                VALUES($1,$2,500,40,'consumed',now())")
+                .bind(salt(n)).bind(ADDRESS).execute(&mut *tx).await.unwrap();
+            settled_usage(&mut tx, &hash, &salt(n), i32::try_from(n).unwrap(), at - 10).await;
+            alerts::record_purchase_settled(&mut tx, &salt(n), 137, &hash, "0", false)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    record(1).await;
+    assert_eq!(
+        writer
+            .run_pass(&credits, time(at + 12))
+            .await
+            .unwrap()
+            .retried,
+        1
+    );
+    assert!(reserve(pool, &live, at + 119).await.unwrap().is_empty());
+    assert!(
+        handback(pool, epoch)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("reservations")
+    );
+    assert!(reserve(pool, &live, at + 120).await.unwrap().is_empty());
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT state='uncertain' AND data?'terminalReason' AND data->'settlementSalts' ? $2
+        FROM credits.shop_activity WHERE batch=$1"
+        )
+        .bind(batch)
+        .bind(salt(1))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        writer
+            .run_pass(&credits, time(at + 121))
+            .await
+            .unwrap()
+            .skipped,
+        1
+    );
+    // The salt-free batch is still fenced until its own grace period passes.
+    assert!(
+        handback(pool, epoch)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("reservations")
+    );
+    assert!(reserve(pool, &live, at + 130).await.unwrap().is_empty());
+    record(2).await;
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,next_attempt_at)
+        VALUES('daily_summary','report','{}',$1,$1)",
+    )
+    .bind(time(at - 1))
+    .execute(pool)
+    .await
+    .unwrap();
+    ledger::intake(pool, &live, epoch, at + 130).await.unwrap();
+    handback(pool, epoch).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='pending' FROM credits.alerts WHERE dedupe_key=$1"
+        )
+        .bind(salt(1))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
+    let pass = legacy.run_pass(&credits, time(at + 140)).await.unwrap();
+    assert_eq!((pass.sent, pass.skipped), (2, 1));
+    assert_eq!(
+        legacy.run_pass(&credits, time(at + 150)).await.unwrap(),
+        alerts::PassOutcome::default()
+    );
+    let states: Vec<(String, String)> =
+        sqlx::query_as("SELECT dedupe_key,status FROM credits.alerts ORDER BY dedupe_key")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        states,
+        [
+            (salt(1), "skipped".into()),
+            (salt(2), "sent".into()),
+            ("report".into(), "sent".into())
+        ]
+    );
+    assert_eq!(*calls.lock().unwrap(), [0, 2]);
+    for key in [batch, other] {
+        delivery::finish(
+            pool,
+            &live,
+            key,
+            at + 155,
+            delivery::Outcome::Sent("later".into()),
+        )
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT state='sent' AND slack_ts='later' AND NOT data?'terminalReason'
+            FROM credits.shop_activity WHERE batch=$1"
+            )
+            .bind(key)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+    }
+    task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn periodic_pass_dispatches_refunds_and_expires_notices_through_sale_lookup_faults() {
+    let Some(db) = OwnDatabase::create("shop_resolve").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let epoch = at - 80;
+    let (url, calls, task) = delivery_probe(false).await;
+    let mut live = simulated_live(epoch);
+    Arc::get_mut(&mut live).unwrap().test_endpoint = Some(url);
+    let http = Outbound::for_tests();
+    handoff(pool, &live, at).await.unwrap();
+    let mut sale = event("stalled", at - 50);
+    sale.data["funding"] = json!({"salts":[]});
+    admit(pool, &live, &sale).await.unwrap();
+    sqlx::query("UPDATE credits.shop_activity SET canonical=$1 WHERE identity='stalled'")
+        .bind(json!({"funding":{"salts":[]}}))
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut refund = event("refund", at - 30);
+    refund.kind = alerts::PACK_REVERSED.into();
+    admit(pool, &live, &refund).await.unwrap();
+    refund.identity = "overdue".into();
+    admit(pool, &live, &refund).await.unwrap();
+    sqlx::query("UPDATE credits.shop_activity SET occurred=$1 WHERE identity='overdue'")
+        .bind(at - FINANCIAL_WINDOW)
+        .execute(pool)
+        .await
+        .unwrap();
+    let tick = || tokio::time::timeout(Duration::from_secs(5), run_pass(pool, &live, &http));
+    for (n, state) in ["reserved", "pending"].iter().enumerate() {
+        let mut busy = event(&format!("busy-{state}"), at - 20);
+        busy.data["hash"] = json!(state);
+        admit(pool, &live, &busy).await.unwrap();
+        sqlx::query(
+            "UPDATE credits.shop_activity SET state=$1,due=$2,occurred=$2,
+            batch=CASE WHEN $1='reserved' THEN $4 END WHERE identity=$3",
+        )
+        .bind(state)
+        .bind(at - FRESH - 1)
+        .bind(&busy.identity)
+        .bind(uuid::Uuid::new_v4())
+        .execute(pool)
+        .await
+        .unwrap();
+        if n > 0 {
+            refund.identity = "second-refund".into();
+            admit(pool, &live, &refund).await.unwrap();
+            sqlx::query(
+                "UPDATE credits.shop_activity_progress SET position=0 WHERE live AND source='send'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT identity FROM credits.shop_activity WHERE identity=$1 FOR UPDATE")
+            .bind(&busy.identity)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        assert!(chain::resolve(pool, &live).await.is_err());
+        assert_eq!(tick().await.unwrap().unwrap(), 1);
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT state='expired' AND data->>'terminalReason'=$1
+            FROM credits.shop_activity WHERE identity='overdue'"
+            )
+            .bind(DEADLINE_REASON)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+        held.rollback().await.unwrap();
+    }
+    assert_eq!(tick().await.unwrap().unwrap(), 0);
+    assert_eq!(*calls.lock().unwrap(), [2, 0]);
+    sqlx::query("UPDATE credits.shop_activity SET canonical=$1 WHERE identity='stalled'")
+        .bind(json!({"funding":{"salts":[],"buyer":ADDRESS,"coverage":"40"}}))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE credits.shop_activity_progress SET position=0 WHERE live AND source='send'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE credits.authorization_lines IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    assert_eq!(tick().await.unwrap().unwrap(), 0);
+    assert!(sqlx::query_scalar::<_,bool>("SELECT state='pending' AND batch IS NULL FROM credits.shop_activity WHERE identity='stalled'")
+        .fetch_one(pool).await.unwrap());
+    lock.rollback().await.unwrap();
+    assert_eq!(tick().await.unwrap().unwrap(), 1);
+    assert_eq!(*calls.lock().unwrap(), [3, 0]);
+    task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn archived_refund_destination_recovers_or_reaches_the_original_deadline() {
+    let Some(db) = OwnDatabase::create("shop_archived").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let epoch = at - 4000;
+    let mut live = simulated_live(epoch);
+    let calls = Arc::new(std::sync::Mutex::new(0));
+    let seen = calls.clone();
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move || async move {
+            let mut count = seen.lock().unwrap();
+            *count += 1;
+            axum::Json(match *count {
+                2 => json!({"ok":true,"ts":"123.45"}),
+                4 => json!({"ok":false,"error":"internal_error"}),
+                5 => json!({"ok":false,"error":"other"}),
+                _ => json!({"ok":false,"error":"is_archived"}),
+            })
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(&mut live).unwrap().test_endpoint =
+        Some(format!("http://{}/", socket.local_addr().unwrap()));
+    let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    handoff(pool, &live, epoch).await.unwrap();
+    let http = Outbound::for_tests();
+    let send = || async {
+        sqlx::query(
+            "UPDATE credits.shop_activity_progress SET position=0 WHERE live AND source='send'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        delivery::dispatch(pool, &live, &http).await.unwrap()
+    };
+    for key in ["retry", "expiry", "internal", "unknown"] {
+        let mut refund = event(key, at - 3600);
+        refund.kind = alerts::PACK_REVERSED.into();
+        admit(pool, &live, &refund).await.unwrap();
+        assert_eq!(send().await, 1);
+        let (batch, state, due): (uuid::Uuid, String, i64) =
+            sqlx::query_as("SELECT batch,state,due FROM credits.shop_activity WHERE identity=$1")
+                .bind(key)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if matches!(key, "internal" | "unknown") {
+            assert_eq!(state, "uncertain");
+            assert_eq!(send().await, 0);
+            continue;
+        }
+        assert_eq!(state, "pending");
+        assert!(due >= at + 60);
+        if key == "retry" {
+            sqlx::query("UPDATE credits.shop_activity SET due=$1 WHERE batch=$2")
+                .bind(at)
+                .bind(batch)
+                .execute(pool)
+                .await
+                .unwrap();
+            assert_eq!(send().await, 1);
+            assert!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT state='sent' FROM credits.shop_activity WHERE batch=$1"
+                )
+                .bind(batch)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            );
+        } else {
+            assert!(
+                reserve(pool, &live, refund.occurred + FINANCIAL_WINDOW)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(sqlx::query_scalar::<_,bool>("SELECT state='expired' AND data->>'terminalReason'=$2 AND data->>'rejection'='is_archived'
+                FROM credits.shop_activity WHERE batch=$1").bind(batch).bind(DEADLINE_REASON).fetch_one(pool).await.unwrap());
+        }
+    }
+    assert_eq!(*calls.lock().unwrap(), 5);
+    task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn late_settlements_follow_frozen_salts_through_handback_and_reactivation() {
     let Some(db) = OwnDatabase::create("shop_salts").await else {
         return;
