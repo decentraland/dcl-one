@@ -2,7 +2,7 @@
 // (an L1 resale, a LAND parcel, an Estate with the fingerprint read on open), a signed trade, or a NAME. From it come the
 // venue the guard checks (`@shop/market/lib/sendIntent`), the key its records are kept under, and the reads that tell,
 // before anything is sent, whether the venue would still sell: a cause is given only on positive evidence.
-import { keccak256, parseAbi, type Hex } from "viem";
+import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Hex } from "viem";
 
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { CHAIN } from "@shop/model/chain";
@@ -11,7 +11,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { registrarAbi } from "@shop/names/name";
 import type { EthereumChainId, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
-import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
+import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
 import { callAt } from "./chain";
 
 /** A legacy order as the item page holds it. */
@@ -41,12 +41,21 @@ export function purchaseKey(purchase: EthereumPurchase, buildChainId: EthereumCh
   const chain = purchaseChain(purchase, buildChainId);
   switch (purchase.kind) {
     case "legacy":
-      return `${chain}:legacy:${purchase.order.contractAddress.toLowerCase()}:${purchase.order.tokenId}`;
+      return `${chain}:legacy:${purchase.order.contractAddress.toLowerCase()}:${decimalTokenId(purchase.order.tokenId)}`;
     case "trade":
       return `${chain}:trade:${purchase.trade.contract.toLowerCase()}:${keccak256(purchase.trade.signature as Hex)}`;
     case "name":
       return `${chain}:name:${purchase.name.toLowerCase()}`;
   }
+}
+
+/**
+ * A token id as the purchase key writes it, in decimal with no leading zeros, as the venue's `bigint` prints: the
+ * page's spelling and the intent's then name the same purchase. One that is no decimal is kept as given (it has no
+ * venue, so nothing is sent for it).
+ */
+export function decimalTokenId(id: string): string {
+  return /^\d+$/.test(id) ? BigInt(id).toString() : id;
 }
 
 /** The step names the screens use: a NAME's purchase step is its registration. */
@@ -120,6 +129,42 @@ const TRADES_STATE_ABI = parseAbi([
 ]);
 
 /**
+ * The keys a Decentraland marketplace may record a trade's uses and cancellation under, one per generation of the
+ * contract: the signature's hash (the first), `keccak256(abi.encode(signer, keccak256(signature)))` (since the
+ * contract keyed them per signer), and `keccak256(abi.encode(signer, digest))` on the EIP-712 digest of the trade (the
+ * newest). A trade is recorded under one of them only, so reading all three always answers: a hit in any is the trade's.
+ */
+export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, chainId: EthereumChainId): Hex[] {
+  const market = marketplaceForTrade({ contract: marketplace, chainId });
+  const hashed = keccak256(trade.signature);
+  const perSigner = (handle: Hex) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [trade.signer, handle]));
+  const keys: Hex[] = [hashed, perSigner(hashed)];
+  if (market) {
+    const digest = hashTypedData({
+      domain: tradeDomain(market),
+      types: OFFCHAIN_MARKETPLACE_TYPES,
+      primaryType: "Trade",
+      message: {
+        checks: {
+          uses: trade.checks.uses,
+          expiration: trade.checks.expiration,
+          effective: trade.checks.effective,
+          salt: trade.checks.salt,
+          contractSignatureIndex: trade.checks.contractSignatureIndex,
+          signerSignatureIndex: trade.checks.signerSignatureIndex,
+          allowedRoot: trade.checks.allowedRoot,
+          externalChecks: trade.checks.externalChecks,
+        },
+        sent: trade.sent.map((a) => ({ assetType: a.assetType, contractAddress: a.contractAddress, value: a.value, extra: a.extra })),
+        received: trade.received.map((a) => ({ assetType: a.assetType, contractAddress: a.contractAddress, value: a.value, extra: a.extra, beneficiary: a.beneficiary })),
+      },
+    } as never);
+    keys.push(perSigner(digest));
+  }
+  return keys;
+}
+
+/**
  * Whether the venue would still sell at `block`, apart from the allowance: `live`, or `ended` with the cause the reads
  * prove (null when they prove the listing can't be bought but not why), or `unknown` when a read failed. A cause names
  * only what the chain shows: `sold` when a trade's uses are spent, `listing-ended` when the listing is gone, cancelled,
@@ -148,18 +193,22 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
       }
       case "trade": {
         const trade = venue.trade;
-        const signature = keccak256(trade.signature);
+        const keys = tradeSignatureKeys(trade, venue.marketplace, chainId);
         const read = (functionName: "paused" | "contractSignatureIndex") => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName });
+        const slot = (functionName: "cancelledSignatures" | "signatureUses") =>
+          Promise.all(keys.map((key) => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName, args: [key] })));
         const [paused, cancelled, uses, contractIndex, signerIndex, owner] = (await Promise.all([
           read("paused"),
-          callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "cancelledSignatures", args: [signature] }),
-          callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signatureUses", args: [signature] }),
+          slot("cancelledSignatures"),
+          slot("signatureUses"),
           read("contractSignatureIndex"),
           callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }),
           callAt(chainId, block, { address: venue.nft.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.nft.tokenId] }),
-        ])) as readonly [boolean, boolean, bigint, bigint, bigint, string];
-        if (uses >= trade.checks.uses) return { kind: "ended", cause: "sold" };
-        if (cancelled || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex) return { kind: "ended", cause: "listing-ended" };
+        ])) as readonly [boolean, readonly boolean[], readonly bigint[], bigint, bigint, string];
+        if (uses.some((used) => used >= trade.checks.uses)) return { kind: "ended", cause: "sold" };
+        if (cancelled.some(Boolean) || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex) {
+          return { kind: "ended", cause: "listing-ended" };
+        }
         if (trade.checks.expiration <= nowSeconds || owner.toLowerCase() !== trade.signer.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
         // A paused venue can't sell now, which says nothing of the listing itself.
         return paused ? { kind: "ended", cause: null } : { kind: "live" };

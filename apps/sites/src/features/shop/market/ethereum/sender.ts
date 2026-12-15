@@ -61,9 +61,9 @@ export function intentPurchaseKey(intent: EthereumPurchaseIntent): string {
   const venue = intent.venue;
   switch (venue.kind) {
     case "legacy":
-      return `${intent.chainId}:legacy:${venue.nft}:${venue.tokenId}`;
+      return `${intent.chainId}:legacy:${venue.nft.toLowerCase()}:${venue.tokenId}`;
     case "trade":
-      return `${intent.chainId}:trade:${venue.marketplace}:${keccak256(venue.trade.signature)}`;
+      return `${intent.chainId}:trade:${venue.marketplace.toLowerCase()}:${keccak256(venue.trade.signature)}`;
     case "name":
       return `${intent.chainId}:name:${venue.name.toLowerCase()}`;
   }

@@ -1,4 +1,4 @@
-import { keccak256, parseAbi, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, getAbiItem, keccak256, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
@@ -11,6 +11,7 @@ import { RpcError } from "../lib/rpc";
 import type { SendRecord } from "./records";
 import { createEthereumSender, intentPurchaseKey, SendRefusedError } from "./sender";
 import { fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { purchaseKey, tradeSignatureKeys, venueOf, type EthereumPurchase } from "./venue";
 
 const NOW = 1_800_000_000_000;
 const net = landNetwork(TEST_CHAIN);
@@ -165,6 +166,33 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
     });
 
+    it.each([0, 1, 2])("should read a trade's uses and cancellation under each generation's key (key %i)", async (index) => {
+      const t = {
+        signer: SELLER,
+        signature: `0x${"11".repeat(65)}` as Hex,
+        checks: { uses: 1n, expiration: BigInt(NOW / 1000 + 3600), effective: 0n, salt: `0x${"00".repeat(32)}` as Hex, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: `0x${"00".repeat(32)}` as Hex, allowedProof: [], externalChecks: [] },
+        sent: [{ assetType: 3n, contractAddress: net.land.toLowerCase() as Hex, value: 7n, beneficiary: signer.address as Hex, extra: "0x" as Hex }],
+        received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
+      };
+      const venue: EthereumVenue = { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n };
+      const key = tradeSignatureKeys(t, TRADES, TEST_CHAIN)[index]!;
+      // Only the one key holds anything, as on chain: every other reads zero.
+      const keyed = (fn: "signatureUses" | "cancelledSignatures", hit: unknown, miss: unknown) =>
+        chain.calls.set(`${TRADES}:${toFunctionSelector(getAbiItem({ abi: TRADES_STATE, name: fn }) as never)}`, (call) => {
+          const [asked] = decodeFunctionData({ abi: TRADES_STATE, data: call.data }).args as readonly [Hex];
+          return encodeFunctionResult({ abi: TRADES_STATE, functionName: fn, result: asked === key ? hit : miss } as never);
+        });
+      for (const [fn, result] of [["paused", false], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      const intent = intentFor(signer.address, venue, 5n);
+      keyed("signatureUses", 1n, 0n);
+      keyed("cancelledSignatures", false, false);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
+      keyed("signatureUses", 0n, 0n);
+      keyed("cancelledSignatures", true, false);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+    });
+
     it("should name a gone legacy order as ended, never sold", async () => {
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
@@ -282,5 +310,43 @@ describe("the Ethereum purchase sender", () => {
       expect(kept).toEqual([expect.objectContaining({ hash })]);
       expect(kept[0]).not.toHaveProperty("outcome");
     });
+  });
+});
+
+describe("the purchase key", () => {
+  it("is the same from the page's purchase and from the intent the sender gets", () => {
+    const buyer = `0x${"a1".repeat(20)}`;
+    const trade = {
+      id: "t1",
+      contract: TRADES,
+      signer: SELLER,
+      signature: `0x${"11".repeat(65)}`,
+      type: "public_nft_order" as const,
+      network: "ETHEREUM" as const,
+      chainId: TEST_CHAIN,
+      checks: { uses: 1, expiration: NOW + 3_600_000, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      sent: [{ assetType: 3 as const, contractAddress: net.land, tokenId: "7", extra: "" }],
+      received: [{ assetType: 1 as const, contractAddress: MANA, amount: "5", extra: "", beneficiary: SELLER }],
+    };
+    const purchases: EthereumPurchase[] = [
+      { kind: "legacy", order: { contractAddress: net.land.toUpperCase().replace("0X", "0x"), tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "LAND", kind: "LAND" } },
+      { kind: "trade", trade, item: { name: "LAND", kind: "LAND" } },
+      { kind: "name", name: "JuanITO", item: { name: "JuanITO", kind: "NAME" } },
+    ];
+    for (const purchase of purchases) {
+      const venue = venueOf(purchase, buyer, TEST_CHAIN)!;
+      expect(intentPurchaseKey(intentFor(buyer, venue, 5n)), purchase.kind).toBe(purchaseKey(purchase, TEST_CHAIN));
+    }
+  });
+
+  it("is the same for a token id written with leading zeros and for an address in capitals", () => {
+    const buyer = `0x${"a1".repeat(20)}`;
+    const padded: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.land, tokenId: "007", price: "5", chainId: TEST_CHAIN }, item: { name: "LAND", kind: "LAND" } };
+    const plain: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "LAND", kind: "LAND" } };
+    const venue = venueOf(padded, buyer, TEST_CHAIN)!;
+    expect(purchaseKey(padded, TEST_CHAIN)).toBe(purchaseKey(plain, TEST_CHAIN));
+    expect(intentPurchaseKey(intentFor(buyer, venue, 5n))).toBe(purchaseKey(padded, TEST_CHAIN));
+    const shouted = { ...venue, nft: venue.kind === "legacy" ? (`0x${venue.nft.slice(2).toUpperCase()}` as `0x${string}`) : "" } as typeof venue;
+    expect(intentPurchaseKey(intentFor(buyer, shouted, 5n))).toBe(purchaseKey(padded, TEST_CHAIN));
   });
 });

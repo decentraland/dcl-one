@@ -17,15 +17,21 @@ describe("the thirdweb in-app wallet", () => {
   const account = key.address.toLowerCase();
   let authorizations: string[];
   let payloads: Record<string, string>[];
+  let hosts: Set<string>;
+  let analytics: string[];
   let realFetch: typeof fetch;
 
   beforeEach(() => {
     authorizations = [];
     payloads = [];
+    hosts = new Set();
+    analytics = [];
     realFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       const headers = new Headers(init?.headers);
+      hosts.add(url.hostname);
+      if (url.pathname.endsWith("/event")) analytics.push(String(init?.body ?? ""));
       if (headers.get("authorization")) authorizations.push(headers.get("authorization")!);
       if (url.pathname.endsWith("/api/2024-05-05/accounts")) {
         return new Response(JSON.stringify({ id: "user", linkedAccounts: [{ type: "email", details: {} }], wallets: [{ address: key.address, type: "enclave", createdAt: "2026-01-01T00:00:00Z" }] }), { status: 200 });
@@ -92,6 +98,14 @@ describe("the thirdweb in-app wallet", () => {
     const parsed = parseTransaction(raw);
     expect(parsed).toMatchObject({ type: "eip1559", chainId: 1, nonce: 7, gas: 60_000n, maxFeePerGas: 21_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n });
     expect(payloads).toHaveLength(1);
+    // Who the SDK talks to: the in-app wallet's service, and its analytics, which stay on as they are on
+    // decentraland.org. An event names the action, the chain, the wallet's kind and address; never the token.
+    expect([...hosts].sort()).toEqual(["c.thirdweb.com", "embedded-wallet.thirdweb.com"]);
+    expect(analytics.length).toBeGreaterThan(0);
+    for (const body of analytics) {
+      expect(body).not.toContain(TOKEN);
+      expect(Object.keys(JSON.parse(body)).sort()).toEqual(["action", "chainId", "source", "walletAddress", "walletType"]);
+    }
   });
 
   it("should refuse a wallet that answers for another account", async () => {
