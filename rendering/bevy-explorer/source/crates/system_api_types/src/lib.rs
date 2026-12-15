@@ -214,21 +214,40 @@ pub struct SelfPreviewOptions {
     pub skipped: Vec<String>,
 }
 
-/// A builder collection's unpublished items for the self-preview session, or a new file prefix
-/// for the items already registered.
+/// A builder collection's complete current item list for the self-preview session. Repeating it
+/// replaces the registered items; the engine reads their files under a grant it holds itself.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PreviewCollection {
     /// One of the session's launch collection ids.
     pub collection_id: String,
-    /// The prefix item files are read under: `<builderApi>/v1/storage/preview/<grant>/contents/`,
-    /// or `<builderApi>/v1/storage/contents/` on Decentraland's own builder without grants.
-    pub base_url: String,
-    /// When the prefix's grant expires, in Unix milliseconds; for diagnostics only.
-    pub expires_at: Option<f64>,
-    /// The items to register, replacing any earlier ones; null only moves them to `baseUrl`.
-    pub items: Option<Vec<PreviewItem>>,
+    pub items: Vec<PreviewItem>,
+}
+
+/// Why the engine reads none of a collection's files.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PreviewFailureReason {
+    /// The builder refused this account the collection.
+    NoAccess,
+    NotFound,
+    /// The builder could not be asked, or the session's builder is not one the engine signs for.
+    Unavailable,
+    /// The builder refused the grant's times: the device clock is off.
+    Clock,
+    /// The account's identity cannot sign a grant (a contract wallet, a multi-step delegation).
+    WalletUnsupported,
+}
+
+/// The engine's answer to a collection; an object so later fields can join it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(tag = "status", rename_all = "camelCase")]
+#[ts(export)]
+pub enum PreviewCollectionResult {
+    Registered,
+    Failed { reason: PreviewFailureReason },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
@@ -257,10 +276,8 @@ pub struct PreviewItem {
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum SelfPreviewEventKind {
-    /// A file read under the collection's prefix answered 401: its grant needs minting again.
-    Denied,
-    /// Renew the collection's grant now (`/self_preview renew`).
-    Renew,
+    /// A registered collection's files can no longer be read; `reason` says why.
+    Failed,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
@@ -269,6 +286,7 @@ pub enum SelfPreviewEventKind {
 pub struct SelfPreviewEvent {
     pub kind: SelfPreviewEventKind,
     pub collection_id: String,
+    pub reason: Option<PreviewFailureReason>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]

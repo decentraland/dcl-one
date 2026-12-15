@@ -11382,6 +11382,7 @@ dependencies = [
  "bevy",
  "bevy_console",
  "bevy_dui",
+ "chrono",
  "clap",
  "collectibles",
  "common",
@@ -11391,6 +11392,7 @@ dependencies = [
  "dcl_component",
  "dcl_types",
  "http 1.5.0",
+ "image",
  "input_manager",
  "ipfs",
  "nft",
@@ -11408,8 +11410,10 @@ dependencies = [
  "url",
  "urlencoding",
  "user_input",
+ "uuid",
  "wallet",
  "wasm-bindgen",
+ "web-sys",
  "web-time",
 ]
 

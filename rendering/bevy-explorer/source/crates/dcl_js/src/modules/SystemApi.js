@@ -290,17 +290,21 @@ module.exports.getSelfPreview = async function() {
 
 // PreviewCollection {
 //   collectionId: string, // a launch builder collection id
-//   baseUrl: string, // the builder's file route, with or without a read grant
-//   expiresAt: number | null, // the grant's expiry, unix ms
-//   items: PreviewItem[] | null, // null moves the registered items to baseUrl
+//   items: PreviewItem[], // the collection's complete current list; repeating it replaces them
 // }
-// Rejects when the engine refuses the collection.
+// resolves { status: 'registered' } or { status: 'failed', reason: 'no-access' | 'not-found' |
+// 'unavailable' | 'clock' | 'wallet-unsupported' }; rejects when the engine refuses the call.
 module.exports.setPreviewCollection = async function(collection) {
     return await Deno.core.ops.op_set_preview_collection(collection)
 }
 
-// stream of { kind: 'denied' | 'renew', collectionId: string }: a file read under the
-// collection's prefix answered 401, or a tester asked for new grants
+// a registered builder item's thumbnail as a PNG data URL, or null
+module.exports.getPreviewThumbnail = async function(itemId) {
+    return await Deno.core.ops.op_get_preview_thumbnail(itemId)
+}
+
+// stream of { kind: 'failed', collectionId: string, reason }: a registered collection's files can
+// no longer be read
 module.exports.getSelfPreviewEventStream = async function() {
   const rid = await Deno.core.ops.op_get_self_preview_event_stream();
 

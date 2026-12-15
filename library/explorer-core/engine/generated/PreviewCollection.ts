@@ -2,24 +2,11 @@
 import type { PreviewItem } from "./PreviewItem";
 
 /**
- * A builder collection's unpublished items for the self-preview session, or a new file prefix
- * for the items already registered.
+ * A builder collection's complete current item list for the self-preview session. Repeating it
+ * replaces the registered items; the engine reads their files under a grant it holds itself.
  */
 export type PreviewCollection = { 
 /**
  * One of the session's launch collection ids.
  */
-collectionId: string, 
-/**
- * The prefix item files are read under: `<builderApi>/v1/storage/preview/<grant>/contents/`,
- * or `<builderApi>/v1/storage/contents/` on Decentraland's own builder without grants.
- */
-baseUrl: string, 
-/**
- * When the prefix's grant expires, in Unix milliseconds; for diagnostics only.
- */
-expiresAt: number | null, 
-/**
- * The items to register, replacing any earlier ones; null only moves them to `baseUrl`.
- */
-items: Array<PreviewItem> | null, };
+collectionId: string, items: Array<PreviewItem>, };

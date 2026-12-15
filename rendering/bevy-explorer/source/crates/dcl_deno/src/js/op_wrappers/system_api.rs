@@ -17,11 +17,11 @@ use system_bridge::{
     FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, PreviewCollection, ProfileChangedEvent, ProximityEvent,
-    ReactionData, SatelliteView, SceneBanNotice, SceneLoadingUi, SelfPreviewEvent,
-    SelfPreviewOptions, SetAvatarData, SetAvatarResult, ShopRefusal, ShopRequest,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    PlatformBanNotice, PortableInfo, PreviewCollection, PreviewCollectionResult,
+    ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
+    SceneLoadingUi, SelfPreviewEvent, SelfPreviewOptions, SetAvatarData, SetAvatarResult,
+    ShopRefusal, ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState,
+    VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -54,6 +54,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_get_home_scene(),
             op_get_self_preview(),
             op_set_preview_collection(),
+            op_get_preview_thumbnail(),
             op_get_self_preview_event_stream(),
             op_read_self_preview_event_stream(),
             op_set_home_scene(),
@@ -366,12 +367,23 @@ pub async fn op_get_self_preview(
 }
 
 #[op2]
-#[serde]
 pub async fn op_set_preview_collection(
     state: Rc<RefCell<OpState>>,
     #[serde] collection: PreviewCollection,
-) -> Result<(), OpError> {
-    Ok(dcl_js::system_api::op_set_preview_collection(state, collection).await?)
+) -> Result<JsPlain<PreviewCollectionResult>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_set_preview_collection(state, collection).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_get_preview_thumbnail(
+    state: Rc<RefCell<OpState>>,
+    #[string] item_id: String,
+) -> Result<JsPlain<Option<String>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_preview_thumbnail(state, item_id).await?,
+    ))
 }
 
 #[op2]

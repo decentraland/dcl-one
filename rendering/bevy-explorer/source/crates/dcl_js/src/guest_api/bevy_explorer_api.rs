@@ -76,6 +76,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_get_home_scene",
     "op_get_self_preview",
     "op_set_preview_collection",
+    "op_get_preview_thumbnail",
     "op_get_self_preview_event_stream",
     "op_read_self_preview_event_stream",
     "op_get_service_urls",
@@ -285,6 +286,10 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_set_preview_collection" => {
             let (collection,) = given(args, 1)?;
             answered(system_api::op_set_preview_collection(state, collection).await)
+        }
+        "op_get_preview_thumbnail" => {
+            let (item_id,) = given(args, 1)?;
+            answered(system_api::op_get_preview_thumbnail(state, item_id).await)
         }
         "op_get_self_preview_event_stream" => {
             answer(system_api::op_get_self_preview_event_stream(state).await)

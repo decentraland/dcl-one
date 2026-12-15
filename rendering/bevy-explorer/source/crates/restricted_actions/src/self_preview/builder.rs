@@ -1,49 +1,151 @@
-//! A self-preview session's builder collections: the bridge lists a launch collection's
-//! unpublished items and mints a read grant; this module checks what it hands over and registers
-//! each item as an off-chain `builder-preview` collectible whose files are read under a private
-//! prefix and whose entity document is served from memory.
+//! A self-preview session's builder collections: the bridge hands over a launch collection's
+//! complete item list; this module checks it, signs, renews and recovers the collection's read
+//! grant with the session's identity, and registers each item as an off-chain `builder-preview`
+//! collectible whose files are read under a private prefix. No scene sees the grant.
 
-use bevy::prelude::*;
+use alloy_core::primitives::Address;
+use bevy::{
+    asset::AsyncReadExt,
+    prelude::*,
+    tasks::{IoTaskPool, Task},
+};
 use collectibles::{emotes::Emote, wearables::Wearable, CollectibleType, Collectibles};
 use common::{
     base_domain::{self, Service},
-    rpc::RpcStreamSender,
+    rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{lowercase_uuid, SelfPreview},
+    util::{TaskCompat, TaskExt},
 };
-use ipfs::{ContentMap, IpfsModifier, IpfsResource};
+use ipfs::{
+    ipfs_path::{IpfsPath, IpfsType},
+    ContentMap, IpfsModifier, IpfsResource,
+};
 use serde_json::{json, Value};
 use system_bridge::{
-    PreviewCollection, PreviewItem, PreviewItemKind, SelfPreviewEvent, SelfPreviewEventKind,
-    SystemApi,
+    PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem, PreviewItemKind,
+    SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
+};
+use wallet::{
+    preview_grant::{self, GrantError},
+    Wallet,
 };
 
 const MAX_ITEMS: usize = 500;
 const MAX_FILES: usize = 300;
 const MAX_ITEM_METADATA_BYTES: usize = 64 * 1024;
-const MAX_GRANT: usize = 1024;
 const MAX_HASH: usize = 128;
 const MAX_FILE_NAME: usize = 512;
 
-/// The builder collections registered this session, in the order they arrived.
+const GRANT_TTL: u16 = 600;
+/// `Issued` is set this far back, so a clock read through `Date` (whole seconds, plus latency)
+/// does not put it ahead of the node's.
+const ISSUED_BACK: i64 = 10;
+/// A grant is signed again this long before it expires; a throttled tab's first frame back
+/// still finds a live one.
+const RENEW_BEFORE: i64 = 180;
+/// A grant signed after an expiry and refused as expired within this many seconds means the clock
+/// is off.
+const YOUNG_GRANT: f64 = 60.0;
+const PROBE_BODY: usize = 1024;
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
+const THUMBNAIL_SIZE: u32 = 256;
+/// Decentraland's own builders, which serve draft files unsigned when they have no grant route.
+const UPSTREAM_BUILDERS: [&str; 3] = [
+    "https://builder-api.decentraland.org",
+    "https://builder-api.decentraland.zone",
+    "https://builder-api.decentraland.today",
+];
+
+/// The builder collections of this session and their grants.
 #[derive(Resource, Default)]
 pub struct PreviewCollections {
     pub(super) collections: Vec<Registered>,
+    tasks: Vec<GrantTask>,
+    probes: Vec<ProbeTask>,
+    account: Option<Address>,
+    /// The builder's clock minus the local one, in seconds, from the last readable `Date`.
+    clock_offset: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CollectionState {
+    Signing,
+    Registered,
+    /// Decentraland's builder without grants: files are read unsigned and never renewed.
+    Unsigned,
+    /// The account changed; nothing reads until the bridge hands the collection over again.
+    Stale,
+    Failed(PreviewFailureReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct GrantTimes {
+    /// Unix seconds on the builder's clock.
+    expires: i64,
+    /// Local Unix seconds when it was signed.
+    signed_at: f64,
+    /// Signed because the previous grant was refused as expired.
+    after_expiry: bool,
 }
 
 pub(super) struct Registered {
     pub id: String,
     pub base_url: String,
-    pub expires_at: Option<f64>,
+    pub grant: Option<GrantTimes>,
+    /// The complete list last handed over, kept to register again after a refused read and to
+    /// answer thumbnails.
+    pub items: Vec<PreviewItem>,
     pub wearables: usize,
     pub emotes: usize,
-    /// A read under `base_url` answered 401 and the bridge was told.
-    pub denied: bool,
+    pub state: CollectionState,
+    /// Bumped by a new registration or an account change; a task of an older one is dropped.
+    generation: u64,
+    busy: bool,
 }
 
 impl Registered {
-    pub fn granted(&self) -> bool {
-        self.base_url.contains("/v1/storage/preview/")
+    fn live(&self) -> bool {
+        matches!(
+            self.state,
+            CollectionState::Registered | CollectionState::Unsigned
+        )
     }
+}
+
+enum Purpose {
+    Register(Vec<RpcResultSender<Result<PreviewCollectionResult, String>>>),
+    Renew,
+    /// After a read refused as expired: sign again and register the kept items again.
+    Recover,
+}
+
+struct GrantTask {
+    id: String,
+    generation: u64,
+    account: Option<Address>,
+    purpose: Purpose,
+    task: Task<Result<Granted, PreviewFailureReason>>,
+}
+
+struct Granted {
+    base_url: String,
+    grant: Option<GrantTimes>,
+    clock_offset: Option<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Probe {
+    Expired,
+    Invalid,
+    /// The grant reads now, or the answer says nothing about it.
+    Other,
+}
+
+struct ProbeTask {
+    id: String,
+    generation: u64,
+    task: Task<Probe>,
 }
 
 /// The builder service's base URL, without a trailing slash.
@@ -51,6 +153,41 @@ pub(super) fn builder_api() -> String {
     base_domain::service(Service::BuilderApi)
         .trim_end_matches('/')
         .to_owned()
+}
+
+fn upstream(builder_api: &str) -> bool {
+    UPSTREAM_BUILDERS.contains(&builder_api)
+}
+
+/// A file prefix no node accepts, for files whose account is gone.
+fn dead_base(builder_api: &str) -> String {
+    format!("{builder_api}/v1/storage/preview/-/contents/")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn page_origin() -> Option<String> {
+    web_sys::window()?.location().origin().ok()
+}
+
+/// Whether a grant may be sent to `builder_api`: Decentraland's own builder, the page's own
+/// origin on the web, or loopback on the desktop. Any other builder came from a link or a flag
+/// that could point the token at a host that would replay it on the real node.
+pub(super) fn signs_for(builder_api: &str) -> bool {
+    if upstream(builder_api) {
+        return true;
+    }
+    let Ok(url) = url::Url::parse(builder_api) else {
+        return false;
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        page_origin().is_some_and(|origin| origin == url.origin().ascii_serialization())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use common::util::UrlLoopbackExt;
+        url.is_loopback()
+    }
 }
 
 /// The urn a builder item is equipped and listed by.
@@ -62,31 +199,11 @@ fn item_hash(item_id: &str) -> String {
     format!("builder-preview-{item_id}")
 }
 
-fn single_segment(value: &str, max: usize) -> bool {
-    (1..=max).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// Whether `base_url` is one of the builder's own file routes: the unsigned contents route, or
-/// the granted one with a token that is a single path segment.
-fn valid_base(base_url: &str, builder_api: &str) -> bool {
-    if base_url == format!("{builder_api}/v1/storage/contents/") {
-        return true;
-    }
-    base_url
-        .strip_prefix(&format!("{builder_api}/v1/storage/preview/"))
-        .and_then(|rest| rest.strip_suffix("/contents/"))
-        .is_some_and(|grant| single_segment(grant, MAX_GRANT))
-}
-
-/// Checks a collection the bridge hands over, failing closed: the session launched with it, its
-/// files sit under the resolved builder service, and every item is within bounds.
+/// Checks a collection the bridge hands over, failing closed: the session launched with it and
+/// every item is within bounds.
 pub(super) fn validate(
     collection: &PreviewCollection,
     session: &SelfPreview,
-    builder_api: &str,
 ) -> Result<(), String> {
     if !session.active {
         return Err("not a self-preview session".to_owned());
@@ -97,12 +214,7 @@ pub(super) fn validate(
     {
         return Err("the session did not launch with this collection".to_owned());
     }
-    if !valid_base(&collection.base_url, builder_api) {
-        return Err("the file prefix is not one of the builder service's file routes".to_owned());
-    }
-    let Some(items) = &collection.items else {
-        return Ok(());
-    };
+    let items = &collection.items;
     if items.len() > MAX_ITEMS {
         return Err(format!("more than {MAX_ITEMS} items"));
     }
@@ -186,10 +298,268 @@ fn register_item<T: CollectibleType>(
     Ok(())
 }
 
+/// Registers `entry`'s kept items under its base.
+fn apply_items(
+    entry: &mut Registered,
+    builder_api: &str,
+    ipfs: &IpfsResource,
+    wearables: &mut Collectibles<Wearable>,
+    emotes: &mut Collectibles<Emote>,
+) {
+    ipfs.add_private_prefix(&format!("{builder_api}/v1/storage/"));
+    let (mut wearable_count, mut emote_count) = (0, 0);
+    for item in &entry.items {
+        let registered = match item.kind {
+            PreviewItemKind::Wearable => {
+                register_item(ipfs, wearables, item, &entry.base_url).map(|()| wearable_count += 1)
+            }
+            PreviewItemKind::Emote => {
+                register_item(ipfs, emotes, item, &entry.base_url).map(|()| emote_count += 1)
+            }
+        };
+        if let Err(e) = registered {
+            warn!("self preview: {e}");
+        }
+    }
+    entry.wearables = wearable_count;
+    entry.emotes = emote_count;
+}
+
+/// Points `entry`'s files, and any smart wearable scene derived from them, at `base_url`.
+fn move_to(entry: &mut Registered, ipfs: &IpfsResource, base_url: String) {
+    if entry.base_url != base_url {
+        ipfs.rebase(&entry.base_url, &base_url);
+        entry.base_url = base_url;
+    }
+}
+
+fn local_seconds() -> f64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn reason_of(error: &GrantError) -> PreviewFailureReason {
+    match error {
+        GrantError::NoDelegate => PreviewFailureReason::NoAccess,
+        GrantError::Unsupported => PreviewFailureReason::WalletUnsupported,
+        GrantError::Sign(_) => PreviewFailureReason::Unavailable,
+    }
+}
+
+/// What the pre-check's status means; `Ok(true)` reads files unsigned.
+fn precheck_outcome(status: u16, builder_api: &str) -> Result<bool, PreviewFailureReason> {
+    match status {
+        200..=299 => Ok(false),
+        401 | 403 => Err(PreviewFailureReason::NoAccess),
+        404 | 405 if upstream(builder_api) => Ok(true),
+        404 => Err(PreviewFailureReason::NotFound),
+        _ => Err(PreviewFailureReason::Unavailable),
+    }
+}
+
+/// The builder's clock minus `local`, from an HTTP `Date` value.
+fn clock_offset(date: &str, local: f64) -> Option<i64> {
+    let server = chrono::DateTime::parse_from_rfc2822(date).ok()?.timestamp();
+    Some(server - local.round() as i64)
+}
+
+/// `Issued` and the expiry, on the builder's clock, for a grant signed at `local`.
+fn grant_window(local: f64, offset: Option<i64>) -> (i64, i64) {
+    let issued = local.floor() as i64 + offset.unwrap_or(0) - ISSUED_BACK;
+    (issued, issued + i64::from(GRANT_TTL))
+}
+
+async fn obtain(
+    wallet: Wallet,
+    client: reqwest::Client,
+    builder_api: String,
+    collection_id: String,
+    precheck: bool,
+    mut offset: Option<i64>,
+) -> Result<Granted, PreviewFailureReason> {
+    preview_grant::supported(&wallet).map_err(|e| reason_of(&e))?;
+    let collection =
+        uuid::Uuid::parse_str(&collection_id).map_err(|_| PreviewFailureReason::NotFound)?;
+    if precheck {
+        let url = format!("{builder_api}/v1/collections/{collection_id}/preview-access");
+        let headers = wallet::sign_service_request("GET", &url, &wallet, String::new())
+            .await
+            .map_err(|_| PreviewFailureReason::Unavailable)?;
+        let mut request = client.get(&url).timeout(REQUEST_TIMEOUT);
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        let response = platform::TracedJsonResponse::send(request)
+            .await
+            .map_err(|_| PreviewFailureReason::Unavailable)?;
+        // hidden on the web unless the builder exposes it, then the local clock stands
+        if let Some(date) = response
+            .headers()
+            .get(http::header::DATE)
+            .and_then(|v| v.to_str().ok())
+        {
+            offset = clock_offset(date, local_seconds()).or(offset);
+        }
+        if precheck_outcome(response.discard().as_u16(), &builder_api)? {
+            return Ok(Granted {
+                base_url: format!("{builder_api}/v1/storage/contents/"),
+                grant: None,
+                clock_offset: offset,
+            });
+        }
+    }
+    let local = local_seconds();
+    let (issued, expires) = grant_window(local, offset);
+    let issued = u32::try_from(issued).map_err(|_| PreviewFailureReason::Clock)?;
+    let token = preview_grant::build(&wallet, collection, issued, GRANT_TTL)
+        .await
+        .map_err(|e| reason_of(&e))?;
+    Ok(Granted {
+        base_url: format!("{builder_api}/v1/storage/preview/{token}/contents/"),
+        grant: Some(GrantTimes {
+            expires,
+            signed_at: local,
+            after_expiry: false,
+        }),
+        clock_offset: offset,
+    })
+}
+
+/// Why the node refused a grant, from a 401 body's `data.message`.
+fn probe_reason(body: &[u8]) -> Probe {
+    let message = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v["data"]["message"].as_str().map(str::to_owned));
+    match message.as_deref() {
+        Some("Expired grant") => Probe::Expired,
+        Some("Invalid grant") => Probe::Invalid,
+        _ => Probe::Other,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeAction {
+    Recover,
+    Fail(PreviewFailureReason),
+    Nothing,
+}
+
+/// A grant refused as expired is signed again once; the new one refused as expired while young,
+/// or any refused as invalid, means the clock is off and signing again would not help.
+fn after_probe(outcome: Probe, young_retry: bool) -> ProbeAction {
+    match outcome {
+        Probe::Expired if !young_retry => ProbeAction::Recover,
+        Probe::Expired | Probe::Invalid => ProbeAction::Fail(PreviewFailureReason::Clock),
+        Probe::Other => ProbeAction::Nothing,
+    }
+}
+
+fn renewal_due(grant: GrantTimes, calibrated_now: f64) -> bool {
+    calibrated_now >= (grant.expires - RENEW_BEFORE) as f64
+}
+
+/// Reads one file name under `base_url`: the node checks the grant before the hash, so the answer
+/// says whether the grant reads now.
+async fn probe(client: reqwest::Client, base_url: String) -> Probe {
+    let Ok(response) = client
+        .get(format!("{base_url}0"))
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+    else {
+        return Probe::Other;
+    };
+    if response.status().as_u16() != 401 {
+        return Probe::Other;
+    }
+    match platform::http::body_prefix(response, PROBE_BODY).await {
+        Ok(body) => probe_reason(&body),
+        Err(_) => Probe::Other,
+    }
+}
+
+#[derive(Resource, Default)]
+pub(super) struct EventSenders(Vec<RpcStreamSender<SelfPreviewEvent>>);
+
+impl EventSenders {
+    fn failed(&mut self, collection_id: &str, reason: PreviewFailureReason) {
+        self.0.retain(|s| !s.is_closed());
+        for sender in &self.0 {
+            let _ = sender.send(SelfPreviewEvent {
+                kind: SelfPreviewEventKind::Failed,
+                collection_id: collection_id.to_owned(),
+                reason: Some(reason),
+            });
+        }
+    }
+}
+
+impl PreviewCollections {
+    fn calibrated_now(&self) -> f64 {
+        local_seconds() + self.clock_offset.unwrap_or(0) as f64
+    }
+
+    fn spawn(&mut self, at: usize, purpose: Purpose, wallet: &Wallet, ipfs: &IpfsResource) {
+        let precheck = !matches!(purpose, Purpose::Renew);
+        let entry = &mut self.collections[at];
+        entry.busy = true;
+        let task = IoTaskPool::get().spawn_compat(obtain(
+            wallet.snapshot(),
+            ipfs.client(),
+            builder_api(),
+            entry.id.clone(),
+            precheck,
+            self.clock_offset,
+        ));
+        self.tasks.push(GrantTask {
+            id: entry.id.clone(),
+            generation: entry.generation,
+            account: self.account,
+            purpose,
+            task,
+        });
+    }
+
+    /// Drops every grant when the signed-in account changes, so no read uses the previous
+    /// account's token.
+    fn follow_account(&mut self, account: Option<Address>, ipfs: &IpfsResource) {
+        if account == self.account {
+            return;
+        }
+        self.account = account;
+        let dead = dead_base(&builder_api());
+        for entry in &mut self.collections {
+            entry.generation += 1;
+            entry.busy = false;
+            entry.grant = None;
+            entry.state = CollectionState::Stale;
+            move_to(entry, ipfs, dead.clone());
+        }
+    }
+
+    /// Moves `entry`'s files to a dead base and reports why.
+    fn fail(
+        &mut self,
+        at: usize,
+        reason: PreviewFailureReason,
+        ipfs: &IpfsResource,
+        senders: &mut EventSenders,
+    ) {
+        let entry = &mut self.collections[at];
+        entry.state = CollectionState::Failed(reason);
+        entry.grant = None;
+        move_to(entry, ipfs, dead_base(&builder_api()));
+        warn!("self preview: collection {} failed: {reason:?}", entry.id);
+        senders.failed(&entry.id, reason);
+    }
+}
+
 pub(super) fn set_preview_collection(
     mut events: EventReader<SystemApi>,
     preview: Res<SelfPreview>,
     ipfs: Res<IpfsResource>,
+    wallet: Res<Wallet>,
     mut wearables: ResMut<Collectibles<Wearable>>,
     mut emotes: ResMut<Collectibles<Emote>>,
     mut state: ResMut<PreviewCollections>,
@@ -198,117 +568,85 @@ pub(super) fn set_preview_collection(
         let SystemApi::SetPreviewCollection(collection, sender) = event else {
             continue;
         };
-        let builder_api = builder_api();
-        let result = validate(collection, &preview, &builder_api).and_then(|()| {
-            apply(
-                collection,
-                &builder_api,
-                &ipfs,
-                &mut wearables,
-                &mut emotes,
-                &mut state,
-            )
-        });
-        if let Err(e) = &result {
+        if let Err(e) = validate(collection, &preview) {
             warn!(
                 "self preview: collection {} refused: {e}",
                 collection.collection_id
             );
+            sender.send(Err(e));
+            continue;
         }
-        sender.send(result);
-    }
-}
-
-fn apply(
-    collection: &PreviewCollection,
-    builder_api: &str,
-    ipfs: &IpfsResource,
-    wearables: &mut Collectibles<Wearable>,
-    emotes: &mut Collectibles<Emote>,
-    state: &mut PreviewCollections,
-) -> Result<(), String> {
-    let at = state
-        .collections
-        .iter()
-        .position(|c| c.id == collection.collection_id);
-    // files already registered, and any smart wearable scene derived from them, follow the new
-    // prefix
-    if let Some(at) = at {
-        let old = &state.collections[at].base_url;
-        if *old != collection.base_url {
-            ipfs.rebase(old, &collection.base_url);
-        }
-    }
-    let Some(items) = &collection.items else {
-        let at = at.ok_or("nothing registered to move")?;
-        let entry = &mut state.collections[at];
-        entry.base_url = collection.base_url.clone();
-        entry.expires_at = collection.expires_at;
-        entry.denied = false;
-        return Ok(());
-    };
-    ipfs.add_private_prefix(&format!("{builder_api}/v1/storage/"));
-    let (mut wearable_count, mut emote_count) = (0, 0);
-    for item in items {
-        let registered = match item.kind {
-            PreviewItemKind::Wearable => register_item(ipfs, wearables, item, &collection.base_url)
-                .map(|()| wearable_count += 1),
-            PreviewItemKind::Emote => {
-                register_item(ipfs, emotes, item, &collection.base_url).map(|()| emote_count += 1)
+        state.follow_account(wallet.address(), &ipfs);
+        let at = match state
+            .collections
+            .iter()
+            .position(|c| c.id == collection.collection_id)
+        {
+            Some(at) => at,
+            None => {
+                state.collections.push(Registered {
+                    id: collection.collection_id.clone(),
+                    base_url: dead_base(&builder_api()),
+                    grant: None,
+                    items: Vec::new(),
+                    wearables: 0,
+                    emotes: 0,
+                    state: CollectionState::Stale,
+                    generation: 0,
+                    busy: false,
+                });
+                state.collections.len() - 1
             }
         };
-        if let Err(e) = registered {
-            warn!("self preview: {e}");
+        let entry = &mut state.collections[at];
+        entry.items = collection.items.clone();
+        if entry.live() {
+            // a repeat while the grant holds: no pre-check and no signature
+            apply_items(entry, &builder_api(), &ipfs, &mut wearables, &mut emotes);
+            sender.send(Ok(PreviewCollectionResult::Registered));
+            continue;
         }
-    }
-    let entry = Registered {
-        id: collection.collection_id.clone(),
-        base_url: collection.base_url.clone(),
-        expires_at: collection.expires_at,
-        wearables: wearable_count,
-        emotes: emote_count,
-        denied: false,
-    };
-    match at {
-        Some(at) => state.collections[at] = entry,
-        None => state.collections.push(entry),
-    }
-    Ok(())
-}
-
-/// The collections whose file prefix is one of `denied_bases`, each marked so it is reported
-/// once until it is registered or moved again.
-fn newly_denied(state: &mut PreviewCollections, denied_bases: &[String]) -> Vec<String> {
-    state
-        .collections
-        .iter_mut()
-        .filter(|c| !c.denied && denied_bases.contains(&c.base_url))
-        .map(|c| {
-            c.denied = true;
-            c.id.clone()
-        })
-        .collect()
-}
-
-#[derive(Resource, Default)]
-pub(super) struct EventSenders(Vec<RpcStreamSender<SelfPreviewEvent>>);
-
-impl EventSenders {
-    pub fn send(&mut self, kind: SelfPreviewEventKind, collection_id: &str) {
-        self.0.retain(|s| !s.is_closed());
-        for sender in &self.0 {
-            let _ = sender.send(SelfPreviewEvent {
-                kind,
-                collection_id: collection_id.to_owned(),
-            });
+        if entry.state == CollectionState::Signing {
+            let generation = entry.generation;
+            let waiting = state
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == collection.collection_id && t.generation == generation);
+            if let Some(GrantTask {
+                purpose: Purpose::Register(senders),
+                ..
+            }) = waiting
+            {
+                senders.push(sender.clone());
+                continue;
+            }
         }
+        let builder_api = builder_api();
+        if !signs_for(&builder_api) {
+            info!("self preview: the session's builder is not one a grant is sent to");
+            let entry = &mut state.collections[at];
+            entry.state = CollectionState::Failed(PreviewFailureReason::Unavailable);
+            sender.send(Ok(PreviewCollectionResult::Failed {
+                reason: PreviewFailureReason::Unavailable,
+            }));
+            continue;
+        }
+        let entry = &mut state.collections[at];
+        entry.generation += 1;
+        entry.state = CollectionState::Signing;
+        state.spawn(at, Purpose::Register(vec![sender.clone()]), &wallet, &ipfs);
     }
 }
 
-pub(super) fn report_denied(
+/// Finishes grant and probe tasks, renews grants before they expire and asks the node why a
+/// private read was refused.
+pub(super) fn drive_grants(
     mut events: EventReader<SystemApi>,
     mut senders: ResMut<EventSenders>,
     ipfs: Res<IpfsResource>,
+    wallet: Res<Wallet>,
+    mut wearables: ResMut<Collectibles<Wearable>>,
+    mut emotes: ResMut<Collectibles<Emote>>,
     mut state: ResMut<PreviewCollections>,
 ) {
     senders
@@ -320,34 +658,245 @@ pub(super) fn report_denied(
     if state.collections.is_empty() {
         return;
     }
-    let denied = ipfs.take_private_denied();
-    if denied.is_empty() {
-        return;
+    state.follow_account(wallet.address(), &ipfs);
+    let builder_api = builder_api();
+
+    let mut finished = Vec::new();
+    state.tasks.retain_mut(|t| match t.task.complete() {
+        Some(result) => {
+            finished.push((
+                t.id.clone(),
+                t.generation,
+                t.account,
+                std::mem::replace(&mut t.purpose, Purpose::Renew),
+                result,
+            ));
+            false
+        }
+        None => true,
+    });
+    for (id, generation, account, purpose, result) in finished {
+        let Some(at) = state
+            .collections
+            .iter()
+            .position(|c| c.id == id && c.generation == generation)
+            .filter(|_| account == state.account)
+        else {
+            if let Purpose::Register(waiting) = purpose {
+                for sender in waiting {
+                    sender.send(Err("the account changed".to_owned()));
+                }
+            }
+            continue;
+        };
+        state.collections[at].busy = false;
+        match result {
+            Ok(granted) => {
+                if granted.clock_offset.is_some() {
+                    state.clock_offset = granted.clock_offset;
+                }
+                let entry = &mut state.collections[at];
+                move_to(entry, &ipfs, granted.base_url);
+                entry.state = if granted.grant.is_some() {
+                    CollectionState::Registered
+                } else {
+                    CollectionState::Unsigned
+                };
+                entry.grant = granted.grant.map(|g| GrantTimes {
+                    after_expiry: matches!(purpose, Purpose::Recover),
+                    ..g
+                });
+                if !matches!(purpose, Purpose::Renew) {
+                    apply_items(entry, &builder_api, &ipfs, &mut wearables, &mut emotes);
+                }
+                if let Purpose::Register(waiting) = purpose {
+                    for sender in waiting {
+                        sender.send(Ok(PreviewCollectionResult::Registered));
+                    }
+                }
+            }
+            Err(reason) => match purpose {
+                Purpose::Register(waiting) => {
+                    state.collections[at].state = CollectionState::Failed(reason);
+                    for sender in waiting {
+                        sender.send(Ok(PreviewCollectionResult::Failed { reason }));
+                    }
+                }
+                Purpose::Renew | Purpose::Recover => state.fail(at, reason, &ipfs, &mut senders),
+            },
+        }
     }
-    for id in newly_denied(&mut state, &denied) {
-        senders.send(SelfPreviewEventKind::Denied, &id);
+
+    let mut probed = Vec::new();
+    state.probes.retain_mut(|p| match p.task.complete() {
+        Some(outcome) => {
+            probed.push((p.id.clone(), p.generation, outcome));
+            false
+        }
+        None => true,
+    });
+    for (id, generation, outcome) in probed {
+        let Some(at) = state
+            .collections
+            .iter()
+            .position(|c| c.id == id && c.generation == generation)
+        else {
+            continue;
+        };
+        state.collections[at].busy = false;
+        let young_retry = state.collections[at]
+            .grant
+            .is_some_and(|g| g.after_expiry && local_seconds() - g.signed_at < YOUNG_GRANT);
+        match after_probe(outcome, young_retry) {
+            ProbeAction::Recover => state.spawn(at, Purpose::Recover, &wallet, &ipfs),
+            ProbeAction::Fail(reason) => state.fail(at, reason, &ipfs, &mut senders),
+            ProbeAction::Nothing => (),
+        }
+    }
+
+    let now = state.calibrated_now();
+    for at in 0..state.collections.len() {
+        let entry = &state.collections[at];
+        if !entry.busy
+            && entry.state == CollectionState::Registered
+            && entry.grant.is_some_and(|g| renewal_due(g, now))
+        {
+            state.spawn(at, Purpose::Renew, &wallet, &ipfs);
+        }
+    }
+
+    for base in ipfs.take_private_denied() {
+        let Some(entry) = state
+            .collections
+            .iter_mut()
+            .find(|c| c.base_url == base && c.grant.is_some() && !c.busy)
+        else {
+            continue;
+        };
+        entry.busy = true;
+        let task = IoTaskPool::get().spawn_compat(probe(ipfs.client(), base));
+        let (id, generation) = (entry.id.clone(), entry.generation);
+        state.probes.push(ProbeTask {
+            id,
+            generation,
+            task,
+        });
     }
 }
 
-/// The grants to renew now: every granted collection's id.
-pub(super) fn renewable(state: &PreviewCollections) -> Vec<String> {
-    state
-        .collections
+/// Signs every granted collection's grant again now (`/self_preview renew`); returns how many.
+pub(super) fn renew_now(
+    state: &mut PreviewCollections,
+    wallet: &Wallet,
+    ipfs: &IpfsResource,
+) -> usize {
+    let due: Vec<usize> = (0..state.collections.len())
+        .filter(|&at| {
+            let c = &state.collections[at];
+            !c.busy && c.state == CollectionState::Registered && c.grant.is_some()
+        })
+        .collect();
+    for &at in &due {
+        state.spawn(at, Purpose::Renew, wallet, ipfs);
+    }
+    due.len()
+}
+
+/// The thumbnail file an item's metadata names, when the item holds it.
+fn thumbnail_file(item: &PreviewItem) -> Option<String> {
+    let metadata: Value = serde_json::from_str(&item.metadata).ok()?;
+    let file = metadata["thumbnail"].as_str()?;
+    item.contents
         .iter()
-        .filter(|c| c.granted())
-        .map(|c| c.id.clone())
-        .collect()
+        .any(|(f, _)| f == file)
+        .then(|| file.to_owned())
+}
+
+/// `bytes` as a PNG data URL no larger than the thumbnail size, or None for anything that is not
+/// an image within bounds.
+pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    if bytes.len() > MAX_THUMBNAIL_BYTES {
+        return None;
+    }
+    let image = image::load_from_memory(bytes).ok()?;
+    let image = if image.width() > THUMBNAIL_SIZE || image.height() > THUMBNAIL_SIZE {
+        image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
+    } else {
+        image
+    };
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
+
+/// Answers draft thumbnails from the files the engine reads under the grant, so the page gets the
+/// picture and never the URL.
+pub(super) fn answer_thumbnails(
+    mut events: EventReader<SystemApi>,
+    ipfs: Res<IpfsResource>,
+    state: Res<PreviewCollections>,
+    mut tasks: Local<Vec<(RpcResultSender<Option<String>>, Task<Option<String>>)>>,
+) {
+    for event in events.read() {
+        let SystemApi::GetPreviewThumbnail(item_id, sender) = event else {
+            continue;
+        };
+        let file = state
+            .collections
+            .iter()
+            .filter(|c| c.live())
+            .flat_map(|c| &c.items)
+            .find(|item| item.id == *item_id)
+            .and_then(thumbnail_file);
+        let Some(file) = file else {
+            sender.send(None);
+            continue;
+        };
+        let path = std::path::PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+            item_hash(item_id),
+            file,
+        )));
+        let ipfs = ipfs.inner.clone();
+        let task = IoTaskPool::get().spawn_compat(async move {
+            let mut reader = ipfs.read(&path).await.ok()?;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await.ok()?;
+            thumbnail_data_url(&bytes)
+        });
+        tasks.push((sender.clone(), task));
+    }
+    tasks.retain_mut(|(sender, task)| match task.complete() {
+        Some(url) => {
+            sender.send(url);
+            false
+        }
+        None => true,
+    });
+}
+
+fn reason_name(reason: PreviewFailureReason) -> String {
+    serde_json::to_value(reason)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// The debug panel's builder readings, added to `out`: each launch collection as
-/// `[id, state, items]` (`registered`, `waiting` or `denied`), the seconds each grant has left, the
-/// file host (scheme and host only), and why a reading is null. No grant or full URL is in them.
+/// `[id, state, items]`, the seconds each grant has left on the builder's clock, the clock offset,
+/// the file host (scheme and host only), and why a reading is null. No grant or full URL is in
+/// them.
 pub(super) fn diagnostics(
     state: &PreviewCollections,
     session: &SelfPreview,
-    now_ms: f64,
     out: &mut serde_json::Map<String, Value>,
 ) {
+    let now = state.calibrated_now();
     let mut collections = Vec::new();
     let mut seconds_left = serde_json::Map::new();
     let mut unavailable = serde_json::Map::new();
@@ -356,26 +905,39 @@ pub(super) fn diagnostics(
             collections.push(json!([id, "waiting", 0]));
             continue;
         };
-        let status = if c.denied { "denied" } else { "registered" };
+        let status = match c.state {
+            CollectionState::Signing => "signing".to_owned(),
+            CollectionState::Registered => "registered".to_owned(),
+            CollectionState::Unsigned => "unsigned".to_owned(),
+            CollectionState::Stale => "stale".to_owned(),
+            CollectionState::Failed(reason) => format!("failed:{}", reason_name(reason)),
+        };
         collections.push(json!([id, status, c.wearables + c.emotes]));
-        match c.expires_at {
-            Some(at) if c.granted() => {
-                seconds_left.insert(id.clone(), json!(((at - now_ms) / 1000.0).floor()));
+        match c.grant {
+            Some(g) => {
+                seconds_left.insert(id.clone(), json!((g.expires as f64 - now).floor()));
             }
-            _ => {
+            None => {
                 seconds_left.insert(id.clone(), Value::Null);
-                unavailable.insert(
-                    id.clone(),
-                    json!("the builder has no read grants: files are read unsigned"),
-                );
+                let why = if c.state == CollectionState::Unsigned {
+                    "the builder has no read grants: files are read unsigned"
+                } else {
+                    "no grant is held"
+                };
+                unavailable.insert(id.clone(), json!(why));
             }
         }
     }
-    let file_host = state.collections.first().and_then(|c| {
-        url::Url::parse(&c.base_url)
-            .ok()
-            .map(|url| url.origin().ascii_serialization())
-    });
+    if state.clock_offset.is_none() {
+        unavailable.insert(
+            "clockOffset".to_owned(),
+            json!("no builder Date header was readable: the local clock is used"),
+        );
+    }
+    let file_host = (!state.collections.is_empty())
+        .then(builder_api)
+        .and_then(|api| url::Url::parse(&api).ok())
+        .map(|url| url.origin().ascii_serialization());
     if file_host.is_none() {
         unavailable.insert(
             "fileHost".to_owned(),
@@ -384,6 +946,10 @@ pub(super) fn diagnostics(
     }
     out.insert("collections".to_owned(), Value::Array(collections));
     out.insert("grantSecondsLeft".to_owned(), Value::Object(seconds_left));
+    out.insert(
+        "clockOffset".to_owned(),
+        state.clock_offset.map_or(Value::Null, |o| json!(o)),
+    );
     out.insert(
         "fileHost".to_owned(),
         file_host.map_or(Value::Null, Value::String),
@@ -396,265 +962,9 @@ pub(super) fn registered_items(state: &PreviewCollections) -> [usize; 2] {
     state
         .collections
         .iter()
+        .filter(|c| c.live())
         .fold([0, 0], |[w, e], c| [w + c.wearables, e + c.emotes])
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const API: &str = "https://builder-api.example.test";
-    const COLLECTION: &str = "0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
-    const ITEM: &str = "11111111-2222-4333-8444-555555555555";
-
-    fn session() -> SelfPreview {
-        SelfPreview {
-            active: true,
-            builder_collections: vec![COLLECTION.to_owned()],
-            ..Default::default()
-        }
-    }
-
-    fn item() -> PreviewItem {
-        PreviewItem {
-            kind: PreviewItemKind::Wearable,
-            id: ITEM.to_owned(),
-            metadata: r#"{"id":"x","name":"Hat"}"#.to_owned(),
-            contents: vec![("model.glb".to_owned(), "bafkreimodel".to_owned())],
-        }
-    }
-
-    fn collection(base: &str, items: Option<Vec<PreviewItem>>) -> PreviewCollection {
-        PreviewCollection {
-            collection_id: COLLECTION.to_owned(),
-            base_url: base.to_owned(),
-            expires_at: None,
-            items,
-        }
-    }
-
-    fn granted() -> String {
-        format!("{API}/v1/storage/preview/v1.payload.mac/contents/")
-    }
-
-    fn check(collection: &PreviewCollection) -> Result<(), String> {
-        validate(collection, &session(), API)
-    }
-
-    #[test]
-    fn the_builders_own_file_routes_are_accepted() {
-        assert!(check(&collection(&granted(), Some(vec![item()]))).is_ok());
-        assert!(check(&collection(&format!("{API}/v1/storage/contents/"), None)).is_ok());
-    }
-
-    #[test]
-    fn a_prefix_elsewhere_is_refused() {
-        for base in [
-            "https://elsewhere.example.test/v1/storage/contents/".to_owned(),
-            format!("{API}/v1/storage/contents"),
-            format!("{API}/v1/collections/x/contents/"),
-            format!("{API}/v1/storage/preview/a/b/contents/"),
-            format!("{API}/v1/storage/preview/a?b/contents/"),
-            format!("{API}/v1/storage/preview//contents/"),
-            format!(
-                "{API}/v1/storage/preview/{}/contents/",
-                "g".repeat(MAX_GRANT + 1)
-            ),
-        ] {
-            assert!(check(&collection(&base, None)).is_err(), "{base}");
-        }
-    }
-
-    #[test]
-    fn a_collection_outside_the_launch_list_or_session_is_refused() {
-        let mut other = collection(&granted(), None);
-        other.collection_id = ITEM.to_owned();
-        assert!(check(&other).is_err());
-        assert!(validate(&collection(&granted(), None), &SelfPreview::default(), API).is_err());
-        let inactive = SelfPreview {
-            active: false,
-            ..session()
-        };
-        assert!(validate(&collection(&granted(), None), &inactive, API).is_err());
-    }
-
-    #[test]
-    fn items_out_of_bounds_are_refused() {
-        let refused = |change: &dyn Fn(&mut PreviewItem)| {
-            let mut bad = item();
-            change(&mut bad);
-            check(&collection(&granted(), Some(vec![bad]))).is_err()
-        };
-        assert!(refused(&|i| i.id = "not-a-uuid".to_owned()));
-        assert!(refused(
-            &|i| i.id = "AAAAAAAA-2222-4333-8444-555555555555".to_owned()
-        ));
-        assert!(refused(
-            &|i| i.contents = vec![("a".into(), "bafk/../x".into())]
-        ));
-        assert!(refused(
-            &|i| i.contents = vec![("a".into(), "bafk?x".into())]
-        ));
-        assert!(refused(
-            &|i| i.contents = vec![(String::new(), "bafk".into())]
-        ));
-        assert!(refused(&|i| {
-            i.contents = (0..=MAX_FILES)
-                .map(|n| (format!("f{n}"), "h".into()))
-                .collect()
-        }));
-        assert!(refused(
-            &|i| i.metadata = "x".repeat(MAX_ITEM_METADATA_BYTES + 1)
-        ));
-        assert!(refused(
-            &|i| i.contents = vec![("é".repeat(257), "bafk".into())]
-        ));
-        let many = (0..=MAX_ITEMS).map(|_| item()).collect();
-        assert!(check(&collection(&granted(), Some(many))).is_err());
-    }
-
-    #[test]
-    fn a_full_collection_of_ordinary_items_is_accepted() {
-        let ordinary = |_| PreviewItem {
-            metadata: format!("{{\"name\":\"{}\"}}", "x".repeat(2 * 1024)),
-            ..item()
-        };
-        let items = (0..MAX_ITEMS).map(ordinary).collect();
-        assert_eq!(check(&collection(&granted(), Some(items))), Ok(()));
-    }
-
-    #[test]
-    fn the_document_names_the_draft_urn() {
-        let urn = item_urn(ITEM);
-        let doc: Value =
-            serde_json::from_slice(&entity_document(&item(), &item_hash(ITEM), &urn).unwrap())
-                .unwrap();
-        assert_eq!(doc["metadata"]["id"], urn.as_str());
-        assert_eq!(doc["metadata"]["name"], "Hat");
-        assert_eq!(doc["pointers"][0], urn.as_str());
-        assert_eq!(doc["content"][0]["hash"], "bafkreimodel");
-        assert!(entity_document(
-            &PreviewItem {
-                metadata: "[]".into(),
-                ..item()
-            },
-            "h",
-            &urn
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn a_denied_prefix_is_reported_once_per_registration() {
-        let mut state = PreviewCollections {
-            collections: vec![Registered {
-                id: COLLECTION.to_owned(),
-                base_url: granted(),
-                expires_at: None,
-                wearables: 1,
-                emotes: 0,
-                denied: false,
-            }],
-        };
-        let other = vec!["https://elsewhere.example.test/x/".to_owned()];
-        assert!(newly_denied(&mut state, &other).is_empty());
-        assert_eq!(newly_denied(&mut state, &[granted()]), [COLLECTION]);
-        assert!(newly_denied(&mut state, &[granted()]).is_empty());
-        assert_eq!(renewable(&state), [COLLECTION]);
-        assert_eq!(registered_items(&state), [1, 0]);
-    }
-
-    fn ipfs() -> IpfsResource {
-        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
-        IpfsResource {
-            inner: std::sync::Arc::new(ipfs::IpfsIo::new(
-                false,
-                Box::new(MemoryAssetReader {
-                    root: Dir::default(),
-                }),
-                None,
-                Default::default(),
-                1,
-                tokio::sync::mpsc::unbounded_channel().0,
-            )),
-        }
-    }
-
-    #[test]
-    fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
-        let ipfs = ipfs();
-        let (mut wearables, mut emotes) = (Collectibles::default(), Collectibles::default());
-        let mut state = PreviewCollections::default();
-        let mut emote = item();
-        emote.kind = PreviewItemKind::Emote;
-        emote.id = "22222222-3333-4444-8555-666666666666".to_owned();
-        apply(
-            &collection(&granted(), Some(vec![item(), emote])),
-            API,
-            &ipfs,
-            &mut wearables,
-            &mut emotes,
-            &mut state,
-        )
-        .unwrap();
-        assert_eq!(registered_items(&state), [1, 1]);
-        assert_eq!(
-            ipfs.display_url(&format!("{}bafkreimodel", granted())),
-            format!("{API}/v1/storage/…/bafkreimodel"),
-            "the prefix is private"
-        );
-
-        let renewed = format!("{API}/v1/storage/preview/v2.payload.mac/contents/");
-        let mut moved = collection(&renewed, None);
-        moved.expires_at = Some(1.0);
-        apply(&moved, API, &ipfs, &mut wearables, &mut emotes, &mut state).unwrap();
-        assert_eq!(state.collections[0].base_url, renewed);
-        assert_eq!(state.collections[0].expires_at, Some(1.0));
-        assert_eq!(
-            ipfs.rebase(&granted(), "x"),
-            0,
-            "nothing is left on the old grant"
-        );
-        assert_eq!(ipfs.rebase(&renewed, &granted()), 2);
-    }
-
-    #[test]
-    fn a_renewal_of_nothing_registered_is_refused() {
-        let ipfs = ipfs();
-        let result = apply(
-            &collection(&granted(), None),
-            API,
-            &ipfs,
-            &mut Collectibles::default(),
-            &mut Collectibles::default(),
-            &mut PreviewCollections::default(),
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn diagnostics_hold_no_grant() {
-        let state = PreviewCollections {
-            collections: vec![Registered {
-                id: COLLECTION.to_owned(),
-                base_url: granted(),
-                expires_at: Some(61_000.0),
-                wearables: 2,
-                emotes: 1,
-                denied: false,
-            }],
-        };
-        let mut session = session();
-        session.builder_collections.push(ITEM.to_owned());
-        let mut out = serde_json::Map::new();
-        diagnostics(&state, &session, 1_000.0, &mut out);
-        let text = Value::Object(out.clone()).to_string();
-        assert!(!text.contains("payload"), "{text}");
-        assert_eq!(
-            out["collections"],
-            json!([[COLLECTION, "registered", 3], [ITEM, "waiting", 0]])
-        );
-        assert_eq!(out["grantSecondsLeft"][COLLECTION], 60.0);
-        assert_eq!(out["fileHost"], API);
-    }
-}
+mod tests;

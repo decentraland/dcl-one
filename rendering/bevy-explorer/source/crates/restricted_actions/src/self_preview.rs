@@ -15,7 +15,8 @@ use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
 use ipfs::IpfsResource;
 use serde_json::json;
-use system_bridge::{SelfPreviewEventKind, SelfPreviewOptions, SystemApi};
+use system_bridge::{SelfPreviewOptions, SystemApi};
+use wallet::Wallet;
 
 pub(crate) struct SelfPreviewPlugin;
 
@@ -31,7 +32,8 @@ impl Plugin for SelfPreviewPlugin {
                     answer_self_preview,
                     force_open_backpack,
                     builder::set_preview_collection,
-                    builder::report_denied,
+                    builder::drive_grants,
+                    builder::answer_thumbnails,
                 ),
             )
             .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
@@ -44,6 +46,7 @@ impl Plugin for SelfPreviewPlugin {
                     ("Builder collections", "builderCollections"),
                     ("Registered collections (id / state / items)", "collections"),
                     ("Grant seconds left (per collection)", "grantSecondsLeft"),
+                    ("Builder clock offset (seconds)", "clockOffset"),
                     ("File host", "fileHost"),
                     ("Registered items (wearables / emotes)", "registeredItems"),
                     ("Private reads (ok / denied)", "privateReads"),
@@ -57,7 +60,7 @@ impl Plugin for SelfPreviewPlugin {
                     ("Profile edits kept local", "localEdits"),
                     ("Outfit saves refused", "refusedOutfits"),
                 ],
-                actions: &[("Renew grants now", "/self_preview renew")],
+                actions: &[("Sign grants again now", "/self_preview renew")],
                 inputs: &[],
             });
     }
@@ -198,16 +201,13 @@ fn self_preview_state(
     builder::diagnostics(
         &collections,
         &preview,
-        web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_millis() as f64),
         reply.as_object_mut().expect("an object"),
     );
     input.reply_ok(reply.to_string());
 }
 
-/// Self-preview actions for testers: `renew` asks the HUD to mint every granted collection's
-/// read grant again now.
+/// Self-preview actions for testers: `renew` signs every granted collection's read grant again
+/// now.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_preview")]
 struct SelfPreviewCommand {
@@ -222,23 +222,21 @@ enum SelfPreviewAction {
 
 fn self_preview_command(
     mut input: ConsoleCommand<SelfPreviewCommand>,
-    collections: Res<PreviewCollections>,
-    mut senders: ResMut<builder::EventSenders>,
+    mut collections: ResMut<PreviewCollections>,
+    wallet: Res<Wallet>,
+    ipfs: Res<IpfsResource>,
 ) {
     let Some(Ok(command)) = input.take() else {
         return;
     };
     match command.action {
         SelfPreviewAction::Renew => {
-            let ids = builder::renewable(&collections);
-            if ids.is_empty() {
+            let renewing = builder::renew_now(&mut collections, &wallet, &ipfs);
+            if renewing == 0 {
                 input.reply_failed("no registered collection has a read grant");
                 return;
             }
-            for id in &ids {
-                senders.send(SelfPreviewEventKind::Renew, id);
-            }
-            input.reply_ok(json!({ "renewing": ids.len() }).to_string());
+            input.reply_ok(json!({ "renewing": renewing }).to_string());
         }
     }
 }
