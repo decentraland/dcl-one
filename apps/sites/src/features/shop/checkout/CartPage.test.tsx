@@ -1249,7 +1249,7 @@ describe("the cart page", () => {
     await waitFor(() => expect(screen.getByTestId("pay-with-credits-topup")).toBeEnabled());
     expect(screen.queryByText(/57 Credits/)).toBeNull();
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
-    const dialog = await screen.findByRole("dialog", { name: "Check out your cart" });
+    const dialog = await screen.findByRole("dialog", { name: "Buy Credits and Items" });
     expect(within(dialog).getByRole("heading", { name: "Buy Credits and Items" })).toBeTruthy();
     expect(within(dialog).getByTestId("cart-checkout-balance")).toHaveTextContent("My Credits Balance:3");
     expect(within(dialog).getByTestId("cart-checkout-insufficient")).toHaveTextContent("Insufficient Funds. You will need to buy 57 Credits to purchase these items.Learn More");
