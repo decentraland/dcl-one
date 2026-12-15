@@ -6,7 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, EmptyState } from "@dcl/one-ui";
+import { Button, Chip, EmptyState } from "@dcl/one-ui";
+import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -16,14 +17,13 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
-import { IssueForm } from "../components/IssueModal";
-import { PrimaryListForm } from "../components/PrimaryListModal";
+import { IssueModal } from "../components/IssueModal";
+import { PrimaryListModal } from "../components/PrimaryListModal";
 import { periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
 import type { PublishableItem } from "@shop/market/collections";
 import { fetchSalesPage } from "@shop/market/sales";
-import type { Delta } from "@shop/market/storeMetrics";
 import type { StoreCollection, StoreItem, StoreStats } from "@shop/market/storeStats";
 
 const PERIODS: { key: StorePeriod; label: string }[] = [
@@ -37,31 +37,20 @@ function mana(wei: bigint) {
   return <ManaAmount wei={wei as ManaWei} />;
 }
 
-function DeltaTag({ delta }: { delta: Delta | null }) {
-  if (!delta) return null;
-  if (delta.pct === null) return delta.current > 0 ? <span className="mk-badge" data-testid="store-delta">new</span> : null;
-  const rounded = Math.round(delta.pct);
-  return (
-    <span className="mk-badge" data-testid="store-delta">
-      {rounded === 0 ? "flat" : `${rounded > 0 ? "+" : ""}${rounded}%`}
-    </span>
-  );
-}
-
-export function StoreTiles({ stats, trend }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"] }) {
+export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"]; period: StorePeriod }) {
   return (
     <div className="mk-stats" aria-label="Store summary">
       <div className="mk-stat" data-testid="store-tile-sold">
         <span className="mk-stat__label">Sold</span>
         <span className="mk-stat__value">
-          {stats.sold.toLocaleString("en-US")} <DeltaTag delta={trend.sold} />
+          {stats.sold.toLocaleString("en-US")} <StoreDelta delta={trend.sold} period={period} />
         </span>
         <span className="mk-stat__foot">{stats.sold === 0 ? "No sales in this period" : `${stats.mints} from your store · ${stats.resales} resales`}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-earnings">
         <span className="mk-stat__label">Earnings</span>
         <span className="mk-stat__value">
-          {mana(stats.earningsWei)} <DeltaTag delta={trend.earnings} />
+          {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
         <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : "Paid to you in MANA"}</span>
       </div>
@@ -111,9 +100,9 @@ function CollectionRows({ collection, catalogue }: { collection: StoreCollection
     <Fragment>
       <tr data-testid="store-collection">
         <td>
-          <button type="button" className="mk-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Button variant="inline" aria-expanded={open} onClick={() => setOpen(!open)}>
             {collection.name}
-          </button>
+          </Button>
           {collection.exhausted ? <span className="mk-badge"> sold out</span> : null}
         </td>
         <td className="mk-num">{collection.items.length}</td>
@@ -157,8 +146,8 @@ function CollectionRows({ collection, catalogue }: { collection: StoreCollection
                         </Button>
                       ) : null}
                     </div>
-                    {publishable && acting === "list" ? <PrimaryListForm item={publishable} onClose={() => setAction(null)} /> : null}
-                    {publishable && acting === "issue" ? <IssueForm item={publishable} onClose={() => setAction(null)} /> : null}
+                    {publishable && acting === "list" ? <PrimaryListModal item={publishable} onClose={() => setAction(null)} /> : null}
+                    {publishable && acting === "issue" ? <IssueModal item={publishable} onClose={() => setAction(null)} /> : null}
                   </div>
                 </td>
               </tr>
@@ -278,9 +267,7 @@ export function MyStoreView({ address }: { address: string }) {
       </div>
       <div className="mk-tabs" role="group" aria-label="Period">
         {PERIODS.map((p) => (
-          <button key={p.key} type="button" className="mk-tab" aria-pressed={period === p.key} aria-current={period === p.key ? "page" : undefined} onClick={() => setPeriod(p.key)}>
-            {p.label}
-          </button>
+          <Chip key={p.key} variant="filter" labelStyle="plain" label={p.label} selected={period === p.key} onClick={() => setPeriod(p.key)} />
         ))}
       </div>
       {data.needsSigner ? (
@@ -293,7 +280,7 @@ export function MyStoreView({ address }: { address: string }) {
         <LoadFailure error={data.error} what="Your store" onRetry={data.refetch} />
       ) : data.stats ? (
         <>
-          <StoreTiles stats={data.stats} trend={data.trend} />
+          <StoreTiles stats={data.stats} trend={data.trend} period={period} />
           {data.stats.unattributed > 0 ? <p className="mk-hint">{data.stats.unattributed} sales are in collections not listed below (resales of other creators' items, or unpublished collections).</p> : null}
           {/* The rows come from the merged catalogue; writes resolve against the Builder's items alone, on its chain. */}
           <CollectionsTable stats={data.stats} catalogue={data.builderCatalogue ?? []} />
