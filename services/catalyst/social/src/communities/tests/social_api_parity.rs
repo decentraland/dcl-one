@@ -332,9 +332,6 @@ async fn social_states(rig: &Rig) -> crate::States {
         segment_webhooks: Arc::new(crate::segment_webhooks::State::new(
             pool.clone(),
             crate::segment_webhooks::Settings::default(),
-            Arc::new(crate::explore::api::onboarding::OnboardingState::new(
-                pool.clone(),
-            )),
         )),
     }
 }

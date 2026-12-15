@@ -86,11 +86,14 @@ export function readTransakMessage(message: unknown): TransakWidgetEvent | null 
   return kind ? { kind, order: orderOf(data) } : null;
 }
 
-/** How long a dialog follows one order before it stops and says the MANA still arrives. */
+/**
+ * How long one order is followed, by its dialog and then by the page's notice, before the follow stops and says the
+ * MANA still arrives.
+ */
 export const TRANSAK_FOLLOW_MS = 30 * 60_000;
 
-/** The longest wait between two reads after failures, in polls (12 × 5 s = 1 min). */
-const MAX_BACKOFF_POLLS = 12;
+/** The longest wait between two order reads after failures: 12 polls. */
+export const TRANSAK_MAX_BACKOFF_POLLS = 12;
 
 /**
  * The order read's refusals that asking again can't fix: an id the node rejects (400), a signer that is not the order's
@@ -104,11 +107,11 @@ export type TransakOrderReadRetry = { kind: "stop" } | { kind: "retry"; delayMs:
 /**
  * After the `failures`-th failed order read in a row (1 for the first), with the node's HTTP `status` or null for a
  * network error: stop on a refusal that can't change, else read again after an exponential backoff from `pollMs` (×2,
- * ×4, ×8...) capped at one minute's worth of polls.
+ * ×4, ×8...) capped at 12 polls.
  */
 export function transakOrderReadRetry(status: number | null, failures: number, pollMs: number): TransakOrderReadRetry {
   if (status !== null && FINAL_READ_STATUSES.has(status)) return { kind: "stop" };
-  const polls = Math.min(2 ** Math.max(1, failures), MAX_BACKOFF_POLLS);
+  const polls = Math.min(2 ** Math.max(1, failures), TRANSAK_MAX_BACKOFF_POLLS);
   return { kind: "retry", delayMs: pollMs * polls };
 }
 
@@ -147,7 +150,7 @@ function plainDecimal(amount: number): string {
  * The MANA an order bought, as the buyer receives it: grouped and floored to the cent, never rounded up ("12.341" reads
  * "12.34", "29.9999997" reads "29.99", and "12.35" stays "12.35"). The amount goes through its shortest decimal text,
  * cut and never rounded, so neither a binary float nor a rounding step can add or drop a cent. Null for anything that
- * isn't a positive finite amount.
+ * isn't a positive finite amount of at least one wei (1e-18 MANA): less than that is no MANA, so it has no figure.
  */
 export function transakManaFigure(amount: number): string | null {
   if (!Number.isFinite(amount) || amount <= 0) return null;

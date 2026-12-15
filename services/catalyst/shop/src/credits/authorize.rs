@@ -5,7 +5,9 @@
 //! concurrent calls cannot each pledge the full balance; replayed by the
 //! server-derived idempotency key (the same row, hence the same signature:
 //! the digest is deterministic); retired by the client (`cancel`: the
-//! pledge keeps counting, a signed credit stays spendable until it expires);
+//! pledge keeps counting, a signed credit stays spendable until it expires),
+//! or released outright when its signature was never handed out (a NAME
+//! credit before its route: `signature_withheld`, `name_route`);
 //! released or expired by the sweep once the CreditUsed index has read the
 //! chain past the expiry; consumed by the settlement pass whatever its
 //! status. The budget a wallet may pledge is `available` at the peg minus
@@ -362,10 +364,10 @@ impl Credits {
                  INSERT INTO credits.authorizations \
                      (id, address, usd_cents, amount_wei, trade_id, contract_address, item_id, source, status, \
                       expires_at, idempotency_key, chain_id, contract, credit_hash, quoted_cents, oracle_rate, oracle_decimals, \
-                      request_digest) \
+                      request_digest, signature_withheld) \
                  SELECT $1::text, $2::text, $3::bigint, $4::numeric, $5::text, $6::text, $7::text, $8::text, 'authorized', \
                         $9::timestamp, $10::text, NULLIF($12::bigint, 0), NULLIF($13::text, ''), NULLIF($14::text, ''), \
-                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text \
+                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean \
                  FROM live l \
                  WHERE NOT EXISTS (SELECT 1 FROM prior) AND $3::bigint <= $11::bigint - l.held AND l.n < $18::bigint \
                  RETURNING id \
@@ -394,6 +396,7 @@ impl Credits {
         .bind(g.oracle_decimals)
         .bind(MAX_LIVE_CREDITS_PER_WALLET)
         .bind(request_digest)
+        .bind(withholds_signature(g.lines))
         .fetch_one(&mut *tx)
         .await?;
 
@@ -640,30 +643,42 @@ impl Credits {
     }
 
     /// The client cancelled: the signer's `authorized` rows among `salts`
-    /// become `retired`. The pledge keeps counting until the sweep releases
-    /// it; the answer names when that is at the earliest.
+    /// become `retired`, and keep counting until the sweep releases them; the
+    /// answer names when that is at the earliest. A row whose signature was
+    /// never handed out (`signature_withheld`) is released outright instead:
+    /// nothing spendable exists. Each row's update takes its row lock, which
+    /// a NAME route's issuance holds while it stores the route and clears the
+    /// flag, so a cancel sees the flag as that issuance left it.
     pub async fn retire_intents(
         &self,
         salts: &[String],
         address: &str,
     ) -> Result<Retired, ApiError> {
         let rows = sqlx::query(
-            "UPDATE credits.authorizations SET status = 'retired', retired_at = $3 \
+            "UPDATE credits.authorizations \
+             SET status = CASE WHEN signature_withheld THEN 'released' ELSE 'retired' END, retired_at = $3 \
              WHERE id = ANY($1) AND address = $2 AND status = 'authorized' \
-             RETURNING id, expires_at",
+             RETURNING id, expires_at, status",
         )
         .bind(salts)
         .bind(address)
         .bind(now())
         .fetch_all(&self.pool)
         .await?;
-        metrics::pledges(Pledge::Retired, rows.len() as u64);
+        let released = rows
+            .iter()
+            .filter(|r| r.get::<String, _>("status") == "released")
+            .count();
+        metrics::pledges(Pledge::Retired, (rows.len() - released) as u64);
+        metrics::pledges(Pledge::Released, released as u64);
         let latest = rows
             .iter()
+            .filter(|r| r.get::<String, _>("status") == "retired")
             .map(|r| r.get::<NaiveDateTime, _>("expires_at"))
             .max();
         Ok(Retired {
             retired: i64::try_from(rows.len()).unwrap_or(i64::MAX),
+            released: i64::try_from(released).unwrap_or(i64::MAX),
             ids: rows.iter().map(|r| r.get("id")).collect(),
             latest_expiry: latest,
         })
@@ -685,7 +700,7 @@ impl Credits {
     ) -> Result<i64, ApiError> {
         let res = sqlx::query(
             "UPDATE credits.authorizations SET submitted_tx_hash = COALESCE(submitted_tx_hash, $3), submitted_at = COALESCE(submitted_at, $4) \
-             WHERE id = ANY($1) AND address = $2",
+             WHERE id = ANY($1) AND address = $2 AND NOT signature_withheld",
         )
         .bind(salts)
         .bind(address)
@@ -749,11 +764,21 @@ struct LegacyColumns<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retired {
+    /// Rows the cancel took, retired or released.
     pub retired: i64,
+    /// Of those, the ones released outright (their signature never left).
+    pub released: i64,
     pub ids: Vec<String>,
     /// The latest expiry among the retired rows: the pledge rejoins the
-    /// balance once the chain has been read past it.
+    /// balance once the chain has been read past it. None when every row was
+    /// released, already spendable.
     pub latest_expiry: Option<NaiveDateTime>,
+}
+
+/// Whether a credit holding `lines` is reserved with its signature withheld:
+/// a NAME line's credit, signed only with its route (`name_route`).
+pub fn withholds_signature(lines: &[GroupLine]) -> bool {
+    lines.iter().any(|l| l.registered_name.is_some())
 }
 
 #[cfg(test)]

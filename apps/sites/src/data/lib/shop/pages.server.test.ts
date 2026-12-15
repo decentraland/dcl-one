@@ -348,7 +348,7 @@ describe("the other pages", () => {
     expect(collection.data.seo.title).toBe("Halloween 2019");
   });
 
-  it("the overview primes the active campaign and its rail; the event page its single items; an item page reads no campaign", async () => {
+  it("the overview primes the active campaign and its rail; the event page the campaign alone; an item page reads no campaign", async () => {
     const item = { ...{ contractAddress: C, itemId: "7", id: `${C}-7`, name: "Hat", category: "wearable", rarity: "epic", network: "MATIC", chainId: 137 } };
     const campaign = {
       id: "jollydays-2026", name: "JollyDays", label: { en: "JollyDays" }, tabName: "JollyDays", theme: null, mainTag: "jollydays", tags: [],
@@ -368,7 +368,7 @@ describe("the other pages", () => {
     const rail = overview.data.queries.find(([key]) => key[0] === "shop-campaign-rail")![1] as { id: string }[];
     expect(rail.map((i) => i.id)).toEqual([`${C}-7`]);
     const event = await loadShopPage("event", { request: request("/shop/event"), params: {}, client, now, env: {} });
-    expect(event.data.queries.map(([key]) => key)).toEqual([["shop-campaign"], ["shop-campaign-items", "jollydays-2026", 5]]);
+    expect(event.data.queries.map(([key]) => key)).toEqual([["shop-campaign"]]);
     const before = asked.filter((u) => u.includes("/campaigns/active")).length;
     await loadShopPage("collection", { request: request(`/shop/collection/${C}`), params: { contractAddress: C }, client, now, env: {} });
     expect(asked.filter((u) => u.includes("/campaigns/active")).length).toBe(before);
@@ -409,6 +409,52 @@ describe("the other pages", () => {
     const overview = await loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {} });
     expect(overview.data.queries.find(([key]) => key[0] === "shop-campaign")).toEqual([["shop-campaign"], null, now()]);
     expect(overview.data.queries.some(([key]) => key[0] === "shop-campaign-rail")).toBe(false);
+  });
+
+  it("the campaign page without a campaign running sends the visitor to the collectibles from the server", async () => {
+    const none = node([{ path: "/shop-api/v1/campaigns/active", body: { ok: true, data: null } }]);
+    const event = await loadShopPage("event", { request: request("/shop/event"), params: {}, client: none.client, now, env: {} });
+    expect(event.redirect).toBe("/shop/items");
+    // The other pages draw the Shop without it.
+    const overview = await loadShopPage("overview", { request: request("/shop/overview"), params: {}, client: none.client, now, env: {} });
+    expect(overview.redirect).toBeUndefined();
+    // A failed read is no answer: the browser reads it again.
+    const down = node([{ path: "/shop-api/v1/campaigns/active", body: { error: "unavailable" }, status: 503 }]);
+    expect((await loadShopPage("event", { request: request("/shop/event"), params: {}, client: down.client, now, env: {} })).redirect).toBeUndefined();
+  });
+
+  it("the campaign and its rail keep to one read's budget between them, and the document goes without a rail still out", async () => {
+    const deadlines: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    });
+    onTestFinished(() => timeout.mockRestore());
+    const campaign = {
+      id: "jollydays-2026", name: "JollyDays", label: { en: "JollyDays" }, tabName: "JollyDays", theme: null, mainTag: "jollydays", tags: [],
+      startsAt: null, endsAt: null, enabled: true, active: true, banner: null, accent: null,
+      collections: [], items: [{ network: "matic", contractAddress: C, itemId: "7" }], updatedAt: 7,
+    };
+    const railAsked = deferred();
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/shop-api/v1/campaigns/active") return new Response(JSON.stringify({ ok: true, data: campaign }));
+      // The rail's read never answers, its deadline or not: only the document's budget lets it go.
+      if (url.pathname === "/shop-api/v3/catalog/items") {
+        railAsked.resolve();
+        return new Promise<Response>(() => {});
+      }
+      return new Response(JSON.stringify(url.pathname.endsWith("trending") ? { data: [] } : { data: [], total: 0 }));
+    }) as typeof fetch;
+    const client = createShopClient({ base: "http://node.test", mode: "canonical", signer: null, transport: fetchTransport(fetchImpl) });
+    const load = loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {} });
+    await railAsked.promise;
+    for (const deadline of deadlines) deadline.abort(new DOMException("Request deadline exceeded", "TimeoutError"));
+    const overview = await load;
+    const keys = overview.data.queries.map(([key]) => key[0]);
+    expect(keys).toContain("shop-campaign");
+    expect(keys).not.toContain("shop-campaign-rail");
   });
 
   it("a failed campaign read primes an absence already stale on the overview and the grid, and nothing on the event page", async () => {

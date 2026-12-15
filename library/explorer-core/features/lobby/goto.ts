@@ -50,12 +50,10 @@ export const WORLD_SUFFIX = '.dcl.eth'
 const WORLD = /^(?:[A-Za-z0-9]+\.dcl|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\.eth$/i
 const WORLD_SHORT_NAME = /^[A-Za-z0-9]+$/
 
-/** Genesis City's parcels: the square city and its two extensions, as `[minX, minY, maxX, maxY)`. */
-const GENESIS_BOUNDS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [-150, -150, 151, 151],
-  [62, 151, 163, 159],
-  [151, 59, 164, 151]
-]
+/** Genesis City's terrain, as `[minX, minY, maxX, maxY]` inclusive: the rectangle around the city's
+ *  map with the terrain's border of two parcels. The engine holds a teleport inside Genesis City to
+ *  it, from the map its realm lists. */
+const GENESIS_TERRAIN = [-152, -152, 165, 160] as const
 /** The worlds server's bound on a deployment's parcels. */
 const WORLD_PARCEL_LIMIT = 150
 
@@ -72,8 +70,11 @@ export function worldOfRealm(realm: string): string | null {
   return WORLD.test(name) ? name.toLowerCase() : null
 }
 
-export function isGenesisParcel(x: number, y: number): boolean {
-  return GENESIS_BOUNDS.some(([minX, minY, maxX, maxY]) => x >= minX && x < maxX && y >= minY && y < maxY)
+/** Whether a teleport may land on this parcel of Genesis City: on its terrain, which reaches past
+ *  the city's parcels. */
+export function isGenesisTerrainParcel(x: number, y: number): boolean {
+  const [minX, minY, maxX, maxY] = GENESIS_TERRAIN
+  return x >= minX && x <= maxX && y >= minY && y <= maxY
 }
 
 /** Whether a world may have this parcel. */
@@ -88,7 +89,7 @@ export function isDestination(text: string): boolean {
   if (t.world != null && !isWorldName(t.world)) return false
   if (t.parcel != null) {
     const { x, y } = t.parcel
-    const inside = t.world != null ? isWorldParcel(x, y) : isGenesisParcel(x, y)
+    const inside = t.world != null ? isWorldParcel(x, y) : isGenesisTerrainParcel(x, y)
     if (!inside) return false
   }
   return t.world != null || t.parcel != null

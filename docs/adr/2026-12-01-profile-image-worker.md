@@ -41,7 +41,8 @@ event bus and no separate service for social events.
   it gives its runs 20 s to finish and gives the jobs of the others back, not counted and
   due at once, so a restart or a deploy waits for no lease and uses up no attempt. It has no API
   of its own: it reads and writes PostgreSQL and the blob store directly, as `serve` does,
-  so it runs where it can open the node's `STORAGE_ROOT_FOLDER`.
+  so it runs where it can open the node's blob store, from the same `STORAGE_*` settings as
+  `serve`.
 - **`serve` never starts a renderer.** With `PROFILE_IMAGES_RENDER_ENABLED`, a request that
   finds nothing stored queues a job at the readers' priority and waits for the stored
   picture within its budget. Only a reader who waits is ahead of deployments: when the budget
@@ -163,8 +164,11 @@ event bus and no separate service for social events.
     backlog;
   - each worker takes a full batch, so workers do not split a small backlog between them;
   - after a renderer that could not start, a worker claims nothing for a minute;
-  - every worker needs the node's blob store directory. How several worker pods share it
-    is not settled here.
+  - every worker needs the node's blob store directory, so its pods mount the same shared
+    content volume as `serve`: a `ReadWriteMany` volume, such as the Amazon S3 Files mount of the
+    [node volume layout](2026-11-24-node-volume-layout.md), which every pod on any node reads
+    and writes. A volume only one node can attach (`ReadWriteOnce`) would keep every worker
+    on the node that holds it, and cap them at that node's capacity.
 - The worker answers one health check on its metrics listener, `/health`
   ([readiness](2026-11-24-serve-readiness.md#one-health-endpoint-per-process)): 200 only once
   its loop has reached the database and not after a renderer that could not start, until one

@@ -2,7 +2,7 @@
 //       app/src/components/CreatorBadge/CreatorBadge.tsx;
 //       shop@2d3bf62:app/src/hooks/useFavoriteCount.ts, app/src/components/CreatorName/CreatorName.tsx
 
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
@@ -46,9 +46,15 @@ export type AssetCardProps = {
   source?: CardSource;
   position?: number;
   creatorName?: string | null;
+  /** Why the card is shown (a suggestion's reason): the card's note, under the creator. */
+  note?: ReactNode;
 };
 
-export function assetOf(item: CatalogItem): AssetId | null {
+/** What the cart reads of an item: its asset, its listing and how the cart shows it. */
+export type CartSource = Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "name" | "thumbnail" | "category" | "rarity" | "creator" | "priceCredits"> &
+  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available">>;
+
+export function assetOf(item: Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "tokenId">): AssetId | null {
   const contract = parseEvmAddress(item.contractAddress);
   if (!contract) return null;
   try {
@@ -60,7 +66,7 @@ export function assetOf(item: CatalogItem): AssetId | null {
   return null;
 }
 
-export function cartInputFor(item: CatalogItem, source?: string) {
+export function cartInputFor(item: CartSource, source?: string) {
   const asset = assetOf(item);
   if (!asset) return null;
   const listing = { ...(item.tradeId ? { tradeId: item.tradeId } : {}), ...(item.acquisition ? { acquisition: item.acquisition } : {}) };
@@ -146,7 +152,7 @@ export function CardCreator({
   return <ShopCreatorBadge size="card" name={shown} picture={face} fallback={{initial: avatarInitial(name || own, address), color: addressAvatarColor(address)}} accessibleLabel={t("search.byCreator", {name: shown})}/>;
 }
 
-export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName }: AssetCardProps) {
+export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note }: AssetCardProps) {
   const thumbnailBase = useThumbnailPublicBase();
   const { session } = useShopWallet();
   const lines = useCart((s) => s.lines);
@@ -228,6 +234,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         data-position={position}
         data-sale={showSale || undefined}
         name={item.name}
+        note={note}
         href={detailPath ?? undefined}
         linkComponent={CardLink}
         favorite={<CardFav item={item} />}

@@ -19,6 +19,13 @@ describe('when the CampaignBanner draws the web hero', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
+  it('should hand its stylesheet the desktop art, which fills the sides past the art\'s own width', () => {
+    render(<CampaignBanner art={art} alt="JollyDays" background="#1a0b2e" />)
+    const banner = screen.getByTestId('campaign-banner')
+    expect(banner.style.getPropertyValue('--campaign-art')).toBe('url("/desktop.webp")')
+    expect(banner.style.getPropertyValue('--campaign-bg')).toBe('#1a0b2e')
+  })
+
   it('should draw a link CTA with the host target and rel, on the side asked', () => {
     const { container } = render(
       <CampaignBanner
@@ -54,6 +61,7 @@ describe('when the CampaignBanner draws the in-world banner', () => {
     const banner = screen.getByTestId('campaign-banner')
     expect(banner).toHaveAttribute('data-side', 'right')
     expect(banner.style.getPropertyValue('--campaign-bg')).toBe('#1a0b2e')
+    expect(banner.style.getPropertyValue('--campaign-art')).toBe('')
     const img = screen.getByRole('img', { name: 'JollyDays' })
     expect(img).toHaveAttribute('src', '/in-world.webp')
     expect(img).toHaveAttribute('width', '1321')

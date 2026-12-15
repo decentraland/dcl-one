@@ -847,10 +847,13 @@ describe('the state that the bus keeps for a screen', () => {
 });
 
 describe('when a visitor enters the scene', () => {
-  it('should read the admins and not ask for the ban list', async () => {
+  it('should read the admins and the screens, and not ask for the ban list', async () => {
     fetched.length = 0;
     await join(VISITOR);
-    expect(fetched).toEqual(['https://comms-gatekeeper.decentraland.org/scene-admin']);
+    expect(fetched).toEqual([
+      'https://comms-gatekeeper.decentraland.org/scene-admin',
+      'https://comms-gatekeeper.decentraland.org/scene-screens',
+    ]);
   });
 });
 

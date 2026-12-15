@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 // The visitor's live avatar in the NAMEs hero: who gets one, when it starts, which visits keep the picture, what the
-// preview is asked for, and the picture it shows until the preview has drawn.
+// preview is asked for, and the empty box it keeps until the preview has drawn.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,7 +9,7 @@ import { ChromeAuthContext, type ChromeAuth } from "@dcl/one-ui";
 import { ShopHarness } from "../land/testkit-react";
 import { stubClient } from "../land/testkit";
 import NamesHub from "./NamesHub";
-import NamesLiveAvatar from "./NamesLiveAvatar";
+import NamesLiveAvatar, { LIVE_AVATAR_WAIT_MS } from "./NamesLiveAvatar";
 
 const PREVIEW = "https://wearable-preview.decentraland.org";
 const ACCOUNT = "0x0000000000000000000000000000000000000b0b";
@@ -23,6 +23,7 @@ vi.mock("../detail/lib/pickRenderer", () => ({
 const frame = () => screen.queryByTitle("3D preview") as HTMLIFrameElement | null;
 const params = () => new URL(frame()!.src).searchParams;
 const snapshot = () => screen.queryByTestId("snapshot");
+const concealed = () => frame()!.hasAttribute("data-concealed");
 
 function fromPreview(data: unknown) {
   act(() => {
@@ -76,9 +77,15 @@ describe("who gets a live avatar", () => {
     idle();
   }
 
-  it("a signed-in visitor with a body render: their profile, over their picture", () => {
+  it("a signed-in visitor with a body render: their profile, and not their picture before it", () => {
     hub({ signedIn: true, account: ACCOUNT, bodyUrl: BODY });
     expect(params().get("profile")).toBe(ACCOUNT);
+    expect(screen.getByTestId("names-hero-stage").querySelector("img")).toBeNull();
+  });
+
+  it("a signed-in visitor with a body render whose preview fails: their picture", () => {
+    hub({ signedIn: true, account: ACCOUNT, bodyUrl: BODY });
+    fromPreview({ type: "error", payload: { message: "not found" } });
     expect(screen.getByTestId("names-hero-stage").querySelector(`img[src='${BODY}']`)).not.toBeNull();
   });
 
@@ -148,7 +155,15 @@ describe("which visits keep the picture", () => {
     live();
     idle();
     expect(frame() !== null).toBe(drawn);
+    expect(snapshot() !== null).toBe(!drawn);
+  });
+
+  it("a visit that keeps the picture gets it without waiting for the page to load and go idle", () => {
+    setConnection({ effectiveType: "3g" });
+    setReadyState("loading");
+    live();
     expect(snapshot()).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("Data Saver on, even on a fast connection", () => {
@@ -192,17 +207,54 @@ describe("what the preview is asked for", () => {
   });
 });
 
-describe("the picture", () => {
-  it("covers the preview until it has drawn", () => {
+describe("the box", () => {
+  it("stays empty until the preview starts: no picture to swap for it", () => {
     live();
-    idle();
-    expect(snapshot()).not.toBeNull();
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
     expect(snapshot()).toBeNull();
-    expect(frame()).not.toBeNull();
+    expect(frame()).toBeNull();
   });
 
-  it("comes back if the preview fails", () => {
+  it("keeps the preview invisible until it has drawn, then shows it, never the picture", () => {
+    live();
+    idle();
+    expect(snapshot()).toBeNull();
+    expect(concealed()).toBe(true);
+    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    expect(snapshot()).toBeNull();
+    expect(concealed()).toBe(false);
+  });
+
+  it("gets the picture if the preview hasn't drawn 10 seconds after it started, and drops the preview", () => {
+    expect(LIVE_AVATAR_WAIT_MS).toBe(10_000);
+    live();
+    idle();
+    act(() => {
+      vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
+    });
+    expect(snapshot()).toBeNull();
+    expect(concealed()).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(snapshot()).not.toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  it("keeps a preview that drew in time past the 10 seconds", () => {
+    live();
+    idle();
+    act(() => {
+      vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
+    });
+    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    act(() => {
+      vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS);
+    });
+    expect(snapshot()).toBeNull();
+    expect(concealed()).toBe(false);
+  });
+
+  it("gets the picture if the preview fails", () => {
     live();
     idle();
     fromPreview({ type: "error", payload: { message: "not found" } });
