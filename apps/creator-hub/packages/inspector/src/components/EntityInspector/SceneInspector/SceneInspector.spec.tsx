@@ -58,7 +58,7 @@ vi.mock('../../../redux/ui', async importOriginal => {
 });
 vi.mock('../../../redux/hooks', () => ({
   useAppDispatch: () => vi.fn(),
-  useAppSelector: (selector: () => unknown) => selector(),
+  useAppSelector: (selector: (state: unknown) => unknown) => selector({ app: {} }),
 }));
 vi.mock('../../Container', () => ({
   Container: ({ children }: { children: React.ReactNode }) => <>{children}</>,
