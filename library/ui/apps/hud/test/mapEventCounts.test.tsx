@@ -46,6 +46,7 @@ describe('map place panel: stats row', () => {
         onStartNavigation={() => {}}
         onStopNavigation={() => {}}
         onJumpIn={() => {}}
+        onJumpInEvent={() => {}}
         onOpenEvent={() => {}}
         onOpenPhoto={() => {}}
       />

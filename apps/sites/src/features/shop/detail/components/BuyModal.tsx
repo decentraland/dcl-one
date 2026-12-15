@@ -22,11 +22,11 @@ import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from 
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import AuthorizeStep from "../../checkout/components/AuthorizeStep";
 import {
+  CompleteBody,
   DialogAsset,
   DialogBody,
   DialogButton,
   DialogCtas,
-  DialogHead,
   DialogLinkButton,
   DialogShell,
   DialogTextButton,
@@ -36,7 +36,7 @@ import {
   NoFundsBody,
   PendingBody,
   ProcessingBody,
-  useDialog,
+  useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -45,7 +45,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { ShopConfetti, ShopJumpInIcon } from "@dcl/one-ui";
+import { ShopJumpInIcon } from "@dcl/one-ui";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -97,6 +97,7 @@ const HELD: Partial<Record<BlockerKind, { text?: string; action?: "signInWithWal
   itemsChanged: { text: TEXT.unbuyable },
   refused: { text: TEXT.unbuyable },
   methodNotAllowed: { text: TEXT.unbuyable },
+  manaHeld: {},
 };
 
 /** The checkout's reasons about the line itself, which hold for the split too. */
@@ -227,8 +228,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const creditsQuote = credits?.quote?.method === "credits" ? credits.quote : null;
   const priceCredits = creditsQuote ? creditsCeil(creditsQuote.quoted) : (display.priceCredits ?? 0);
   // A buyer holding MANA chooses how to pay, as upstream's method step: MANA alone, or the Credits first and MANA for
-  // the rest, may cover what the Credits do not.
-  const holdsMana = co.session.kind === "web3" && (co.manaBalance ?? 0n) > 0n && !!mana;
+  // the rest, may cover what the Credits do not. The MANA option is there only for a buyer shown it (a web2 account
+  // holding MANA too, `offersMana`), so holding some decides.
+  const holdsMana = (co.railManaBalance ?? 0n) > 0n && !!mana;
   const manaPays = holdsMana && mana?.state.kind === "ready";
   const mixed = holdsMana ? (mana?.mixed ?? null) : null;
   const manaRail = manaPays || !!mixed;
@@ -326,13 +328,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     }
     onClose();
   };
-  // Focus in and back to Buy now, Tab kept inside, Escape, and the browser asking before leaving a purchase being sent.
-  const dialog = useDialog(busy, close);
-  // After the approval step (drawn in the dialog's place), focus comes back in.
-  const approving = !!co.approval || run.kind === "approve";
-  useEffect(() => {
-    if (!approving) dialog.focus();
-  }, [approving, dialog]);
+  // The browser asking before leaving a purchase being sent, held through the approval step drawn in the shell's place.
+  // The shell (`Modal`) moves the focus in, back in after that step, and back to Buy now.
+  useLeaveHold(busy);
 
   // Back from a top-up: the buyer already confirmed, so the purchase goes on as soon as it is priced, once, if it is the
   // same line at no more than the price they agreed to. Anything else waits for a press.
@@ -408,6 +406,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         auth={co.approval.request.auth}
         step={{ index: co.approval.request.index, total: co.approval.request.total }}
         requiredWei={co.approval.request.requiredWei}
+        direct={co.approval.request.direct}
         grant={co.approval.grant}
         onAuthorized={() => co.approval?.resolve(true)}
         onCancel={() => co.approval?.resolve(false)}
@@ -416,9 +415,20 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   }
 
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
-  const balance = co.balanceError ? "—" : (co.balance?.credits ?? 0).toLocaleString("en-US");
+  const balance = { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
   return (
-    <DialogShell dialog={dialog} label={`Buy ${display.name || TEXT.itemFallback}`} testId="buy-modal" busy={busy} onClose={close} tall={phase === "processing" || phase === "loading"} phase={phase} method={methodMode}>
+    <DialogShell
+      title={title}
+      subject={display.name || TEXT.itemFallback}
+      balance={balance}
+      testId="buy-modal"
+      busy={busy}
+      onClose={close}
+      tall={phase === "processing" || phase === "loading"}
+      wide={phase === "nofunds"}
+      phase={phase}
+      method={methodMode}
+    >
         {methodMode ? (
           <PaymentMethodStep
             display={display}
@@ -426,12 +436,13 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             rails={rails}
             priceManaWei={priceManaWei}
             balanceCredits={co.balanceError ? null : (co.balance?.credits ?? 0)}
-            manaBalanceWei={co.manaBalance === null ? ZERO_MANA : manaWei(co.manaBalance)}
+            manaBalanceWei={co.railManaBalance === null ? ZERO_MANA : manaWei(co.railManaBalance)}
             onPick={pick}
             initial={rail}
             ready={stepReady && !changed}
             onBuy={buyWith}
             onClose={close}
+            header={false}
             notice={
               priceChanged || stepHeld || slowQuote || changed ? (
                 <span className={styles.notes}>
@@ -447,9 +458,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               ) : null
             }
           />
-        ) : (
-          <DialogHead title={title} balance={balance} busy={busy} onClose={close} testId="buy-modal" />
-        )}
+        ) : null}
 
         {phase === "loading" ? <LoadingBody /> : null}
 
@@ -569,17 +578,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {phase === "complete" ? (
-          <DialogBody>
-            <ShopConfetti className={styles.confetti} />
-            <div className={styles.complete} data-testid="buy-modal-complete">
-              <svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
-                <circle cx="32" cy="32" r="32" className={styles.completeMark} />
-                <path d="M20 33l8 8 16-18" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <p className={styles.completeText}>
-                <b>{TEXT.successTitle}</b> {TEXT.successBody}
-              </p>
-            </div>
+          <CompleteBody
+            testId="buy-modal-complete"
+            ctas={
             <DialogCtas stack>
               <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([display.category]))}>
                 {TEXT.myItems}
@@ -595,7 +596,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                 </DialogLinkButton>
               )}
             </DialogCtas>
-          </DialogBody>
+            }
+          >
+            <b>{TEXT.successTitle}</b> {TEXT.successBody}
+          </CompleteBody>
         ) : null}
     </DialogShell>
   );

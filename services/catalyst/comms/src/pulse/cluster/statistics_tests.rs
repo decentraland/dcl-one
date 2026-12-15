@@ -614,3 +614,81 @@ async fn wait_members(reader: &crate::stats::Reader, count: usize) {
         reader.snapshot().members
     );
 }
+
+/// Drives the real publisher loop without a broker: one completed checkpoint, one members
+/// change whose send fails, then the recovery snapshot. The loop is started twice on the same
+/// state, as a reconnect does.
+#[test]
+fn transfer_recoveries_and_sizes_count_only_what_the_link_carried() {
+    use std::cell::Cell;
+    let rendered = crate::pulse::metrics::render_recorded(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let shared = super::tests::feed_shared(1);
+            let sends = Cell::new(0_u32);
+            let done = Notify::new();
+            let publish = publish_statistics_with(
+                &shared,
+                || Some(100),
+                |parts| {
+                    let call = sends.get() + 1;
+                    sends.set(call);
+                    drop(parts);
+                    if call == 1 {
+                        // The cold start finished; a member joins next.
+                        shared
+                            .statistics
+                            .lock()
+                            .members(1, vec![member(1, Some("a"))]);
+                        shared.statistics_pending.notify_one();
+                    }
+                    if call == 3 {
+                        done.notify_one();
+                    }
+                    // The second transfer, the members change, is interrupted.
+                    std::future::ready(call != 2)
+                },
+            );
+            tokio::pin!(publish);
+            tokio::select! {
+                _ = &mut publish => panic!("publisher unexpectedly stopped"),
+                _ = done.notified() => {}
+            }
+            assert_eq!(sends.get(), 3);
+            // A new loop over the same state is not a cold start: its first snapshot, forced
+            // by the link coming back, counts as a recovery just as in the first loop.
+            let sends = Cell::new(0_u32);
+            let publish = publish_statistics_with(
+                &shared,
+                || Some(100),
+                |parts| {
+                    sends.set(sends.get() + 1);
+                    drop(parts);
+                    done.notify_one();
+                    std::future::ready(true)
+                },
+            );
+            tokio::pin!(publish);
+            tokio::select! {
+                _ = &mut publish => panic!("publisher unexpectedly stopped"),
+                _ = done.notified() => {}
+            }
+        });
+    });
+    assert!(
+        rendered.contains("pulse_statistics_forced_recoveries_total{reason=\"transfer\"} 2"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("pulse_statistics_checkpoint_bytes_count 3"),
+        "cold start, recovery and the restarted loop's snapshot: {rendered}"
+    );
+    assert!(
+        !rendered.contains("pulse_statistics_members_change_bytes_count"),
+        "the interrupted change is not counted: {rendered}"
+    );
+}

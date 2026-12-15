@@ -264,9 +264,14 @@ pub async fn get_place_list(
         // in like-score order; `hot` is how many listed rows have players. A
         // list that shows places only does not count Worlds; `only_highlighted`
         // and `names` list World scenes too.
+        let listing = if filters.only_places {
+            live::Listing::Genesis
+        } else {
+            live::Listing::PlacesTable
+        };
         let ids: Vec<String> = state
             .live
-            .counts_by_id(&counts, filters.only_places)
+            .counts_by_id(&counts, listing)
             .await
             .into_iter()
             .map(|(id, _)| id)

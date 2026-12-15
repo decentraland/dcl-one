@@ -67,6 +67,8 @@ function normalizePlace(row: PlaceRow, population: PopulationState | null): Plac
     favorites: row.favorites,
     likes: row.likes,
     like_rate: row.like_rate,
+    live: row.live,
+    live_event_name: row.live_event_name,
     world: row.world,
     world_name: row.world_name,
   };

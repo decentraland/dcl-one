@@ -268,6 +268,19 @@ pub struct Live {
     population: OnceLock<Arc<dyn Population>>,
 }
 
+/// Which rows a list shows, for [`Live::counts_by_id`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Genesis places only.
+    Genesis,
+    /// The places table: Genesis places and World scenes, not a World's
+    /// catalogue row.
+    PlacesTable,
+    /// The destinations: Genesis places and World catalogue rows, with the
+    /// World scenes that are places.
+    Destinations,
+}
+
 impl Live {
     pub fn new(pool: PgPool) -> Self {
         Self {
@@ -301,20 +314,22 @@ impl Live {
     /// occupied parcel or an occupied World (read through the positions
     /// index); each is counted by the rule that fills its `user_count`, so the
     /// order and the figure agree. An unknown population, or a failed read,
-    /// lists nothing and the stored order stands. `genesis_only` leaves the
-    /// Worlds and their scenes out, for a list that never shows them.
+    /// lists nothing and the stored order stands. `listing` says which rows
+    /// the list shows, so the order and the number of rows with players agree
+    /// with it.
     pub async fn counts_by_id(
         &self,
         headcount: &Headcount,
-        genesis_only: bool,
+        listing: Listing,
     ) -> Vec<(String, i32)> {
+        let genesis_only = matches!(listing, Listing::Genesis);
         if !headcount.is_known()
             || (headcount.crowd.genesis.is_empty()
                 && (genesis_only || headcount.crowd.worlds.is_empty()))
         {
             return Vec::new();
         }
-        match self.read_counts_by_id(headcount, genesis_only).await {
+        match self.read_counts_by_id(headcount, listing).await {
             Ok(counts) => counts,
             Err(e) => {
                 tracing::debug!(error = %e, "headcount candidates read failed");
@@ -326,8 +341,11 @@ impl Live {
     async fn read_counts_by_id(
         &self,
         headcount: &Headcount,
-        genesis_only: bool,
+        listing: Listing,
     ) -> Result<Vec<(String, i32)>, sqlx::Error> {
+        let genesis_only = matches!(listing, Listing::Genesis);
+        // The places table lists a World's scenes, never its catalogue row.
+        let catalogue_rows = !matches!(listing, Listing::PlacesTable);
         let crowd = &headcount.crowd;
         let genesis: Vec<serde_json::Value> = crowd
             .genesis
@@ -353,10 +371,12 @@ impl Live {
                  WHERE world IS FALSE AND raw->'positions' @> ANY($1::jsonb[]) \
                  UNION ALL \
                  SELECT id, world, world_name, raw->'positions' FROM explore.place_indexed \
-                 WHERE world IS TRUE AND lower(world_name) = ANY($2)",
+                 WHERE world IS TRUE AND lower(world_name) = ANY($2) \
+                 AND ($3 OR id <> lower(world_name))",
             )
             .bind(&genesis)
             .bind(&worlds)
+            .bind(catalogue_rows)
             .fetch_all(&self.pool)
             .await?;
         for (id, world, world_name, positions) in catalogue {
@@ -440,7 +460,7 @@ impl Live {
 pub async fn inject_live_user_counts(live: &Live, filters: &mut PlaceListFilters) -> Headcount {
     let headcount = live.headcount();
     if matches!(filters.order_by, super::rows::PlaceOrderBy::MostActive) {
-        filters.place_user_counts = live.counts_by_id(&headcount, false).await;
+        filters.place_user_counts = live.counts_by_id(&headcount, Listing::Destinations).await;
     }
     headcount
 }
@@ -717,7 +737,7 @@ pub(crate) mod tests {
         });
         let live = Live::new(db.pool.clone());
         assert_eq!(
-            live.counts_by_id(&headcount, false).await,
+            live.counts_by_id(&headcount, Listing::Destinations).await,
             [
                 ("multi".to_string(), 2),
                 ("single".to_string(), 1),
@@ -725,12 +745,17 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            live.counts_by_id(&headcount, true).await,
+            live.counts_by_id(&headcount, Listing::Genesis).await,
             [("multi".to_string(), 2), ("single".to_string(), 1)],
             "a list of Genesis places counts no World"
         );
+        assert_eq!(
+            live.counts_by_id(&headcount, Listing::PlacesTable).await,
+            [("multi".to_string(), 2), ("single".to_string(), 1)],
+            "the places table lists a World's scenes, never its catalogue row"
+        );
         assert!(
-            live.counts_by_id(&Headcount::unknown(), false)
+            live.counts_by_id(&Headcount::unknown(), Listing::Destinations)
                 .await
                 .is_empty()
         );

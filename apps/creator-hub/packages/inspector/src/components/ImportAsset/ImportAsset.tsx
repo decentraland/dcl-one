@@ -3,8 +3,7 @@ import { createPortal } from 'react-dom';
 import { useDrop } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
 import { HiOutlineUpload } from 'react-icons/hi';
-import { VscFolderOpened as FolderIcon } from 'react-icons/vsc';
-import { MdLink as LinkIcon } from 'react-icons/md';
+import { GeneralLink, GeneralLocalAssets } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
 
 import { getNode, DropTypesEnum, type LocalAssetDrop } from '../../lib/sdk/drag-drop';
@@ -27,7 +26,7 @@ import { Slider } from './Slider';
 import { Error } from './Error';
 import { UrlInputModal } from './UrlInputModal';
 
-import { ACCEPTED_FILE_TYPES, formatPathOption } from './utils';
+import { ACCEPTED_FILE_TYPES, formatPathOption, invalidFileMessage } from './utils';
 import {
   type ImportAssetProps,
   type FieldModeProps,
@@ -68,9 +67,15 @@ const FieldMode: React.FC<
   onStartImport,
   isImportModalOpen,
 }) => {
-  const [invalidDrop, setInvalidDrop] = useState(false);
+  // The error of the last refused drop. It lasts until the field moves on: a new value, a new
+  // error from the parent, or another drag over the field.
+  const [invalidDrop, setInvalidDrop] = useState<string | null>(null);
   const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setInvalidDrop(null);
+  }, [value, error]);
 
   useEffect(() => {
     if (openFileExplorerOnMount && !isImportModalOpen) {
@@ -95,12 +100,16 @@ const FieldMode: React.FC<
 
   // A file dragged in from the computer imports through this field and sets its value, as the
   // file picker does. It is taken here before the editor-wide drop, which skips handled drops.
+  // The whole field (label, box, buttons) is the target, so the editor-wide overlay stays hidden
+  // anywhere over it. A disabled field takes no files, so the overlay shows over it.
   const [{ canDrop, isFileOver }, drop] = useDrop(
     () => ({
       accept: [
         ...(allowCatalogDrop ? [DropTypesEnum.LocalAsset] : []),
-        ...(showFileExplorer ? [NativeTypes.FILE] : []),
+        ...(showFileExplorer && !disabled ? [NativeTypes.FILE] : []),
       ],
+      // Runs before the drop too, so a refused drop's message replaces this one.
+      hover: () => setInvalidDrop(null),
       drop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
         if (disabled || monitor.didDrop()) return;
 
@@ -108,7 +117,7 @@ const FieldMode: React.FC<
           const file = (item as NativeFileDrop).files[0];
           if (!file) return;
           const accepted = accept.some(ext => file.name.toLowerCase().endsWith(ext.toLowerCase()));
-          setInvalidDrop(!accepted);
+          setInvalidDrop(accepted ? null : invalidFileMessage(file.name, accept));
           if (accepted) void onStartImport([file]);
           return;
         }
@@ -119,9 +128,9 @@ const FieldMode: React.FC<
 
         if (element) {
           notifyChange(withAssetDir(element.asset.src));
-          setInvalidDrop(false);
+          setInvalidDrop(null);
         } else {
-          setInvalidDrop(true);
+          setInvalidDrop("This asset can't be used in this field.");
         }
       },
       canDrop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
@@ -165,7 +174,7 @@ const FieldMode: React.FC<
     async (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
       if (file) {
-        setInvalidDrop(false);
+        setInvalidDrop(null);
         await onStartImport([file]);
       }
       // reset input to allow re-selecting the same file
@@ -202,22 +211,27 @@ const FieldMode: React.FC<
   const currentValueStr = value?.toString();
   const initialUrlValue =
     currentValueStr && isValidHttpsUrl(currentValueStr) ? currentValueStr : '';
-  const hasError = error || invalidDrop;
+  // A refused drop is the latest thing that happened to the field, so its error shows first.
+  const errorText = invalidDrop ?? error;
 
   return (
     <>
-      <div className={cx('ImportAssetField', className)}>
+      <div
+        ref={drop}
+        className={cx('ImportAssetField', className)}
+      >
         <div
           className={cx('ImportAssetFieldContainer', {
-            error: hasError,
+            error: !!errorText,
             disabled,
             droppeable: canDrop || isFileOver,
           })}
         >
           <Dropdown
-            ref={drop}
             label={label}
             disabled={disabled}
+            // Outlines the box in red; the message itself shows below the field.
+            error={!!errorText}
             options={dropdownOptions}
             value={currentValueStr}
             searchable
@@ -237,7 +251,10 @@ const FieldMode: React.FC<
               onClick={() => setIsUrlModalOpen(true)}
               disabled={disabled}
             >
-              <LinkIcon size={16} />
+              <GeneralLink
+                size={16}
+                aria-hidden
+              />
             </button>
           )}
 
@@ -247,14 +264,17 @@ const FieldMode: React.FC<
               onClick={() => inputRef.current?.click()}
               disabled={disabled}
             >
-              <FolderIcon size={16} />
+              <GeneralLocalAssets
+                size={16}
+                aria-hidden
+              />
             </button>
           )}
         </div>
 
-        {hasError && (
+        {errorText && (
           <Message
-            text={error}
+            text={errorText}
             type={MessageType.ERROR}
           />
         )}

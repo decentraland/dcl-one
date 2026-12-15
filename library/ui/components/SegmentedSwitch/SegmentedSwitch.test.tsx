@@ -39,6 +39,11 @@ describe('SegmentedSwitchText', () => {
       expect(second).toHaveAttribute('aria-checked', 'false')
       expect(second).toHaveAttribute('tabindex', '-1')
     })
+
+    it('should not mark the text switch icon-only', () => {
+      render(<Density />)
+      expect(screen.getByRole('radiogroup')).not.toHaveAttribute('data-icon-only')
+    })
   })
 
   describe('when the other option is clicked', () => {
@@ -147,6 +152,11 @@ describe('SegmentedSwitchIcon', () => {
       expect(screen.queryByText('MANA')).not.toBeInTheDocument()
       expect(screen.getByTestId('mana').parentElement).toHaveAttribute('aria-hidden', 'true')
     })
+
+    it("should mark the group icon-only, which takes Figma's fixed width", () => {
+      render(<SegmentedSwitchIcon aria-label="Currency" options={currency} value="usd" onChange={() => {}} />)
+      expect(screen.getByRole('radiogroup')).toHaveAttribute('data-icon-only', 'true')
+    })
   })
 
   describe('when labels are shown', () => {
@@ -161,6 +171,15 @@ describe('SegmentedSwitchIcon', () => {
       render(<SegmentedSwitchIcon aria-label="Currency" options={currency} value="mana" onChange={() => {}} display="both" />)
       expect(screen.getByText('USD')).toBeInTheDocument()
       expect(screen.getByTestId('usd')).toBeInTheDocument()
+    })
+
+    it('should leave the group unmarked, so it hugs its labels', () => {
+      const { rerender } = render(
+        <SegmentedSwitchIcon aria-label="Currency" options={currency} value="mana" onChange={() => {}} display="label" />
+      )
+      expect(screen.getByRole('radiogroup')).not.toHaveAttribute('data-icon-only')
+      rerender(<SegmentedSwitchIcon aria-label="Currency" options={currency} value="mana" onChange={() => {}} display="both" />)
+      expect(screen.getByRole('radiogroup')).not.toHaveAttribute('data-icon-only')
     })
   })
 
