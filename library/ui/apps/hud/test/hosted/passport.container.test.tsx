@@ -100,6 +100,57 @@ describe('Passport container', () => {
     expect(screen.getByRole('img', { name: 'Online' })).toHaveAttribute('data-variant', 'name')
   })
 
+  it("asks for a player's friend count on open and shows it from the session", async () => {
+    receiveProfile('0xabc', RICH)
+    const s = await renderWithSession(<Passport userId="0xABC" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.friendCounts = { '0xabc': 34 }
+    })
+    expect(s.friends.loadFriendCount).toHaveBeenCalledTimes(1)
+    expect(s.friends.loadFriendCount).toHaveBeenCalledWith('0xABC')
+    expect(screen.getByText('34').parentElement).toHaveTextContent('34 Friends')
+  })
+
+  it('shows no friend count while the session holds none for the player', async () => {
+    receiveProfile('0xabc', RICH)
+    await renderWithSession(<Passport userId="0xabc" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.friendCounts = { '0xother': 5 }
+    })
+    expect(screen.queryByText(/Friends?$/)).toBeNull()
+  })
+
+  it('asks for your own friend count on your own passport', async () => {
+    receiveProfile('0xme', { ...RICH, address: '0xme', name: 'Me' })
+    const s = await renderWithSession(<Passport userId="0xme" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.friendCounts = { '0xme': 7 }
+    })
+    expect(s.friends.loadFriendCount).toHaveBeenCalledWith('0xme')
+    expect(screen.getByText('7').parentElement).toHaveTextContent('7 Friends')
+  })
+
+  it('asks for the count again when your friendship with the player changes', async () => {
+    receiveProfile('0xabc', RICH)
+    const s = fakeSession()
+    s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+    const view = await renderSettled(
+      <SessionProvider value={s}>
+        <Passport userId="0xabc" onClose={vi.fn()} />
+      </SessionProvider>
+    )
+    expect(s.friends.loadFriendCount).toHaveBeenCalledTimes(1)
+    const befriended = { ...s, friends: { ...s.friends, list: [{ address: '0xabc', name: 'Alice', status: 'online' as const }] } }
+    await act(async () => {
+      view.rerender(
+        <SessionProvider value={befriended}>
+          <Passport userId="0xabc" onClose={vi.fn()} />
+        </SessionProvider>
+      )
+    })
+    expect(s.friends.loadFriendCount).toHaveBeenCalledTimes(2)
+  })
+
   it('asks for no mutual friends on your own passport', async () => {
     receiveProfile('0xme', { ...RICH, address: '0xme', name: 'Me' })
     const s = await renderWithSession(<Passport userId="0xme" onClose={vi.fn()} />, (s) => {
