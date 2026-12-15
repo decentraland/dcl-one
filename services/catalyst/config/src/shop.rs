@@ -11,7 +11,7 @@ use clap::Args;
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
@@ -547,12 +547,6 @@ pub struct EconomyConfig {
     pub usd_pegged_slippage_bps: u64,
 }
 
-impl std::fmt::Debug for ShopConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShopConfig").finish_non_exhaustive()
-    }
-}
-
 /// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
 /// shop-server fold and the CreditUsed index.
 #[derive(Args, Clone)]
@@ -750,7 +744,7 @@ pub struct ShopConfig {
     )]
     pub credits_name_route_across_integrator_id: String,
 
-    /// The most MANA over the NAME price a route may take from the executor, below the NAME price (upstream's buffer cap).
+    /// The most MANA over the NAME price a route may take from the executor (upstream's buffer cap), 2 to 50.
     #[arg(
         long,
         env = "CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA",

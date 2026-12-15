@@ -50,7 +50,11 @@ export type AssetCardProps = {
   note?: ReactNode;
 };
 
-export function assetOf(item: CatalogItem): AssetId | null {
+/** What the cart reads of an item: its asset, its listing and how the cart shows it. */
+export type CartSource = Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "name" | "thumbnail" | "category" | "rarity" | "creator" | "priceCredits"> &
+  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available">>;
+
+export function assetOf(item: Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "tokenId">): AssetId | null {
   const contract = parseEvmAddress(item.contractAddress);
   if (!contract) return null;
   try {
@@ -62,7 +66,7 @@ export function assetOf(item: CatalogItem): AssetId | null {
   return null;
 }
 
-export function cartInputFor(item: CatalogItem, source?: string) {
+export function cartInputFor(item: CartSource, source?: string) {
   const asset = assetOf(item);
   if (!asset) return null;
   const listing = { ...(item.tradeId ? { tradeId: item.tradeId } : {}), ...(item.acquisition ? { acquisition: item.acquisition } : {}) };

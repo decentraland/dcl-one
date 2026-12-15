@@ -289,3 +289,20 @@ describe("the checkout dialog's amounts", () => {
     expect(price.querySelector(`[data-network="${network}"]`)).toBeTruthy();
   });
 });
+
+describe("the dialog's status region", () => {
+  it("mounts empty and takes its text after, so a purchase already running when the dialog opens is read out", () => {
+    const changes = new MutationObserver(() => {});
+    changes.observe(document.body, { childList: true, characterData: true, subtree: true });
+    render(
+      <DialogShell title="Buy Items" testId="running" busy onClose={() => {}} status="Preparing your purchase…">
+        <p>On its way</p>
+      </DialogShell>,
+    );
+    const status = screen.getByTestId("running-status");
+    expect(status).toHaveTextContent("Preparing your purchase…");
+    // The text arrived as a change to the region already in the page, not along with it.
+    expect(changes.takeRecords().some((change) => change.target === status || status.contains(change.target))).toBe(true);
+    changes.disconnect();
+  });
+});
