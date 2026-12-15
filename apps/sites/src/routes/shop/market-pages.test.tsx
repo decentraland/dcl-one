@@ -434,14 +434,15 @@ describe("Transfer", () => {
 describe("Place a bid: MANA only", () => {
   const listed = nftRow({ tokenId: "77", itemId: "7", name: "Glow Visor", owner: BOOK.reseller });
 
-  it("bids are for a web3 session or MANA held: signed out, or web2 with none, a token or an item bid goes to the overview", async () => {
-    for (const [who, path] of [
-      ["signedOut", `/shop/token/${BOOK.collection}/77/bid`],
-      ["signedOut", `/shop/item/${BOOK.collection}/7/bid`],
-      ["web2", `/shop/token/${BOOK.collection}/77/bid`],
+  it("bids are for a web3 session or MANA held: signed out, or web2 with none, an offer link lands on the item's page alone", async () => {
+    for (const [who, path, page] of [
+      ["signedOut", `/shop/token/${BOOK.collection}/77/bid`, `/shop/token/${BOOK.collection}/77`],
+      ["signedOut", `/shop/item/${BOOK.collection}/7/bid`, `/shop/item/${BOOK.collection}/7`],
+      ["web2", `/shop/token/${BOOK.collection}/77/bid`, `/shop/token/${BOOK.collection}/77`],
     ] as const) {
       const m = mountShop({ path, who, manaHeld: false, routes: [nfts([listed])] });
-      await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
+      await waitFor(() => expect(m.router.state.location.pathname).toBe(page));
+      expect(screen.queryByRole("dialog", { name: "Make an offer" })).toBeNull();
       m.unmount();
     }
   });
@@ -462,12 +463,10 @@ describe("Place a bid: MANA only", () => {
         { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { posted.push(body); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-2", contract: MARKET } } }; } },
       ],
     });
-    fireEvent.change(await screen.findByPlaceholderText("1000"), { target: { value: "2.5" } });
-    fireEvent.click(screen.getByRole("button", { name: "Bid" }));
-    const confirm = await screen.findByTestId("shop-bid-confirm");
-    fireEvent.change(within(confirm).getByRole("textbox", { name: "Confirm the price" }), { target: { value: "2.5" } });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await screen.findByTestId("shop-bid-done")).toHaveTextContent("2.5 MANA");
+    const dialog = await screen.findByRole("dialog", { name: "Make an offer" });
+    fireEvent.change(await within(dialog).findByLabelText("Price"), { target: { value: "2.5" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send offer" }));
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
     expect(posted).toHaveLength(1);
     expect((posted[0] as { signer: string }).signer.toLowerCase()).toBe(wallet.address.toLowerCase());
   });
@@ -519,7 +518,7 @@ describe("Place a bid: MANA only", () => {
       routes: [{ method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [], total: 0 } }) }],
     });
     expect(await screen.findByTestId("shop-item-bid-unknown")).toHaveTextContent("isn't in the Shop's catalogue");
-    expect(screen.queryByRole("button", { name: "Bid" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send offer" })).toBeNull();
   });
 
   it("a web2 bidder holding no MANA now still reaches its bids in My items, to cancel them", async () => {
@@ -534,9 +533,10 @@ describe("Place a bid: MANA only", () => {
     expect(await screen.findByTestId("shop-bid-row")).toBeInTheDocument();
   });
 
-  it("a web2 account holding no MANA never reaches the bid page", async () => {
+  it("a web2 account holding no MANA never reaches the offer dialog", async () => {
     const m = mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web2", manaHeld: false, routes: [nfts([listed])] });
-    await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
+    await waitFor(() => expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`));
+    expect(screen.queryByRole("dialog", { name: "Make an offer" })).toBeNull();
   });
 
   it("web3: places a bid (MANA approval relayed, trade signed and posted) with the phases shown", async () => {
@@ -563,34 +563,65 @@ describe("Place a bid: MANA only", () => {
         },
       ],
     });
-    fireEvent.change(await screen.findByPlaceholderText("1000"), { target: { value: "2.5" } });
-    fireEvent.click(screen.getByRole("button", { name: "Bid" }));
+    const dialog = await screen.findByRole("dialog", { name: "Make an offer" });
+    expect(within(dialog).getByRole("button", { name: "Send offer" })).toBeDisabled();
+    fireEvent.change(await within(dialog).findByLabelText("Price"), { target: { value: "2.5" } });
     expect(posted).toHaveLength(0);
-    const confirm = await screen.findByTestId("shop-bid-confirm");
-    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
-    const confirmationPrice = within(confirm).getByRole("textbox", { name: "Confirm the price" });
-    expect(confirmationPrice).toHaveFocus();
-    expect((confirmationPrice as HTMLInputElement).form).toBeNull();
-    fireEvent.change(confirmationPrice, { target: { value: "2.5" } });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send offer" }));
     await waitFor(() => expect(posted).toHaveLength(1));
-    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
-    expect(within(confirm).getByRole("button", { name: "Cancel" })).toBeDisabled();
-    fireEvent.keyDown(confirm, { key: "Escape" });
-    expect(confirm).toBeVisible();
+    // While the offer is published the dialog holds: no Send offer, no close, and Escape leaves it open.
+    expect(within(dialog).getByRole("button", { name: "Sending offer…" })).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(within(dialog).getByText("Publishing your bid…")).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).toBeVisible();
     finishPosting();
-    expect(await screen.findByTestId("shop-bid-done")).toHaveTextContent("2.5 MANA");
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toHaveTextContent("Your offer has been sent successfully!");
     expect(posted[0]).toMatchObject({ type: "bid", sent: [{ assetType: 1, amount: MANA("2.5") }] });
     expect(decodeFunctionData({ abi: ERC20_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("approve");
+  });
+
+  it("the token page's Make an offer opens the offer dialog in place, and closing it stays on the page", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const m = mountShop({
+      path: `/shop/token/${BOOK.collection}/77`,
+      who: "web3",
+      wallet,
+      routes: [nfts([listed]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) }],
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
+    fireEvent.click(await screen.findByTestId("activity-make-offer"));
+    const dialog = await screen.findByRole("dialog", { name: "Make an offer" });
+    expect(dialog).toHaveTextContent("Glow Visor");
+    expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Make an offer" })).toBeNull());
+    expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`);
+  });
+
+  it("an offer link opens the dialog over the item's page, and closing it leaves the page", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const m = mountShop({
+      path: `/shop/token/${BOOK.collection}/77/bid`,
+      who: "web3",
+      wallet,
+      routes: [nfts([listed]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) }],
+    });
+    const dialog = await screen.findByRole("dialog", { name: "Make an offer" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`));
+    expect(screen.queryByRole("dialog", { name: "Make an offer" })).toBeNull();
   });
 
   it("a short MANA balance blocks the bid; the owner cannot bid on their own token", async () => {
     const wallet = fakeWallet();
     chain({ balance: 10n ** 18n });
     const m = mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, routes: [nfts([listed]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
-    fireEvent.change(await screen.findByPlaceholderText("1000"), { target: { value: "2" } });
-    expect(await screen.findByText("You don't have enough MANA")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Bid" })).toBeDisabled();
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
+    expect(await screen.findByText("You don't have enough MANA.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send offer" })).toBeDisabled();
     m.unmount();
     mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, routes: [nfts([{ ...listed, nft: { ...listed.nft, owner: wallet.address } }])] });
     expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();

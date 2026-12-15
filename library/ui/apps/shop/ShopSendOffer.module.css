@@ -1,0 +1,69 @@
+/* The offer dialog (ShopSendOffer) on the web modal with its title bar (Modal layout="titled"), as Send Offer (DCL-ONE)
+   draws it: the line, the item and the fields 32px apart (space/32), the price and the expiration date side by side
+   16px apart and stacked on a phone, Send offer across the content. "Offer sent!": the 64px success illustration 16px
+   over the body/md text, centred. */
+@layer dcl.components {
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+  }
+
+  .lead {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  /* A field's error grows its column only: the other keeps its place at the top. */
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--dcl-space-16);
+    align-items: start;
+  }
+
+  /* Not in the design: who pays the gas, under the fields. */
+  .note {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  /* Send offer spans the content, as the design's xl button does. */
+  .send {
+    width: 100%;
+  }
+
+  .sent {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    align-items: center;
+  }
+
+  .illustration {
+    display: block;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--dcl-radius-full);
+  }
+
+  .text {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    text-align: center;
+  }
+
+  @media (max-width: 767px) {
+    .fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

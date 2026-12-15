@@ -1,0 +1,180 @@
+// An offer on an item or a token, as the design system's Web file draws it (Send Offer (DCL-ONE), 3628:11047): the web
+// modal with its title bar and the buyer's MANA balance, a line saying what to set, the item as a cart-item, the price
+// and the expiration date side by side (stacked on a phone), and Send offer across the card; then "Offer sent!" with
+// the success illustration, My offers and Continue shopping. Not in the design, kept from the page it replaces: a
+// notice above the item (the network, an earlier offer), a note under the fields (who pays the gas), the write's
+// progress, and a message in place of the fields when the buyer can't offer. The caller owns the offer, the balance and
+// the write; this only draws them.
+
+import { useId, type MouseEventHandler, type ReactNode } from 'react'
+
+import { Button } from '../../components/Button/Button'
+import { CartItem } from '../../components/CartItem/CartItem'
+import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
+import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
+import { Modal } from '../../components/Modal/Modal'
+import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
+import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import illustrationSuccess from './assets/modal/illustration-success.png'
+import { ShopManaMark } from './ShopManaMark'
+import styles from './ShopSendOffer.module.css'
+
+export type ShopSendOfferNetwork = 'polygon' | 'ethereum'
+
+export type ShopSendOfferItem = {
+  name: string
+  image?: string | null
+  rarity?: RarityTagRarity
+  /** The item's creator, beside a 20px picture. */
+  creator?: { name: string; picture?: string }
+  /** The item's price when it has one, such as a Credits or MANA amount; none for a token that isn't for sale. */
+  price?: ReactNode
+}
+
+export type ShopSendOfferStep =
+  | {
+      /** The price and the expiration date, then Send offer. */
+      kind: 'form'
+      /** The MANA the offer is made in, which the price field's mark shows. */
+      network: ShopSendOfferNetwork
+      price: string
+      onPrice: (value: string) => void
+      priceError?: string
+      /** `YYYY-MM-DD`, as a date field takes it. */
+      expiresAt: string
+      /** The first day the expiration may be, `YYYY-MM-DD`. */
+      minExpiresAt: string
+      onExpiresAt: (value: string) => void
+      expiresAtError?: string
+      /** Under the fields in the small secondary text, such as who pays the gas. */
+      note?: ReactNode
+      /** The write's progress or failure, under the note. */
+      status?: ReactNode
+      /** A write is running: the fields and the close button wait. */
+      busy?: boolean
+      canSend: boolean
+      onSend: () => void
+    }
+  | {
+      /** Why this buyer can't offer, or what they need first, in place of the fields. */
+      kind: 'message'
+      message: ReactNode
+    }
+  | {
+      /** The offer is out. My offers is a link; Continue shopping closes. */
+      kind: 'sent'
+      myOffers: { href: string; onClick?: MouseEventHandler<HTMLAnchorElement> }
+      onContinue: () => void
+    }
+
+export type ShopSendOfferProps = {
+  item: ShopSendOfferItem
+  step: ShopSendOfferStep
+  /** The amount after "My MANA Balance:" under the title, such as a MANA amount; left out while it can't be told. */
+  balance?: ReactNode
+  /** Above the item, such as the network the offer is on or an earlier offer on it. */
+  notice?: ReactNode
+  onClose: () => void
+}
+
+/** The offer dialog: `form` while the buyer sets it, `message` when they can't, `sent` once it is out. */
+export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSendOfferProps) {
+  const formId = useId()
+  if (step.kind === 'sent')
+    return (
+      <Modal
+        layout="titled"
+        title="Offer sent!"
+        onClose={onClose}
+        actions={
+          <>
+            <Button size="lg" viewport="responsive" variant="secondary" href={step.myOffers.href} onClick={step.myOffers.onClick}>
+              My offers
+            </Button>
+            <Button size="lg" viewport="responsive" onClick={step.onContinue}>
+              Continue shopping
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.sent} role="status">
+          <img className={styles.illustration} src={illustrationSuccess} alt="" width={60} height={60} />
+          <p className={styles.text}>Your offer has been sent successfully! You can find your bid in your offers.</p>
+        </div>
+      </Modal>
+    )
+  const busy = step.kind === 'form' && !!step.busy
+  return (
+    <Modal
+      layout="titled"
+      title="Make an offer"
+      subtitle={balance != null ? <>My MANA Balance: {balance}</> : undefined}
+      dismissible={!busy}
+      closeButton={!busy}
+      closeOnBackdrop={false}
+      onClose={onClose}
+      actions={
+        step.kind === 'form' ? (
+          <Button size="xl" className={styles.send} type="submit" form={formId} disabled={!step.canSend || busy}>
+            {busy ? 'Sending offer…' : 'Send offer'}
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className={styles.body}>
+        <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>
+        {notice}
+        <CartItem
+          art={<ItemThumb image={item.image} rarity={item.rarity} size={137} />}
+          title={item.name}
+          creator={
+            item.creator
+              ? {
+                  name: item.creator.name,
+                  avatar: <ProfilePic name={item.creator.name} src={item.creator.picture} alt="" size={20} />
+                }
+              : undefined
+          }
+          price={item.price ?? null}
+        />
+        {step.kind === 'form' ? (
+          <form
+            id={formId}
+            className={styles.form}
+            aria-label={`Offer on ${item.name}`}
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (step.canSend && !busy) step.onSend()
+            }}
+          >
+            <div className={styles.fields}>
+              <InputWebCreatorTools
+                label="Price"
+                inputMode="decimal"
+                value={step.price}
+                placeholder="0"
+                leadingIcon={<ShopManaMark network={step.network} size={16} tip={false} />}
+                error={step.priceError}
+                disabled={busy}
+                onChange={(event) => step.onPrice(event.target.value)}
+              />
+              <InputWebCreatorTools
+                label="Expiration Date"
+                type="date"
+                value={step.expiresAt}
+                min={step.minExpiresAt}
+                error={step.expiresAtError}
+                disabled={busy}
+                onChange={(event) => step.onExpiresAt(event.target.value)}
+              />
+            </div>
+            {step.note != null ? <div className={styles.note}>{step.note}</div> : null}
+            {step.status}
+          </form>
+        ) : (
+          step.message
+        )}
+      </div>
+    </Modal>
+  )
+}
