@@ -3,10 +3,11 @@
 //       app/src/components/CartCheckoutModal/CartCheckoutModal.tsx (Processing's counted step, NoFunds' line list),
 //       app/src/components/CreditPackPicker/CreditPackPicker.tsx, app/src/components/Icons/WarningTriangleIcon.tsx,
 //       app/src/intl/en.json (buyModal, cartCheckout)
-// The checkout dialogs' shell, shared as upstream's modal.styles is: Buy now's (detail/components/BuyModal.tsx) and the
-// cart's (CartCheckoutModal.tsx). It holds the dialog's behaviour (focus moves in and back, Tab stays inside, Escape
-// closes, the browser asks before leaving a purchase being sent) and the screens both draw: the head with the Credits
-// balance, an item, the packs that finish a purchase the Credits fall short of, the progress and the failure panel.
+// The checkout dialogs' shell, shared as upstream's modal.styles is: Buy now's (detail/components/BuyModal.tsx), the
+// cart's (CartCheckoutModal.tsx) and the resale ones (LegacyOrderBuy.tsx, LandTradeBuy.tsx). The shell is `Modal`'s
+// purchase layout, which holds the dialog's behaviour (focus moves in and back, Tab stays inside, Escape closes); the
+// kit adds the browser asking before a purchase being sent is left, and the screens the dialogs draw: the balance line,
+// an item, the packs that finish a purchase the Credits fall short of, the progress and the failure panel.
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   useCallback,
@@ -20,7 +21,6 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
 } from "react";
 
 import loaderLogo from "../../credits/assets/loader-logo.svg?url";
@@ -32,7 +32,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { CurrencyTip, OverlayLayer, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl, useOverlayLayer } from "@dcl/one-ui";
+import { Alert, Button, CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
@@ -49,7 +49,6 @@ import styles from "./CheckoutDialog.module.css";
 const TEXT = {
   balance: "My Credits Balance:",
   manaBalance: "My MANA Balance:",
-  close: "Close",
   insufficient: "Insufficient Funds.",
   needToBuy: "You will need to buy",
   toPurchaseOne: "to purchase this item.",
@@ -65,24 +64,12 @@ const TEXT = {
   inApp: "Get Credits in the Decentraland app, then come back to finish this purchase.",
 } as const;
 
-export type DialogHandle = { ref: RefObject<HTMLDivElement | null>; onKeyDown(e: KeyboardEvent): void; focus(): void };
-
 /**
- * A modal dialog's behaviour: focus moves in when it opens and back to what had it (the button that opened it) when it
- * goes, Tab and Shift+Tab stay inside, Escape asks to close (the caller refuses while a purchase runs), and while
- * `busy` the browser asks before the page is left, which would leave a purchase being sent unwatched.
+ * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Each dialog
+ * calls it, not its shell: Buy now keeps it through the approval step drawn in the shell's place, while the cart's page
+ * stops drawing its dialog during an approval, so the cart holds only while it processes.
  */
-export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
-  const ref = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && ref.current) closeRef.current();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+export function useLeaveHold(busy: boolean) {
   useEffect(() => {
     if (!busy) return;
     const hold = (e: BeforeUnloadEvent) => {
@@ -93,40 +80,28 @@ export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
     window.addEventListener("beforeunload", hold);
     return () => window.removeEventListener("beforeunload", hold);
   }, [busy]);
-  // What had the focus as the dialog opened (the button that opened it, or the page itself where a click focuses no
-  // button, as in Safari) is read before anything below can move it, and is where it goes back when the dialog does.
-  useLayoutEffect(() => {
-    const before = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
-    ref.current?.focus();
-    return () => before?.focus?.();
-  }, []);
-  // A screen that replaces the focused action (Buy, as the wallet is asked; Try again) takes the focus with it, to the page
-  // behind; one that disables it (the network switch while the wallet asks) leaves the focus on a control no key reaches,
-  // with no event to say so. Either way it comes back to the dialog before the screen is drawn, unless a dialog over this
-  // one holds it.
-  useLayoutEffect(() => {
-    const root = ref.current;
-    if (!root) return;
-    const active = document.activeElement as (HTMLElement & { disabled?: boolean }) | null;
-    const lost = active === null || active === document.body || (active !== root && root.contains(active) && active.disabled === true);
-    if (!lost) return;
-    const modals = document.querySelectorAll('[aria-modal="true"]');
-    if (modals[modals.length - 1] === root) root.focus();
-  });
-  // One handle for the dialog's life: what it holds reads the ref, so an effect depending on it runs only when it should.
-  return useMemo(() => ({ ref, onKeyDown: (e: KeyboardEvent) => trapTab(ref.current, e), focus: () => ref.current?.focus() }), []);
+}
+
+/** Whether the focus was lost from `dialog`: to the page (a focused control removed) or onto one of its own controls disabled. */
+function focusLost(dialog: HTMLElement): boolean {
+  const active = document.activeElement as (HTMLElement & { disabled?: boolean }) | null;
+  return active === null || active === document.body || (active !== dialog && dialog.contains(active) && active.disabled === true);
 }
 
 /**
- * A modal dialog keeps Tab and Shift+Tab inside it: from its last control to its first and back, from the dialog itself to
- * its first or last, and with no control at all (a purchase on its way) on the dialog.
+ * Tab and Shift+Tab stay on the dialog's own controls: from its last to its first and back, from the dialog itself to its
+ * first or last, and with no control at all (a purchase on its way) on the dialog. A native modal dialog lets Tab leave
+ * for the browser's own controls past its last one, where a reader in the middle of a purchase would lose it.
  */
-function trapTab(root: HTMLDivElement | null, e: KeyboardEvent) {
-  if (e.key !== "Tab" || !root) return;
-  const focusable = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+function trapTab(dialog: HTMLElement, e: KeyboardEvent<HTMLElement>) {
+  if (e.key !== "Tab" || e.defaultPrevented) return;
+  // A dialog of its own opened inside (a wallet's, rendered as a child of the checkout, in a portal or not): React
+  // brings its key presses here too, and its Tab is its own.
+  if (!(e.target instanceof Element) || e.target.closest("dialog") !== dialog) return;
+  const focusable = [...dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
   if (focusable.length === 0) {
     e.preventDefault();
-    root.focus();
+    dialog.focus({ preventScroll: true });
     return;
   }
   const first = focusable[0]!;
@@ -144,15 +119,27 @@ function trapTab(root: HTMLDivElement | null, e: KeyboardEvent) {
   }
 }
 
-/** The scrim and the card. A click on the scrim closes, except while a purchase runs. */
+/**
+ * The checkout dialogs' shell: `Modal`'s purchase layout (Figma `shop-purchase-modal` with its `shop-modal-header`),
+ * holding the title, the close button (gone while a purchase runs, when Escape and the backdrop do nothing either), the
+ * balance line and one body per phase. `Modal` moves the focus in and back, makes the page inert and closes an open tip
+ * on Escape before the dialog; the shell keeps Tab on the dialog's controls. The dialog itself takes the first focus, as
+ * it did before this shell, so a reader starts at its name.
+ */
 export function DialogShell(props: {
-  dialog: DialogHandle;
-  label: string;
+  /** The title the design draws: "Buy Item", "Purchase complete!". */
+  title: string;
+  /** What is bought, read after the title in the dialog's name ("Buy Item — Nacho Hat") and not drawn. */
+  subject?: string;
+  /** The balance line under the title. Without it the header holds the title alone. */
+  balance?: DialogBalance;
   testId: string;
   busy: boolean;
   onClose(): void;
   /** The processing and loading screens keep the card's full height. */
   tall?: boolean;
+  /** The packs that finish a purchase need the design's wider card (791px). */
+  wide?: boolean;
   phase?: string;
   method?: boolean;
   /**
@@ -163,39 +150,67 @@ export function DialogShell(props: {
   status?: string;
   children: ReactNode;
 }) {
-  // The tips inside draw into the shell, above the page and outside the card's opening animation.
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const { layer, dismissTop } = useOverlayLayer(root);
-  const { ref: dialogRef } = props.dialog;
-  const ref = useCallback(
-    (element: HTMLDivElement | null) => {
-      dialogRef.current = element;
-      setRoot(element);
-    },
-    [dialogRef],
-  );
-  useEffect(() => {
-    // Ahead of the dialog's own Escape (useDialog's, on the window): an open tip closes alone and the press stops there.
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && dismissTop()) e.preventDefault();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [dismissTop]);
+  // The dialog element, read from the content: `Modal` keeps its own ref. It is the first focus, and where a lost focus
+  // comes back to.
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const setContent = useCallback((element: HTMLDivElement | null) => {
+    contentRef.current = element;
+    if (element) dialogRef.current = element.closest("dialog");
+  }, []);
+  // A screen that replaces the focused action (Buy, as the wallet is asked; Try again) takes the focus with it, to the
+  // page; one that disables it (a pack being ordered, the network switch while the wallet asks) leaves the focus on a
+  // control no key reaches. Either way it comes back to the dialog before the next key, whichever component's update
+  // caused it, so the dialog watches its own content rather than its own renders. A dialog with another one open above
+  // it is inert, so its focus() does nothing there and the dialog on top keeps the focus.
+  const repair = useCallback(() => {
+    const dialog = dialogRef.current;
+    if (dialog && focusLost(dialog)) dialog.focus({ preventScroll: true });
+  }, []);
+  // On each of the shell's own renders, before the screen is drawn…
+  useLayoutEffect(repair);
+  // …and on any change to its content, whichever component made it, before the next key.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const observer = new MutationObserver(repair);
+    observer.observe(dialog, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "hidden", "inert"] });
+    return () => observer.disconnect();
+  }, [repair]);
   return (
-    <div className={styles.root} data-shop-tokens role="dialog" aria-modal="true" aria-label={props.label} data-testid={props.testId} ref={ref} tabIndex={-1} onKeyDown={props.dialog.onKeyDown}>
-      <OverlayLayer layer={layer}>
+    <Modal
+      layout="purchase"
+      title={
+        <>
+          {props.title}
+          {props.subject ? (
+            <>
+              {" "}
+              <span className={styles.sr}>{`— ${props.subject}`}</span>
+            </>
+          ) : null}
+        </>
+      }
+      subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
+      className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
+      dismissible={!props.busy}
+      closeButton={!props.busy}
+      initialFocusRef={dialogRef}
+      onClose={props.onClose}
+      onKeyDown={(e) => trapTab(e.currentTarget, e)}
+      tabIndex={-1}
+      data-shop-tokens=""
+      data-testid={props.testId}
+    >
+      <div ref={setContent} className={styles.content} data-tall={props.tall || undefined} data-phase={props.phase} data-method={props.method || undefined}>
         {props.status !== undefined ? (
           <p className={styles.sr} role="status" aria-atomic="true" data-testid={`${props.testId}-status`}>
             {props.status}
           </p>
         ) : null}
-        <div className={styles.scrim} onClick={props.busy ? undefined : props.onClose} aria-hidden="true" data-testid={`${props.testId}-scrim`} />
-        <div className={styles.card} data-tall={props.tall || undefined} data-phase={props.phase} data-method={props.method || undefined}>
-          {props.children}
-        </div>
-      </OverlayLayer>
-    </div>
+        {props.children}
+      </div>
+    </Modal>
   );
 }
 
@@ -208,73 +223,52 @@ export type DialogMana = { network: "ethereum" | "polygon" };
  */
 export type DialogBalance = { credits: number | null } | ({ mana: ManaWei | null } & DialogMana);
 
+/** The balance line under the title: the Credits, or the MANA on `mana`'s network for a purchase paid only in MANA. */
+export function DialogBalanceLine({ balance, testId }: { balance: DialogBalance; testId: string }) {
+  return (
+    <span className={styles.balance} data-testid={`${testId}-balance`}>
+      <span>{"mana" in balance ? TEXT.manaBalance : TEXT.balance}</span>
+      {"mana" in balance ? (
+        <>
+          <ShopManaMark network={balance.network} size={12} className={styles.balanceIco} />
+          <span className={styles.balanceValue}>{balance.mana === null ? "—" : formatMana(balance.mana, { group: true })}</span>
+        </>
+      ) : balance.credits === null ? (
+        // A balance that can't be read: the coin and a dash, and no amount for a screen reader to announce.
+        <>
+          <CurrencyTip currency="credits">
+            {(ref) => <img ref={ref} src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={styles.balanceIco} />}
+          </CurrencyTip>
+          <span className={styles.balanceValue}>—</span>
+        </>
+      ) : (
+        <ShopCatalogueCreditsAmount credits={balance.credits} colour full className={`${styles.balanceValue} ${styles.balanceAmount}`} coinClassName={styles.balanceIco} />
+      )}
+    </span>
+  );
+}
+
 /**
- * The title, the close button (gone while a purchase runs) and the balance: the Credits, or the MANA on `mana`'s network
- * for a purchase paid only in MANA.
+ * A warning (Figma `alert`, tone warning): a `status` that waits its turn, or an `alert` for what the buyer must act on
+ * (a price that moved).
  */
-export function DialogHead(props: { title: string; balance: DialogBalance; busy: boolean; onClose(): void; testId: string; children?: ReactNode }) {
-  const balance = props.balance;
+export function DialogWarning({ testId, alert, children }: { testId?: string; status?: boolean; alert?: boolean; children: ReactNode }) {
   return (
-    <div className={styles.head}>
-      <div className={styles.headrow}>
-        <h2 className={styles.title}>{props.title}</h2>
-        {!props.busy ? (
-          <button type="button" className={styles.x} onClick={props.onClose} aria-label={TEXT.close} data-testid={`${props.testId}-close`}>
-            <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
-              <path d="M4 4l10 10M14 4L4 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
-          </button>
-        ) : null}
-      </div>
-      <div className={styles.balance} data-testid={`${props.testId}-balance`}>
-        <span className={styles.balanceLabel}>{"mana" in balance ? TEXT.manaBalance : TEXT.balance}</span>
-        {"mana" in balance ? (
-          <>
-            <ShopManaMark network={balance.network} size={14} className={styles.balanceIco} />
-            <span className={styles.balanceValue}>{balance.mana === null ? "—" : formatMana(balance.mana, { group: true })}</span>
-          </>
-        ) : balance.credits === null ? (
-          // A balance that can't be read: the coin and a dash, and no amount for a screen reader to announce.
-          <>
-            <CurrencyTip currency="credits">
-              {(ref) => <img ref={ref} src={shopCreditsCoinUrl} alt="" aria-hidden="true" className={styles.balanceIco} />}
-            </CurrencyTip>
-            <span className={styles.balanceValue}>—</span>
-          </>
-        ) : (
-          <ShopCatalogueCreditsAmount credits={balance.credits} colour full className={`${styles.balanceValue} ${styles.balanceAmount}`} coinClassName={styles.balanceIco} />
-        )}
-      </div>
-      {props.children}
-    </div>
-  );
-}
-
-const WarningIcon = () => (
-  <svg viewBox="0 0 20 20" width="24" height="24" aria-hidden="true">
-    <path
-      className={styles.warningMark}
-      d="M10 0a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 11a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm0-8a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1Z"
-    />
-  </svg>
-);
-
-/** The warm banner with the warning glyph: a `status`, or an `alert` for what the buyer must act on (a price that moved). */
-export function DialogWarning({ testId, status, alert, children }: { testId?: string; status?: boolean; alert?: boolean; children: ReactNode }) {
-  return (
-    <div className={styles.warning} role={alert ? "alert" : status ? "status" : undefined} data-testid={testId}>
-      <WarningIcon />
-      <p className={styles.warningText}>{children}</p>
-    </div>
-  );
-}
-
-/** A link-styled button inside a banner (the way back for a wallet). */
-export function DialogTextButton({ onClick, children }: { onClick(): void; children: ReactNode }) {
-  return (
-    <button type="button" className={styles.warningLink} onClick={onClick}>
+    <Alert tone="warning" role={alert ? "alert" : "status"} data-testid={testId}>
       {children}
-    </button>
+    </Alert>
+  );
+}
+
+/** What a button says: something drawn, as the design system's Button requires. */
+type Label = Exclude<ReactNode, null | undefined | boolean>;
+
+/** A button set in a warning's text (the way back for a wallet), read as a link. */
+export function DialogTextButton({ onClick, children }: { onClick(): void; children: Label }) {
+  return (
+    <Button variant="inline" type="button" onClick={onClick}>
+      {children}
+    </Button>
   );
 }
 
@@ -301,7 +295,7 @@ export function DialogAsset({
   priceCredits: number;
   priceMana?: DialogMana & { wei: ManaWei };
   quantity?: number;
-  /** The price's test id, where a dialog reads it. */
+  /** The price's test id, where a dialog reads it: on the MANA or the Credits amount, whichever the row draws. */
   priceTestId?: string;
   testId?: string;
   /** The category flap's test id: each dialog names its own. */
@@ -330,7 +324,7 @@ export function DialogAsset({
           </div>
         ) : (
           <div className={styles.price}>
-            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} />
+            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} testId={priceTestId} />
           </div>
         )}
       </div>
@@ -451,9 +445,7 @@ export function NoFundsBody(props: {
 
   return (
     <DialogBody>
-      <div className={styles.warning} data-testid={`${props.testId}-insufficient`}>
-        <WarningIcon />
-        <p className={styles.warningText}>
+      <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
           <b>{TEXT.insufficient}</b> {TEXT.needToBuy} <b>{`${props.shortfall.toLocaleString("en-US")} Credits`}</b> {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
           {iap ? (
             // Credits are sold in the app there: the way forward, since this dialog offers no packs.
@@ -476,8 +468,7 @@ export function NoFundsBody(props: {
               </a>
             </>
           )}
-        </p>
-      </div>
+      </Alert>
       {props.items}
       {noPacks ? null : (
         <>
@@ -505,18 +496,14 @@ export function NoFundsBody(props: {
           </div>
         </>
       )}
-      {error ? (
-        <p className={styles.warningText} role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <Alert tone="error">{error}</Alert> : null}
       {props.notice}
       <DialogCtas>
-        <DialogButton variant="outline" onClick={props.onCancel}>
+        <DialogButton variant="secondary" onClick={props.onCancel}>
           {TEXT.cancel}
         </DialogButton>
         {noPacks ? null : (
-          <DialogButton variant="gradient" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
+          <DialogButton variant="primary" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
             {TEXT.buy}
           </DialogButton>
         )}
@@ -543,7 +530,11 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
   );
 }
 
-/** The screen's buttons, side by side, or stacked (`stack`). */
+/**
+ * The screen's buttons (Figma `shop-purchase-modal`'s Buttons): side by side at the same width, 12px apart, 32px under
+ * the body and 16px over the card's edge; or, with `stack`, one over the other on a phone, the main one first, for a
+ * label too long to share a phone's row ("Switch to Ethereum", "View transaction").
+ */
 export function DialogCtas({ stack, children }: { stack?: boolean; children: ReactNode }) {
   return (
     <div className={styles.ctas} data-stack={stack || undefined}>
@@ -552,16 +543,26 @@ export function DialogCtas({ stack, children }: { stack?: boolean; children: Rea
   );
 }
 
-type Variant = "gradient" | "outline" | "ruby";
+/** A dialog button's look: the main action (`primary`) or the other one beside it (Figma `secondary-light`). */
+type Variant = "primary" | "secondary";
+const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
-/** A dialog button: the gradient Buy, the outline Cancel, the ruby retry. `full` takes the row's width. */
-export function DialogButton({ variant, full, ...rest }: { variant: Variant; full?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button type="button" {...rest} className={styles.btn} data-variant={variant} data-full={full || undefined} />;
+/** A dialog button: the design system's lg Button, larger on a phone. `full` is the screen's only button. */
+export function DialogButton({ variant, full, children, ...rest }: { variant: Variant; full?: boolean; children: Label } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+  return (
+    <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]} data-full={full || undefined}>
+      {children}
+    </Button>
+  );
 }
 
-/** A link drawn as a dialog button (Try in world, Go to backpack). */
-export function DialogLinkButton({ variant, ...rest }: { variant: Variant } & AnchorHTMLAttributes<HTMLAnchorElement>) {
-  return <a {...rest} className={styles.btn} data-variant={variant} />;
+/** A link drawn as a dialog button (Try in world, Go to backpack, the transaction). */
+export function DialogLinkButton({ variant, href, children, ...rest }: { variant: Variant; href: string; children: Label } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
+  return (
+    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]}>
+      {children}
+    </Button>
+  );
 }
 
 /** The first price check: a spinner in the card's full height. */
@@ -636,11 +637,11 @@ export function ErrorBody({ message, onClose, onRetry, link }: { message: string
         ) : null}
       </div>
       <DialogCtas>
-        <DialogButton variant="outline" full={!onRetry} onClick={onClose}>
+        <DialogButton variant="secondary" full={!onRetry} onClick={onClose}>
           {TEXT.cancel}
         </DialogButton>
         {onRetry ? (
-          <DialogButton variant="ruby" onClick={onRetry}>
+          <DialogButton variant="primary" onClick={onRetry}>
             {TEXT.tryAgain}
           </DialogButton>
         ) : null}

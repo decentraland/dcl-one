@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import { IoClose } from 'react-icons/io5';
-import { FiAlertCircle, FiAlertTriangle, FiCheckCircle } from 'react-icons/fi';
+import { FiAlertTriangle, FiCheckCircle } from 'react-icons/fi';
 import Spinner from '@atoms/Spinner';
 import { cx } from '../../lib/utils/cx';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -13,7 +13,7 @@ import { useAppDispatch } from '../../redux/hooks';
 import { Modal } from '../Modal';
 import { Button } from '../Button';
 import CleanupIcon from '../Icons/Cleanup';
-import { CheckboxField } from '../ui';
+import { Alert, CheckboxField } from '../ui';
 import { MIXED_VALUE } from '../ui/utils';
 import { normalizeBytes } from '../ImportAsset/utils';
 import type { Props } from './types';
@@ -191,23 +191,19 @@ const CleanAssets: React.FC<Props> = ({
           <p className="Intro">
             This tool helps you clean up leftover files that are no longer in use by your scene.
           </p>
-          <div
-            className="Callout"
+          <Alert
+            severity="warning"
             role="note"
           >
-            <FiAlertCircle aria-hidden />
-            <p>
-              All unused files will be permanently deleted. Please back up your scene before
-              removing any files.
-            </p>
-          </div>
-          <div
-            className="Callout"
+            All unused files will be permanently deleted. Please back up your scene before removing
+            any files.
+          </Alert>
+          <Alert
+            severity="warning"
             role="note"
           >
-            <FiAlertCircle aria-hidden />
-            <p>{getCodeNote(usedFileSelected, codeScanned)}</p>
-          </div>
+            {getCodeNote(usedFileSelected, codeScanned)}
+          </Alert>
         </div>
 
         <div

@@ -1420,6 +1420,74 @@ async fn a_blob_removed_after_the_probe_is_written_again() {
 }
 
 #[tokio::test]
+async fn deployment_sizes_use_one_authority_statement_per_batch() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("deployment-size-batches").await;
+    storage.denylist().bind_authority(pool.clone());
+    let mut hashes = Vec::new();
+    for length in 1..=33 {
+        let bytes = Bytes::from(vec![0; length]);
+        let hash = crate::auth::hash::hash_bytes_v1(&bytes);
+        storage.store(&hash, bytes).await.unwrap();
+        hashes.push(hash);
+    }
+    let ids: Vec<_> = hashes.iter().map(String::as_str).collect();
+    let mut expected = Vec::new();
+    for hash in &ids {
+        expected.push(storage.file_info(hash).await.unwrap().map(|info| info.size));
+    }
+    let single_reads = storage.denylist().authority_statement_count();
+    assert_eq!(single_reads, 33);
+    assert_eq!(storage.deployment_sizes(&ids).await.unwrap(), expected);
+    assert_eq!(
+        storage.denylist().authority_statement_count() - single_reads,
+        2
+    );
+    tokio::fs::remove_dir_all(tmp).await.unwrap();
+}
+
+#[tokio::test]
+async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("deployment-sizes").await;
+    storage.denylist().bind_authority(pool.clone());
+    storage
+        .store(HASH, Bytes::from_static(b"abc"))
+        .await
+        .unwrap();
+    storage
+        .store(OTHER, Bytes::from_static(b"xy"))
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.deployment_sizes(&[HASH, OTHER]).await.unwrap(),
+        [Some(3), Some(2)]
+    );
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    assert_eq!(
+        storage.deployment_sizes(&[HASH, "../"]).await.unwrap(),
+        [Some(3), None]
+    );
+    storage
+        .denylist()
+        .set_remote("moderation", [OTHER.to_owned()]);
+    assert_eq!(
+        storage.deployment_sizes(&[HASH, OTHER]).await.unwrap(),
+        [Some(3), None]
+    );
+    pool.close().await;
+    assert!(matches!(
+        storage.deployment_sizes(&[HASH]).await,
+        Err(StorageError::Authority(_))
+    ));
+    tokio::fs::remove_dir_all(tmp).await.unwrap();
+}
+
+#[tokio::test]
 async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
