@@ -34,3 +34,20 @@
   text-align: center;
   color: var(--dcl-text-primary);
 }
+/* A title with no close button beside it spans the content. */
+.wide {
+  margin: 0;
+  padding-inline: 0;
+}
+/* The message under the title (body/md): the secondary text on brand, centred. */
+.body {
+  margin: 0;
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: var(--fw-regular);
+  line-height: 1.5;
+  text-align: center;
+  color: var(--dcl-text-secondary-on-brand);
+}
+:where(.body > p) {
+  margin: 0;
+}

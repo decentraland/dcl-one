@@ -6,7 +6,7 @@
 
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { ModalShell } from '../../design'
+import { ExplorerDialog } from '../../design'
 import { useFocusTrap } from '../../lib/useFocusTrap'
 import { lockInput } from '@explorer-core/lib/inputLock'
 import type { CrashSource } from '@explorer-core/features/error/fatalError'
@@ -51,22 +51,13 @@ export function CrashModal({
   // trap and the dismissal (what PopupHost does for popups, but here without depending on it).
   return createPortal(
     <ModalBackdrop ref={scrimRef} className={styles.scrim} tabIndex={-1} onClick={onDismiss ?? undefined}>
-      <ModalShell
-        // Alert-style dialog: centered header with title-scale type, centered footer buttons.
-        header={
-          <div className={styles.head}>
-            <h2 className={styles.title}>{title}</h2>
-            <p className={styles.subtitle}>{subtitle}</p>
-          </div>
-        }
+      <ExplorerDialog
+        title={title}
         role="alertdialog"
-        ariaLabel={title}
-        closeButton={false}
-        actionsEqual
         actions={
           <>
             {onDismiss && (
-              <Button appearance="hud" variant="ghost" size="dialog" onClick={onDismiss}>
+              <Button appearance="hud" variant="dark" size="dialog" onClick={onDismiss}>
                 Dismiss
               </Button>
             )}
@@ -76,9 +67,10 @@ export function CrashModal({
           </>
         }
       >
+        <p>{subtitle}</p>
         {/* The panic text itself — what a bug report needs. */}
         <pre className={styles.detail}>{error.message}</pre>
-      </ModalShell>
+      </ExplorerDialog>
     </ModalBackdrop>,
     document.body
   )

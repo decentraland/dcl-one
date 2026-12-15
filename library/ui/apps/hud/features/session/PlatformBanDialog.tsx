@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { isNativeHud, siteUrl } from '@hud-host'
 import type { PlatformBanNotice } from '@explorer-core/engine/generated'
 import { track } from '@explorer-core/lib/analytics'
-import { ModalShell, openPopup } from '../../design'
+import { ExplorerDialog, openPopup } from '../../design'
 import type { SessionPhase } from './useEngineSession'
 import { Button } from '@dcl/one-ui'
 
@@ -67,13 +67,9 @@ export function openPlatformBanDialog(
   const openSupport = options.openSupport ?? openHelpPage
   const close = openPopup(
     (dismiss) => (
-      <ModalShell
+      <ExplorerDialog
         title={PLATFORM_BAN_TITLE}
-        width={460}
         role="alertdialog"
-        ariaLabel={PLATFORM_BAN_TITLE}
-        closeButton={false}
-        actionsEqual
         actions={
           <>
             <Button appearance="hud" variant="dark" size="dialog" onClick={() => {
@@ -99,7 +95,7 @@ export function openPlatformBanDialog(
         }
       >
         <BanLines ban={ban} />
-      </ModalShell>
+      </ExplorerDialog>
     ),
     signOut != null ? { backdropClickCloses: false, confirmClose: () => false, onClose: options.onClose } : { onClose: options.onClose }
   )

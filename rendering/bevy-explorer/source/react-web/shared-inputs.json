@@ -3985,6 +3985,10 @@
           "kind": "regular"
         },
         {
+          "name": "ExplorerDialog.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "Glyphs.tsx",
           "kind": "regular"
         },
@@ -4707,10 +4711,6 @@
         },
         {
           "name": "LoadingFailure.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "RealmErrorModal.module.css",
           "kind": "regular"
         },
         {
@@ -17052,7 +17052,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/ExplorerDialog.module.css",
-      "sha256": "f74017ed3102c0bc02022f416846299c8692cfe21822b2c1a711484548039cdd"
+      "sha256": "09d3b7928df1ad9b92251c6d6696e8f5b29c8e5c140075cf2c4c50198f1aae7f"
+    },
+    {
+      "path": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "sha256": "41f7a53549715ce33c751b32c49469a0d9892eff1ad14f9f8438d9f6d829202f"
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
@@ -17152,11 +17156,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/index.ts",
-      "sha256": "035df0ba46b3b8e1aacfb2e35b92f07717a4fcd71e0a9bc4d68ace88de64adfc"
+      "sha256": "2c6f263191d8b640818e978141493007a6b19f680d377151cf1166b30b38b1db"
     },
     {
       "path": "library/ui/apps/hud/design/popups.tsx",
-      "sha256": "7da822a69c47e34e4c7d812b65a38707363b079b687d1a5c9bfab238fe17f3f6"
+      "sha256": "68b6c0a8f376a2f384dfa55c583e095fbe94b2e8cf1b18a25c1add625ac920c1"
     },
     {
       "path": "library/ui/apps/hud/design/rarityArt.ts",
@@ -17444,7 +17448,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/DeployConfirm.module.css",
-      "sha256": "1f384c7b7bc3b3dd1d1f8632b41398a15910d6c5aac48c1c8674b62ffb170b58"
+      "sha256": "c5679df9ff09db5079852c8ceafa113d4a9a6d888f18479febc08833a861421d"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/DeployConfirm.tsx",
@@ -17520,11 +17524,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/CrashModal.module.css",
-      "sha256": "caa36ca1a756761f0a54a5810e4d635bedda7ada4a470d4a402d82548567a7f1"
+      "sha256": "cf6912b4d3eca320185c270de0270f2e830a1ac94e3f61652ef7e4ce23df13e8"
     },
     {
       "path": "library/ui/apps/hud/features/error/CrashModal.tsx",
-      "sha256": "8f6b50ae6b8e17b1bb4106ec72fbb5276433f3d3740af5d687373602881e9b3c"
+      "sha256": "9926ad0538785e785ce8af28502e345a87b5a510c7e460b0aefdebaee3391bfd"
     },
     {
       "path": "library/ui/apps/hud/features/error/ErrorBoundary.tsx",
@@ -17543,12 +17547,8 @@
       "sha256": "6505af5ad5d0cdb10cc6890aca6dcc4867365fb5c1410d9ef477d88681388fb2"
     },
     {
-      "path": "library/ui/apps/hud/features/error/RealmErrorModal.module.css",
-      "sha256": "ef6657ba7a69a905c125a259089a2cfffcb71e9416ee575cce88af63fc0577e7"
-    },
-    {
       "path": "library/ui/apps/hud/features/error/RealmErrorModal.tsx",
-      "sha256": "6f53dc1a4cfc44239c57a6db0e620a045b1129d469610b431d70234f4944c670"
+      "sha256": "32d08b7d952508a56d2482a8e7fd8389af6f40e4983b34e2d6aa04465df6c3d4"
     },
     {
       "path": "library/ui/apps/hud/features/error/SurfaceBoundary.tsx",
@@ -17744,11 +17744,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gate/EntryParamsDialog.module.css",
-      "sha256": "c2a3fe1efd15c5fe90729ca86afdffa96d99455f59a80a8dba8d72bbcd0f6df6"
+      "sha256": "7f4b2af655c749c88495a42902dfe133e33ff362ff7be4115a9aa62c0eda9a27"
     },
     {
       "path": "library/ui/apps/hud/features/gate/EntryParamsDialog.tsx",
-      "sha256": "2c63f7d6518dc7dbf81531ff877186cebd31ae9935181172d30593a2ffd1423e"
+      "sha256": "fc441685ea2616628eacb7c8e33c7ebc3229b1b2586f458c1396fd2c6329336d"
     },
     {
       "path": "library/ui/apps/hud/features/gate/FlagStep.module.css",
@@ -18300,7 +18300,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
-      "sha256": "f2cceba6bbb730e67e3a130f6c7e9f251997f2c80acccf8c44cf186fab2610f5"
+      "sha256": "5dedba7dfa434cb61cfab552d23a9bda2d3fcaf337725cf407584d3f8888a562"
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.module.css",
@@ -18316,7 +18316,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/TravelError.tsx",
-      "sha256": "1865137a2e9c28e9738e8d0b8d12b106b65720101299980b1130945c3626cb90"
+      "sha256": "095ab857d7d16b9c3bd3a0ac9f1c6004cb2c590d8b9a02924290c0ad5b827ac4"
     },
     {
       "path": "library/ui/apps/hud/features/session/loadingTips.ts",
@@ -18548,7 +18548,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/connectionError.ts",
-      "sha256": "c9430296d53c3e2bfbcd681e8b52ff100905eadcfb20d102ea58303bb422a4c5"
+      "sha256": "886d69421c35be5fcd62992e62b99ab003178467b1ee537f45945fe27c0343ca"
     },
     {
       "path": "library/ui/apps/hud/features/startup/presets.ts",
@@ -19472,7 +19472,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
-      "sha256": "0af3b83d4fb19c804e469f6bde08a2ce7d2f42aec64079eba06095220e8f0cdc"
+      "sha256": "09320e0a08fd8ec55ba2a9197da02b5d78dac71874980412dbd7ef77b57e624e"
     },
     {
       "path": "library/ui/apps/hud/test/popups.test.tsx",
@@ -21932,7 +21932,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "f411de129d6e61fd7c01e4d3d0ab37e0592272395ff0db14fac39798af1546c7"
+      "sha256": "134da94f68e24d0d7d119eba05f3e799de4ee8489e891351589e7ca5815da625"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -28184,6 +28184,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "to": "library/ui/apps/hud/design/Modal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "to": "library/ui/apps/hud/design/Modal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "to": "library/ui/apps/hud/design/Modal.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/design/Glyphs.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
@@ -29490,6 +29520,21 @@
     },
     {
       "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
       "to": "library/ui/apps/hud/design/Glyphs.tsx",
       "kind": "native:runtime"
     },
@@ -29850,17 +29895,17 @@
     },
     {
       "from": "library/ui/apps/hud/design/popups.tsx",
-      "to": "library/ui/apps/hud/design/Modal.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/design/popups.tsx",
-      "to": "library/ui/apps/hud/design/Modal.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/design/popups.tsx",
-      "to": "library/ui/apps/hud/design/Modal.tsx",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
       "kind": "test:runtime"
     },
     {
@@ -36236,21 +36281,6 @@
     {
       "from": "library/ui/apps/hud/features/error/RealmErrorModal.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/error/RealmErrorModal.tsx",
-      "to": "library/ui/apps/hud/features/error/RealmErrorModal.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/error/RealmErrorModal.tsx",
-      "to": "library/ui/apps/hud/features/error/RealmErrorModal.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/error/RealmErrorModal.tsx",
-      "to": "library/ui/apps/hud/features/error/RealmErrorModal.module.css",
       "kind": "test:runtime"
     },
     {
@@ -93371,6 +93401,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/design/Dropdown.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/design/ExplorerDialog.tsx",
       "kind": "type"
     },
     {
