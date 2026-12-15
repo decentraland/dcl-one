@@ -31,7 +31,7 @@ export type ShopSendOfferItem = {
   creator?: { name: string; picture?: string }
   /** The item's price when it has one, such as a Credits or MANA amount; none for a token that isn't for sale. */
   price?: ReactNode
-  /** A MANA price in dollars, after it, such as "≈ $3.79". Never for Credits: the Shop shows no fiat beside them. */
+  /** A MANA price in dollars, after it, such as "≈ $3.79". */
   priceInUsd?: string
 }
 

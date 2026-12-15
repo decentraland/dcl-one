@@ -950,7 +950,6 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       await screen.findByLabelText("Price");
       expect(dialog()).toHaveTextContent(/50\s*Credits/);
       expect(dialog()).not.toHaveTextContent(/\b5\s*MANA/);
-      // The Shop never shows fiat beside Credits.
       expect(dialog()).not.toHaveTextContent("$");
     });
 
