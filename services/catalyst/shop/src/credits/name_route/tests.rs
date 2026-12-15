@@ -1996,9 +1996,9 @@ async fn a_live_route_is_answered_again_until_it_nears_its_expiry() {
         + 30;
     near.expires_at = U256::from(soon);
     sqlx::query(
-        "UPDATE credits.name_routes SET expires_at = timezone('UTC', to_timestamp($1)), call_hash = $2",
+        "UPDATE credits.name_routes SET expires_at = timezone('UTC', to_timestamp($1::bigint)), call_hash = $2",
     )
-    .bind(soon as f64)
+    .bind(i64::try_from(soon).unwrap())
     .bind(crate::credits::digest::bytes32_hex(near.hash()))
     .execute(&lane.pool)
     .await
