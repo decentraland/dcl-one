@@ -75,8 +75,15 @@ def harness(ref):
                             c.folded_at >= publication
                         }),""", "c.full_history && c.folded_at > publication,")
 
+    alice = re.search(r"^const ALICE:.*?;", index, re.M | re.S)
+    if not alice:
+        raise ValueError(f"{ref} lacks the expected harness constant ALICE")
     return {
-        "loopback RPC": section(index, "struct ScratchDb", "fn state_over("),
+        "loopback RPC": (
+            section(index, "fn test_portal(", "fn test_portal("),
+            section(index, "struct ScratchDb", "fn log_at("),
+            alice.group(),
+        ),
         # Shop renamed its configuration type during supervisor extraction.
         "supervisor": (
             section(index, "mod supervisor {", "async fn published(pool:", "    ")
@@ -125,7 +132,7 @@ def parse(kind, output):
         return parse_heads(output)
     # Single-threaded libtest sometimes prints its prefix on the first JSON line.
     prefix = f"test {TESTS[kind]} ... "
-    warmup, measured = (16, 40) if kind == "supervisor" else (1, 10)
+    measured = 40 if kind == "supervisor" else 10
     samples = {name: {} for name in WORK}
     for line in output.splitlines():
         line = line.removeprefix(prefix)
@@ -141,7 +148,7 @@ def parse(kind, output):
         if (number(row, "blocks"), number(row, "logs")) != WORK[name]:
             raise ValueError(f"workload changed in {name}")
         if kind == "supervisor":
-            if row.get("warmup") is not (sample < warmup):
+            if type(row.get("warmup")) is not bool:
                 raise ValueError("unexpected warmup")
             number(row, "startup_us", 1)
         elif number(row, "events_written") != row["logs"]:
@@ -154,8 +161,14 @@ def parse(kind, output):
 
     summary = {}
     for name, rows in samples.items():
-        if rows.keys() != set(range(warmup + measured)):
+        warmup = len(rows) - measured if kind == "supervisor" else 1
+        if warmup < 1 or rows.keys() != set(range(warmup + measured)):
             raise ValueError(f"incomplete samples for {kind}/{name}")
+        if kind == "supervisor":
+            if any(row["warmup"] != (i < warmup) for i, row in rows.items()):
+                raise ValueError("unexpected warmup")
+            if summary.setdefault(kind, {"warmup_samples": warmup})["warmup_samples"] != warmup:
+                raise ValueError("inconsistent warmup across workloads")
         warm = [row for i, row in rows.items() if i >= warmup]
         elapsed = sorted(row["elapsed_us"] for row in warm)
         metrics = {
@@ -204,6 +217,9 @@ def run(binary, kind):
 def compare(baseline, candidate, limits):
     if not baseline or len(baseline) != len(candidate):
         raise ValueError("missing paired runs")
+    if len({run.get("supervisor", {}).get("warmup_samples")
+            for run in baseline + candidate}) != 1:
+        raise ValueError("inconsistent warmup across paired runs")
     regressions = []
     rows = []
     for workload, metrics in baseline[0].items():

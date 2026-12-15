@@ -76,7 +76,15 @@ class Versions(unittest.TestCase):
     def test_build_pair_rejects_untrustworthy_inputs_before_building(self, git):
         for replies, reason in [(["?? untracked"], "clean checkout"),
                                 (["", "same", "same"], "different commits"),
+                                (["", "new", "old", "services/catalyst/db/build.rs"], "schema changes"),
                                 (["", "new", "old", "schemas/x"], "schema changes")]:
             git.side_effect = replies
             with self.assertRaisesRegex(ValueError, reason):
                 MODULE["build_pair"]("base", self.old.parent, True)
+
+    @patch("subprocess.check_output")
+    def test_missing_replay_cleans_up_baseline(self, git):
+        git.side_effect = ["", "new", "old", "", "", ""]
+        with self.assertRaisesRegex(ValueError, "newer --baseline-ref"):
+            MODULE["build_pair"]("base", self.old.parent / "missing", True)
+        self.assertEqual(git.call_args.args[0][1:3], ["worktree", "remove"])

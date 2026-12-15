@@ -8345,7 +8345,10 @@ the table (`catalyst schema migrate`), and no step is needed.
 publication and rewind each write the cursor at most once. A cursor-only
 pass can reuse a matching publication less than one minute old on the
 database clock (the reader window is 30 minutes). The statement checks
-ownership and eligibility on every pass. Pending projection writes or a
+ownership and eligibility on every pass. Reuse reads a snapshot without
+locking the row, so it can still report a standing publication during
+an uncommitted takeover. Post-publication writes check ownership again.
+Pending projection writes or a
 missing NFT order marker force renewal so the triggers still run. A fold writes its
 progress only when the covered height changes. At the same height the
 worker checks ownership without a row lock. This check does not wait

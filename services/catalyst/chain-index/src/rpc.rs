@@ -255,6 +255,15 @@ pub struct BlockHeader {
     pub timestamp: i64,
 }
 
+impl BlockHeader {
+    /// Compare chain witnesses without depending on a provider's hex casing.
+    pub fn same_block(&self, other: &Self) -> bool {
+        self.number == other.number
+            && self.timestamp == other.timestamp
+            && self.hash.eq_ignore_ascii_case(&other.hash)
+    }
+}
+
 /// Ethereum logs and headers over the shared outbound client.
 #[derive(Clone, Copy)]
 pub struct Rpc<'a> {

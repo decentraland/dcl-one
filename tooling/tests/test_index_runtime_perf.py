@@ -39,10 +39,15 @@ def output(kind, rows):
 
 class IndexRuntimePerfTests(unittest.TestCase):
     def test_preflight_rejects_missing_benchmarks_and_changed_measurement_code(self):
-        index = """struct ScratchDb {}
+        index = """fn test_portal() {\n}\nstruct ScratchDb {}
 fn state_over() {
     count_requests();
 }
+fn topic_addr() {}
+fn log_at() {
+    encode_dense();
+}
+const ALICE: &str = "alice";
 mod supervisor {
     async fn published(pool: &Pool) {
     }
@@ -72,6 +77,8 @@ async fn measure_committee() {
 """
         for old_index, old_replay, problem in [
                 (index.replace("benchmark_shared_idle_heads", "other"), replay, "lacks"),
+                (index.replace("encode_dense", "changed"), replay, "loopback RPC"),
+                (index.replace("alice", "other"), replay, "loopback RPC"),
                 (index.replace("count_requests", "ignore_requests"), replay, "loopback RPC"),
                 (index.replace("worker_threads = 2", "worker_threads = 4"), replay, "supervisor"),
                 (index.replace("multi_thread", "current_thread"), replay, "supervisor"),
@@ -89,6 +96,11 @@ async fn measure_committee() {
         with patch("subprocess.check_output", side_effect=[index.split("start_timer")[0], replay]):
             with self.assertRaisesRegex(ValueError, "expected harness"):
                 MODULE["harness"]("baseline")
+
+    def test_mismatched_warmup_counts_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "inconsistent warmup"):
+            MODULE["compare"]([{"supervisor": {"warmup_samples": 5}}],
+                              [{"supervisor": {"warmup_samples": 8}}], {})
 
     def test_child_failures(self):
         from types import SimpleNamespace
