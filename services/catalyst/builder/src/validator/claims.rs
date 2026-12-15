@@ -323,7 +323,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// What the curators are told once a verdict's transaction commits: the
-/// verdict's report, then the notices.
+/// verdict's report (only with the review flow on), then the notices.
 #[derive(Default)]
 pub struct Told {
     collection: Option<Uuid>,
@@ -368,7 +368,7 @@ fn backoff(claims: i16) -> TimeDelta {
 /// after a backoff and replaces its claim id with one no validator holds, so
 /// no further verdict of the ended claim settles anything. With the review flow on, the
 /// verdict also acts on the review in the same transaction
-/// ([`crate::review::on_verdict`]). 400 for a verdict about another
+/// ([`crate::review::on_verdict`]) and is reported in the curators' thread. 400 for a verdict about another
 /// collection than `path_id` or an item its request didn't name. Everything
 /// the answer needs is read on the caller's transaction, which the caller
 /// commits before sending the [`Told`] notices, so a verdict is either taken
@@ -515,7 +515,8 @@ pub async fn settle(
         })
         .map(|item| item.item_id.as_str())
         .collect();
-    let notices = if crate::review::enabled(tx, state).await? {
+    let flow = crate::review::enabled(tx, state).await?;
+    let notices = if flow {
         crate::review::on_verdict(
             tx,
             state,
@@ -584,7 +585,7 @@ pub async fn settle(
         collection: Some(collection),
         name,
         // A retryable error hands the request out again; its next verdict reports.
-        report: (!retry).then_some(report),
+        report: (flow && !retry).then_some(report),
         notices,
     })
 }

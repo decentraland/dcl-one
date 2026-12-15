@@ -188,11 +188,11 @@ async fn a_reply_whose_root_is_gone_starts_a_new_thread() {
     let Some(node) = node().await else {
         return;
     };
+    review_flow(&node).await;
     let (id, _) = published(&node, "Rethreaded", 1).await;
     node.state.notices.settled().await;
     let first = threads(&node.pool, id).await;
     assert_eq!(first.len(), 1);
-    assert!(first[0].2.is_empty(), "no review was requested yet");
 
     *node.slack.refuse_replies.lock().unwrap() = Some("thread_not_found");
     let (_, claimed) = claim(&node).await;
@@ -223,5 +223,28 @@ async fn a_reply_whose_root_is_gone_starts_a_new_thread() {
         last["thread_ts"],
         json!(now[0].1),
         "the report goes to the new thread"
+    );
+}
+
+#[tokio::test]
+async fn without_the_review_flow_a_verdict_is_not_reported() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Unreported", 1).await;
+    node.state.notices.settled().await;
+    assert_eq!(node.slack.calls("chat.postMessage").len(), 1, "the root");
+    let (_, claimed) = claim(&node).await;
+    assert_eq!(
+        verdict(&node, id, &result_of(&claimed, "rejected")).await.0,
+        204
+    );
+    node.state.notices.settled().await;
+    let posts = node.slack.calls("chat.postMessage");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(node.slack.calls("files.getUploadURLExternal").is_empty());
+    assert!(
+        threads(&node.pool, id).await[0].2.is_empty(),
+        "no automated review is on the timeline, so the root shows none"
     );
 }

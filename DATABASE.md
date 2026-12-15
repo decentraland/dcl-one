@@ -5132,8 +5132,9 @@ never holding a connection across a Slack call:
 - Reaction syncs also follow a first review request, a retry and every item
   curation write; a curator decision, assignment, comment, appeal and
   validator verdict reach it through their notice or report.
-- A verdict's report reads its items' names from `builder.items` by primary
-  key in the verdict's transaction and, after commit, each picture it names
+- A verdict's report, posted only while the review flow is on (read in the
+  verdict's transaction), reads its items' names from `builder.items` by
+  primary key in that transaction and, after commit, each picture it names
   from the item-files tree by hash; `builder.validation_pictures` keeps those
   bytes from the collector while the request is kept.
 - Rows die with their collection (`ON DELETE CASCADE`); the import's
