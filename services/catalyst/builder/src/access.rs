@@ -190,6 +190,7 @@ pub struct CollectionSync {
     id: Uuid,
     signer: String,
     committee: bool,
+    published: bool,
     provider: Option<String>,
     registry: Option<Registry>,
 }
@@ -521,7 +522,6 @@ struct Collection {
     published: bool,
     creator: Option<String>,
     managers: Vec<String>,
-    minters: Vec<String>,
 }
 
 impl Collection {
@@ -531,10 +531,6 @@ impl Collection {
 
     fn manager(&self, signer: &str) -> bool {
         self.managers.iter().any(|manager| manager == signer)
-    }
-
-    fn minter(&self, signer: &str) -> bool {
-        self.minters.iter().any(|minter| minter == signer)
     }
 
     fn provider_manager(&self, signer: &str) -> bool {
@@ -713,10 +709,6 @@ async fn collection(
         lock,
         published,
         creator: facts.as_ref().map(|f| f.creator.clone()),
-        minters: facts
-            .as_ref()
-            .map(|f| f.minters.clone())
-            .unwrap_or_default(),
         managers: facts.map(|f| f.managers).unwrap_or_default(),
     }))
 }
@@ -945,34 +937,33 @@ pub async fn known_committee_member(state: &SharedState, signer: &Signer) -> Opt
 }
 
 /// How `s` reads the collection `c`: in full with a role on it; a
-/// published one as any signer, in full for a minter and a known committee
-/// member; an unpublished one only on the committee. `None` when refused.
+/// published one as any signer, in full for a known committee member.
+/// `None` when refused: a collection never submitted for review is its role
+/// holders' alone.
 async fn collection_read(
     state: &State,
     c: &Collection,
     id: Uuid,
     s: &str,
-) -> Result<Option<CollectionRead>, ApiError> {
+) -> Option<CollectionRead> {
     let full = if c.role(s) {
         true
     } else if c.published {
-        c.minter(s) || known_committee(state, Since::read(), s).await
-    } else if on_committee(state, Since::read(), s).await? {
-        true
+        known_committee(state, Since::read(), s).await
     } else {
-        return Ok(None);
+        return None;
     };
-    Ok(Some(CollectionRead {
+    Some(CollectionRead {
         id,
         full,
         programmatic: c.programmatic,
-    }))
+    })
 }
 
-/// `GET /v1/collections/:id`: any signer reads a published collection's
-/// public detail, and its minters and the committee (when the committee
-/// can tell) its full body; the owner, an on-chain manager, the
-/// provider's manager and the committee read any collection in full.
+/// `GET /v1/collections/:id`: any signer, a minter included, reads a
+/// published collection's public detail, and the committee (when it can
+/// tell) its full body; the owner, an on-chain manager and the provider's
+/// manager read theirs in full, published or not.
 pub async fn read_collection(
     state: &SharedState,
     signer: &Signer,
@@ -1009,14 +1000,14 @@ pub async fn read_collection(
         .ok_or_else(|| not_found(id, COLLECTIONS))?;
     drop(conn);
     let s = signer.as_str();
-    collection_read(state, &c, id, s).await?.ok_or_else(|| {
+    collection_read(state, &c, id, s).await.ok_or_else(|| {
         ApiError::forbidden("Unauthorized").with_data(json!({ "id": raw, "eth_address": s }))
     })
 }
 
 /// `GET /v1/collections/:idOrContractAddress/items`: any signer lists a
-/// published collection's published items; a role holder and the committee
-/// list every item. For a published collection the committee only widens the
+/// published collection's published items; a role holder, and the committee
+/// once the collection is published, list every item. For a published collection the committee only widens the
 /// view ([`crate::committee::Committee::known_member`]): a member gets what any signer
 /// gets while the committee can't tell.
 pub async fn collection_items(
@@ -1038,32 +1029,8 @@ pub async fn collection_items(
     };
     let s = signer.as_str();
     collection_read(state, &c, id, s)
-        .await?
+        .await
         .ok_or_else(|| ApiError::forbidden("Unauthorized").with_data(json!({ "eth_address": s })))
-}
-
-/// `GET /v1/collections/:idOrContractAddress/preview-access`: who
-/// [`collection_items`] admits, except a signer whose only standing on a
-/// collection not yet submitted for review is the committee, which a grant
-/// would open no file for ([`read_file`] gives the committee only published
-/// files). A signer with no role on such a collection is refused with 403
-/// without a committee read, so where the listing answers 503 while the
-/// committee can't tell, this answers 403; otherwise the listing's errors.
-pub async fn preview_grant(
-    state: &SharedState,
-    signer: &Signer,
-    raw: &str,
-) -> Result<CollectionRead, ApiError> {
-    let (c, id) = match listed_collection(state, signer, raw).await? {
-        Listed::OwnDraft(read) => return Ok(read),
-        Listed::Found(c, id) => (c, id),
-    };
-    let s = signer.as_str();
-    let refused = || ApiError::forbidden("Unauthorized").with_data(json!({ "eth_address": s }));
-    if !c.published && !c.role(s) {
-        return Err(refused());
-    }
-    collection_read(state, &c, id, s).await?.ok_or_else(refused)
 }
 
 enum Listed {
@@ -1144,10 +1111,11 @@ async fn listed_collection(
 /// collection (one with an item curation), as the collection's listing
 /// shows them ([`collection_items`]), or one the node's content serves
 /// ([`served`]); the collection's owner, the provider's
-/// manager (the item's owner for an item with no collection) and the
-/// committee read any. `full` is false for a caller who reads only what
-/// any signer may; for a published item the committee only widens the view,
-/// without waiting, as in [`collection_items`].
+/// manager (the item's owner for an item with no collection) read any, and
+/// the committee any of a published collection. `full` is false for a caller
+/// who reads only what any signer may; for an item any signer reads the
+/// committee only widens the view, without waiting, as in
+/// [`collection_items`].
 pub async fn read_item(
     state: &SharedState,
     signer: &Signer,
@@ -1177,14 +1145,11 @@ pub async fn read_item(
         _ => Ok(false),
     };
     drop(conn);
-    if let (Ok(true), Some(c)) = (&public, &parent) {
-        let full = c.owner(s)
-            || c.manager(s)
-            || c.minter(s)
-            || known_committee(state, Since::read(), s).await;
+    if let Ok(true) = public {
+        let full = known_committee(state, Since::read(), s).await;
         return Ok(ItemRead { id, full });
     }
-    if on_committee(state, Since::read(), s).await? {
+    if parent.is_some_and(|c| c.published) && on_committee(state, Since::read(), s).await? {
         return Ok(ItemRead { id, full: true });
     }
     public?;
@@ -1836,7 +1801,7 @@ impl ForumReply {
 
 /// `POST /v1/collections/:id/curation/post`: a current committee member
 /// (403, or 503 while the committee can't be read), then the collection
-/// must exist (404).
+/// must have been submitted for review (404).
 pub async fn reply_on_forum(
     state: &SharedState,
     signer: &Signer,
@@ -1849,12 +1814,14 @@ pub async fn reply_on_forum(
         );
     }
     let id = parse(raw)?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM builder.collections WHERE id = $1)")
-            .bind(id)
-            .fetch_one(state.items.pool())
-            .await?;
-    if !exists {
+    let (chain_join, published) = chain_state::published_by_any_pass();
+    let submitted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM builder.collections c {chain_join} WHERE c.id = $1 AND {published})"
+    )))
+    .bind(id)
+    .fetch_one(state.items.pool())
+    .await?;
+    if !submitted {
         return Err(ApiError::not_found("Collection not found").with_data(json!({ "id": id })));
     }
     Ok(ForumReply {
@@ -1863,9 +1830,24 @@ pub async fn reply_on_forum(
     })
 }
 
-/// `POST /v1/collections/:id/publish` and `/owner/sync`: the collection's
-/// owner, its on-chain manager or a current committee member; a
-/// third-party collection's provider manager alone.
+/// `POST /v1/collections/:id/owner/sync`: who [`sync_collection`] admits,
+/// but the committee only once the collection was submitted for review,
+/// since this answers its body.
+pub async fn sync_owner(
+    state: &SharedState,
+    signer: &Signer,
+    raw: &str,
+) -> Result<CollectionSync, ApiError> {
+    let sync = sync_collection(state, signer, raw).await?;
+    if sync.committee && !sync.published {
+        return Err(unauthorized_user(&sync.signer, COLLECTIONS, sync.id));
+    }
+    Ok(sync)
+}
+
+/// `POST /v1/collections/:id/publish`: the collection's owner, its on-chain
+/// manager or a current committee member; a third-party collection's
+/// provider manager alone.
 pub async fn sync_collection(
     state: &SharedState,
     signer: &Signer,
@@ -1887,6 +1869,7 @@ pub async fn sync_collection(
         id,
         signer: s.to_string(),
         committee,
+        published: c.published,
         provider: c.provider,
         registry,
     })
@@ -2051,8 +2034,8 @@ pub async fn curate_item(
 }
 
 /// `GET /v1/collections/:id/events`: the signer holds a role on the
-/// collection or is on the committee (503 while the committee can't be read
-/// for a signer without a role, whether or not the collection exists).
+/// collection, or is on the committee once the collection was submitted for
+/// review (503 while the committee can't be read then).
 /// While the registry can't be read nobody holds a role on a third-party
 /// collection. Anyone else gets the answer an absent collection gets.
 pub async fn read_review(
@@ -2077,7 +2060,7 @@ pub async fn read_review(
             committee: known_committee(state, Since::read(), s).await,
         });
     }
-    if on_committee(state, Since::read(), s).await? && c.is_some() {
+    if c.is_some_and(|c| c.published) && on_committee(state, Since::read(), s).await? {
         return Ok(ReviewRead {
             id,
             committee: true,
@@ -2087,7 +2070,8 @@ pub async fn read_review(
 }
 
 /// `POST /v1/collections/:id/comments`: the collection must exist (404),
-/// then the signer must hold a role on it or be on the committee (403). A
+/// then the signer must hold a role on it or, once it was submitted for
+/// review, be on the committee (403). A
 /// role holder writes as the committee only when the committee shows it on it.
 pub async fn review_member(
     state: &SharedState,
@@ -2100,7 +2084,7 @@ pub async fn review_member(
     let committee = if role {
         known_committee(state, Since::write(), s).await
     } else {
-        on_committee(state, Since::write(), s).await?
+        c.published && on_committee(state, Since::write(), s).await?
     };
     if !role && !committee {
         return Err(

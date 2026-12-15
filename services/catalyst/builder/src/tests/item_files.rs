@@ -1709,8 +1709,8 @@ async fn a_curator_has_no_preview_access_to_an_unsubmitted_collection_and_its_ow
         );
         assert_eq!(
             call(&f.app, Committee.key(), "GET", &listing, None).await.0,
-            200,
-            "the committee still lists the draft"
+            403,
+            "nor lists the draft"
         );
         assert_eq!(
             call(&f.app, Stranger.key(), "GET", &path, None).await.0,

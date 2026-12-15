@@ -30,8 +30,8 @@ pub async fn get_collection(
 }
 
 /// `GET /v1/collections/:idOrContractAddress/items` (`getCollectionItems`):
-/// every item for a role holder, a minter or the committee, the published
-/// ones for any other signer of a published collection
+/// every item for a role holder, and for the committee once the collection
+/// is published, the published ones for any other signer of a published collection
 /// (`access::collection_items`, which checks `status` once the collection
 /// is found); paginated only when `page` and `limit` are both truthy.
 pub async fn get_collection_items(
@@ -58,14 +58,15 @@ pub async fn get_collection_items(
 }
 
 /// `GET /v1/collections/:idOrContractAddress/preview-access`: whether a
-/// preview grant the signer makes for the collection would read any file
-/// ([`access::preview_grant`]); it grants nothing itself.
+/// preview grant the signer makes for the collection would read any file,
+/// which is whom its item listing admits ([`access::collection_items`]); it
+/// grants nothing itself.
 pub async fn get_preview_access(
     State(state): State<SharedState>,
     Signed(signer): Signed,
     Path(id): Path<String>,
 ) -> Result<Json<ApiData<Value>>, ApiError> {
-    let read = access::preview_grant(&state, &signer, &id).await?;
+    let read = access::collection_items(&state, &signer, &id, None).await?;
     Ok(Json(ApiData::ok(json!({ "collectionId": read.id() }))))
 }
 
@@ -92,7 +93,7 @@ fn unauthorized_for(eth_address: &str) -> ApiError {
 /// `GET /v1/collections` (`getCollections`): a `q` with `is_published=true`
 /// is the public search, open to anyone and answered in full to the
 /// committee (from the read at hand, without waiting); any other request is
-/// the committee's listing, and anyone else, signed or not, is refused with
+/// the committee's listing of published collections, and anyone else, signed or not, is refused with
 /// the signer (`""` anonymously). The filters are checked after the caller.
 pub async fn get_collections(
     State(state): State<SharedState>,
@@ -159,7 +160,8 @@ async fn list_collections(
     Ok(Json(ApiData::ok(data)).into_response())
 }
 
-/// `GET /v1/items` (`getItems`): the committee lists every item; a signed
+/// `GET /v1/items` (`getItems`): the committee lists every item of a
+/// published collection; a signed
 /// wallet that is not on it is refused with its address.
 pub async fn get_items(
     State(state): State<SharedState>,
@@ -317,7 +319,8 @@ mod tests {
     /// The four listings, builder-server's rule: a wallet that owns nothing
     /// and is not on the committee gets the 403 envelope naming the
     /// wallet the request was about, the owner its own set, the committee
-    /// every wallet's drafts but no other wallet's address listing, the
+    /// every wallet's published rows but no draft and no other wallet's
+    /// address listing, the
     /// anonymous published search its matches.
     #[tokio::test]
     async fn listings_are_visible_to_the_owner_and_the_committee_only() {
@@ -412,8 +415,8 @@ mod tests {
         let (status, body) = get(&app, "/v1/items", Some(COMMITTEE_KEY)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
-            ids(&body).contains(&item.to_string()),
-            "the committee sees another wallet's item draft: {body}"
+            !ids(&body).contains(&item.to_string()),
+            "the committee never sees another wallet's item draft: {body}"
         );
         let (status, body) = get(&app, "/v1/items", None).await;
         assert_ne!(
@@ -434,8 +437,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let listed = ids(&body);
         assert!(
-            listed.contains(&draft.to_string()) && listed.contains(&published.to_string()),
-            "the committee lists every collection: {body}"
+            !listed.contains(&draft.to_string()) && listed.contains(&published.to_string()),
+            "the committee lists every published collection and no draft: {body}"
         );
         let search = format!("/v1/collections?q={tag}&is_published=true");
         let (status, body) = get(&app, &search, None).await;
@@ -551,10 +554,9 @@ mod tests {
         };
         let app = crate::router(state.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
-        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-        let mut sorted = ids;
-        sorted.sort();
-        let [draft, linked, published] = sorted;
+        let mut ids = [(); 4].map(|()| Uuid::new_v4());
+        ids.sort();
+        let [minted, linked, published, draft] = ids;
         let save = |id: Uuid, name: String, urn: Option<String>| {
             let items = &state.items;
             let owner = owner.clone();
@@ -568,7 +570,8 @@ mod tests {
                 .unwrap()
             }
         };
-        save(draft, format!("{tag} a draft"), None).await;
+        save(minted, format!("{tag} a minted"), None).await;
+        save(draft, format!("{tag} d draft"), None).await;
         save(
             linked,
             format!("{tag} b linked"),
@@ -589,6 +592,23 @@ mod tests {
         .execute(state.items.pool())
         .await
         .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, type, blockchain_item_id) \
+             VALUES ($1, $1, $3, 'Minted', 'wearable', '0'), ($2, $2, $3, 'Linked', 'wearable', NULL)",
+        )
+        .bind(minted)
+        .bind(linked)
+        .bind(&owner)
+        .execute(state.items.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.item_curations (id, item_id, status, content_hash) VALUES ($1, $1, 'pending', repeat('ab', 32))",
+        )
+        .bind(linked)
+        .execute(state.items.pool())
+        .await
+        .unwrap();
         let contract = saved["contract_address"].as_str().unwrap().to_string();
         let routes = [
             (
@@ -600,7 +620,7 @@ mod tests {
                     ("limit", "limit=1".to_string()),
                     ("sort", "sort=NAME_DESC".to_string()),
                     ("q", format!("q={tag}%20a")),
-                    ("is_published", "is_published=true".to_string()),
+                    ("is_published", "is_published=false".to_string()),
                     ("tag", format!("tag={tag}")),
                     ("type", "type=third_party".to_string()),
                     ("status", "status=to_review".to_string()),

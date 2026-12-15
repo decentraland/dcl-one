@@ -584,15 +584,14 @@ impl Op {
             })
         };
         match self {
-            ReadCollection | CollectionItems => allowed(manages || caller == Committee),
+            ReadCollection | CollectionItems | ReadItem => allowed(manages),
             ItemCurationRequest | ItemCurationUpdate => allowed(manages || caller == Committee),
-            ReviewEvents => Expect::Status(match (signed, manages || caller == Committee) {
+            ReviewEvents => Expect::Status(match (signed, manages) {
                 (false, _) => 401,
                 (true, true) => 200,
                 (true, false) => 404,
             }),
             SaveItem | UploadFiles => allowed(manages),
-            ReadItem => allowed(manages || caller == Committee),
             SaveCollection | DeleteItem | DeleteCollection | Terms => allowed(manages),
             CreateCollection => allowed(manages || p == Unknown),
             ReadFile => Expect::Status(if manages || caller == Creator {
@@ -875,7 +874,7 @@ async fn a_manager_the_registry_stops_listing_loses_the_item_it_saved() {
 /// One cell of the registry-down column: `op` on a fresh fixture of `p`
 /// as `caller` while the registry answers an error. Every decision answers
 /// 503 but the review timeline's, which knows no role holder of the
-/// collection then (the committee reads it and anyone else finds it absent),
+/// collection then, so everyone finds it absent,
 /// and the wallet's own listings', which leave the linked rows out.
 async fn registry_down_cell(w: &World, op: Op, p: Provider, caller: Caller) -> Option<String> {
     let mut failures = Vec::new();
@@ -894,7 +893,6 @@ async fn registry_down_cell(w: &World, op: Op, p: Provider, caller: Caller) -> O
     );
     let readable_anyway = op == ReadFile && caller == Creator;
     let expected = match (op, caller) {
-        (ReviewEvents, Committee) => StatusCode::OK,
         (ReviewEvents, _) => StatusCode::NOT_FOUND,
         (AddressCollections | AddressItems | DraftCollections, _) => StatusCode::OK,
         _ => StatusCode::SERVICE_UNAVAILABLE,

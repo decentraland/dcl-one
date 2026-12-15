@@ -668,7 +668,8 @@ struct Paginated<T> {
     results: Vec<T>,
 }
 
-/// The committee's listing: every collection, any filter, full rows.
+/// The committee's listing: every published collection, any filter, full
+/// rows.
 pub struct CommitteeListing {
     listing: Listing,
 }
@@ -699,9 +700,13 @@ impl CommitteeListing {
         q: &ListQuery,
         review_flow: bool,
     ) -> Result<Self, ApiError> {
-        Ok(Self {
-            listing: Listing::everyone(q, review_flow)?,
-        })
+        let mut listing = Listing::everyone(q, review_flow)?;
+        // The public search's ids miss a collection only the copy or a receipt shows as published.
+        listing.published_only = false;
+        listing
+            .filters
+            .push(Filter::Fragment(chain_state::published_by_any_pass().1));
+        Ok(Self { listing })
     }
 }
 
