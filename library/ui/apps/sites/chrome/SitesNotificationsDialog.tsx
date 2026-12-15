@@ -65,6 +65,13 @@ export default function SitesNotificationsDialog({
     if (isPopover) {
       const control = dialog.parentElement
       const media = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE) : null
+      // The focus can fall to the page while the panel stays open (back from the phone layout, or after a press on a
+      // part of the panel that takes none): the bell takes it, so Escape still closes the panel.
+      const catchFocus = () => {
+        const focused = document.activeElement
+        if (dialog.open && (!focused || focused === document.body) && opener?.isConnected)
+          opener.focus()
+      }
       // Below 768px the panel fills the screen under the bar, so it is a modal dialog there: the focus moves in, the
       // covered page leaves keyboard navigation, and Escape or Close gives the focus back to the bell. From 768px it
       // is a nonmodal panel under the bell that closes when the focus or a press goes elsewhere. Crossing the width
@@ -79,10 +86,7 @@ export default function SitesNotificationsDialog({
         if (phone && typeof dialog.showModal === 'function') dialog.showModal()
         else {
           dialog.setAttribute('open', '')
-          // Back from the phone layout, the focus can fall to the page: the bell takes it, so Escape still closes.
-          const focused = document.activeElement
-          if (reopening && (!focused || focused === document.body) && opener?.isConnected)
-            opener.focus()
+          if (reopening) catchFocus()
         }
       }
       place()
@@ -105,12 +109,23 @@ export default function SitesNotificationsDialog({
         if (modalRef.current || !(next instanceof Node) || control?.contains(next)) return
         closeRef.current()
       }
+      // After the press's own handlers, which may focus something or close the panel.
+      let frame = 0
+      const onClick = () => {
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => {
+          if (!modalRef.current) catchFocus()
+        })
+      }
       media?.addEventListener?.('change', place)
+      dialog.addEventListener('click', onClick)
       document.addEventListener('pointerdown', onPointerDown)
       control?.addEventListener('keydown', onEscape)
       control?.addEventListener('focusout', onFocusOut)
       return () => {
+        cancelAnimationFrame(frame)
         media?.removeEventListener?.('change', place)
+        dialog.removeEventListener('click', onClick)
         document.removeEventListener('pointerdown', onPointerDown)
         control?.removeEventListener('keydown', onEscape)
         control?.removeEventListener('focusout', onFocusOut)
@@ -144,15 +159,19 @@ export default function SitesNotificationsDialog({
         else dismissModal()
       }}
       onClick={(event) => {
-        if (isPopover || event.target !== event.currentTarget) return
+        // A press outside the box lands on the backdrop: the modal's, or the phone panel's see-through one over the
+        // bar, where it stands for the bell the panel made inert.
+        if (event.target !== event.currentTarget || (isPopover && !modalRef.current)) return
         const box = event.currentTarget.getBoundingClientRect()
         if (
           event.clientX < box.left ||
           event.clientX > box.right ||
           event.clientY < box.top ||
           event.clientY > box.bottom
-        )
-          dismissModal()
+        ) {
+          if (isPopover) dismissPopover()
+          else dismissModal()
+        }
       }}
     >
       <NotificationsPanel
