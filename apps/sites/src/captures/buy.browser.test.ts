@@ -3,7 +3,8 @@
 // each step shows its texts and each flow does what it says it does, or the run fails naming the flow and step. One
 // Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order. A flow that
 // sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects, or at the step whose
-// picked row it lost. The page states the shared cascade layer order before the first stylesheet its build links.
+// picked row it lost. The page states the shared cascade layer order before the first stylesheet its build links. Apart
+// from the flows (`?kit`), the checkout kit's eight states draw at both widths, each showing what only it draws.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -33,6 +34,18 @@ const FLOWS = [
   "shop/buy/ethereum-reverted",
   "shop/buy/ethereum-item",
   "shop/buy/ethereum-web2",
+];
+
+/** The checkout kit's views (kit.tsx): the head's balance and an item's price, in each state. */
+const KIT = [
+  "shop/kit/head-credits",
+  "shop/kit/head-zero",
+  "shop/kit/head-unavailable",
+  "shop/kit/head-mana-ethereum",
+  "shop/kit/asset-credits",
+  "shop/kit/asset-quantity",
+  "shop/kit/asset-mana-ethereum",
+  "shop/kit/asset-mana-polygon",
 ];
 
 // Each test builds the page and walks its flows. Its limit stays well under the 10 minutes of CI's "Run Sites browser
@@ -101,6 +114,21 @@ describe("the Shop's buy flows", () => {
       const ends = manifest.captures.filter((entry, index, all) => all[index + 1]?.flow !== entry.flow);
       expect(ends).toHaveLength(FLOWS.length * 2);
       for (const end of ends) expect(end.effects, `${end.viewport} ${end.flow}`).toBeDefined();
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "should draw each of the checkout kit's states as a view at each viewport, apart from the flows, showing its own texts",
+    async () => {
+      const manifest = await run("kit", undefined, { search: "kit" });
+      for (const viewport of ["desktop", "mobile"]) {
+        const drawn = manifest.captures.filter((entry) => entry.viewport === viewport);
+        expect(drawn.map((entry) => entry.id)).toEqual(KIT);
+        // Views, not a flow's steps: one image per state at its own path, none numbered as a step.
+        expect(drawn.filter((entry) => entry.flow !== undefined)).toEqual([]);
+        expect(drawn.map((entry) => entry.file)).toEqual(KIT.map((id) => `${viewport}/${id}.png`));
+      }
     },
     RUN_TIMEOUT,
   );
