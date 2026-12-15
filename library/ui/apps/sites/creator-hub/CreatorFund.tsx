@@ -160,7 +160,7 @@ export function CreatorFund({
           <div className={`${styles.inner} ${styles.intro}`}>
             <div>
               <a className={styles.homeLink} href="/" aria-label="Visit Decentraland">
-                <DclLogo size={56} />
+                <DclLogo size={56} className={styles.homeLogo} />
                 <h2 className={styles.sectionTitle}>Decentraland</h2>
               </a>
               <p className={styles.awarded}>$349k+ awarded to creators in 2026 so far.</p>
@@ -172,8 +172,8 @@ export function CreatorFund({
                       'iOS',
                       'https://apps.apple.com/app/apple-store/id6478403840?pt=126284288&ct=Decentraland%20Home%20iOS&mt=8'
                     ],
-                    ['Windows', 'https://decentraland.org/download'],
-                    ['Mac', 'https://decentraland.org/download']
+                    ['Windows', '/download'],
+                    ['Mac', '/download']
                   ] as const
                 ).map(([name, href]) => (
                   <li key={name}>

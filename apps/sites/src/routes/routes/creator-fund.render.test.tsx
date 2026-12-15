@@ -111,7 +111,7 @@ describe("/creator-fund", () => {
     for (const platform of ["Windows", "Mac"])
       expect(
         main.getByRole("link", { name: platform }).getAttribute("href"),
-      ).toBe("https://decentraland.org/download");
+      ).toBe("/download");
     expect(main.getByRole("link", { name: "iOS" }).getAttribute("href")).toBe(
       "https://apps.apple.com/app/apple-store/id6478403840?pt=126284288&ct=Decentraland%20Home%20iOS&mt=8",
     );
@@ -197,6 +197,13 @@ describe("/creator-fund", () => {
       rel: "canonical",
       href: "https://dcl.dev/creator-fund",
     });
+    for (const name of ["og:image", "twitter:image"]) {
+      expect(tags).toContainEqual({
+        ...(name === "og:image" ? { property: name } : { name }),
+        content:
+          "https://cdn.decentraland.org/@dcl/sites/0.79.1-42864292937.commit-3d85c0e/images/creator-fund-share.jpg",
+      });
+    }
     expect(tags).toContainEqual({ title: "Creator Fund | Decentraland" });
     expect(tags).toContainEqual({
       name: "description",
