@@ -11232,7 +11232,7 @@ dependencies = [
 [[package]]
 name = "segment"
 version = "0.3.0"
-source = "git+https://github.com/decentraland/segment?rev=60994d9b46c1c75dfb675ac82bbcddab50fb46ca#60994d9b46c1c75dfb675ac82bbcddab50fb46ca"
+source = "git+https://github.com/decentraland/segment?rev=8e74cd614ec69335ad0dc24e1b67249ae47314b1#8e74cd614ec69335ad0dc24e1b67249ae47314b1"
 dependencies = [
  "async-trait",
  "futures-lite",
