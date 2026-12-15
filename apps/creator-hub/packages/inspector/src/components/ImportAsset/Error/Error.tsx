@@ -49,7 +49,7 @@ export function Error({
         )}
       </div>
       <div
-        className={cx('actions-container', {
+        className={cx('actions-container', 'ModalActions', {
           'space-between': !!secondaryAction,
           'flex-end': !secondaryAction,
         })}

@@ -1,34 +1,65 @@
+/* The body of the import dialog, in the Creator Hub modal pattern of the design (see
+   ImportAsset.css): one asset at a time on a rounded card, round arrows to page through them, and
+   the shared pair of actions underneath. */
+
 .Slider {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
+  gap: var(--s-4);
   user-select: none;
+}
+
+.Slider .counter {
+  align-self: center;
+  padding: var(--s-1) var(--s-4);
+  border-radius: var(--r-pill);
+  background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.5px;
 }
 
 .Slider .content {
   display: flex;
   align-items: center;
+  justify-content: center;
+  gap: var(--s-4);
 }
 
 .Slider .left,
 .Slider .right {
-  border: 1px solid var(--base-10);
-  border-radius: 50%;
   display: flex;
-  padding: 3px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
   cursor: pointer;
+}
+
+.Slider .left:hover,
+.Slider .right:hover {
+  background: var(--palette-whiteTransparent-subtle);
 }
 
 .Slider .left.disabled,
 .Slider .right.disabled {
+  background: var(--palette-whiteTransparent-faint);
   cursor: not-allowed;
-  opacity: 0.2;
+  opacity: 0.4;
 }
 
 .Slider .asset {
-  display: flex;
-  flex-direction: column;
   display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
 }
 
 .Slider .asset.active {
@@ -38,12 +69,23 @@
 .Slider .asset > div {
   display: flex;
   flex-direction: column;
-  margin: 10px;
-  width: 150px;
+  width: 200px;
 }
 
-.Slider .asset .loading {
+.Slider .asset .assetPreview {
+  width: 200px;
+  height: 200px;
+  overflow: hidden;
+  border-radius: var(--shape-borderRadiusLarge, 12px);
+  background: var(--palette-whiteTransparent-faint);
+}
+
+.Slider .asset .assetPreview .loading {
   position: relative;
+  width: 200px;
+  height: 200px;
+  margin: 0;
+  background: none;
 }
 
 .Slider .asset .AssetPreview {
@@ -51,20 +93,42 @@
 }
 
 .Slider .asset .Input {
-  margin-top: 10px;
+  margin-top: var(--s-3);
 }
 
 .Slider .asset .name-error {
+  margin-top: var(--s-1);
   font-size: 12px;
   color: var(--error);
 }
 
 .Slider .asset .size {
-  text-align: center;
+  color: var(--palette-neutral-gray3);
   font-size: 12px;
-  color: var(--base-10);
+  line-height: 1.5;
+  text-align: center;
 }
 
-.Slider button {
-  margin-top: 5px;
+.Slider .ModalActions {
+  padding-top: var(--s-4);
+}
+
+/* While the files are checked, before there is anything to page through */
+
+.Slider.checking {
+  align-items: center;
+}
+
+.Slider.checking .checking-spinner {
+  position: relative;
+  width: 200px;
+  height: 200px;
+}
+
+.Slider.checking .status {
+  margin: 0;
+  color: var(--palette-neutral-softWhite);
+  font-size: var(--type-h5-semi-size);
+  font-weight: var(--type-h5-semi-weight);
+  line-height: 1.25;
 }

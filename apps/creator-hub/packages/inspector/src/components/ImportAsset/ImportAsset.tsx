@@ -20,7 +20,7 @@ import { type AssetNodeItem } from '../ProjectAssetExplorer/types';
 
 import FileInput from '../FileInput';
 import type { InputRef } from '../FileInput/FileInput';
-import { Modal } from '../Modal';
+import { Modal, ModalTitleBar } from '../Modal';
 import { Dropdown } from '../ui/Dropdown';
 import { Message, MessageType } from '../ui/Message';
 import { Slider } from './Slider';
@@ -396,23 +396,30 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
       <Modal
         isOpen={isModalOpen}
         onRequestClose={cancelImport}
-        className="ImportAssetModal"
+        className="ImportAssetModal Modal--glow"
         overlayClassName="ImportAssetModalOverlay"
       >
-        {areAssetsValid ? (
-          <Slider
-            assets={pendingAssets}
-            onSubmit={submitImport}
-            isNameAvailable={isNameAvailable}
-            isImporting={isImporting}
-          />
-        ) : (
-          <Error
-            assets={pendingAssets}
-            errorMessage={importError ?? 'Asset failed to import'}
-            primaryAction={{ name: 'OK', onClick: cancelImport }}
-          />
-        )}
+        <ModalTitleBar
+          title="Import Assets"
+          onClose={cancelImport}
+        />
+        <div className="ImportAssetBody">
+          {areAssetsValid ? (
+            <Slider
+              assets={pendingAssets}
+              onSubmit={submitImport}
+              onCancel={cancelImport}
+              isNameAvailable={isNameAvailable}
+              isImporting={isImporting}
+            />
+          ) : (
+            <Error
+              assets={pendingAssets}
+              errorMessage={importError ?? 'Asset failed to import'}
+              primaryAction={{ name: 'OK', onClick: cancelImport }}
+            />
+          )}
+        </div>
       </Modal>
     </>
   );

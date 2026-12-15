@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Error } from '../Error';
 import { Button } from '../../Button';
+import { LoadingSpinner } from '../../Loading';
 import type { Asset } from '../types';
 import { determineAssetType, formatFileName } from '../utils';
 import { AssetSlides } from './AssetSlides';
@@ -10,16 +11,54 @@ import type { PropTypes, ReportedThumbnails } from './types';
 
 import './Slider.css';
 
+// Each model preview is a frame with a WebGL context of its own, and the browser keeps only a few
+// alive at once, so a dialog with many models loads them a few at a time.
+const MAX_LIVE_PREVIEWS = 6;
+
+const isModel = (asset: Asset) => determineAssetType(asset.extension) === 'Models';
+
 enum ImportStep {
   UPLOAD = 'upload',
   CONFIRM = 'confirm',
 }
 
-export function Slider({ assets, onSubmit, isNameAvailable, isImporting = false }: PropTypes) {
+export function Slider({
+  assets,
+  onSubmit,
+  onCancel,
+  isNameAvailable,
+  isImporting = false,
+}: PropTypes) {
   const { assets: uploadedAssets, setAssets: setUploadedAssets } = useSliderAssets(assets);
   const [slide, setSlide] = useState(0);
   const [reportedThumbnails, setReportedThumbnails] = useState<ReportedThumbnails>({});
   const [step, setStep] = useState<ImportStep>(ImportStep.UPLOAD);
+  const [startedPreviews, setStartedPreviews] = useState<ReadonlySet<string>>(new Set());
+
+  // Starts the next model previews as the running ones report back, the slide on screen first.
+  // A started preview stays started: pausing one would throw its work away.
+  useEffect(() => {
+    setStartedPreviews(started => {
+      const names = uploadedAssets.filter(isModel).map($ => $.blob.name);
+      const current = uploadedAssets[slide]?.blob.name;
+      const waiting = names
+        .filter(name => !started.has(name))
+        .sort((a, b) => Number(b === current) - Number(a === current));
+      let live = names.filter(name => started.has(name) && !(name in reportedThumbnails)).length;
+      const next = new Set(started);
+      for (const name of waiting) {
+        if (live >= MAX_LIVE_PREVIEWS) break;
+        next.add(name);
+        live++;
+      }
+      return next.size === started.size ? started : next;
+    });
+  }, [uploadedAssets, slide, reportedThumbnails]);
+
+  const isPreviewQueued = useCallback(
+    (asset: Asset) => !startedPreviews.has(asset.blob.name),
+    [startedPreviews],
+  );
 
   const invalidNames = useMemo(() => {
     const all = new Set<string>();
@@ -77,14 +116,6 @@ export function Slider({ assets, onSubmit, isNameAvailable, isImporting = false 
     ? 'IMPORTING...'
     : `IMPORT${manyAssets ? ` ALL (${uploadedAssets.length})` : ''}`;
 
-  const allPreviewsReported = useMemo(() => {
-    const assetsWithPreviews = uploadedAssets.filter($ => {
-      const type = determineAssetType($.extension);
-      return type === 'Models' || type === 'Images';
-    });
-    return assetsWithPreviews.length === Object.keys(reportedThumbnails).length;
-  }, [uploadedAssets, reportedThumbnails]);
-
   const isNameUnique = useCallback(
     (asset: Asset) => !invalidNames.has(formatFileName(asset)),
     [invalidNames],
@@ -104,38 +135,63 @@ export function Slider({ assets, onSubmit, isNameAvailable, isImporting = false 
       ? 'These assets already exist in your Assets folder'
       : 'This asset already exists in your Assets folder';
 
-  if (!uploadedAssets.length) return null;
+  // The files are being checked for avatar animations, one model at a time. The dialog is already
+  // open, so it says so: with many models this takes a few seconds.
+  if (!uploadedAssets.length) {
+    return (
+      <div className="Slider checking">
+        <div className="checking-spinner">
+          <LoadingSpinner />
+        </div>
+        <p className="status">Checking files…</p>
+      </div>
+    );
+  }
 
   return (
     <>
       {step === ImportStep.UPLOAD && (
         <div className="Slider">
-          <h2>Import Assets</h2>
           {manyAssets && <span className="counter">{countText}</span>}
           <AssetSlides
             uploadedAssets={uploadedAssets}
             currentSlide={slide}
             onSlideChange={setSlide}
             onScreenshot={handleScreenshot}
+            isPreviewQueued={isPreviewQueued}
             onNameChange={handleNameChange}
             isNameUnique={isNameUnique}
           />
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={handleConfirmImport}
-            disabled={!allPreviewsReported || isImporting}
-          >
-            {importText}
-          </Button>
+          {/* The files were validated before this dialog opened, so the import waits for nothing
+              here: previews are optional, and a model imported before its preview answered gets
+              its thumbnail from the asset explorer, which draws one for every model without. */}
+          <div className="ModalActions">
+            {onCancel && (
+              <Button
+                variant="secondary"
+                size="lg"
+                onClick={onCancel}
+                disabled={isImporting}
+              >
+                Cancel
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={handleConfirmImport}
+              disabled={isImporting}
+            >
+              {importText}
+            </Button>
+          </div>
         </div>
       )}
       {step === ImportStep.CONFIRM && (
         <>
-          <h2>Replace Assets?</h2>
           <Error
             assets={invalidAssets}
-            errorMessage={invalidAssetsErrorMessage}
+            errorMessage={`Replace assets? ${invalidAssetsErrorMessage}`}
             primaryAction={{ name: 'Replace', onClick: handleSubmit }}
             secondaryAction={{ name: 'Back', onClick: () => setStep(ImportStep.UPLOAD) }}
           />

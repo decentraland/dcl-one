@@ -10,6 +10,13 @@
   width: 100%;
 }
 
+.assetPreview img.GltfPreview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--base-19);
+}
+
 .assetPreview .GltfPreview.hidden {
   visibility: hidden;
 }

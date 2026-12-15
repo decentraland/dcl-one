@@ -124,14 +124,116 @@ describe('ThumbnailGenerator', () => {
 
   describe('when a queued model cannot be loaded', () => {
     beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       mocks.loadModelContainer.mockRejectedValue(new Error('/images/0/uri: ../x.png is invalid'));
     });
 
-    it('should report it as processed without a thumbnail', async () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('should try it three times before reporting it as processed without a thumbnail', async () => {
       renderQueue(['Models/broken.glb']);
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/broken.glb', false));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1);
+      expect(onProcessed).not.toHaveBeenCalled();
+
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(2);
+      expect(onProcessed).not.toHaveBeenCalled();
+
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(3);
+      expect(onProcessed).toHaveBeenCalledWith('Models/broken.glb', false);
       expect(mocks.dispatch).not.toHaveBeenCalled();
       expect(console.warn).toHaveBeenCalled();
+    });
+
+    it('should save the thumbnail of a model that loads on a later try', async () => {
+      mocks.loadModelContainer
+        .mockReset()
+        .mockRejectedValueOnce(new Error('the data layer is busy'))
+        .mockResolvedValue(fakeContainer());
+      renderQueue(['Models/tree.glb']);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(onProcessed).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+
+      expect(onProcessed).toHaveBeenCalledTimes(1);
+      expect(onProcessed).toHaveBeenCalledWith('Models/tree.glb', true);
+      expect(mocks.dispatch).toHaveBeenCalledWith({
+        type: 'saveThumbnail',
+        payload: { path: 'Models/tree.glb', content: expect.any(Uint8Array) },
+      });
+    });
+
+    it('should draw the models not tried yet before trying it again', async () => {
+      mocks.loadModelContainer
+        .mockReset()
+        .mockRejectedValueOnce(new Error('the data layer is busy'))
+        .mockResolvedValue(fakeContainer());
+      renderQueue(['Models/first.glb', 'Models/second.glb']);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(onProcessed).toHaveBeenCalledTimes(1);
+      expect(onProcessed).toHaveBeenCalledWith('Models/second.glb', true);
+    });
+  });
+
+  describe('when the queue drops the model being drawn and lists it again', () => {
+    it('should not draw it a second time', async () => {
+      let finish: (container: unknown) => void = () => {};
+      mocks.loadModelContainer.mockImplementationOnce(
+        () => new Promise(resolve => (finish = resolve)),
+      );
+      const { rerender } = renderQueue(['Models/tree.glb']);
+      await waitFor(() => expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1));
+      for (const queue of [[], ['Models/tree.glb']]) {
+        rerender(
+          <ThumbnailGenerator
+            queue={queue}
+            onProcessed={onProcessed}
+          />,
+        );
+      }
+
+      finish(fakeContainer());
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/tree.glb', true));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1);
+      expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the browser takes the WebGL context away', () => {
+    it('should start over on a new canvas and draw the model in hand again', async () => {
+      mocks.loadModelContainer
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValue(fakeContainer());
+      const { container } = renderQueue(['Models/tree.glb']);
+      await waitFor(() => expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1));
+      const lost = container.querySelector('canvas')!;
+
+      act(() => {
+        lost.dispatchEvent(new Event('webglcontextlost'));
+      });
+
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/tree.glb', true));
+      expect(container.querySelector('canvas')).not.toBe(lost);
+      expect(mocks.engine).toHaveBeenCalledTimes(2);
+    });
+
+    it('should stop for the session once the context keeps going', async () => {
+      mocks.loadModelContainer.mockImplementation(() => new Promise(() => {}));
+      const { container } = renderQueue(['Models/tree.glb']);
+
+      for (let lost = 0; lost < 4; lost++) {
+        act(() => {
+          container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'));
+        });
+      }
+
+      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('Models/tree.glb', false));
+      expect(mocks.engine).toHaveBeenCalledTimes(4);
     });
   });
 
@@ -230,15 +332,14 @@ describe('ThumbnailGenerator', () => {
       const { rerender } = renderQueue(['Models/slow.glb', 'Models/next.glb']);
 
       await act(() => vi.advanceTimersByTimeAsync(20_000));
-      expect(onProcessed).toHaveBeenCalledWith('Models/slow.glb', false);
+      expect(onProcessed).toHaveBeenCalledWith('Models/next.glb', true);
+      expect(onProcessed).not.toHaveBeenCalledWith('Models/slow.glb', expect.anything());
       rerender(
         <ThumbnailGenerator
-          queue={['Models/next.glb']}
+          queue={[]}
           onProcessed={onProcessed}
         />,
       );
-      await flush();
-      expect(onProcessed).toHaveBeenCalledWith('Models/next.glb', true);
 
       finishFirst(late);
       await flush();
@@ -261,14 +362,13 @@ describe('ThumbnailGenerator', () => {
 
       await act(() => vi.advanceTimersByTimeAsync(20_000));
       expect(stuck.removeAllFromScene).toHaveBeenCalledTimes(1);
+      expect(onProcessed).toHaveBeenCalledWith('Models/next.glb', true);
       rerender(
         <ThumbnailGenerator
-          queue={['Models/next.glb']}
+          queue={[]}
           onProcessed={onProcessed}
         />,
       );
-      await flush();
-      expect(onProcessed).toHaveBeenCalledWith('Models/next.glb', true);
 
       texturesReady();
       await flush();

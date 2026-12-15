@@ -1,2 +1,3 @@
 import Modal from './Modal';
-export { Modal };
+import { ModalTitleBar } from './ModalTitleBar';
+export { Modal, ModalTitleBar };

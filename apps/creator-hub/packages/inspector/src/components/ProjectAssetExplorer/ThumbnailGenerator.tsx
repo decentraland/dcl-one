@@ -21,6 +21,15 @@ const SIZE = 300;
 // A texture the data layer never answers for would otherwise hold the queue forever.
 const JOB_TIMEOUT_MS = 20_000;
 
+// A model that fails or times out is tried again after the others: a large import keeps the data
+// layer and the page busy enough for a load that would otherwise succeed to miss its deadline.
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 3_000;
+
+// The browser takes the WebGL context away when the page opens too many of them. A new canvas gets
+// a new one; a page that keeps losing it is left alone after this many.
+const MAX_CONTEXT_RECOVERIES = 3;
+
 /** Renders models one at a time into a canvas and hands back each one as a PNG data URL. */
 type ThumbnailRenderer = {
   render: (path: string) => Promise<string | undefined>;
@@ -128,8 +137,11 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
     },
     dispose: () => {
       disposed = true;
+      // A job whose context was taken away may never end, so the wait for the running ones is
+      // bounded; a job that resumes later finds the renderer disposed and touches nothing.
+      const waited = new Promise(resolve => setTimeout(resolve, JOB_TIMEOUT_MS));
       void chain
-        .then(() => Promise.allSettled(running))
+        .then(() => Promise.race([Promise.allSettled(running), waited]))
         .finally(() => {
           scene.dispose();
           engine.dispose();
@@ -141,18 +153,37 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
 /**
  * Generates thumbnails for 3D models that don't have one yet, one model at a time, in an
  * offscreen canvas. It never blocks the UI: the explorer keeps showing a placeholder icon for the
- * tile until the saved thumbnail shows up in the thumbnails list. A model that cannot be drawn is
- * reported as processed so the explorer stops waiting for it, and when no WebGL context can be
- * created at all every queued model is reported that way at once rather than one timeout at a time.
+ * tile until the saved thumbnail shows up in the thumbnails list.
+ *
+ * A model that fails to load or draw in time goes behind the rest of the queue and is tried again,
+ * `MAX_ATTEMPTS` times in all, before it is reported as processed without a thumbnail; one that
+ * loads and has nothing to draw (an avatar animation, colliders only) is reported so at once. When
+ * the browser takes the canvas's WebGL context away, the generator starts over on a new canvas and
+ * the model in hand is drawn again. When no context can be had at all, every queued model is
+ * reported as processed at once rather than one timeout at a time.
  */
 export function ThumbnailGenerator({ queue, onProcessed }: Props) {
   const dispatch = useAppDispatch();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<ThumbnailRenderer | null>(null);
+  // The drawing of each model in hand, so a queue that drops a model and lists it again (as it
+  // does each time the asset list is read again during an import) does not draw it twice.
+  const drawingRef = useRef(new Map<string, Promise<string | undefined>>());
   const [unavailable, setUnavailable] = useState(false);
+  // Counts the canvases used so far: each one is a new element, since a canvas that lost its
+  // context never gets another.
+  const [canvasGeneration, setCanvasGeneration] = useState(0);
+  const [failures, setFailures] = useState<ReadonlyMap<string, number>>(new Map());
   const onProcessedRef = useRef(onProcessed);
   onProcessedRef.current = onProcessed;
-  const current = queue[0];
+
+  // The model that failed least goes first, so a retry never holds back one not tried yet.
+  const failuresOf = (path: string) => failures.get(path) ?? 0;
+  const current = queue.reduce<string | undefined>(
+    (best, path) => (best === undefined || failuresOf(path) < failuresOf(best) ? path : best),
+    undefined,
+  );
+  const attempt = current === undefined ? 0 : failuresOf(current);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -164,11 +195,23 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
       setUnavailable(true);
       return;
     }
+    const handleContextLost = () => {
+      if (canvasGeneration >= MAX_CONTEXT_RECOVERIES) {
+        console.error('Model thumbnails are off for this session: the WebGL context keeps going.');
+        setUnavailable(true);
+      } else {
+        console.warn('The thumbnail canvas lost its WebGL context; starting over on a new one.');
+        setCanvasGeneration(canvasGeneration + 1);
+      }
+    };
+    canvas.addEventListener('webglcontextlost', handleContextLost);
     return () => {
+      canvas.removeEventListener('webglcontextlost', handleContextLost);
       rendererRef.current?.dispose();
       rendererRef.current = null;
+      drawingRef.current.clear();
     };
-  }, []);
+  }, [canvasGeneration]);
 
   useEffect(() => {
     if (!current) return;
@@ -178,34 +221,60 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
     }
     const renderer = rendererRef.current;
     if (!renderer) return;
+    const drawings = drawingRef.current;
     let cancelled = false;
-    renderer.render(current).then(
-      thumbnail => {
-        // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid.
-        if (thumbnail) {
-          dispatch(
-            saveThumbnail({
-              content: new Uint8Array(transformBase64ResourceToBinary(thumbnail)),
-              path: current,
-            }),
-          );
-        }
-        if (cancelled) return;
-        onProcessedRef.current(current, !!thumbnail);
-      },
-      error => {
-        if (cancelled) return;
-        console.warn(`Could not generate a thumbnail for ${current}:`, error);
-        onProcessedRef.current(current, false);
-      },
-    );
+
+    const draw = () => {
+      let drawing = drawings.get(current);
+      if (!drawing) {
+        drawing = renderer.render(current).then(thumbnail => {
+          // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid.
+          if (thumbnail) {
+            dispatch(
+              saveThumbnail({
+                content: new Uint8Array(transformBase64ResourceToBinary(thumbnail)),
+                path: current,
+              }),
+            );
+          }
+          return thumbnail;
+        });
+        const started = drawing;
+        const forget = () => {
+          if (drawings.get(current) === started) drawings.delete(current);
+        };
+        drawing.then(forget, forget);
+        drawings.set(current, drawing);
+      }
+      drawing.then(
+        thumbnail => {
+          if (!cancelled) onProcessedRef.current(current, !!thumbnail);
+        },
+        error => {
+          if (cancelled) return;
+          if (attempt + 1 >= MAX_ATTEMPTS) {
+            console.warn(`Could not generate a thumbnail for ${current}:`, error);
+            onProcessedRef.current(current, false);
+          } else {
+            setFailures(previous => new Map(previous).set(current, attempt + 1));
+          }
+        },
+      );
+    };
+
+    // Only a retry waits, and only once no model that was not tried yet is left ahead of it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (attempt === 0) draw();
+    else timer = setTimeout(draw, attempt * RETRY_DELAY_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [current, unavailable, dispatch]);
+  }, [current, attempt, canvasGeneration, unavailable, dispatch]);
 
   return (
     <canvas
+      key={canvasGeneration}
       ref={canvasRef}
       width={SIZE}
       height={SIZE}

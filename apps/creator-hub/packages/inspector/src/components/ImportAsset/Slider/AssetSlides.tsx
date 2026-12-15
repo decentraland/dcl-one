@@ -14,6 +14,8 @@ interface AssetSlidesProps {
   currentSlide: number;
   onSlideChange: (newSlide: number) => void;
   onScreenshot: (file: Asset) => (thumbnail?: string) => void;
+  /** Whether a model's preview is still waiting for its turn to load. */
+  isPreviewQueued: (file: Asset) => boolean;
   onNameChange: (fileIdx: number) => (newName: string) => void;
   isNameUnique: (asset: Asset) => boolean;
 }
@@ -23,6 +25,7 @@ export function AssetSlides({
   currentSlide,
   onSlideChange,
   onScreenshot,
+  isPreviewQueued,
   onNameChange,
   isNameUnique,
 }: AssetSlidesProps) {
@@ -59,6 +62,7 @@ export function AssetSlides({
                 value={$.blob}
                 resources={getAssetResources($)}
                 onScreenshot={onScreenshot($)}
+                queued={isPreviewQueued($)}
                 isEmote={$.isEmote}
               />
               <Input

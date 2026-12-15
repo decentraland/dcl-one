@@ -72,6 +72,53 @@ describe('AssetPreview', () => {
     });
   });
 
+  describe('when the preview has returned its screenshot', () => {
+    it('should show the picture in place of the frame, which holds a WebGL context', async () => {
+      preview.getScreenshot.mockResolvedValue('data:image/png;base64,thumbnail');
+      const { container } = renderModel();
+      modelSent();
+
+      await act(async () => {
+        preview.props!.onLoad!();
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(
+        'data:image/png;base64,thumbnail',
+      );
+    });
+  });
+
+  describe('when the preview is queued', () => {
+    const renderQueued = (queued: boolean) => (
+      <AssetPreview
+        value={new File([], 'model.glb')}
+        onScreenshot={onScreenshot}
+        queued={queued}
+      />
+    );
+
+    it('should load no frame and not count the wait against it', async () => {
+      const { container } = render(renderQueued(true));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(onScreenshot).not.toHaveBeenCalled();
+    });
+
+    it('should load the frame once its turn comes', async () => {
+      const { container, rerender } = render(renderQueued(true));
+
+      rerender(renderQueued(false));
+
+      expect(container.querySelector('iframe')).not.toBeNull();
+    });
+  });
+
   describe('when the preview reports it could not render the model', () => {
     it('should report no thumbnail so the import can go ahead without one', async () => {
       renderModel();

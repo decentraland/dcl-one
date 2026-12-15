@@ -38,6 +38,7 @@ type PreviewState = 'loading' | 'ready' | 'failed';
  */
 function usePreviewOutcome(onScreenshot: (thumbnail?: string) => void) {
   const [state, setState] = useState<PreviewState>('loading');
+  const [thumbnail, setThumbnail] = useState<string>();
   const reported = useRef(false);
   const report = useRef(onScreenshot);
   report.current = onScreenshot;
@@ -47,6 +48,7 @@ function usePreviewOutcome(onScreenshot: (thumbnail?: string) => void) {
     reported.current = true;
     if (reason) console.error('Asset preview failed to render:', reason);
     report.current(thumbnail);
+    setThumbnail(thumbnail);
     setState(thumbnail ? 'ready' : 'failed');
   }, []);
 
@@ -58,15 +60,17 @@ function usePreviewOutcome(onScreenshot: (thumbnail?: string) => void) {
     return () => clearTimeout(giveUp);
   }, [finish]);
 
-  return { state, finish };
+  return { state, thumbnail, finish };
 }
 
-export function AssetPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props) {
+export function AssetPreview({ value, resources, onScreenshot, onLoad, isEmote, queued }: Props) {
   const preview = useMemo(() => {
     const ext = value.name.split('.').pop();
     switch (ext) {
       case 'gltf':
       case 'glb':
+        // Not mounted until its turn comes, so the time it is given to answer starts then.
+        if (queued) return <Loading dimmer={false} />;
         return (
           <GltfPreview
             value={value}
@@ -98,7 +102,7 @@ export function AssetPreview({ value, resources, onScreenshot, onLoad, isEmote }
       default:
         return <OtherIcon size="large" />;
     }
-  }, []);
+  }, [queued]);
 
   return <div className="assetPreview">{preview}</div>;
 }
@@ -114,7 +118,7 @@ async function isPlaceholderSceneLoad(wp: PreviewController) {
 }
 
 function GltfPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props) {
-  const { state, finish } = usePreviewOutcome(onScreenshot);
+  const { state, thumbnail, finish } = usePreviewOutcome(onScreenshot);
   const blob = useMemo(
     () => (isEmote ? toEmoteWithBlobs(value, resources) : toWearableWithBlobs(value, resources)),
     [value, resources, isEmote],
@@ -152,6 +156,18 @@ function GltfPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props)
     : {};
 
   if (state === 'failed') return <OtherIcon size="large" />;
+
+  // The frame holds a WebGL context, and the browser keeps only a few alive: a dialog with many
+  // models would lose the oldest ones. Once the frame has given its picture, the picture replaces it.
+  if (thumbnail) {
+    return (
+      <img
+        className="GltfPreview"
+        src={thumbnail}
+        alt=""
+      />
+    );
+  }
 
   return (
     <>

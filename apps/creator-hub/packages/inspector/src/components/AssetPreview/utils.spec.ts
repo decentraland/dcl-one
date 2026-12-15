@@ -85,6 +85,35 @@ describe('isEmote', () => {
     });
   });
 
+  describe('when the file is not a model', () => {
+    it('should not be an emote, without loading it', async () => {
+      await expect(isEmote(new File([], 'texture.png'))).resolves.toBe(false);
+      expect(babylon.loadAssetContainer).not.toHaveBeenCalled();
+    });
+  });
+
+  // Each detection holds a WebGL context, and the browser drops the oldest one on the page when
+  // too many are open: the one the asset explorer draws thumbnails with.
+  describe('when several models are checked at once', () => {
+    it('should load one at a time', async () => {
+      const loads: Array<(container: unknown) => void> = [];
+      babylon.loadAssetContainer.mockImplementation(
+        () => new Promise(resolve => loads.push(resolve)),
+      );
+
+      const checks = Promise.all([isEmote(model), isEmote(new File([], 'other.glb'))]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loads).toHaveLength(1);
+
+      loads[0](emoteContainer);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loads).toHaveLength(2);
+
+      loads[1]({ animationGroups: [], transformNodes: [] });
+      await expect(checks).resolves.toEqual([true, false]);
+    });
+  });
+
   // The import dialog awaits one of these per selected file before it renders anything, so a load
   // that never settles leaves the modal permanently empty with nothing logged.
   describe('when the loader never settles', () => {
