@@ -138,17 +138,20 @@ thumbnail names, and fails (exit 1, listing them) when one is missing: run
 
 ### Verifying the selected Worlds
 
-For a one-time import, establish which Worlds the node will serve and preserve
-its local publications. Check the exact scene IDs, every required file, legacy
-thumbnail aliases, and any required bundles. Review `blob_missing` as well as
-the store verification. A previously mirrored or filled World can have a scene
-row before all of its files have arrived. Resolve missing files using the
-approved data while preserving content denials.
+For a one-time import, choose the wanted Worlds and preserve local publications.
+Verify scene signatures, signer authority, scoped grants, and moderation before
+importing. Defer records when a required authority or moderation check is
+unavailable. Check exact scene IDs, required files, legacy thumbnail aliases,
+and any required bundles. Review `blob_missing` as well as store verification.
+A previously mirrored or filled World can have a scene row before all of its
+files have arrived.
 
-Check that settings and parcel-scoped grants match the selected data, that
-valid access still works, and that a revoked wallet is refused. Once the node
-owns subsequent writes, [disable the Worlds source](../../../../docs/development.md#worlds-after-a-one-time-import).
-An upstream-only name outside the selection can stay absent.
+Check that settings and parcel-scoped grants match the approved data, that
+valid access works, and that a revoked wallet is refused. Once the node owns
+subsequent writes, [disable the Worlds source](../../../../docs/development.md#worlds-isolation-and-manual-imports).
+An upstream-only name outside the selection can stay absent. For wanted data
+that has yet to be copied, keep serving the expected missing or denied result
+until the operator completes the manual import.
 
 ## Per-world limits
 
