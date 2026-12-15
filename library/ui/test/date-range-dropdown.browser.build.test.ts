@@ -279,3 +279,39 @@ describe('when the first month is named by its month and year selects', () => {
     )
   })
 })
+
+describe("when the Shop's trigger has a long period", () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  const label = 'Dec 20, 2025 – Jan 9, 2026'
+  const trigger = () =>
+    b.evaluate<{ overflow: number; cut: boolean; text: string }>(`
+      (() => {
+        const button = document.querySelector('button[aria-expanded]')
+        const span = button.querySelector('span')
+        const row = document.querySelector('main').getBoundingClientRect()
+        return {
+          overflow: Math.max(0, Math.ceil(button.getBoundingClientRect().right - row.right)),
+          cut: span.scrollWidth > span.clientWidth,
+          text: button.textContent.trim()
+        }
+      })()
+    `)
+
+  it.each([
+    [288, false],
+    [160, true]
+  ])(
+    'should stay inside a row of %ipx, cutting its text short only when it has to',
+    async (row, cut) => {
+      await open(
+        390,
+        'start',
+        `&months=select&presets=1&min=2020-01-01&variant=shop&row=${row}&label=${encodeURIComponent(label)}`
+      )
+      expect(await trigger()).toEqual({ overflow: 0, cut, text: label })
+    }
+  )
+})

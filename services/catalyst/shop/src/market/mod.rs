@@ -1539,9 +1539,7 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/picks/{item_id}/stats", get(lists::get_item_pick_stats))
         .route(
             "/v1/picks/{item_id}",
-            get(lists::get_picks_by_item)
-                .post(erase(lists::pick_unpick_in_bulk))
-                .delete(erase(lists::unpick_everywhere)),
+            post(erase(lists::pick_unpick_in_bulk)).delete(erase(lists::unpick_everywhere)),
         )
         .route(
             "/v1/coupons",

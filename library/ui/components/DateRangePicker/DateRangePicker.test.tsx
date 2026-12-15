@@ -834,8 +834,20 @@ describe('DateRangePicker with two presets that cover the same days', () => {
     expect(apply.mock.calls).toEqual([[week]])
   })
 
-  it('should still mark and name a preset that alone covers days picked by hand', async () => {
-    render(<DateRangePicker {...props} presetId="year" onApply={apply} />)
+  it('should keep days picked by hand apart from the preset that covers them when the caller names its preset', async () => {
+    const { unmount } = render(<DateRangePicker {...props} presetId="year" onApply={apply} />)
+    await user.click(day('Tuesday, January 6, 2026'))
+    await user.click(day('Wednesday, January 7, 2026'))
+    expect(marked()).toEqual([])
+    await user.click(preset('Apply'))
+    expect(apply.mock.calls).toEqual([[props.presets[2]!.range]])
+    unmount()
+    render(<DateRangePicker {...props} presetId="custom" value={props.presets[2]!.range} onApply={apply} />)
+    expect(marked()).toEqual([])
+  })
+
+  it('should mark and name a preset that alone covers the days when the caller names none', async () => {
+    render(<DateRangePicker {...props} onApply={apply} />)
     await user.click(day('Tuesday, January 6, 2026'))
     await user.click(day('Wednesday, January 7, 2026'))
     expect(marked()).toEqual(['Last 2 days'])
