@@ -5,12 +5,16 @@
 import figma from 'figma'
 const instance = figma.selectedInstance
 
-const variant = instance.getEnum('style', { filled: 'filled', plain: 'plain' })
+const style = instance.getEnum('style', {
+  filled: ' variant="filled"',
+  'filled-sm': ' variant="filled" size="sm"',
+  plain: ' variant="plain"'
+})
 // Hover is the look the component draws under the pointer.
 const state = instance.getEnum('state', { default: '', hover: '' })
 
 export default {
-  example: figma.tsx`<CloseButton variant="${variant}" onClick={onClose}${state} />`,
+  example: figma.tsx`<CloseButton${style} onClick={onClose}${state} />`,
   imports: ["import { CloseButton } from '@dcl/one-ui'"],
   id: 'Close Button',
   metadata: { nestable: true }
