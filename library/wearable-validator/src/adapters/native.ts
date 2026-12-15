@@ -7,7 +7,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, chown, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, open, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -111,6 +111,11 @@ export async function createNativeRenderer(options: NativeRendererOptions): Prom
               if (!file) throw new RenderError(`The renderer returned no picture for ${request.id}.`, true);
               const picture = resolve(server.out, file.path);
               if (!picture.startsWith(jobFolder + "/")) throw new Error(`The renderer answered with a picture outside its job folder for ${request.id}.`);
+              // O_NOFOLLOW guards the file alone: the renderer could have swapped a folder above it for a link
+              const actual = await realpath(dirname(picture));
+              if (actual !== join(await realpath(server.out), relative(server.out, dirname(picture)))) {
+                throw new Error(`The renderer's picture for ${request.id} is behind a link, not in its job folder.`);
+              }
               const bytes = await readPicture(picture, request.id);
               const png = decodePngSafe(bytes);
               if (!png || png.width !== size || png.height !== size) throw new Error(`The renderer's picture for ${request.id} is not a ${size} px PNG.`);

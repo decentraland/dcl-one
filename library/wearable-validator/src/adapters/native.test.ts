@@ -16,7 +16,8 @@ const OPTIONS = { build: "test", realm: "https://node.example" };
 
 // A stand-in for item_render --serve: the same stdin/stdout protocol, a PNG per picture, a log line that is not a result.
 // The item's category picks a failure: "broken" (the item's fault), "flaky" (worth another run), "silent" (no answer),
-// "crash" (the process exits), "link" (each picture a symlink), "huge" (each picture past the size cap).
+// "crash" (the process exits), "link" (each picture a symlink), "huge" (each picture past the size cap),
+// "swap" (the job folder a symlink to another folder).
 const FAKE_RENDERER = `#!/usr/bin/env node
 const { mkdirSync, writeFileSync, readFileSync, appendFileSync, symlinkSync } = require("node:fs");
 const { join } = require("node:path");
@@ -46,7 +47,10 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
     readFileSync(new URL(data.representations[0].contents[0].url));
-    mkdirSync(join(out, job.id), { recursive: true });
+    if (data.category === "swap") {
+      mkdirSync(join(__dirname, "elsewhere-" + job.id), { recursive: true });
+      symlinkSync(join(__dirname, "elsewhere-" + job.id), join(out, job.id));
+    } else mkdirSync(join(out, job.id), { recursive: true });
     const files = [];
     for (const shape of job.bodyShapes) for (const time of job.times ?? [undefined]) for (const yaw of job.yaws) {
       const path = join(out, job.id, shape + "_" + (time ?? "x") + "_" + yaw + ".png");
@@ -171,12 +175,12 @@ describe("createNativeRenderer", () => {
     });
   });
 
-  it("reads a picture only from a regular file no larger than any picture", async () => {
+  it("reads a picture only from a regular file in its job folder, no larger than any picture", async () => {
     await withFakeRenderer(async (command, _log, directory) => {
       const renderer = await createNativeRenderer({ command, ...OPTIONS });
       const [record] = await renderer.capture(input, [request(renderer.buildId, { view: "avatar" })]);
       assert.deepEqual(record.bytes, new Uint8Array(await readFile(join(directory, "picture.png"))));
-      for (const [category, refusal] of [["link", /is a link/], ["huge", /larger than/]] as const) {
+      for (const [category, refusal] of [["link", /is a link/], ["huge", /larger than/], ["swap", /behind a link/]] as const) {
         await assert.rejects(renderer.capture(withCategory(category), [request(renderer.buildId, { view: "avatar" })]), refusal, category);
       }
       await renderer.stop();
