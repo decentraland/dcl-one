@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ManaWei, UsdCents } from '../../../shop/model/money'
 import {
@@ -41,8 +42,8 @@ const buy = () => screen.getByTestId('confirm-payment')
 describe('ShopPaymentMethodStep', () => {
   it('should tick the Credits first when they pay, and buy on that rail', () => {
     const props = step({ credits: { credits: 10 }, mana: { manaWei: mana(10) }, combined: null })
-    expect(credits()).toHaveAttribute('aria-checked', 'true')
-    expect(manaRow()).toHaveAttribute('aria-checked', 'false')
+    expect(credits()).toBeChecked()
+    expect(manaRow()).not.toBeChecked()
     expect(props.onPick).toHaveBeenLastCalledWith('credits')
     fireEvent.click(buy())
     expect(props.onBuy).toHaveBeenCalledWith('credits')
@@ -51,8 +52,8 @@ describe('ShopPaymentMethodStep', () => {
   it('should swap the pick when both rails pay alone, never tick both', () => {
     const props = step({ credits: { credits: 10 }, mana: { manaWei: mana(10) }, combined: null })
     fireEvent.click(manaRow())
-    expect(manaRow()).toHaveAttribute('aria-checked', 'true')
-    expect(credits()).toHaveAttribute('aria-checked', 'false')
+    expect(manaRow()).toBeChecked()
+    expect(credits()).not.toBeChecked()
     expect(props.onPick).toHaveBeenLastCalledWith('mana')
   })
 
@@ -61,8 +62,8 @@ describe('ShopPaymentMethodStep', () => {
       { credits: null, mana: null, combined },
       { balanceCredits: 6, manaBalanceWei: mana(4) }
     )
-    expect(credits()).toHaveAttribute('aria-checked', 'true')
-    expect(manaRow()).toHaveAttribute('aria-checked', 'true')
+    expect(credits()).toBeChecked()
+    expect(manaRow()).toBeChecked()
     expect(props.onPick).toHaveBeenLastCalledWith('combined')
     expect(screen.getByTestId('pay-with-mana-amount')).toHaveTextContent('4')
 
@@ -80,16 +81,48 @@ describe('ShopPaymentMethodStep', () => {
       { balanceCredits: 3 }
     )
     expect(credits()).toHaveAttribute('aria-disabled', 'true')
-    expect(credits()).toHaveAccessibleDescription('Not enough Credits')
+    expect(credits()).toHaveAccessibleDescription(/Not enough Credits$/)
     fireEvent.click(credits())
-    expect(credits()).toHaveAttribute('aria-checked', 'false')
-    expect(manaRow()).toHaveAttribute('aria-checked', 'true')
+    expect(credits()).not.toBeChecked()
+    expect(manaRow()).toBeChecked()
     expect(props.onPick).toHaveBeenLastCalledWith('mana')
+  })
+
+  it('should refuse a rail that cannot pay to a press on its row and to Space, keeping it reachable', async () => {
+    const user = userEvent.setup()
+    const props = step(
+      { credits: null, mana: { manaWei: mana(10) }, combined: null },
+      { balanceCredits: 3 }
+    )
+    // The row's own label: a press anywhere on it.
+    await user.click(screen.getByText('Credits', { selector: '.label' }))
+    expect(credits()).not.toBeChecked()
+    credits().focus()
+    await user.keyboard(' ')
+    expect(credits()).not.toBeChecked()
+    expect(manaRow()).toBeChecked()
+    expect(props.onPick).toHaveBeenLastCalledWith('mana')
+  })
+
+  it('should give each row its own Tab stop, the arrows moving nothing', async () => {
+    const user = userEvent.setup()
+    step({ credits: { credits: 10 }, mana: { manaWei: mana(10) }, combined })
+    credits().focus()
+    await user.keyboard('{ArrowDown}')
+    expect(credits()).toHaveFocus()
+    expect(credits()).toBeChecked()
+    expect(manaRow()).not.toBeChecked()
+    await user.tab()
+    expect(manaRow()).toHaveFocus()
+    // With the split, the second tick pays with both.
+    await user.keyboard(' ')
+    expect(credits()).toBeChecked()
+    expect(manaRow()).toBeChecked()
   })
 
   it('should not claim a shortfall for a Credits balance it could not read', () => {
     step({ credits: null, mana: { manaWei: mana(10) }, combined: null }, { balanceCredits: null })
-    expect(credits()).not.toHaveAccessibleDescription('Not enough Credits')
+    expect(credits()).not.toHaveAccessibleDescription(/Not enough Credits/)
   })
 
   it('should hold Buy until the purchase is ready, and close on its own button', () => {

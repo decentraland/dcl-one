@@ -659,10 +659,10 @@ describe("Buy now's dialog", () => {
     expect(within(step).getByTestId("payment-method-asset")).toHaveTextContent("Rainbow Hat");
     const credits = within(step).getByRole("checkbox", { name: /^Credits/ });
     const mana = within(step).getByRole("checkbox", { name: /^Polygon MANA/ });
-    expect(credits).toHaveAttribute("aria-checked", "true");
-    expect(mana).toHaveAttribute("aria-checked", "false");
-    expect(credits).toHaveTextContent("CreditsCredits Balance:10K12");
-    expect(mana).toHaveTextContent("Polygon MANAMana Balance:1,0002.3");
+    expect(credits).toBeChecked();
+    expect(mana).not.toBeChecked();
+    expect(credits).toHaveAccessibleDescription(/^Credits Balance:\s*10K\s*Credits\s*12\s*Credits$/);
+    expect(mana).toHaveAccessibleDescription(/^MANA Balance:\s*1,000\s*MANA\s*2\.3\s*MANA$/);
     await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
 
@@ -674,7 +674,7 @@ describe("Buy now's dialog", () => {
     // Nothing ticked: nothing to pay with.
     expect(within(step).getByRole("button", { name: "Buy" })).toBeDisabled();
     fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
-    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toHaveAttribute("aria-checked", "true");
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
     expect(demo.cart.getSnapshot().lines).toEqual([]);
     const confirm = within(step).getByRole("button", { name: "Buy" });
     await waitFor(() => expect(confirm).toBeEnabled());
@@ -698,10 +698,10 @@ describe("Buy now's dialog", () => {
     // Disabled, but reachable: its reason is what a keyboard or screen reader user lands on.
     expect(mana).toHaveAttribute("aria-disabled", "true");
     expect(mana).not.toBeDisabled();
-    expect(mana).toHaveAccessibleName(/Not enough MANA/);
+    expect(mana).toHaveAccessibleDescription(/Not enough MANA$/);
     fireEvent.click(mana);
-    expect(mana).toHaveAttribute("aria-checked", "false");
-    expect(within(step).getByRole("checkbox", { name: /^Credits/ })).toHaveAttribute("aria-checked", "true");
+    expect(mana).not.toBeChecked();
+    expect(within(step).getByRole("checkbox", { name: /^Credits/ })).toBeChecked();
     await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
 
@@ -711,8 +711,8 @@ describe("Buy now's dialog", () => {
     const dialog = await settledDialog();
     const step = await within(dialog).findByTestId("payment-method-step");
     // The Credits do not pay alone, so both are ticked: the split, each row stating its own leg.
-    expect(within(step).getByRole("checkbox", { name: /^Credits/ })).toHaveAttribute("aria-checked", "true");
-    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toHaveAttribute("aria-checked", "true");
+    expect(within(step).getByRole("checkbox", { name: /^Credits/ })).toBeChecked();
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
     expect(within(step).getByTestId("pay-with-credits-amount")).toHaveTextContent("3");
     expect(within(step).getByTestId("pay-with-mana-amount")).toHaveTextContent("1.7");
     const confirm = within(step).getByRole("button", { name: "Buy" });
@@ -742,7 +742,7 @@ describe("Buy now's dialog", () => {
       const dialog = await settledDialog();
       const phase = dialog.querySelector("[data-phase]")?.getAttribute("data-phase");
       const step = within(dialog).queryByTestId("payment-method-step");
-      const ticked = (name: RegExp) => (step ? within(step).queryByRole("checkbox", { name })?.getAttribute("aria-checked") === "true" : false);
+      const ticked = (name: RegExp) => (step ? (within(step).queryByRole("checkbox", { name }) as HTMLInputElement | null)?.checked === true : false);
       const both = ticked(/^Credits/) && ticked(/^Polygon MANA/);
       cleanup();
       resetBuyNowCarts();
@@ -765,7 +765,7 @@ describe("Buy now's dialog", () => {
     );
     const dialog = await settledDialog();
     const step = await within(dialog).findByTestId("payment-method-step");
-    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toHaveAttribute("aria-checked", "true");
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
     const held = await within(step).findByTestId("buy-modal-held");
     expect(held).toHaveTextContent("Your wallet is on another account than the one you're signed in with.");
     expect(within(step).getByRole("button", { name: "Buy" })).toBeDisabled();
@@ -778,8 +778,8 @@ describe("Buy now's dialog", () => {
     const dialog = await settledDialog();
     const step = await within(dialog).findByTestId("payment-method-step");
     fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
-    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toHaveAttribute("aria-checked", "true");
-    expect(within(step).getByRole("checkbox", { name: /^Credits/ })).toHaveAttribute("aria-checked", "false");
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
+    expect(within(step).getByRole("checkbox", { name: /^Credits/ })).not.toBeChecked();
     await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
 
@@ -791,7 +791,7 @@ describe("Buy now's dialog", () => {
     fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
     await waitFor(() => expect(buy).toBeEnabled());
     fireEvent.click(within(step).getByRole("checkbox", { name: /^Credits/ }));
-    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toHaveAttribute("aria-checked", "false");
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).not.toBeChecked();
     const confirm = within(step).getByRole("button", { name: "Buy" });
     await waitFor(() => expect(confirm).toBeEnabled());
     await act(async () => fireEvent.click(confirm));
@@ -1109,8 +1109,8 @@ describe("Buy now's dialog", () => {
     const failed = await within(screen.getByTestId("buy-modal")).findByTestId("buy-error", undefined, { timeout: 8000 });
     fireEvent.click(within(failed.parentElement!).getByRole("button", { name: "Try again" }));
     const back = await within(screen.getByTestId("buy-modal")).findByTestId("payment-method-step", undefined, { timeout: 5000 });
-    expect(within(back).getByRole("checkbox", { name: /^Polygon MANA/ })).toHaveAttribute("aria-checked", "true");
-    expect(within(back).getByRole("checkbox", { name: /^Credits/ })).toHaveAttribute("aria-checked", "false");
+    expect(within(back).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
+    expect(within(back).getByRole("checkbox", { name: /^Credits/ })).not.toBeChecked();
   });
 
   it("a split the wallet declines ends on the failure panel, and Try again goes back to the step", async () => {
