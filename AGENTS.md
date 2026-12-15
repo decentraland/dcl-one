@@ -21,10 +21,14 @@ For formal verification of LiveKit or networking decisions, or maintenance of
 their proof evidence, use
 [verify-dcl-networking](.claude/skills/verify-dcl-networking/SKILL.md).
 
+Before writing a new Explorer engine feature or mechanism, use
+[engine-design-note](.claude/skills/engine-design-note/SKILL.md); before requesting the engine
+code owner's review, use [engine-pr-ready](.claude/skills/engine-pr-ready/SKILL.md).
+
 For an issue-based review of service availability or recovery across replicas, use
 [service-reliability-reviewer](.claude/skills/service-reliability-reviewer/SKILL.md).
 
-To remove an upstream dependency or independently review a proposed removal, use
+To isolate `dcl-one` from upstream content or independently review a proposed removal, use
 [upstream-removal-specialist](services/catalyst/.claude/agents/upstream-removal-specialist.md).
 From the repository root, give a fresh agent session the linked instructions.
 Sessions started in `services/catalyst/` can use the registered

@@ -140,6 +140,9 @@ export function noteRootSid(sid: string | null | undefined): void {
   rootNamesNoVisitor = sid === null;
 }
 
+/** @dcl/one-ui's cascade layers, lowest first: the reset, the foundations (tokens, text styles), the components. */
+const LAYER_ORDER = "@layer dcl.reset, dcl.foundations, dcl.components;";
+
 // Case-insensitive, as React Router matches routes.
 const CREATOR_PATH = /^\/(create|creator-hub)(\/|$)/i;
 function isCreatorPath(pathname: string): boolean {
@@ -254,6 +257,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        {/* The shared cascade layer order, before every stylesheet <Links /> adds: the browser orders layers by their
+            first mention, and the bundler decides which chunk a page links first. It changes together with the order
+            @dcl/one-ui's stylesheets state, the capture page's (src/captures/index.html) and their tests
+            (root.layers.browser.test.ts, src/captures/buy.browser.test.ts). */}
+        <style>{LAYER_ORDER}</style>
         <script
           // eslint-disable-next-line react/no-danger
           dangerouslySetInnerHTML={{

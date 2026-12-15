@@ -34,10 +34,8 @@
 /* As the lobby's other modals place theirs (ExploreSectionModal's): on the pages' 68px header line. */
 .close {
   position: absolute;
-  top: 13px;
+  top: 11px;
   right: 20px;
   z-index: 3;
-  width: 42px;
-  height: 42px;
   pointer-events: auto;
 }
