@@ -72,6 +72,41 @@ describe('profile passport', () => {
     expect(screen.queryByText(/Mutual/)).toBeNull()
   })
 
+  it('shows how many friends the player has before the friends you share, the number in semibold', () => {
+    const mutuals = ['Ana', 'Bo'].map((name, i) => ({ address: `0x${i}`, name }))
+    render(<ProfilePassport profile={profile} mutuals={mutuals} friendCount={34} onClose={vi.fn()} />)
+    const number = screen.getByText('34')
+    expect(number.className).toMatch(/friendCountNumber/)
+    expect(number.parentElement).toHaveTextContent('34 Friends')
+    const row = number.parentElement!.parentElement as HTMLElement
+    expect(row.className).toMatch(/friendsRow/)
+    expect(Array.from(row.children).map((el) => el.textContent)).toEqual(['34 Friends', expect.stringMatching(/2 Mutual$/)])
+  })
+
+  it.each([
+    [0, '0 Friends'],
+    [1, '1 Friend'],
+    [1234, '1,234 Friends']
+  ])('writes a count of %i as "%s"', (friendCount, text) => {
+    const { container } = render(<ProfilePassport profile={profile} friendCount={friendCount} onClose={vi.fn()} />)
+    expect(container.querySelector('[class*="friendsRow"]')?.textContent).toBe(text)
+  })
+
+  it('shows no friend count while the service has not told one, and draws no empty row', () => {
+    const { container, rerender } = render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    expect(screen.queryByText(/Friends?$/)).toBeNull()
+    expect(container.querySelector('[class*="friendsRow"]')).toBeNull()
+    rerender(<ProfilePassport profile={profile} mutuals={[]} onClose={vi.fn()} />)
+    expect(container.querySelector('[class*="friendsRow"]')).toBeNull()
+  })
+
+  it('shows your own friend count on your own passport, without mutual friends', () => {
+    const mutuals = [{ address: '0x1', name: 'Ana' }]
+    render(<ProfilePassport profile={profile} isSelf mutuals={mutuals} friendCount={7} onClose={vi.fn()} />)
+    expect(screen.getByText('7').parentElement).toHaveTextContent('7 Friends')
+    expect(screen.queryByText(/Mutual/)).toBeNull()
+  })
+
   it('shortens the wallet to five and five characters and says what each copy button copied', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })

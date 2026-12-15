@@ -28,7 +28,6 @@ import {
   DialogBody,
   DialogButton,
   DialogCtas,
-  DialogHead,
   DialogLinkButton,
   DialogNote,
   DialogShell,
@@ -36,7 +35,7 @@ import {
   ErrorBody,
   PendingBody,
   ProcessingBody,
-  useDialog,
+  useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
@@ -127,7 +126,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const close = () => {
     if (!busy) onClose();
   };
-  const dialog = useDialog(busy, close);
+  useLeaveHold(busy);
 
   async function buy() {
     if (!ready || !provider || busy) return;
@@ -180,8 +179,17 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
   return createPortal(
-    <DialogShell dialog={dialog} label={`Buy ${name}`} testId="legacy-order-buy" busy={busy} onClose={close} tall={busy} phase={phase.kind} status={status}>
-      <DialogHead title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"} balance={balance} busy={busy} onClose={close} testId="legacy-order-buy" />
+    <DialogShell
+      title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"}
+      subject={name}
+      balance={balance}
+      testId="legacy-order-buy"
+      busy={busy}
+      onClose={close}
+      tall={busy}
+      phase={phase.kind}
+      status={status}
+    >
 
       {phase.kind === "review" ? (
         <DialogBody>
@@ -208,13 +216,16 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -226,12 +237,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" full={!txUrl} onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -247,10 +258,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           testId="order-complete"
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
+              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
                 My items
               </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="primary" onClick={close}>
                 Continue shopping
               </DialogButton>
             </DialogCtas>

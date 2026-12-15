@@ -27,7 +27,6 @@ import {
   DialogBody,
   DialogButton,
   DialogCtas,
-  DialogHead,
   DialogLinkButton,
   DialogShell,
   DialogTextButton,
@@ -37,7 +36,7 @@ import {
   NoFundsBody,
   PendingBody,
   ProcessingBody,
-  useDialog,
+  useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -61,6 +60,7 @@ const TEXT = {
   titleComplete: "Purchase complete!",
   titleError: "Oops! Something went wrong",
   close: "Close",
+  cancel: "Cancel",
   buy: "Buy",
   completing: "Completing your purchase…",
   completingResume: "Completing Purchase…",
@@ -329,13 +329,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     }
     onClose();
   };
-  // Focus in and back to Buy now, Tab kept inside, Escape, and the browser asking before leaving a purchase being sent.
-  const dialog = useDialog(busy, close);
-  // After the approval step (drawn in the dialog's place), focus comes back in.
-  const approving = !!co.approval || run.kind === "approve";
-  useEffect(() => {
-    if (!approving) dialog.focus();
-  }, [approving, dialog]);
+  // The browser asking before leaving a purchase being sent, held through the approval step drawn in the shell's place.
+  // The shell (`Modal`) moves the focus in, back in after that step, and back to Buy now.
+  useLeaveHold(busy);
 
   // Back from a top-up: the buyer already confirmed, so the purchase goes on as soon as it is priced, once, if it is the
   // same line at no more than the price they agreed to. Anything else waits for a press.
@@ -422,7 +418,18 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const balance = { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
   return (
-    <DialogShell dialog={dialog} label={`Buy ${display.name || TEXT.itemFallback}`} testId="buy-modal" busy={busy} onClose={close} tall={phase === "processing" || phase === "loading"} phase={phase} method={methodMode}>
+    <DialogShell
+      title={title}
+      subject={display.name || TEXT.itemFallback}
+      balance={balance}
+      testId="buy-modal"
+      busy={busy}
+      onClose={close}
+      tall={phase === "processing" || phase === "loading"}
+      wide={phase === "nofunds"}
+      phase={phase}
+      method={methodMode}
+    >
         {methodMode ? (
           <PaymentMethodStep
             display={display}
@@ -436,6 +443,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             ready={stepReady && !changed}
             onBuy={buyWith}
             onClose={close}
+            header={false}
             notice={
               priceChanged || stepHeld || slowQuote || changed ? (
                 <span className={styles.notes}>
@@ -451,9 +459,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               ) : null
             }
           />
-        ) : (
-          <DialogHead title={title} balance={balance} busy={busy} onClose={close} testId="buy-modal" />
-        )}
+        ) : null}
 
         {phase === "loading" ? <LoadingBody /> : null}
 
@@ -538,7 +544,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </DialogWarning>
             ) : null}
             <DialogCtas>
-              <DialogButton variant="gradient" full onClick={pay} disabled={changed || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
+              <DialogButton variant="secondary" onClick={close}>
+                {TEXT.cancel}
+              </DialogButton>
+              <DialogButton variant="primary" onClick={pay} disabled={changed || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
                 {TEXT.buy}
               </DialogButton>
             </DialogCtas>
@@ -557,12 +566,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </p>
             ) : null}
             <DialogCtas>
-              <DialogButton variant="outline" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 {TEXT.close}
               </DialogButton>
               {/* A split is checked by its own receipt (none to read before its purchase went out); the checkout's by the checkout. */}
               <DialogButton
-                variant="ruby"
+                variant="primary"
                 onClick={() => void (splitSent ? combined.checkAgain() : co.resume())}
                 disabled={splitSent ? combined.checking || !combined.checkable : co.running}
               >
@@ -577,15 +586,15 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             testId="buy-modal-complete"
             ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([display.category]))}>
+              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([display.category]))}>
                 {TEXT.myItems}
               </DialogButton>
               {isIapMode() ? (
-                <DialogLinkButton variant="ruby" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
+                <DialogLinkButton variant="primary" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
                   {TEXT.goToBackpack}
                 </DialogLinkButton>
               ) : (
-                <DialogLinkButton variant="ruby" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
+                <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
                   {TEXT.tryInWorld}
                   <ShopJumpInIcon />
                 </DialogLinkButton>
