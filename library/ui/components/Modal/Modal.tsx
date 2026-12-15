@@ -1,4 +1,13 @@
-import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState } from 'react'
+import {
+  Children,
+  cloneElement,
+  Fragment,
+  isValidElement,
+  useEffect,
+  useId,
+  useRef,
+  useState
+} from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
@@ -166,6 +175,18 @@ const PAGE_ON_PHONE = '(max-width: 599.95px)'
 const DETAIL_DESKTOP = '(min-width: 768px)'
 /** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked actions follow. */
 const PHONE = '(max-width: 767px)'
+
+/**
+ * A stacking modal's actions, the main one (the last) first when `mainFirst`. The children keep the same keys in either
+ * order, so a resize moves them; an outer fragment keeps its own key, so a caller that changes it still resets them.
+ */
+function mainActionFirst(actions: ReactNode, mainFirst: boolean): ReactNode {
+  const fragment =
+    isValidElement<{ children?: ReactNode }>(actions) && actions.type === Fragment ? actions : null
+  const list = Children.toArray(fragment ? fragment.props.children : actions)
+  const ordered = mainFirst ? [...list].reverse() : list
+  return fragment ? cloneElement(fragment, undefined, ordered) : ordered
+}
 const nativeDialogs = new Set<HTMLDialogElement>()
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
@@ -267,12 +288,8 @@ export function Modal({
   // and the eye agree at every width. The same keys in either order let a resize reorder the actions, not remount them.
   const stacksOnPhone = actionsLayout === 'stack-on-phone' && (titled || purchase)
   const phone = useMediaQuery(PHONE, false, stacksOnPhone)
-  const actionList = Children.toArray(
-    isValidElement<{ children?: ReactNode }>(actions) && actions.type === Fragment
-      ? actions.props.children
-      : actions
-  )
-  const orderedActions = stacksOnPhone && phone ? [...actionList].reverse() : actionList
+  // Any other modal draws its actions as given.
+  const orderedActions = stacksOnPhone ? mainActionFirst(actions, phone) : actions
   // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
   const actionRow =
     actions != null ? (

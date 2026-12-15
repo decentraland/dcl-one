@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
@@ -1137,6 +1137,66 @@ describe('when a titled or purchase Modal stacks its actions on a phone', () => 
       expect(main).toHaveFocus()
       await user.tab({ shift: true })
       expect(other).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  // An action with state of its own: a fragment key the caller changes must reset it, a resize must not.
+  function Counter() {
+    const [count, setCount] = useState(0)
+    return (
+      <button type="button" onClick={() => setCount(count + 1)}>
+        {`Clicked ${count}`}
+      </button>
+    )
+  }
+  function ForItem({ itemId, stack }: { itemId: string; stack: boolean }) {
+    return (
+      <Modal
+        layout="purchase"
+        title="Buy"
+        onClose={vi.fn()}
+        actionsLayout={stack ? 'stack-on-phone' : undefined}
+        actions={
+          <Fragment key={itemId}>
+            <button type="button">Cancel</button>
+            <Counter />
+          </Fragment>
+        }
+      />
+    )
+  }
+
+  it("should reset the actions when the caller changes the fragment's key, stacked or not", () => {
+    for (const stack of [false, true]) {
+      const screenSize = viewport(true)
+      try {
+        const { rerender, unmount } = render(<ForItem itemId="item1" stack={stack} />)
+        fireEvent.click(screen.getByRole('button', { name: 'Clicked 0' }))
+        expect(screen.getByRole('button', { name: 'Clicked 1' })).toBeInTheDocument()
+        rerender(<ForItem itemId="item2" stack={stack} />)
+        expect(screen.getByRole('button', { name: 'Clicked 0' })).toBeInTheDocument()
+        unmount()
+      } finally {
+        screenSize.restore()
+      }
+    }
+  })
+
+  it('should keep the actions, their state and focus, through a resize with the same key', () => {
+    const screenSize = viewport(false)
+    try {
+      render(<ForItem itemId="item1" stack />)
+      const counter = screen.getByRole('button', { name: 'Clicked 0' })
+      fireEvent.click(counter)
+      counter.focus()
+      screenSize.resize(true)
+      expect(screen.getByRole('button', { name: 'Clicked 1' })).toBe(counter)
+      expect(counter).toHaveFocus()
+      screenSize.resize(false)
+      expect(screen.getByRole('button', { name: 'Clicked 1' })).toBe(counter)
+      expect(counter).toHaveFocus()
     } finally {
       screenSize.restore()
     }
