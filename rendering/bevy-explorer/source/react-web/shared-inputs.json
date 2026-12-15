@@ -19325,7 +19325,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
-      "sha256": "909801182743c54292dcd08b24f6e2b9bdd7849cc9de0c3a03bf321982d53c45"
+      "sha256": "c6dd80d316a2a98f9122c46c0d2df3fb00ff5d7e3763985f819d8c25f4e784e0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passportAvatar.test.tsx",
@@ -63944,6 +63944,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
       "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "kind": "test:runtime"
     },
     {

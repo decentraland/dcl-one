@@ -11,6 +11,11 @@ import type { EngineSession } from '../../features/session/useEngineSession'
 import type { Profile } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
 import passportStyles from '../../features/profile/ProfilePassport.module.css'
+import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
+
+// Where the Shop opens is the host's own answer (one host runs the Shop in-world, another has only the web one), so
+// each test says which it is.
+vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
 
 // COMPONENT: the smart <Passport userId> fetches the rich profile on open, renders identity-only from
 // the profile store until it lands, and shows the presentational ProfilePassport; openPassport mounts it.
@@ -19,6 +24,8 @@ afterEach(resetPopups)
 const request = vi.fn()
 beforeEach(() => {
   request.mockClear()
+  vi.mocked(openWebShop).mockClear()
+  vi.mocked(shopInWorld).mockReturnValue(false)
   setProfileRequester(request)
   // The equipped items' sale lookup: nothing is on sale, and no request leaves the test.
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [] })))
@@ -208,29 +215,25 @@ describe('Passport container', () => {
     })
 
     it('should open the web Shop from an empty Creations tab, and keep the passport, where the HUD has no in-world Shop', async () => {
-      const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+      vi.mocked(shopInWorld).mockReturnValue(false)
       const onClose = vi.fn()
       const s = await own(onClose)
       await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
       await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
-      expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop'), '_blank', 'noopener')
+      expect(openWebShop).toHaveBeenCalledTimes(1)
       expect(onClose).not.toHaveBeenCalled()
       expect(s.shop.toggle).not.toHaveBeenCalled()
-      open.mockRestore()
     })
 
     it('should leave for the in-world Shop where the HUD runs it', async () => {
-      window.history.pushState({}, '', '?mock=1')
-      try {
-        const onClose = vi.fn()
-        const s = await own(onClose)
-        await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
-        await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
-        expect(onClose).toHaveBeenCalledTimes(1)
-        expect(s.shop.toggle).toHaveBeenCalledTimes(1)
-      } finally {
-        window.history.pushState({}, '', location.pathname)
-      }
+      vi.mocked(shopInWorld).mockReturnValue(true)
+      const onClose = vi.fn()
+      const s = await own(onClose)
+      await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
+      expect(openWebShop).not.toHaveBeenCalled()
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(s.shop.toggle).toHaveBeenCalledTimes(1)
     })
   })
 
