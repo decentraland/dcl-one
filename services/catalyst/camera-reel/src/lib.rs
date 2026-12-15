@@ -146,7 +146,7 @@ pub const DEFAULT_PLACES_CACHE_MAX_SIZE: u64 = 1000;
 /// The body cap, applied to the whole router.
 pub const MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Settings {
     /// Base of the rendered `url`/`thumbnailUrl` (old `API_URL`): the public
     /// URL of this router, `<PUBLIC_URL>/camera-reel-service`.
@@ -166,6 +166,12 @@ pub struct Settings {
     pub places_cache_ttl_seconds: u64,
     /// Maximum world-name lookup cache entries (`PLACES_CACHE_MAX_SIZE`).
     pub places_cache_max_size: u64,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Settings {

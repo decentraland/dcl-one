@@ -125,7 +125,11 @@ Excluded from variants: source maps, audio, video and scene code.
 - The base is the launch option, web parameter or config field when one is
   set, else abgen's CDN for the base domain (`https://abgen-cdn.<base>`, the
   `abgen_cdn` service, which a gateway can route like any other); `off` in any
-  of them turns variants off. Preview mode, local scenes (`b64-` ids) and entities served
+  of them turns variants off. A dcl-one deployment whose converter publishes under
+  its own base (a sub-path of the bucket) names that base with `PUBLIC_ABGEN_CDN`
+  on Sites, which `/play` passes to the engine as `abgenCdn` on that deployment's
+  own host; native launches against it pass `--abgen-cdn`. The shared default
+  carries no sub-path, since the production pipeline publishes at the root. Preview mode, local scenes (`b64-` ids) and entities served
   from a loopback or file content server never ask for a manifest; in preview
   mode that includes wearables and emotes, so a preview shows deployed files.
 - One manifest request per entity per session: each scene when it loads, and

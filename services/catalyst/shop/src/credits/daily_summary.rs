@@ -17,7 +17,7 @@
 //! The row is the claim: a restart, a second replica or a pass that raced
 //! past the lease adds nothing. A missed window posts on the next tick,
 //! still for the right day, and only for yesterday, as credits-server does.
-//! The `credits-alerts` job delivers the row like every other credits alert,
+//! The `credits-alerts` handler delivers the row like every other credits alert,
 //! to `CREDITS_ALERTS_SLACK_WEBHOOK`, rendering it from its payload
 //! ([`message`]). A chain read that fails or times out makes its line say
 //! "unavailable"; the summary still goes out and the day is never retried
@@ -358,6 +358,8 @@ impl DailySummary {
         let mut conn = credits.pool.acquire().await?;
         // A pass that raced another past the check above adds nothing.
         if alerts::queue(&mut conn, DAILY_SUMMARY, &key, payload).await? {
+            drop(conn);
+            crate::jobs::notify(&credits.pool, alerts::WAKE).await;
             Ok(PassOutcome::Queued(day))
         } else {
             Ok(PassOutcome::AlreadyQueued(day))
