@@ -33,7 +33,7 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
   indexing: "Waiting for the old listing to clear",
 };
 
-type Outcome = { state: "done" } | { state: "failed"; message: string; unlisted: boolean } | { state: "working"; phase: string };
+type Outcome = { state: "done" } | { state: "failed"; message: string } | { state: "working"; phase: string };
 
 /**
  * The import dialog, the Shop's purchase modal: the creations to price in its body, Cancel and List in its actions, and
@@ -50,6 +50,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const [selected, setSelected] = useState<Record<string, boolean>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits !== null])));
   const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits ? String(c.suggestedCredits) : ""])));
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
+  // The items whose old MANA listing is known to be gone (a relist failed after its cancellation): never cancelled
+  // again, and explained as unlisted whatever a later attempt fails with, until they list or the dialog closes.
+  const [removed, setRemoved] = useState<Record<string, boolean>>({});
   const [running, setRunning] = useState(false);
   // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
   const attempts = useReviewAttempts();
@@ -96,12 +99,15 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           provider: intentProvider(provider, confirmed, () => review.live()),
           review,
           expiresAtMs,
-          cancelOld: outcomes[item.oldTradeId]?.state === "failed" && (outcomes[item.oldTradeId] as { unlisted: boolean }).unlisted ? false : true,
+          cancelOld: !removed[item.oldTradeId],
           onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : PHASE_TEXT[p.step] } })),
         });
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "done" } }));
       } catch (e) {
-        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: e instanceof RelistFailedError ? e.message : writeFailureText(e), unlisted: e instanceof RelistFailedError } }));
+        const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
+        if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
+        const message = e instanceof RelistFailedError ? e.message : gone ? new RelistFailedError(e).message : writeFailureText(e);
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
       }
     }
     setRunning(false);
@@ -238,7 +244,14 @@ export default function ImportListings() {
   // The dialog works on what it opened with, until it is closed: a refresh after a run (an import changes the listings
   // it read) may update the panel, but must not take away a row, its outcome or the warning of an item left unlisted.
   const [session, setSession] = useState<{ account: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
-  const open = session && account && session.account === account.toLowerCase() ? session : null;
+  // Another account, or none, ends the session for good: only the launcher opens a dialog, with that account's rows.
+  const current = account?.toLowerCase() ?? null;
+  const [sessionAccount, setSessionAccount] = useState(current);
+  if (sessionAccount !== current) {
+    setSessionAccount(current);
+    setSession(null);
+  }
+  const open = session && session.account === current ? session : null;
   const dialog = open ? <ImportListingsView creations={open.creations} owned={open.owned} onClose={() => setSession(null)} /> : null;
   if (!account) return null;
   // The dialog keeps its place whatever the panel shows, so a panel that changes under it never remounts it.

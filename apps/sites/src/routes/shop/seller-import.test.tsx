@@ -2,17 +2,20 @@
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { MemoryRouter } from "react-router";
+import type { Hex } from "viem";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { setShopClient } from "@shop/api/document-client";
 import { MANA } from "@/features/shop/market/fixtures";
-import { fakeShop } from "@/features/shop/market/testing";
+import { fakeShop, fakeWallet } from "@/features/shop/market/testing";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
 import { importListing, RelistFailedError } from "@/features/shop/seller/lib/import";
-import { StoryShell } from "./market-test-harness";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { StoryShell, testIdentity } from "./market-test-harness";
 
 // The import itself (wallet prompts, the relay) is outside these tests: each one says how an item's import ends.
 vi.mock("@/features/shop/seller/lib/import", async (importOriginal) => {
@@ -68,6 +71,30 @@ const UNLISTED = "Your old listing was removed, but listing it in the Shop faile
 
 afterEach(() => vi.mocked(importListing).mockReset());
 
+/** The import under a signed-in account the test can sign out or switch, as the host page does. */
+function mountAccounts() {
+  const wallets = { a: fakeWallet(), b: fakeWallet({ key: `0x${"22".repeat(32)}` as Hex }) };
+  let sign: (who: keyof typeof wallets | null) => void = () => {};
+  function Host() {
+    const [who, setWho] = useState<keyof typeof wallets | null>("a");
+    sign = setWho;
+    const wallet = who ? wallets[who] : null;
+    return (
+      <ShopWalletProvider host={{ identity: wallet ? testIdentity(wallet.address, 86_400_000) : null, walletKind: wallet ? "web3" : null, provider: wallet ? () => wallet : null }}>
+        <ImportListings />
+      </ShopWalletProvider>
+    );
+  }
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <Host />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return (who: keyof typeof wallets | null) => act(() => sign(who));
+}
+
 describe("the listing import keeps its outcome until the creator closes it", () => {
   it("keeps a failed relist and its recovery text when the listings refresh empty, and stays closed once closed", async () => {
     const reads = importable([listing("o1", "Neon Jacket")], []);
@@ -119,5 +146,59 @@ describe("the listing import keeps its outcome until the creator closes it", () 
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
     await act(async () => finish());
     expect(await within(owned).findByRole("link", { name: "Change price" })).toBeInTheDocument();
+  });
+
+  describe("the session ends with the account", () => {
+    for (const [label, away] of [["signed out", null], ["another account", "b"]] as const) {
+      it(`does not reopen when the creator comes back from ${label}, and a new launch reads the rows afresh`, async () => {
+        importable([listing("o1", "Neon Jacket")]);
+        vi.mocked(importListing).mockRejectedValueOnce(new Error("relay down"));
+        const sign = mountAccounts();
+        fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+        const dialog = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+        fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent("relay down");
+        sign(away);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        sign("a");
+        await act(async () => {});
+        expect(screen.queryByRole("dialog")).toBeNull();
+        fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+        const again = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+        expect(within(again).queryByRole("alert")).toBeNull();
+        expect(within(again).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeEnabled();
+      });
+    }
+  });
+
+  describe("a confirmed cancellation outlives later failures", () => {
+    it("never cancels again after the old listing came down, keeps saying the item is unlisted, and lists it at last", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(importListing)
+        .mockRejectedValueOnce(new RelistFailedError(new Error("relay down")))
+        .mockRejectedValueOnce(new Error("relay down again"))
+        .mockResolvedValueOnce(undefined as never);
+      const dialog = await mount();
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(UNLISTED);
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(2));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(UNLISTED);
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
+      expect(vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.cancelOld)).toEqual([true, false, false]);
+    });
+
+    it("still cancels on a retry when the first attempt failed before the old listing came down", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(importListing).mockRejectedValueOnce(new Error("wallet closed")).mockResolvedValueOnce(undefined as never);
+      const dialog = await mount();
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("wallet closed");
+      expect(within(dialog).getByRole("alert")).not.toHaveTextContent(UNLISTED);
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
+      expect(vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.cancelOld)).toEqual([true, true]);
+    });
   });
 });
