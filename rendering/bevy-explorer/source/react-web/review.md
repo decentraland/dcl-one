@@ -438,8 +438,8 @@ from HUD-side key matching. The rules:
   messages (dispatcher in `useEngineSession`); add a `case` there. Cancel/close behaviour
   for leaf UI (a lightbox, an open dropdown) = register on the **cancel-layer stack**
   (`library/explorer-core/lib/cancelLayers.ts`) while open — the dispatcher peels popup → layer → panels, one
-  per press, keyboard and gamepad alike. One exception, owned by the session: the cancel key on
-  a focused slider (stated in `library/ui/apps/hud/lib/bindingLabels.ts`). Do not add another.
+  per press, keyboard and gamepad alike. One exception for the cancel key is owned by the
+  session: a focused slider (stated in `library/ui/apps/hud/lib/bindingLabels.ts`). Menu focus moves below are local navigation.
 - **The only DOM key handling allowed is inside a focused text field** (chat, map search),
   where the engine deliberately resolves nothing (`UiText`). There: match with
   `isCancelKey`, and `stopPropagation()` anything you consumed so the blur rule doesn't

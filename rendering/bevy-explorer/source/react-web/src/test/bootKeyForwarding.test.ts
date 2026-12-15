@@ -178,6 +178,31 @@ describe('the rest of a press a field kept stays off the engine after the field 
     expect(send(field, 'keydown', 'KeyW')).toEqual([])
     expect(send(document.body, 'keydown', 'KeyW')).toEqual(['keydown KeyW'])
   })
+
+  it('does not claim a press that began outside a field when a repeat lands in one', () => {
+    const button = control('<button>Walk</button>')
+    const field = control('<input type="text">')
+    expect(send(button, 'keydown', 'KeyW')).toEqual(['keydown KeyW'])
+    expect(send(field, 'keydown', 'KeyW', true)).toEqual([])
+    expect(send(document.body, 'keyup', 'KeyW')).toEqual(['keyup KeyW'])
+  })
+
+  it('keeps repeats and keyup for a press that began in a field', () => {
+    const field = control('<input type="text">')
+    expect(send(field, 'keydown', 'KeyW')).toEqual([])
+    expect(send(field, 'keydown', 'KeyW', true)).toEqual([])
+    expect(send(document.body, 'keyup', 'KeyW')).toEqual([])
+  })
+
+  it('clears a field-owned press when keyup lands on the canvas', () => {
+    const field = control('<input type="text">')
+    expect(send(field, 'keydown', 'KeyW')).toEqual([])
+    expect(send(canvas, 'keyup', 'KeyW')).toEqual(['keyup KeyW'])
+    // The next walk starts on the canvas and ends over the sidebar.
+    expect(send(canvas, 'keydown', 'KeyW')).toEqual(['keydown KeyW'])
+    expect(send(control('<button>Walk</button>'), 'keydown', 'KeyW', true)).toEqual(['keydown KeyW'])
+    expect(send(document.body, 'keyup', 'KeyW')).toEqual(['keyup KeyW'])
+  })
 })
 
 describe('a focused button (unchanged)', () => {
@@ -218,4 +243,31 @@ describe("the page and the HUD's text focus agree", () => {
     const withheld = press(target, 'KeyR', 'r').length === 0
     expect(withheld && isCancelKey({ key: 'r', code: 'KeyR', target })).toBe(isSliderTarget(target))
   })
+})
+
+it('a held slider Cancel closes one session layer and forwards no events to the canvas', async () => {
+  vi.useRealTimers()
+  const { act, fireEvent } = await import('@testing-library/react')
+  const { registerCancelLayer } = await import('@explorer-core/lib/cancelLayers')
+  const { renderSession, enterAsGuest } = await import('@hud/test/harness')
+  const engine = window as unknown as Window & { __setEngineTextFocus: (value: boolean) => void }
+  const h = renderSession({ userId: null })
+  await enterAsGuest(h)
+  const bar = control('<input type="range">')
+  const close = vi.fn()
+  const remove = registerCancelLayer(close)
+  try {
+    act(() => bar.focus())
+    engine.__setEngineTextFocus(true)
+    const key = { code: 'Escape', key: 'Escape' }
+    fireEvent.keyDown(bar, key)
+    expect(bar).not.toHaveFocus()
+    fireEvent.keyDown(document.body, { ...key, repeat: true })
+    fireEvent.keyUp(document.body, key)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(heard).toEqual([])
+  } finally {
+    remove()
+    engine.__setEngineTextFocus(false)
+  }
 })

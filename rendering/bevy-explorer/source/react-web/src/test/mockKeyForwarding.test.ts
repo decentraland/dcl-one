@@ -3,7 +3,7 @@
 // navigation, and Space or Enter pressed on a focused control press it, not Jump or Chat. Other keys resolve to the
 // engine's default bindings.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startMockBridge } from '@explorer-core/engine/mockBridge'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
 
@@ -55,4 +55,12 @@ describe('the mock bridge key relay', () => {
     await press(document.querySelector('button')!, 'Escape')
     expect(actions).toEqual(['Chat down', 'Chat up', 'Cancel down', 'Cancel up'])
   })
+})
+
+it('mirrors the text claim that the session reads on slider Cancel', async () => {
+  const keyboard = window as Window & { __engineTextFocus?: boolean }
+  for (const text of [true, false]) {
+    channel.postMessage({ to: 'scene', msg: { kind: 'uiFocus', text, ui: true } })
+    await vi.waitFor(() => expect(keyboard.__engineTextFocus).toBe(text))
+  }
 })

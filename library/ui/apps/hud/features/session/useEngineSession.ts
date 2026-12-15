@@ -6137,8 +6137,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // The cancel key blurs a focused text field (fields are otherwise sticky: while one
     // holds focus no actions resolve, so cancel could never escape it). Bubble phase, so a
     // widget that owns the key — chat's layered Escape — can stopPropagation first. A focused
-    // slider's cancel key also closes the top layer, once per press and only while the engine
-    // reports the claim (the exception bindingLabels states).
+    // slider's cancel key also closes the top layer, once per press while the engine reports a
+    // keyboard claim. That flag includes scene text entry, so this assumes the focused slider's
+    // HUD claim is the active one.
     const onKey = (e: KeyboardEvent): void => {
       if (!isCancelKey(e) || !isEditableTarget(e.target)) return
       const field = e.target as HTMLElement
