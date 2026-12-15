@@ -633,6 +633,9 @@ async fn refresh_queued_worlds(
         }
     }
     tx.commit().await?;
+    if !worlds.is_empty() && notices.is_some() {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     Ok(worlds.len())
 }
 
@@ -982,6 +985,9 @@ async fn derive_catalogue(
         pass.finish(&mut tx).await?;
     }
     tx.commit().await?;
+    if notices.is_some() {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     Ok(PassSummary { derived, pruned })
 }
 

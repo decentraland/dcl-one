@@ -326,7 +326,7 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
     Ok(summary)
 }
 
-pub(super) const WAKE: &str = "shop-availability-delivery";
+pub(super) const WAKE: &str = crate::shared::notifications::wake::AVAILABILITY;
 
 /// A claimed outbox row with what the send needs (the email read from the
 /// request at claim time, never copied into the outbox).

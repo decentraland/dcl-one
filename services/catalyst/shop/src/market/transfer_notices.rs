@@ -241,6 +241,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     jobs.register_delivery(
         "transfer-received-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
             .with_wake(crate::shared::notifications::wake::NFT)
             .with_wake(crate::shared::notifications::wake::TRADES)
             .with_jitter(Duration::from_secs(10))

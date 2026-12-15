@@ -203,6 +203,7 @@ fn flag(value: bool) -> &'static str {
 /// What one webhook transaction made true, recorded once it commits.
 #[derive(Debug, Default)]
 pub struct Facts {
+    pub(super) alert_queued: bool,
     purchase: Option<PurchaseOutcome>,
     granted_cents: i64,
     reversals: Vec<(ReversalKind, bool)>,

@@ -42,7 +42,7 @@ use super::notice_cursor;
 use super::trade_events::{self, AssetMeta, StoredTrade};
 use crate::shared::identity::Address;
 use crate::shared::notifications::format_mana;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, queue_notifications};
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
 };
@@ -604,9 +604,13 @@ async fn drain(
             notice_cursor::report_lag(producer, published, since_block);
             break;
         };
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         notice_cursor::advance(&mut txn, producer, None, done_block, done_log).await?;
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         // A page short of full read everything up to `published`.
         let drained = !held && rows.len() < crate::market::casts::page(PAGE_SIZE);
         notice_cursor::report_lag(
@@ -704,6 +708,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
     jobs.register_delivery(
         "sale-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
             .with_wake(crate::shared::notifications::wake::TRADES)
             .with_wake(crate::shared::notifications::wake::NFT)
             .with_wake(crate::shared::notifications::wake::SALES)

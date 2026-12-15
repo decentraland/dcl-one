@@ -64,6 +64,15 @@ pub fn event_link(jump_in_site_url: &str, event_id: &str, event: &Value) -> Stri
     link
 }
 
+/// A transition can queue both an inbox intent and an operator hook.
+/// Wake their consumers only after the outer event write has committed.
+pub(super) async fn after_commit(pool: &sqlx::PgPool, settings: &crate::Settings) {
+    crate::jobs::notify(pool, crate::shared::notifications::wake::EVENTS).await;
+    if slack_notices_enabled(settings) {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
+}
+
 /// Capture host state changes and approved community associations. Pending
 /// creation sends no user notice, matching the original moderation workflow.
 /// A local community association is required: mirrored metadata alone never
@@ -103,10 +112,9 @@ pub async fn record_transition(
     for kind in kinds {
         sqlx::query(
             "INSERT INTO social.event_notification_intents (id,event_id,kind,event,local_event,occurred_at) \
-             VALUES ($1,$2,$3,$4,$5,$6) RETURNING pg_notify('catalyst_jobs', $7)",
+             VALUES ($1,$2,$3,$4,$5,$6)",
         ).bind(Uuid::new_v4()).bind(event_id).bind(kind).bind(&snapshot).bind(local)
             .bind(Utc::now().naive_utc())
-            .bind(crate::shared::notifications::wake::EVENTS)
             .execute(&mut **tx).await?;
     }
     if slack_notices_enabled(settings) {

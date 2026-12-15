@@ -293,7 +293,9 @@ write with and without the trigger before changing one.
 
 A `serve` process with eligible subscribers opens one extra PostgreSQL
 session for `job-wakes`. It shares that session across jobs, including on
-standbys. Plain API replicas listen to `catalyst_jobs` for local changes.
+standbys. The connection budget reserves this slot on every server.
+Plain API replicas open it only when a local subscriber such as the
+shared feature flag cache is installed.
 Fleet runners also listen to `new_deployment`, and with badge processing
 enabled, `social.client_events`. The listener recognizes the `profile:`
 prefix and discards the payloads. It never logs client event data.
@@ -303,7 +305,10 @@ hints. A hint only shortens the wait for an eligible handler or local cache
 subscriber. Each pass checks the durable state and the same eligibility
 rules as its scheduled pass. A burst leaves at most one extra pass pending
 per handler, with at least one second between a successful pass and an early
-restart. The startup delay and error backoff still apply.
+restart. High-volume deployment, badge, catalogue and marketplace index
+handlers wait at least one quarter of their normal interval between a
+successful pass and an early restart. Every lease acquisition applies
+the configured startup delay and jitter. Failed passes retain their backoff.
 
 The listener needs a session connection. It rechecks all subscribers after
 subscribing and reconnecting, pings after 30 idle seconds and bounds
@@ -4760,7 +4765,7 @@ deadlines. An API-only replica does not start a dispatcher.
 | Updated catalogue or transition to available | `shop-notify-availability`, then `shop-notify-deliveries` | Recheck availability and claim eligible waitlist rows. |
 | Stripe grant | `credits-purchase-receipts` | Recheck payment status, recipient and claim before sending. |
 | Stripe events, settlement, expiry or a queued daily summary | `credits-alerts`, `shop-activity` | Check alert ownership and deadlines. Early financial passes keep chain scans on a separate deadline. |
-| New pending email delivery | `notification-deliveries` with a configured sender and signing key | Claim due rows and recheck preferences. In-app-only notices and duplicate inserts send no hint. |
+| New pending email delivery | `notification-deliveries` with a configured sender and signing key | Claim due rows and recheck preferences. Direct inbox batches signal only for new pending email. |
 
 The LAND indexer signals after the fenced publication commits and outside
 its publication deadline. The first Social pass seeds the singleton
@@ -4772,12 +4777,13 @@ or changed history rolls back that transaction. The next pass reads the
 current publication. An already delivered notice whose recipient changes
 in a deep reorganization still requires reconciliation.
 
-The event intent, moderation hook and email writers enqueue their hint in
-the same SQL statement as the row. PostgreSQL releases it at commit and
-discards it on rollback. Exhausting the PostgreSQL notification queue can
-abort those commits. Monitor `pg_notification_queue_usage()`. A separate
-post-commit hint for a chain publication can fail independently without
-affecting the published state.
+The event intent, moderation hook and mail writers signal after commit.
+Only the outer transaction owner can signal a write made in a savepoint.
+An unavailable listener or an exhausted PostgreSQL notification queue
+can delay the next pass without rolling back a committed write. Monitor
+`pg_notification_queue_usage()` and the delay until delivery. Some batch
+producers signal a completed operation even when filters or deduplication
+leave no work. Every handler checks durable rows again.
 
 ## Email outbox claims
 

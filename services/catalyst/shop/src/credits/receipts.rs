@@ -54,7 +54,7 @@ use crate::subscriptions::delivery::{
 use super::metrics;
 use super::stripe::StripeClient;
 
-pub(crate) const WAKE: &str = "credits-receipts";
+pub(crate) const WAKE: &str = crate::shared::notifications::wake::RECEIPTS;
 const LEASE_NAME: &str = "credits-purchase-receipts";
 pub const BATCH: i64 = 50;
 pub const SUBJECT: &str = "Your purchase was successful";

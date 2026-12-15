@@ -814,7 +814,8 @@ pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
     jobs.register_delivery(
         "friend-first-wear",
         crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(POLL_SECS))
-            .with_wake("profile_deployment")
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::PROFILE)
             .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(std::time::Duration::from_secs(10))
             .with_error_backoff(std::time::Duration::from_secs(900)),

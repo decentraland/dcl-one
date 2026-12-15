@@ -416,6 +416,7 @@ async fn process_event(state: &SharedState, id: i64, now: NaiveDateTime) -> Resu
     }
     let mut ordinal = None;
     let season_id = season.as_ref().map(|s| s.id);
+    let mut completed = false;
     let week = season.as_ref().map(|s| s.week(occurred_at).0);
     if outcome.is_none() {
         // Roll back rather than write a "counted" receipt without progress.
@@ -441,6 +442,7 @@ async fn process_event(state: &SharedState, id: i64, now: NaiveDateTime) -> Resu
                 assignment
                     .advance(&mut tx, state, &progress, steps, now)
                     .await?;
+                completed = steps == progress.total_steps;
                 ordinal = Some(steps);
             }
         }
@@ -448,6 +450,13 @@ async fn process_event(state: &SharedState, id: i64, now: NaiveDateTime) -> Resu
     sqlx::query("INSERT INTO credits.photo_goal_receipts(photo_id,event_id,address,processed_at,outcome,season_id,week_id,ordinal) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(photo).bind(id).bind(&address).bind(now).bind(outcome.unwrap_or("counted")).bind(season_id).bind(week).bind(ordinal).execute(&mut *tx).await?;
     tx.commit().await?;
+    if completed {
+        crate::jobs::notify(
+            &state.credits.pool,
+            crate::shared::notifications::wake::DELIVERY,
+        )
+        .await;
+    }
     Ok(true)
 }
 

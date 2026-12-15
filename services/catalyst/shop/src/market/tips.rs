@@ -74,7 +74,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::identity::Address;
 use crate::shared::limits::{KeyedLimiter, preauth_keys};
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, queue_notifications};
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
 
 pub const KIND: &str = "tip_received";
@@ -623,7 +623,9 @@ async fn resolve_unstored(
         .collect();
     Ok(Some(match judge(settings, first, &transfers) {
         Ok(n) => {
-            insert_notifications(pool, &[n]).await?;
+            if queue_notifications(pool, &[n]).await?.1 {
+                crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+            }
             Outcome::Notified
         }
         Err(why) => Outcome::Rejected(why),
@@ -725,7 +727,7 @@ pub async fn resolve(
         settled.push((first.transaction_hash.clone(), first.sender.clone()));
         outcomes.push((first.transaction_hash.clone(), outcome));
     }
-    insert_notifications(&mut *txn, &notifications).await?;
+    let (_, pending) = queue_notifications(&mut *txn, &notifications).await?;
     let (txs, senders): (Vec<String>, Vec<String>) = settled.into_iter().unzip();
     sqlx::query(
         "DELETE FROM shop.tip_claim c USING UNNEST($1::text[], $2::text[]) AS s(tx, sender) \
@@ -736,6 +738,9 @@ pub async fn resolve(
     .execute(&mut *txn)
     .await?;
     txn.commit().await?;
+    if pending {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
     Ok(outcomes)
 }
 
@@ -815,7 +820,7 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     jobs.register_delivery(
         "tip-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
-            .with_wake(crate::shared::notifications::wake::TIPS)
+            .with_batched_wakes().with_wake(crate::shared::notifications::wake::TIPS)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {

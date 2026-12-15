@@ -53,7 +53,7 @@ use crate::http::Outbound;
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
 
-pub(crate) const WAKE: &str = "credits-alerts";
+pub(crate) const WAKE: &str = crate::shared::notifications::wake::ALERTS;
 pub const JOB_NAME: &str = "credits-alerts";
 
 /// A credit used on chain after its hold was released or expired.
@@ -217,7 +217,7 @@ pub(crate) async fn record_pack_credited(
     conn: &mut PgConnection,
     purchase: &super::packs::SettledPurchase,
     event_id: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let key = purchase
         .order_id
         .as_deref()
@@ -234,7 +234,7 @@ pub(crate) async fn record_pack_credited(
     .fetch_optional(&mut *conn)
     .await?
     .flatten();
-    record(
+    queue(
         conn,
         PACK_CREDITED,
         &format!("pack:{key}"),
@@ -256,7 +256,7 @@ pub(crate) async fn record_reversal(
     event_id: &str,
     payment_intent: &str,
     reason: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     use super::packs::ReversalOutcome;
     let key = format!("stripe:{event_id}:{payment_intent}");
     match outcome {
@@ -285,7 +285,7 @@ pub(crate) async fn record_reversal(
             } else {
                 format!("{id}:dispute:{}", dispute.as_deref().unwrap_or(event_id))
             };
-            record(
+            queue(
                 conn,
                 PACK_REVERSED,
                 &key,
@@ -298,7 +298,7 @@ pub(crate) async fn record_reversal(
             .await
         }
         ReversalOutcome::NoPaidPurchase => {
-            record(
+            queue(
                 conn,
                 REVERSAL_UNMATCHED,
                 &key,
@@ -306,7 +306,7 @@ pub(crate) async fn record_reversal(
             )
             .await
         }
-        ReversalOutcome::NothingToReverse => Ok(()),
+        ReversalOutcome::NothingToReverse => Ok(false),
     }
 }
 

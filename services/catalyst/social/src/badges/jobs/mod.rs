@@ -626,9 +626,6 @@ where
     Ok(applied)
 }
 
-/// Existing PostgreSQL channel for newly committed Segment events.
-pub const CLIENT_EVENTS_CHANNEL: &str = "social.client_events";
-
 /// Spawns the processor's jobs under their individual fleet leases.
 pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.settings.processor.enabled {
@@ -640,7 +637,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     spawn_one(
         jobs,
         "badges-client-events",
-        &[CLIENT_EVENTS_CHANNEL],
+        &[crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL],
         Duration::from_secs(15),
         pass.clone(),
         |p| Box::pin(async move { client_events::run(&p).await }),
@@ -648,7 +645,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     spawn_one(
         jobs,
         "badges-deployments",
-        &["new_deployment"],
+        &[wake::DEPLOYMENT],
         Duration::from_secs(30),
         pass.clone(),
         |p| Box::pin(async move { deployments::run(&p).await }),
@@ -692,7 +689,7 @@ fn spawn_one(
         .with_jitter(every / 4)
         .with_error_backoff(Duration::from_secs(600));
     for &topic in topics {
-        cfg = cfg.with_wake(topic);
+        cfg = cfg.with_batched_wakes().with_wake(topic);
     }
     let handler = move |ctx: crate::jobs::JobContext| {
         let pass = pass.clone();
