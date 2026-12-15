@@ -189,6 +189,10 @@ CPU metrics do not measure the entire server, and memory metrics are not the pro
 
 Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.
 
+Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.
+
+The rate uses only the time covered by the query in each bucket. For example, if the last bucket covers 15 seconds and contains 30 log lines, the rate is 2 lines per second even with `--step 60`.
+
 ## Retention and Limits
 
 | Limit | Default |
