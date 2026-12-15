@@ -1,6 +1,7 @@
 //! [`credentials`] replaces the value of every credential the engine's strings are known to
 //! carry, keeping the rest of the text:
 //!
+//! - URL user information, bearer authorization, signed URL tokens and signatures;
 //! - an `access_token` query parameter, the room credential of a comms adapter string
 //!   (`livekit:wss://host/room?access_token=<token>`);
 //! - a string field named `access_token`, `accessToken`, `privateKey`, `private_key` or
@@ -25,7 +26,11 @@ use base64::{
 const REDACTED: &str = "REDACTED";
 
 /// The names whose string value is a credential, in lower case: names are matched in any case.
-const FIELDS: [&str; 5] = [
+const FIELDS: &[&str] = &[
+    "://",
+    "authorization",
+    "x-amz-signature",
+    "token",
     "access_token",
     "accesstoken",
     "privatekey",
@@ -35,7 +40,7 @@ const FIELDS: [&str; 5] = [
 
 /// The names that, unlike the others, also carry their value bare in a URL's query:
 /// `access_token=<value>`, which ends at the next character [`ends_bare_value`] accepts.
-const QUERY_FIELDS: [&str; 2] = ["access_token", "accesstoken"];
+const QUERY_FIELDS: &[&str] = &["access_token", "accesstoken", "token", "x-amz-signature"];
 
 /// A base64 run shorter than this cannot hold the text of an identity.
 const MIN_BLOB: usize = 24;
@@ -103,6 +108,12 @@ fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
 /// after `=` a bare value. A quote before the name with no closing quote after it opens the
 /// string the name starts, as in `Some("access_token=…")`, so the name is then read as bare.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
+    if name == "://" {
+        let authority = text[name_end..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '<' | '>'))
+            .next()?;
+        return Some((name_end, name_end + authority.rfind('@')?));
+    }
     let quote = quote_before(&text[..at]);
     let rest = &text[name_end..];
     let rest = rest.strip_prefix(quote).unwrap_or(rest).trim_start();
@@ -122,6 +133,16 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
                 .map_or(text.len(), |close| start + close)
         };
         return Some((start, end));
+    }
+    if name == "authorization" && rest.get(..6)?.eq_ignore_ascii_case("bearer") {
+        let value = rest[6..].trim_start();
+        if value.len() < rest.len() - 6 {
+            let start = text.len() - value.len();
+            return Some((
+                start,
+                start + value.find(ends_bare_value).unwrap_or(value.len()),
+            ));
+        }
     }
     if separator == '=' && QUERY_FIELDS.contains(&name) {
         let end = rest
@@ -274,6 +295,19 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn media_credentials_are_removed_from_crash_reports() {
+        assert_eq!(
+            scrubbed("https://user:p%40ss@host/video?token=abc&X-Amz-Signature=xyz&n=2"),
+            "https://REDACTED@host/video?token=REDACTED&X-Amz-Signature=REDACTED&n=2"
+        );
+        assert_eq!(
+            scrubbed("Authorization: bEaReR  secret.jwt next"),
+            "Authorization: bEaReR  REDACTED next"
+        );
+        assert_eq!(scrubbed("https://host/a@b"), "https://host/a@b");
     }
 
     #[test]

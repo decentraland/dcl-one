@@ -196,6 +196,24 @@ describe('an engine panic', () => {
     expect(crash).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('preserves a panic after a GPU loss over a stall (dismiss before tick: %s)', (dismiss) => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    page.reportEngineError?.('stall', 'error')
+    ticksUntil(() => host.mock.calls.length > 0)
+    console.error('[gpu fatal] lost')
+    expect(host).toHaveBeenLastCalledWith('[gpu fatal] lost', 'gpu')
+    const panic = 'panicked at src/lib.rs:5:9: worker stopped'
+    console.error(panic)
+    if (dismiss) page.__rearmCrashWatchdog?.()
+    tick()
+    tick()
+    console.error('[gpu fatal] lost again')
+    expect(host).toHaveBeenCalledTimes(3)
+    expect(host).toHaveBeenLastCalledWith(panic, 'panic')
+  })
+
   it('reports a worker panic during a recoverable stall and keeps it latched when frames resume', () => {
     const host = vi.fn()
     page.__onEngineCrash = host

@@ -278,6 +278,16 @@ describe('session domain', () => {
     expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 3 }])
   })
 
+  it.each(['panic', 'gpu'])('shows a %s that supersedes an open stall', async (source) => {
+    const h = renderSession({ userId: null })
+    await enterAsGuest(h)
+    const page = window as Window & { __onEngineCrash?: (m: string, s: string) => void }
+    act(() => page.__onEngineCrash?.('engine stalled', 'watchdog'))
+    expect(h.session().fatalError?.message).toBe('engine stalled')
+    act(() => page.__onEngineCrash?.('worker failed', source))
+    expect(h.session().fatalError).toEqual({ message: 'worker failed', source: 'runtime' })
+  })
+
   it('a runtime crash from the watchdog sets a dismissable fatal; dismiss re-arms the watchdog', async () => {
     const h = renderSession({ userId: null })
     await enterAsGuest(h)

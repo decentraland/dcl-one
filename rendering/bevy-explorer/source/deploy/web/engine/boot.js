@@ -104,7 +104,7 @@ publish()
   let shown = false
   // A worker panic, GPU loss or error flood can leave the heartbeat running.
   // Only a host dismiss (__rearmCrashWatchdog) clears these crashes.
-  let crashLatched = false
+  let latchedSource = null
   let lastError = null
   let lastBeat = 0
   let beatsSeen = false
@@ -153,10 +153,12 @@ publish()
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
-    // A panic can supersede a recoverable stall while its modal is still open.
-    if (window.__engineExited || crashLatched || (shown && source !== 'panic')) return
+    if (window.__engineExited) return
+    // A lost device supersedes a recoverable stall. A panic also supersedes a
+    // device loss or error flood, even when the previous modal is still open.
+    if (shown && !(source === 'panic' && latchedSource !== 'panic') && !(source === 'gpu' && !latchedSource)) return
     shown = true
-    if (latch) crashLatched = true
+    if (latch) latchedSource = source
     const msg = errMessage(err)
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
@@ -176,15 +178,18 @@ publish()
 
   // Re-arm from a clean slate (host dismissed the modal, or frames resumed).
   function rearm() {
+    // A dismiss can arrive between a worker panic and the next watchdog tick.
+    if (lastError?.source !== 'panic' || latchedSource === 'panic') {
+      lastError = null
+      window.__bevyPanic = undefined
+    }
     shown = false
-    crashLatched = false
-    lastError = null
+    latchedSource = null
     lastBeat = nowMs()
     missedTicks = 0
     recoverTicks = 0
     lastBeatCount = beatCount
     floodCounts.clear()
-    window.__bevyPanic = undefined
   }
   window.__rearmCrashWatchdog = rearm
 
@@ -288,11 +293,11 @@ publish()
 
     // A worker can abort during a temporary stall. Report the panic before
     // resumed frames can clear it. Further ticks leave the latched crash alone.
-    if (crashLatched) return
     if (lastError?.source === 'panic') {
       crash(lastError.err, 'panic', true, null)
       return
     }
+    if (latchedSource) return
     if (shown) {
       // Two consecutive advances clear a transient stall.
       recoverTicks = advanced ? recoverTicks + 1 : 0

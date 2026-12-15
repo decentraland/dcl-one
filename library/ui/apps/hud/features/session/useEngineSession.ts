@@ -3529,8 +3529,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       __onEngineCrash?: (message: string, source: string) => void
       __onScenePolicyMissing?: (message: string) => void
     }
-    w.__onEngineCrash = (message) => {
-      setFatalError((prev) => prev ?? { message: message || 'The engine stopped responding.', source: 'runtime' })
+    w.__onEngineCrash = (message, source) => {
+      // The watchdog may escalate a stall while its modal is still open.
+      setFatalError((prev) => {
+        if (prev && !(prev.source === 'runtime' && (source === 'panic' || source === 'gpu'))) return prev
+        return { message: message || 'The engine stopped responding.', source: 'runtime' }
+      })
     }
     w.__onScenePolicyMissing = (message) => showToast(message, { tone: 'error' })
     return () => {
