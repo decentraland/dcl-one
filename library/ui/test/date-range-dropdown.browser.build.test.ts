@@ -241,13 +241,13 @@ describe('when the first month is named by its month and year selects', () => {
     `)
   const whole = { count: 2, clipped: [], underArrow: false, scroll: 0 }
 
-  // The page's font is the machine's. A wide one leaves room for Inter and for what each platform falls back to.
+  // The page's font is the machine's, so the text is drawn wider than any of them would: in a wide font, spaced out.
   const openWide = async (width: number, extra: string) => {
     await open(width, 'start', extra)
     await b.evaluate(`
       (() => {
         const style = document.createElement('style')
-        style.textContent = '* { font-family: Verdana, "DejaVu Sans", sans-serif !important }'
+        style.textContent = '* { font-family: Verdana, "DejaVu Sans", sans-serif !important; letter-spacing: 2px !important }'
         document.head.append(style)
       })()
     `)

@@ -155,6 +155,7 @@
   /* As tall as the arrows beside them and level with them; the days start where they do under a month's name. */
   .monthSelects {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
     gap: var(--dcl-space-8);
     /* Up to the arrows' inner edges. */
@@ -165,9 +166,10 @@
     margin-inline: var(--dcl-space-32);
   }
 
+  /* Never narrower than its longest option: in a font or a language too wide for both, the year goes under the month. */
   .monthSelects .monthSelect {
-    min-width: 0;
-    flex: 0 1 auto;
+    max-width: 100%;
+    flex: none;
     min-height: 40px;
     padding-inline: var(--dcl-space-12);
   }
