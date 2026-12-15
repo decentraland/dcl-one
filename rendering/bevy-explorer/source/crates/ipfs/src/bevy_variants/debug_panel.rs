@@ -111,12 +111,14 @@ pub(super) fn snapshot(variants: &BevyVariants) -> Value {
         (Base::On(..), None, None) => "on, waiting for the renderer's texture formats".to_owned(),
         // the web build's table has rows that need no BC textures (`glb-br`, `ogg-mono`); the
         // native one has none
-        (Base::On(..), None, Some(false)) => if SUPPORTED_FORMATS.iter().any(|row| !row.needs_bc) {
-            "on, but the GPU has no BC textures: only formats that need none are replaced"
-        } else {
-            "on, but the GPU has no BC textures: nothing is replaced"
+        (Base::On(..), None, Some(false)) => {
+            let replaced = if SUPPORTED_FORMATS.iter().any(|row| !row.needs_bc) {
+                "only formats that need none are replaced"
+            } else {
+                "nothing is replaced"
+            };
+            format!("on, but the GPU has no BC textures: {replaced}")
         }
-        .to_owned(),
         (Base::On(..), None, Some(true)) => "on".to_owned(),
     };
     let base = match &route.base {
