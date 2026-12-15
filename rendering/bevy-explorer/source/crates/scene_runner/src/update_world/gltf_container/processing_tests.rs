@@ -6,7 +6,7 @@ use bevy::{
     },
     render::mesh::PrimitiveTopology,
     scene::{scene_spawner_system, InstanceId, ScenePlugin, SceneSpawner},
-    transform::components::TransformTreeChanged,
+    transform::components::{TransformTreeChanged, ZeroScaled},
 };
 use common::structs::AppConfig;
 use dcl_component::{proto_components::sdk::components::PbGltfContainer, SceneEntityId};
@@ -35,6 +35,7 @@ fn app() -> App {
         .register_type::<Transform>()
         .register_type::<GlobalTransform>()
         .register_type::<TransformTreeChanged>()
+        .register_type::<ZeroScaled>()
         .register_type::<Visibility>()
         .register_type::<InheritedVisibility>()
         .register_type::<ViewVisibility>()

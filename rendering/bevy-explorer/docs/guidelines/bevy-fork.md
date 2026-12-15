@@ -299,6 +299,25 @@ across workers:
   construction; the local `Transform` keeps its exact values, so scene read-back of what a scene
   wrote comes from locals (`TransformHelperPub::compute_relative_transform`), never from the
   global.
+- `ZeroScaled`, a component that `Transform` requires, records that the entity or an ancestor has
+  a scale of exactly zero on all three axes, which the sanitised global can no longer tell.
+  Transform propagation writes it beside the global, with `set_if_neq`, and gives a `ZeroScaled`
+  entity a global scale of `f32::EPSILON` (`GlobalTransform::mul_transform_with_zero_scale`,
+  which `TransformHelper` folds from the root down as well): the first zero keeps its rotation
+  and translation, with each axis set to that length, and below it an entity's own scale is
+  left out. Otherwise a large scale below a zero or above one multiplies `f32::EPSILON` back
+  up, and colliders, text and meshes below it take that size; and a tiny scale below a zero
+  could underflow the global to NaN. The translation below a zero still applies: the
+  `AvatarAttach` sync places an entity below a zero-scaled parent by a local offset divided by
+  `f32::EPSILON`.
+  The render world's lists of what each view draws (`extract_cameras` for cameras,
+  `create_render_visible_mesh_entities` for lights) leave out a mesh that `ZeroScaleCull`
+  (`bevy_render::mesh`) says is culled: a `ZeroScaled` `Mesh3d` that is neither skinned, since
+  joints place a skinned mesh, nor marked `RenderZeroScaleMesh`. Nothing of it would show.
+  Leaving it out of the lists drops it from every pass and from the cached bins in the same
+  frame. `ViewVisibility` and mesh extraction are unaffected, and lights below a zero scale
+  still shine. Scenes hide pooled entities with a zero scale, and every mesh of such a pool was
+  drawn while the point it collapsed to was in view.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a

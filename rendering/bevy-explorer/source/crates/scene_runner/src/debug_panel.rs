@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 
-use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::{mesh::ZeroScaleCull, render_resource::PrimitiveTopology},
+};
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
@@ -154,6 +158,10 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Triangles in mesh bodies (all)", "allTriangles"),
                     ("Visible triangles", "triangles"),
                     ("Visible meshes (bodies)", "bodies"),
+                    (
+                        "Visible meshes not drawn: scaled to zero",
+                        "zeroScaleBodies",
+                    ),
                     ("Unique geometries", "geometries"),
                     ("Visible unique geometries", "visibleGeometries"),
                     ("Unique materials", "materials"),
@@ -520,6 +528,7 @@ fn scene_content(
         &Mesh3d,
         Option<&MeshMaterial3d<SceneMaterial>>,
         &InheritedVisibility,
+        ZeroScaleCull,
     )>,
     meshes: Res<Assets<Mesh>>,
     materials: Res<Assets<SceneMaterial>>,
@@ -569,12 +578,15 @@ fn scene_content(
     }
     let mut visible_geometry = HashSet::new();
     let mut visible_materials = HashSet::new();
-    let (mut all_bodies, mut visible_bodies) = (0, 0);
+    let (mut all_bodies, mut visible_bodies, mut zero_scale_bodies) = (0, 0, 0);
     let (mut all_triangles, mut visible_triangles) =
         (TriangleTotal::default(), TriangleTotal::default());
-    for (container, mesh, material, visible) in &drawables {
+    for (container, mesh, material, visible, cull) in &drawables {
         if container.root != root {
             continue;
+        }
+        if visible.get() && cull.culled() {
+            zero_scale_bodies += 1;
         }
         all_bodies += 1;
         let loaded = meshes.get(mesh.id());
@@ -613,7 +625,7 @@ fn scene_content(
         }
     }
     input.reply_ok(json!({"entities": scene.live_scene_entities().count(), "bodies": visible_bodies, "triangles": visible_triangles.display(),
-        "allBodies": all_bodies, "allTriangles": all_triangles.display(),
+        "allBodies": all_bodies, "allTriangles": all_triangles.display(), "zeroScaleBodies": zero_scale_bodies,
         "geometries": geometry.len(), "visibleGeometries": visible_geometry.len(), "materials": material_ids.len(),
         "visibleMaterials": visible_materials.len(), "textures": textures.len(),
         "colliders": colliders.map_or(0, SceneColliderData::collider_count),
