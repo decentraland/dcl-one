@@ -40,6 +40,14 @@ pub(super) fn write_switches(config: &Config) -> shared::writes::Switches {
 /// at start, so the credits configuration and its key files belong to `serve`'s environment only.
 pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits::Settings> {
     let non_empty = Config::non_empty;
+    if config.shop.shop_slack_mode == "live" {
+        anyhow::ensure!(
+            config.node.eth_network.eq_ignore_ascii_case("mainnet")
+                && config.economy.collections_chain_id == 137
+                && config.economy.names_chain_id == 1,
+            "live Shop alerts require mainnet"
+        );
+    }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
             url: config.shop.credits_feature_flags_url.clone(),
@@ -53,6 +61,20 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
         captcha_secret: non_empty(&config.shop.credits_captcha_secret),
         captcha_verify_url: config.shop.credits_captcha_verify_url.clone(),
+        activity: shop::credits::activity::Settings::load(
+            &config.shop.shop_slack_mode,
+            config.shop.shop_slack_activated_at,
+            config.shop.shop_slack_window_secs,
+            non_empty(&config.shop.shop_slack_sites_origin),
+            non_empty(&config.shop.shop_slack_activity_channel_id),
+            non_empty(&config.shop.shop_slack_ops_channel_id),
+            config.shop.shop_slack_bot_token.as_deref(),
+            [
+                non_empty(&config.content.eth_rpc_url),
+                non_empty(&config.economy.rpc_endpoint_polygon),
+            ],
+            non_empty(&config.shop.credits_manager_contract),
+        )?,
         alerts_slack_webhook: non_empty(&config.shop.credits_alerts_slack_webhook),
         stripe_secret_key: non_empty(&config.shop.stripe_secret_key),
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
@@ -107,10 +129,18 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
         credits_external_call_signer_key: non_empty(&config.shop.credits_external_call_signer_key),
+        name_route_recovery: non_empty(&config.shop.credits_name_route_recovery),
+        name_route_across_api_url: config.shop.credits_name_route_across_api_url.clone(),
+        name_route_across_integrator_id: config
+            .shop
+            .credits_name_route_across_integrator_id
+            .clone(),
+        name_route_max_overhead_mana: config.shop.credits_name_route_max_overhead_mana,
+        name_route_rate_tolerance_bps: config.shop.credits_name_route_rate_tolerance_bps,
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.social.notifications_cdn_url.clone(),
+        notifications_cdn_url: config.stored_notification_icon_base().into(),
     })
     .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
 }
@@ -222,7 +252,7 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
         },
         min_login_days: config.social.referral_min_login_days,
         profile_url: config.social.referral_profile_url.clone(),
-        cdn_url: config.social.notifications_cdn_url.clone(),
+        cdn_url: config.stored_notification_icon_base().into(),
         reward_server_url: config.social.referral_reward_server_url.clone(),
         reward_keys: [
             (
@@ -320,6 +350,24 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
 mod tests {
     use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn notification_writers_keep_local_icons_relative() {
+        use crate::shared::notifications::DEFAULT_CDN_URL;
+
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example.org"),
+        ])
+        .unwrap();
+        assert_eq!(
+            super::credits_settings(&config)
+                .unwrap()
+                .notifications_cdn_url,
+            DEFAULT_CDN_URL
+        );
+        assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
+    }
 
     #[test]
     fn strict_generators_protect_independent_storage_bindings() {
