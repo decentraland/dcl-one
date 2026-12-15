@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { isLfsPointer } from '../../scripts/lfs-pointer.mjs'
 
 test('gliding clips share the same four texture files by scene path and content hash', async (t) => {
   const dir = join('assets', 'animations')
@@ -13,8 +14,7 @@ test('gliding clips share the same four texture files by scene path and content 
   assert.equal(textures.length, 4)
 
   const assets = [...clips, ...textures].map((file) => ({ file, bytes: readFileSync(join(dir, file)) }))
-  const pointer = Buffer.from('version https://git-lfs.github.com/spec/v1')
-  const missing = assets.filter(({ bytes }) => bytes.subarray(0, pointer.length).equals(pointer))
+  const missing = assets.filter(({ bytes }) => isLfsPointer(bytes))
   if (!process.env.CI && missing.length === assets.length) {
     t.diagnostic('Git LFS pointers only. Run with Git LFS assets to check the image references.')
     return
