@@ -13803,7 +13803,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
-      "sha256": "fe3ae3f08b4c860540c33a9656c5b81aa9bbe55cdaa4406d4ce1628b3294412d"
+      "sha256": "90b3ef23c2098ee86f2dd302a0d64b5fa4a09f417ef4da64ce02dd5f3222e14e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
@@ -14139,7 +14139,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionRules.test.ts",
-      "sha256": "3735f1b62062ddaea463132c3b23616aa700df679b6299863e699606d2bacce8"
+      "sha256": "046a9fb9ffea5e13f39d1a4010f4f9e51cef89dddf0fe87232b665ed3befcec4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
@@ -14582,7 +14582,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "ee583041860489d9de40ca6d34cdb409372ffe7bf93ef02bc71666117a81392f"
+      "sha256": "54e32b8605ea76ec00f3accadff400417fb072e63b5673f6eb2d133416158618"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14622,7 +14622,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "d9847682c13e909ce9b9d7e71dcf134130550402a78dec0a25c581ca6e649eee"
+      "sha256": "90c52e4a60f87d5d75aace9b9fb07f27450ba1670e8f4ba38ee8a57aa2ec65f6"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -18246,7 +18246,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
-      "sha256": "26eccbb51e77b92ee7b11185ea3876d4aae3334c891a85f51cfd1c3e53dffc44"
+      "sha256": "1b71d6d2717eda01d8119fe47aa63770b17e6118f81fd8961a8d849ab624d400"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
@@ -18322,7 +18322,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
-      "sha256": "95396c3cb179f6c506509ccbd5a15604132a10e43610eb731370a61ba2b47b34"
+      "sha256": "f978d7a3e2391543a171dbae3223357d8362185c0a6d7c3e354b99a327278caf"
     },
     {
       "path": "library/ui/apps/hud/features/portables/portableToasts.tsx",
@@ -19382,7 +19382,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",
-      "sha256": "1a8a1b20d0d0a0dab2a469400d4a8cb1fe9f8ae31d2ca206d67dd7cd4832803d"
+      "sha256": "04b518b4d3a45279f64c5e7cd2aace349146a6c3e90b8ed4830322d81fde7476"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",
@@ -46914,6 +46914,21 @@
     {
       "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
       "to": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
+      "to": "library/ui/apps/hud/features/portables/PortablesPopover.tsx",
       "kind": "test:runtime"
     },
     {

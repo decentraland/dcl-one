@@ -33,7 +33,8 @@ describe('bridge permission rules', () => {
     api.liveSceneInfo.mockResolvedValue([
       { hash: 'bafkscene', title: 'Plaza', isPortable: false, isSuper: false },
       { hash: 'bafkhud', title: 'HUD', isPortable: true, isSuper: true },
-      { hash: 'bafkjetpack', title: 'Jetpack', isPortable: true, isSuper: false }
+      { hash: 'bafkjetpack', title: 'Jetpack', isPortable: true, isSmartWearable: true, isSuper: false },
+      { hash: 'b64-movement', title: 'Movement', isPortable: true, isSmartWearable: false, isSuper: false }
     ])
   })
 
@@ -46,7 +47,10 @@ describe('bridge permission rules', () => {
         scene: 'bafkscene',
         realm: 'https://realm.example',
         rules: { scene: [deny('Scene:bafkscene')], realm: [deny('Realm:https://realm.example')], global: [deny('Global:')] },
-        portables: [{ scene: 'bafkjetpack', sceneName: 'Jetpack', rules: [deny('Scene:bafkjetpack')] }]
+        portables: [
+          { scene: 'bafkjetpack', sceneName: 'Jetpack', kind: 'smartWearable', rules: [deny('Scene:bafkjetpack')] },
+          { scene: 'b64-movement', sceneName: 'Movement', kind: 'scene', rules: [deny('Scene:b64-movement')] }
+        ]
       }
     ])
   })
@@ -54,7 +58,7 @@ describe('bridge permission rules', () => {
   it('reads no scene rule where the player stands in no scene', async () => {
     const b = bridge()
     await b.receive({ kind: 'getPermissionRules' })
-    expect(b.sent).toMatchObject([{ rules: { scene: [] }, portables: [{ scene: 'bafkjetpack' }] }])
+    expect(b.sent).toMatchObject([{ rules: { scene: [] }, portables: [{ scene: 'bafkjetpack' }, { scene: 'b64-movement' }] }])
   })
 
   it('still answers with the other rules when the live scenes cannot be read', async () => {

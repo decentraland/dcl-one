@@ -19,6 +19,7 @@ import type {
   OutfitsData,
   PlatformBanNotice,
   PortableInfo,
+  PortableInfoKind,
   ReactionData,
   SatelliteView,
   SceneBanNotice,
@@ -1450,6 +1451,7 @@ export interface GetPermissionRulesRequest {
 export interface PortableRules {
   scene: string
   sceneName: string
+  kind: PortableInfoKind
   rules: PermissionRuleItem[]
 }
 

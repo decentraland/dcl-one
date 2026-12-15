@@ -16,6 +16,7 @@ import { showConfirm } from '../../design'
 import { useRailPopover } from '../sidebar/useRailPopover'
 import type { PermissionRuleItem, PermissionRuleLevel } from '@explorer-core/engine/protocol'
 import type { PermissionRules, PermissionSubject, PortablePermissions, TriggeredPermission, VisitAnswer } from '../session/useEngineSession'
+import { KIND_LABEL } from '../portables/PortablesPopover'
 import { describePermission, openPermissionReview } from './PermissionDialog'
 import styles from './PermissionsPopover.module.css'
 import { Button } from '@dcl/one-ui'
@@ -91,7 +92,8 @@ export function PermissionsPopover({
   ): React.JSX.Element | null =>
     items.length === 0 || of == null ? null : (
       <>
-        <div className={styles.section}>{title}</div>
+        {/* the rules for everywhere are a block of their own, not part of the scene's or a portable's */}
+        <div className={scope === 'global' ? styles.title : styles.section}>{title}</div>
         {items.map((r) =>
           row(`${scope}|${r.ty}`, r.ty, hit(r.ty, scope), r.allow, () => {
             const subject: PermissionSubject = { ...of, ty: r.ty, scope, value: r.allow }
@@ -150,9 +152,8 @@ export function PermissionsPopover({
     )
   const scene = rules == null ? null : { sceneName, scene: rules.scene, realm: rules.realm }
   const listed = portables.filter((p) => p.visit.length + p.rules.length + p.inForce.length > 0)
-  // with portables listed, the rules for everywhere come last, under a heading of their own
-  const savedAnswers = stored.scene.length + stored.realm.length > 0 || (stored.global.length > 0 && listed.length === 0)
-  const resettable = visit.length + stored.scene.length + stored.realm.length + stored.global.length > 0 || listed.some((p) => p.visit.length + p.rules.length > 0)
+  const sceneRows = visit.length + stored.scene.length + stored.realm.length
+  const resettable = sceneRows + stored.global.length > 0 || listed.some((p) => p.visit.length + p.rules.length > 0)
   const anyTriggered = triggered.length > 0 || portables.some((p) => p.triggered.length > 0)
 
   return (
@@ -170,29 +171,27 @@ export function PermissionsPopover({
         <div className={styles.empty}>Nothing decided for this scene yet: it asks when it needs a permission.</div>
       ) : null}
       {visitSection(visit, sceneHit)}
-      {savedAnswers && (
-        <>
-          {visit.length > 0 && <div className={styles.divider} />}
-          <div className={styles.title}>SAVED ANSWERS</div>
-        </>
-      )}
-      {ruleSection('This scene', 'scene', stored.scene, scene, sceneHit)}
-      {ruleSection('This realm', 'realm', stored.realm, scene, sceneHit)}
+      {ruleSection('Saved for this scene', 'scene', stored.scene, scene, sceneHit)}
+      {ruleSection('Saved for this realm', 'realm', stored.realm, scene, sceneHit)}
       {listed.map((p, i) => {
         const portable = { sceneName: p.sceneName, scene: p.scene }
         const hit = (ty: string, level: Level): boolean => portableHit(p, ty, level)
         return (
           <Fragment key={p.scene}>
-            {(i > 0 || visit.length > 0 || savedAnswers) && <div className={styles.divider} />}
-            <div className={styles.title}>{p.sceneName}</div>
+            {(i > 0 || sceneRows > 0) && <div className={styles.divider} />}
+            {/* the portable chose its name: the kind keeps it from passing for the scene or a section */}
+            <div className={styles.title}>
+              {KIND_LABEL[p.kind]}
+              {p.sceneName !== '' && `: ${p.sceneName}`}
+            </div>
             {inForceSection(p.inForce, portable, p.rules, 'Click one to choose whether it may do it, from the next time it starts.')}
             {visitSection(p.visit, hit)}
             {ruleSection('Saved answers', 'scene', p.rules, portable, hit)}
           </Fragment>
         )
       })}
-      {listed.length > 0 && stored.global.length > 0 && <div className={styles.divider} />}
-      {ruleSection('Everywhere', 'global', stored.global, scene, (ty, level) => sceneHit(ty, level) || portables.some((p) => portableHit(p, ty, level)))}
+      {sceneRows + listed.length > 0 && stored.global.length > 0 && <div className={styles.divider} />}
+      {ruleSection('Global defaults', 'global', stored.global, scene, (ty, level) => sceneHit(ty, level) || portables.some((p) => portableHit(p, ty, level)))}
       {resettable && (
         <div className={styles.hint}>
           Click one to reset it, then choose again or close.
@@ -213,7 +212,7 @@ export function PermissionsPopover({
           }).then((ok) => ok && resetDefaults())
         }}
       >
-        Reset defaults
+        Reset to defaults
       </Button>
     </div>
   )

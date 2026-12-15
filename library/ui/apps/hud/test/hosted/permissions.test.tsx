@@ -445,7 +445,7 @@ describe("a portable's answers", () => {
   // what a portable's row reviews: no realm
   const ROW: PermissionSubject = { ty: 'OpenUrl', ...JETPACK, scope: 'scene', value: 'Deny' }
   const list = (h: ReturnType<typeof renderSession>, scene?: string): void =>
-    h.driver.emit({ kind: 'permissionRules', scene, realm: REQ.realm, rules: RULES, portables: [{ ...JETPACK, rules: [{ ty: 'OpenUrl', allow: 'Deny' }] }] })
+    h.driver.emit({ kind: 'permissionRules', scene, realm: REQ.realm, rules: RULES, portables: [{ ...JETPACK, kind: 'smartWearable', rules: [{ ty: 'OpenUrl', allow: 'Deny' }] }] })
   const jetpack = (h: ReturnType<typeof renderSession>): ReturnType<typeof h.session>['permissions']['portables'][number] => h.session().permissions.portables[0]
 
   it('are listed under it with what it used and has in force, apart from the scene’s, wherever the player goes', async () => {
@@ -458,6 +458,7 @@ describe("a portable's answers", () => {
     list(h, 'bafkscenehash')
     const listed = {
       ...JETPACK,
+      kind: 'smartWearable',
       rules: [{ ty: 'OpenUrl', allow: 'Deny' }],
       visit: [{ ty: 'ChangeRealm', ...JETPACK, allowed: true }],
       triggered: [{ scene: JETPACK.scene, ty: 'OpenUrl', allowed: false }],
@@ -671,7 +672,7 @@ describe('sidebar permissions button', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
     expect(session.permissions.markSeen).toHaveBeenCalledOnce()
     expect(session.permissions.loadRules).toHaveBeenCalledOnce()
-    expect(screen.getByText('This realm')).toBeInTheDocument()
+    expect(screen.getByText('Saved for this realm')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /open a url in your browser/ }))
     const subject = { ty: 'OpenUrl', sceneName: '', scene: 'bafkscenehash', realm: USED.realm, scope: 'global', value: 'Deny' }
     expect(session.permissions.clearRule).toHaveBeenCalledWith(subject)
@@ -711,7 +712,7 @@ describe('sidebar permissions button', () => {
     const at = (text: string): number => list.indexOf(text)
     expect(at('In force now')).toBeGreaterThan(-1)
     expect(at('In force now')).toBeLessThan(at('This visit'))
-    expect(at('This visit')).toBeLessThan(at('SAVED ANSWERS'))
+    expect(at('This visit')).toBeLessThan(at('Saved for this realm'))
     expect(screen.getByText(/from your next visit/)).toBeInTheDocument()
     const row = screen.getByRole('button', { name: /active$/ })
     expect(row).toHaveAttribute('data-in-force')
@@ -748,8 +749,8 @@ describe('sidebar permissions button', () => {
     const of = { sceneName: 'Jetpack', scene: 'bafkjetpackhash' }
     session.permissions.rules = { scene: 'bafkscenehash', realm: USED.realm, rules: RULES }
     session.permissions.portables = [
-      { ...of, rules: [{ ty: 'Teleport', allow: 'Deny' }], visit: [{ ...of, ty: 'PlayEmote', allowed: true }], triggered: [{ ty: 'Teleport', allowed: false }, { ty: 'OpenUrl', allowed: false }], inForce: ['SetLocomotion'] },
-      { sceneName: 'Quiet', scene: 'bafkquiethash', rules: [], visit: [], triggered: [], inForce: [] }
+      { ...of, kind: 'smartWearable', rules: [{ ty: 'Teleport', allow: 'Deny' }], visit: [{ ...of, ty: 'PlayEmote', allowed: true }], triggered: [{ ty: 'Teleport', allowed: false }, { ty: 'OpenUrl', allowed: false }], inForce: ['SetLocomotion'] },
+      { sceneName: 'Quiet', scene: 'bafkquiethash', kind: 'scene', rules: [], visit: [], triggered: [], inForce: [] }
     ]
     await renderSettled(
       <>
@@ -761,7 +762,7 @@ describe('sidebar permissions button', () => {
     const scopes = (): (string | null | undefined)[] => screen.getAllByRole('radio').map((r) => r.parentElement?.textContent)
     await open()
     const text = screen.getByRole('dialog', { name: 'Scene permissions' }).textContent ?? ''
-    const order = ['This realm', 'Jetpack', 'In force now', 'This visit', 'Saved answers', 'Everywhere'].map((part) => text.indexOf(part))
+    const order = ['Saved for this realm', 'Smart wearable: Jetpack', 'In force now', 'This visit', 'Saved answers', 'Global defaults'].map((part) => text.indexOf(part))
     expect(order).not.toContain(-1)
     expect(order).toEqual([...order].sort((a, b) => a - b))
     // a portable with nothing to list has no heading
@@ -797,7 +798,7 @@ describe('sidebar permissions button', () => {
   it('shows the rules for everywhere where the player stands in no scene; a row offers no scope that needs one', async () => {
     const session = fakeSession()
     session.permissions.rules = { realm: USED.realm, rules: { scene: [], realm: [], global: RULES.global } }
-    session.permissions.portables = [{ sceneName: 'Jetpack', scene: 'bafkjetpackhash', rules: [], visit: [], triggered: [{ ty: 'OpenUrl', allowed: false }], inForce: [] }]
+    session.permissions.portables = [{ sceneName: 'Jetpack', scene: 'bafkjetpackhash', kind: 'smartWearable', rules: [], visit: [], triggered: [{ ty: 'OpenUrl', allowed: false }], inForce: [] }]
     await renderSettled(
       <>
         <Sidebar session={session} />
@@ -813,10 +814,23 @@ describe('sidebar permissions button', () => {
     expect(session.permissions.setRule).toHaveBeenCalledWith({ ty: 'OpenUrl', sceneName: '', realm: USED.realm, scope: 'global', value: 'Deny' }, true, 'global')
   })
 
+  it('names the kind of a portable in its heading, whatever it calls itself', async () => {
+    const session = fakeSession()
+    const row = { rules: [{ ty: 'OpenUrl', allow: 'Deny' as const }], visit: [], triggered: [], inForce: [] }
+    session.permissions.portables = [
+      { ...row, scene: 'bafkposerhash', sceneName: 'SCENE PERMISSIONS', kind: 'smartWearable' },
+      { ...row, scene: 'bafkunnamedhash', sceneName: '', kind: 'scene' }
+    ]
+    await renderSettled(<Sidebar session={session} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
+    expect(screen.getByText('Smart wearable: SCENE PERMISSIONS')).toBeInTheDocument()
+    expect(screen.getByText('Portable experience')).toBeInTheDocument()
+  })
+
   it("a portable's use points at the global rule, past a realm rule that does not apply to it", async () => {
     const session = fakeSession()
     session.permissions.rules = { scene: 'bafkscenehash', realm: USED.realm, rules: { scene: [], realm: [{ ty: 'OpenUrl', allow: 'Allow' }], global: RULES.global } }
-    session.permissions.portables = [{ sceneName: 'Jetpack', scene: 'bafkjetpackhash', rules: [], visit: [], triggered: [{ ty: 'OpenUrl', allowed: false }], inForce: [] }]
+    session.permissions.portables = [{ sceneName: 'Jetpack', scene: 'bafkjetpackhash', kind: 'smartWearable', rules: [], visit: [], triggered: [{ ty: 'OpenUrl', allowed: false }], inForce: [] }]
     await renderSettled(<Sidebar session={session} />)
     await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
     const rows = screen.getAllByRole('button', { name: /open a url/ }).map((b) => [b.textContent, b.hasAttribute('data-hit')])
@@ -867,7 +881,7 @@ describe('sidebar permissions button', () => {
     expect(screen.queryByRole('dialog', { name: 'Scene permissions' })).toBeNull()
   })
 
-  it('Reset defaults asks first, then resets', async () => {
+  it('Reset to defaults asks first, then resets', async () => {
     const session = fakeSession()
     await renderSettled(
       <>
@@ -876,7 +890,7 @@ describe('sidebar permissions button', () => {
       </>
     )
     await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Reset defaults' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }))
     expect(session.permissions.resetDefaults).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
     expect(session.permissions.resetDefaults).toHaveBeenCalledOnce()

@@ -145,7 +145,12 @@ export function registerPermissions(ctx: Ctx): void {
       Promise.all(
         live
           .filter((s) => s.isPortable && !s.isSuper)
-          .map(async (s) => ({ scene: s.hash, sceneName: s.title, rules: await at('Scene', s.hash) }))
+          .map(async (s) => ({
+            scene: s.hash,
+            sceneName: s.title,
+            kind: s.isSmartWearable ? ('smartWearable' as const) : ('scene' as const),
+            rules: await at('Scene', s.hash)
+          }))
       )
     ])
     ctx.send({ kind: 'permissionRules', scene: msg.scene, realm, rules: { scene, realm: realmRules, global }, portables })

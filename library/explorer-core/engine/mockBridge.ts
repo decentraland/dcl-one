@@ -1671,8 +1671,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         portables:
           new URLSearchParams(location.search).get('mockportables') === '1'
             ? [
-                { scene: 'bafkmockjetpack-sw-male', sceneName: 'Jetpack', rules: [{ ty: 'OpenUrl', allow: 'Deny' }] },
-                { scene: 'b64-mockmovement', sceneName: 'Movement scene', rules: [{ ty: 'SendLocalFilePaths', allow: 'Allow' }] }
+                { scene: 'bafkmockjetpack-sw-male', sceneName: 'Jetpack', kind: 'smartWearable', rules: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+                { scene: 'b64-mockmovement', sceneName: 'Movement scene', kind: 'scene', rules: [{ ty: 'SendLocalFilePaths', allow: 'Allow' }] }
               ]
             : []
       })
