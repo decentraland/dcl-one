@@ -18025,7 +18025,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapCanvas.tsx",
-      "sha256": "2506f15cee652c0f09513f753c3e3146ce8d87b074dcfd2ebc2e97c03e743c46"
+      "sha256": "6ce0dd705b3ea636060a3d4605e11e3e9ee11745cd923d33e63cf29289764ba8"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapChrome.module.css",
@@ -18061,7 +18061,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/mapArt.ts",
-      "sha256": "964707b0763c2b9f2934fdf4bb358c532d52e13b6bc90e9c3fe8e733ae13c2a5"
+      "sha256": "24205c8de5d46c10011051fddbd5f7ac49a0a4ef19a1184280fa03e058bec36c"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
