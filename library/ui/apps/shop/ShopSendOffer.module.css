@@ -30,6 +30,18 @@
     align-items: start;
   }
 
+  .price {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-8);
+  }
+
+  .usd {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
   .sent {
     display: flex;
     flex-direction: column;

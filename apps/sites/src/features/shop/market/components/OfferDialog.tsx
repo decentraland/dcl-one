@@ -9,12 +9,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
 
-import { Alert, Button, ShopManaAmount, ShopSendOffer, type RarityTagRarity, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type RarityTagRarity, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
 import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
-import type { ManaWei } from "@shop/model/money";
+import { centsFromCredits, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
 import type { WalletGuidance } from "@shop/model/settlement";
@@ -23,6 +23,7 @@ import { shopPath } from "@shop/route-pages";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { fetchBidsByAsset } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { useManaRate } from "../../credits/hooks";
 import ManaGuidance from "../../wallet/ManaGuidance";
 import { parseManaInput, readManaBalance } from "../lib/mana";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
@@ -48,8 +49,8 @@ export type BidSubject = {
   rarity?: string | null;
   /** The item's creator, for the card's creator line. */
   creator?: string | null;
-  /** What the item or token sells for now in MANA, when it is on sale: the card's price, beside the offer. */
-  price?: ManaWei | null;
+  /** What the item or token sells for now, when it is on sale: the card's price, beside the offer. */
+  price?: OfferPrice | null;
 };
 
 /** The next local day: an offer lasts until its date starts, so today's has already begun. */
@@ -58,9 +59,27 @@ function tomorrow(ms: number): number {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
 }
 
-/** An item's MANA price while it is on sale, or none. */
-export function itemManaPrice(item: Pick<CatalogItem, "isOnSale" | "price">): ManaWei | null {
-  return item.isOnSale && /^\d+$/.test(item.price ?? "") && item.price !== "0" ? (BigInt(item.price) as ManaWei) : null;
+/** A price in what it is sold for: an item's in Credits, a token's resale in MANA. */
+export type OfferPrice = { kind: "credits"; credits: number } | { kind: "mana"; wei: ManaWei };
+
+/**
+ * An item's price in Credits while it is on sale, or none. Never its `price`: that is MANA for some items and dollars for
+ * those priced in Credits, and the row doesn't say which.
+ */
+export function itemPrice(item: Pick<CatalogItem, "isOnSale"> & { priceCredits?: number }): OfferPrice | null {
+  return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
+}
+
+/** Credits in dollars, which is exact: one is ten cents. */
+function creditsInUsd(credits: number): string | undefined {
+  const cents = centsFromCredits(credits);
+  return cents === null ? undefined : formatUsd(cents);
+}
+
+/** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
+function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): string | undefined {
+  const cents = wei !== null && rate ? manaUsdCentsCeil(wei, rate) : null;
+  return cents === null ? undefined : `≈ ${formatUsd(cents)}`;
 }
 
 /** The rarity the card has a colour for, or none. */
@@ -122,6 +141,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   };
   const balance = useQuery({ ...balanceRead, enabled: signs && !!account, staleTime: 30_000 });
   const creator = useProfile(subject.creator ?? null);
+  const rate = useManaRate().data;
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
@@ -193,6 +213,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 kind: "form",
                 network: manaNetwork(chainId),
                 price,
+                priceInUsd: manaInUsd(amount, rate),
                 // Kept as typed: dropping a character could turn one amount into another ("2,5" into 25).
                 onPrice: setPrice,
                 priceError: short ? "You don't have enough MANA." : invalidPrice ? "Enter a MANA amount, with a point for decimals, such as 2.5." : undefined,
@@ -245,7 +266,11 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         image: subject.image,
         rarity: cardRarity(subject.rarity),
         creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
-        price: subject.price ? <ShopManaAmount wei={subject.price} chainId={chainId} size={20} /> : undefined,
+        ...(subject.price?.kind === "credits"
+          ? { price: <ShopCreditsAmount credits={subject.price.credits} size={20} />, priceInUsd: creditsInUsd(subject.price.credits) }
+          : subject.price
+            ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} />, priceInUsd: manaInUsd(subject.price.wei, rate) }
+            : {}),
       }}
       step={step}
       balance={signs && balance.isSuccess ? <ShopManaAmount wei={balance.data} chainId={chainId} /> : undefined}

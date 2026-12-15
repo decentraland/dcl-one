@@ -30,6 +30,8 @@ export type ShopSendOfferItem = {
   creator?: { name: string; picture?: string }
   /** The item's price when it has one, such as a Credits or MANA amount; none for a token that isn't for sale. */
   price?: ReactNode
+  /** The same price in dollars, after it, such as "$5.00": an offer is in MANA and the price may be in Credits. */
+  priceInUsd?: string
 }
 
 export type ShopSendOfferStep =
@@ -41,6 +43,8 @@ export type ShopSendOfferStep =
       price: string
       onPrice: (value: string) => void
       priceError?: string
+      /** What the typed MANA is worth, at the end of the field, such as "≈ $47.30"; left out while it can't be told. */
+      priceInUsd?: string
       /** `YYYY-MM-DD`, as a date field takes it. */
       expiresAt: string
       /** The first day the expiration may be, `YYYY-MM-DD`. */
@@ -138,7 +142,15 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 }
               : undefined
           }
-          price={item.price ?? null}
+          price={
+            item.price && item.priceInUsd ? (
+              <span className={styles.price}>
+                {item.price} <span className={styles.usd}>{item.priceInUsd}</span>
+              </span>
+            ) : (
+              (item.price ?? null)
+            )
+          }
         />
         {step.kind === 'form' ? (
           <form
@@ -158,6 +170,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 placeholder="0"
                 leadingIcon={<ShopManaMark network={step.network} size={16} tip={false} />}
                 error={step.priceError}
+                suffix={step.priceInUsd}
                 disabled={busy}
                 onChange={(event) => step.onPrice(event.target.value)}
               />

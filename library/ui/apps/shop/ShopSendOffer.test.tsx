@@ -64,6 +64,14 @@ describe('when the offer dialog shows its form', () => {
     expect(step.onSend).not.toHaveBeenCalled()
   })
 
+  it('should say in dollars what the item costs and what the typed MANA is worth', () => {
+    const { rerender } = render(<ShopSendOffer item={{ ...ITEM, price: '50 Credits', priceInUsd: '$5.00' }} step={form({ price: '100', priceInUsd: '≈ $4.73' })} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).toHaveTextContent('50 Credits $5.00')
+    expect(screen.getByLabelText('Price')).toHaveAccessibleDescription('≈ $4.73')
+    rerender(<ShopSendOffer item={{ ...ITEM, price: '50 Credits' }} step={form({ price: '100' })} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).not.toHaveTextContent('$')
+  })
+
   it('should show a price error on its field', () => {
     render(<ShopSendOffer item={ITEM} step={form({ price: '5000', priceError: "You don't have enough MANA." })} onClose={() => {}} />)
     expect(screen.getByLabelText('Price')).toHaveAccessibleDescription(expect.stringContaining("You don't have enough MANA."))

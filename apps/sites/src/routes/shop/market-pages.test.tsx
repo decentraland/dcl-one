@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
-import { BOOK } from "@shop/payment/fixtures";
+import { BOOK, RATE } from "@shop/payment/fixtures";
+import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
 import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
@@ -896,6 +897,46 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(screen.getByLabelText("Price")).toHaveValue("");
     m.untouched();
     expect([...m.wallet.signed, ...other.signed]).toHaveLength(0);
+  });
+
+  describe("in dollars", () => {
+    const creditsItem: FakeRoute = {
+      method: "GET",
+      path: /^\/v3\/catalog\/items$/,
+      // A Credits price: `price` is five dollars in wei, not five MANA.
+      reply: () => ({ body: { data: [{ ...catalogued, isOnSale: true, price: "5000000000000000000", priceCredits: 50 }], total: 1 } }),
+    };
+    const dialog = () => screen.getByRole("dialog", { name: "Make an offer" });
+
+    it("shows an item priced in Credits in Credits, never its dollars as MANA", async () => {
+      mount({ path: `${ITEM}/bid`, items: creditsItem });
+      await screen.findByLabelText("Price");
+      expect(dialog()).toHaveTextContent(/50\s*Credits\s*\$5\.00/);
+      expect(dialog()).not.toHaveTextContent(/\b5\s*MANA/);
+    });
+
+    it("says what the typed MANA is worth at the marketplace's rate, as it is typed", async () => {
+      const m = mount({ path: `${ITEM}/bid`, items: creditsItem });
+      const field = await screen.findByLabelText("Price");
+      act(() => void m.client.setQueryData(manaRateQueryOptions().queryKey, RATE));
+      expect(field).not.toHaveAccessibleDescription(/\$/);
+      await type("10");
+      expect(field).toHaveAccessibleDescription("≈ $5.00");
+      await type("2.5");
+      expect(field).toHaveAccessibleDescription("≈ $1.25");
+      await type("2,5");
+      expect(field).not.toHaveAccessibleDescription(/\$/);
+    });
+
+    it("takes the offer without it while the rate can't be read", async () => {
+      const m = mount();
+      await type("2.5");
+      await waitFor(() => expect(send()).toBeEnabled());
+      expect(screen.getByLabelText("Price")).not.toHaveAccessibleDescription(/\$/);
+      fireEvent.click(send());
+      expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+      expect(m.posted).toHaveLength(1);
+    });
   });
 
   it("keeps a cleared date empty, asks for one, and takes the first day that is still ahead", async () => {
