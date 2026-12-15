@@ -58,13 +58,13 @@ const clamp = (value: number, max: number) => (Number.isFinite(value) ? Math.min
  */
 export function ProgressBar(props: ProgressBarProps) {
   if (props.indeterminate) {
-    const { indeterminate: _indeterminate, size = 'md', className, ...rest } = props
+    const { indeterminate, size = 'md', className, ...rest } = props
     return (
       <div
         {...rest}
         role="progressbar"
         data-size={size === 'sm' ? 'sm' : undefined}
-        data-indeterminate=""
+        data-indeterminate={indeterminate ? '' : undefined}
         className={[styles.root, className].filter(Boolean).join(' ')}
       >
         <span className={styles.track}>
@@ -74,7 +74,7 @@ export function ProgressBar(props: ProgressBarProps) {
     )
   }
   const {
-    indeterminate: _indeterminate,
+    indeterminate,
     value,
     max = 100,
     fraction,
@@ -97,6 +97,7 @@ export function ProgressBar(props: ProgressBarProps) {
       aria-valuemax={top}
       aria-valuenow={now}
       data-size={size === 'sm' ? 'sm' : undefined}
+      data-indeterminate={indeterminate ? '' : undefined}
       className={[styles.root, className].filter(Boolean).join(' ')}
       style={{ ...style, '--progress-bar-share': `${share * 100}%` } as CSSProperties}
     >
