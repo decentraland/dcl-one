@@ -331,9 +331,13 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   // The day that takes the calendar's Tab stop, and whether the next render moves the keyboard focus to it.
   const [active, setActive] = useState(() => clamp(opening, min, max))
   const calendar = useRef<HTMLDivElement>(null)
+  const previousButton = useRef<HTMLButtonElement>(null)
+  const nextButton = useRef<HTMLButtonElement>(null)
   const focusActive = useRef(false)
   const footer = useRef<HTMLDivElement>(null)
   const customButton = useRef<HTMLButtonElement>(null)
+  const isFirst = (visible: string) => Boolean(min && visible <= moveMonth(min, 0))
+  const isLast = (visible: string) => Boolean(max && visible >= moveMonth(max, 0))
   // A resize across the two layouts keeps the day or the control that has the focus, and the month it is in. The days
   // of the second column change place, so a focused day becomes the active one and takes the focus again.
   const [laidOutCompact, setLaidOutCompact] = useState(compact)
@@ -346,18 +350,25 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
       setActive(day)
       focusActive.current = true
     }
+    let shown = month
     if (compact && (inCalendar || footer.current?.contains(focused))) {
       // The calendar stays, as if Custom were chosen: on its second month when the active day is there, unless the focus
       // is on a select, which names the first one.
       setCustom(true)
       const kept = day ?? active
       const inSecondMonth = kept > lastDay(month) && kept <= lastDay(moveMonth(month, 1))
-      if (inSecondMonth && !(focused instanceof HTMLSelectElement)) setMonth(moveMonth(kept, 0))
+      if (inSecondMonth && !(focused instanceof HTMLSelectElement)) shown = moveMonth(kept, 0)
     }
     // Widened while Custom has the focus: Custom goes, and the calendar's active day takes the focus.
     if (!compact && focused != null && focused === customButton.current) focusActive.current = true
     // Widened on the last month: it moves to the second column, so the calendar never opens past `max`.
-    if (!compact && max && month > firstMonth(max, false, min, max)) setMonth(firstMonth(max, false, min, max))
+    if (!compact && max && month > firstMonth(max, false, min, max)) shown = firstMonth(max, false, min, max)
+    if (shown !== month) setMonth(shown)
+    // An arrow with nowhere left to go is disabled, which would drop its focus out of the dropdown: the active day takes it.
+    const stuck =
+      (focused === previousButton.current && isFirst(shown)) ||
+      (focused === nextButton.current && isLast(compact ? shown : moveMonth(shown, 1)))
+    if (inCalendar && stuck) focusActive.current = true
   }
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
@@ -449,10 +460,10 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
         <>
           <div ref={calendar} className={styles.calendar} onKeyDown={moveFocus}>
             <span id={hint} hidden>{labels.keyboardHint ?? defaults.keyboardHint}</span>
-            <button type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={Boolean(min && month <= moveMonth(min, 0))} onClick={() => setMonth(moveMonth(month, -1))}>‹</button>
+            <button ref={previousButton} type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={isFirst(month)} onClick={() => setMonth(moveMonth(month, -1))}>‹</button>
             <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} selects={selects} onPick={pick} />
             {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />}
-            <button type="button" className={styles.next} aria-label={labels.nextMonth} disabled={Boolean(max && lastVisible >= moveMonth(max, 0))} onClick={() => setMonth(next)}>›</button>
+            <button ref={nextButton} type="button" className={styles.next} aria-label={labels.nextMonth} disabled={isLast(lastVisible)} onClick={() => setMonth(next)}>›</button>
           </div>
           <div ref={footer} className={styles.footer}>
             {single ? (

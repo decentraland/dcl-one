@@ -5,10 +5,10 @@ import { productionBrowser } from './production-browser.helpers'
 
 const b = productionBrowser('test/consumer/date-range-dropdown-browser.tsx')
 
-async function open(width: number, align: string) {
+async function open(width: number, align: string, extra = '') {
   await resize(width)
   const errorStart = b.session.runtimeErrors.length
-  await b.session.navigate(`${b.origin}?align=${align}`)
+  await b.session.navigate(`${b.origin}?align=${align}${extra}`)
   await waitForFixture(
     'Date range dropdown',
     () => b.evaluate<boolean>('Boolean(document.querySelector("button[aria-expanded]"))'),
@@ -146,3 +146,65 @@ describe('when the date range dropdown opens', () => {
     expect(await b.evaluate('document.activeElement.getAttribute("aria-expanded")')).toBe('false')
   })
 })
+
+describe.each(['text', 'select'])(
+  'when the picker widens with the focus on an arrow, its month named by %s',
+  (months) => {
+    afterEach(async () => {
+      await b.session.send('Emulation.clearDeviceMetricsOverride')
+    })
+
+    const arrow = (name: string) => `document.querySelector('button[aria-label="${name}"]')`
+    const focused = () =>
+      b.evaluate<{ inside: boolean; name: string | null; tabIndex: number; disabled: boolean }>(`
+      (() => {
+        const focus = document.activeElement
+        return {
+          inside: Boolean(document.querySelector('[role="dialog"]')?.contains(focus)),
+          name: focus.getAttribute('aria-label'),
+          tabIndex: focus.tabIndex,
+          disabled: Boolean(focus.disabled)
+        }
+      })()
+    `)
+
+    async function escape() {
+      await press('Escape', 'Escape', 27)
+      await frames()
+      return b.evaluate<string | null>('document.activeElement.getAttribute("aria-expanded")')
+    }
+
+    it.each([
+      { name: 'Previous month', from: 'October', steps: 0, day: 'Monday, October 26, 2026' },
+      { name: 'Next month', from: 'September', steps: 1, day: 'Monday, October 26, 2026' }
+    ])(
+      'should pass the focus of $name, disabled from $from on, to the active day',
+      async ({ name, steps, day }) => {
+        await open(390, 'start', `&months=${months}`)
+        for (let step = 0; step < steps; step++)
+          await b.evaluate(`${arrow('Previous month')}.click()`)
+        await frames()
+        await b.evaluate(`${arrow(name)}.focus()`)
+        expect(await focused()).toMatchObject({ name, disabled: false })
+        await resize(1440)
+        await frames()
+        expect(await b.evaluate<boolean>(`${arrow(name)}.disabled`)).toBe(true)
+        expect(await focused()).toEqual({ inside: true, name: day, tabIndex: 0, disabled: false })
+        expect(await escape()).toBe('false')
+      }
+    )
+
+    it('should leave the focus on an arrow that still has a month to go to', async () => {
+      await open(390, 'start', `&months=${months}&min=2026-01-01`)
+      await b.evaluate(`${arrow('Previous month')}.focus()`)
+      await resize(1440)
+      await frames()
+      expect(await focused()).toMatchObject({
+        inside: true,
+        name: 'Previous month',
+        disabled: false
+      })
+      expect(await escape()).toBe('false')
+    })
+  }
+)
