@@ -1,4 +1,4 @@
-name: Profile images / Images
+name: Avatar renderer / Images
 # The profile-images worker's image (infra/containers/profile-images.nix): `catalyst profile-images`
 # with the engine's avatar renderer under lavapipe. Built, tested and published for linux/arm64 only:
 # the cluster that runs it has ARM64 nodes alone, and the renderer is a cold Explorer build (about
