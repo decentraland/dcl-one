@@ -186,8 +186,8 @@ function isJunkContactName(name?: string | null): boolean {
 }
 
 /** Test deploys, auto roads, "Empty" scenes and placeholder covers — hidden like decentraland.org/places does. A
- *  World's empty-looking entry is hidden only on a known count: an unknown one (`null`) neither shows a placeholder
- *  World nor hides a World that may have players. */
+ *  World's empty-looking entry is hidden only on a known count: an unknown one (`null`) keeps the World listed,
+ *  because it may have players. */
 export function isHiddenPlace(p: DiscoverPlace): boolean {
   const players = placePlayers(p)
   const title = (p.title ?? '').trim().toLowerCase()

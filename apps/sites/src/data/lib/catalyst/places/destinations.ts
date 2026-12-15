@@ -51,8 +51,8 @@ export async function fetchDestinations(params: DestinationParams = {}, options:
 }
 
 /** Hide unfinished catalogue entries on the default public view; explicit searches and personal views keep their matches.
-    A World's empty-looking entry is hidden only on a known count: an unknown count (`null`) neither shows a placeholder
-    World nor hides a World that may have players. */
+    A World's empty-looking entry is hidden only on a known count: an unknown count (`null`) keeps the World in the grid,
+    because it may have players. */
 export function hiddenFromBrowse(place: Place): boolean {
   const title = place.title?.trim().toLowerCase() ?? "";
   if (title === "empty" || title.includes("interactive-text")) return true;

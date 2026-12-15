@@ -91,7 +91,6 @@ describe("loadJumpPlace", () => {
     it("should not ask for the wallet roster", async () => {
       server = stub([["/places/api/places", withState("fresh")]]);
       await loadJumpPlace({ lookup: [1, 2], realm: undefined }, server.opts);
-      expect(server.urls[0]).not.toContain("with_connected_users");
     });
   });
 

@@ -117,7 +117,7 @@ describe('place detail', () => {
   it('shows no number when the signed read fails and the list row could not count', async () => {
     const session = fakeSession()
     vi.mocked(session.places.readSigned).mockResolvedValue(null)
-    show(session, { ...PLAZA, connected_addresses: null, user_count: 0 })
+    show(session, { ...PLAZA, connected_addresses: null, user_count: 4 })
     const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
     await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
     expect(detail.queryByLabelText(/online$/)).toBeNull()

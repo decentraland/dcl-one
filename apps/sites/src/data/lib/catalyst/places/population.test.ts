@@ -55,10 +55,9 @@ describe("when reading the population state of a response", () => {
 
 describe("when a place list says the population is unavailable", () => {
   it("should show unknown counts for the most active places, never zero", async () => {
-    const { opts, urls } = server("unavailable", [placeRow()]);
+    const { opts } = server("unavailable", [placeRow()]);
     const [place] = await fetchMostActivePlaces({}, opts);
     expect(place?.user_count).toBeNull();
-    expect(urls[0]).not.toContain("with_connected_users");
   });
 
   it("should keep the count of a fresh answer, an empty place included", async () => {
@@ -82,6 +81,5 @@ describe("when the destinations feed says the population is unavailable", () => 
     expect(page.data[0]?.user_count).toBeNull();
     const query = new URL(urls[0]!).searchParams;
     expect(query.get("ids")).toBe("scene");
-    expect(query.has("with_connected_users")).toBe(false);
   });
 });

@@ -58,7 +58,9 @@ export async function loadJumpPlace(
     const world = await getJSONWithState(WORLDS, { ...opts, query: { names } })
       .then((raw) => parseWorlds(raw)[0] ?? null)
       .catch(() => null);
-    return world?.user_count != null ? { ...scene, user_count: world.user_count } : scene;
+    // The World's own count replaces the scene's only when the scene's was a reading too: two answers of different
+    // states never mix.
+    return world?.user_count != null && scene.user_count !== null ? { ...scene, user_count: world.user_count } : scene;
   }
   return parsePlaces(await getJSONWithState(PLACES, { ...opts, query: { positions } }))[0] ?? null;
 }

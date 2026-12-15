@@ -13643,7 +13643,7 @@
   "controls": [
     {
       "path": "library/shop/tsconfig.json",
-      "sha256": "5a90bc969bed30e06eb36bead25f5110ba5fdc3bf0638020ca29ef216e0bbce0"
+      "sha256": "60f682754d7a131ecdaa5e91323b699e5335c4826b533c5ec4061b00e85675ff"
     },
     {
       "path": "library/ui/foundations/typography/font-source.json",
@@ -13659,7 +13659,7 @@
     },
     {
       "path": "library/web-core/tsconfig.json",
-      "sha256": "81fd8a608e6006d3fdf27eb4d8897d704c448d2d2886c450a69c4e51d7aeae49"
+      "sha256": "17d16cafc1011234e498ddb138e1e8e597440ee2e4e324fa969d5ee6a397cbdc"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
@@ -14922,11 +14922,11 @@
     },
     {
       "path": "library/explorer-core/features/places/placesApi.ts",
-      "sha256": "d2d1efc4fe9c45d3e0b8fe62ef5d80578ffcca298de40f547f9a09144cdd5bbe"
+      "sha256": "d5e0eb2d6a6aa2d99a99c3679e5a332c37a0cc62b2515e77897bd90cfa4b67cc"
     },
     {
       "path": "library/explorer-core/features/places/population.ts",
-      "sha256": "7b99e130cf81d0ad832709e73bf7c770a1368618275f80b4779f0901463b5b39"
+      "sha256": "0c2c118eb004befb39caa25bdd0f1a5f694efa4c482bfef0c4c35249a521f3f9"
     },
     {
       "path": "library/explorer-core/features/pointer/cursorStore.ts",
@@ -18098,7 +18098,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
-      "sha256": "d415d5ef20836bdfcffee2a8d3eb718ba0758fb742eacc86840aa53662155acd"
+      "sha256": "c2c67c5b81a17acab2fab54a481e54144cdc161d2ca95b50ee333a178b1f9dd0"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
@@ -19382,7 +19382,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
-      "sha256": "232189f3d5fb924ae1b4a17c7db97c1c57eefa543900fb0114512f8aa8722e5f"
+      "sha256": "632b848d9671886731df8f08b690c64cf76027a282de155033e830bff394fc86"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesBrowser.signedIn.test.tsx",
@@ -19546,7 +19546,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
-      "sha256": "404aa761be6de2aa69afa778f5b8298e45a83070921dd75a7506111d4f2556bf"
+      "sha256": "b2ca044522ed6f99d6e2dd33476694cc796ebca19128ab1ee8825b2f612b4471"
     },
     {
       "path": "library/ui/apps/hud/test/mapEventInfo.test.tsx",

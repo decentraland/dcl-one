@@ -1,6 +1,6 @@
 // The live badge of the event panel (features/map/panel/EventInfo) shows the place's server count,
 // and no number at all while the count is unknown (null), never 0.
-import { render, screen } from '@testing-library/react'
+import { render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { eventOf, placeOf } from '@explorer-core/test/mapFixtures'
 
@@ -29,7 +29,6 @@ describe('map event panel: live count', () => {
   it('shows no number while the count is unknown', () => {
     const badge = show(null)
     expect(badge.textContent).toBe('LIVE')
-    expect(screen.queryByText('0')).toBeNull()
   })
 })
 

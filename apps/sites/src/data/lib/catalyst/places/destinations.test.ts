@@ -29,9 +29,9 @@ describe("when browsing the unified destinations feed", () => {
   });
 
   it("should scope a detail lookup to the requested id and include its running event", async () => {
-    vi.mocked(getJSON).mockResolvedValueOnce({ ok: true, data: [{ ...row, live: true, live_event_name: "Encore" }], total: 1 });
+    vi.mocked(getJSONWithState).mockResolvedValueOnce(read({ ok: true, data: [{ ...row, live: true, live_event_name: "Encore" }], total: 1 }));
     const result = await fetchDestinations({ ids: row.id, limit: 1 });
-    expect(getJSON).toHaveBeenCalledWith("/places/api/destinations", expect.objectContaining({ query: expect.objectContaining({ ids: row.id, limit: 1, with_live_events: true }) }));
+    expect(getJSONWithState).toHaveBeenCalledWith("/places/api/destinations", expect.objectContaining({ query: expect.objectContaining({ ids: row.id, limit: 1, with_live_events: true }) }));
     expect(result.data).toMatchObject([{ id: row.id, live: true, live_event_name: "Encore" }]);
   });
 

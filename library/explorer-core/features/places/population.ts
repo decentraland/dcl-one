@@ -5,7 +5,7 @@
 
 export type PopulationState = 'fresh' | 'stale' | 'unavailable'
 
-export const POPULATION_STATE_HEADER = 'x-population-state'
+const POPULATION_STATE_HEADER = 'x-population-state'
 
 /** The state in a response's headers: a `Headers`, or the plain object a `Headers` becomes once serialized
  *  (the engine's fetch answer). */
