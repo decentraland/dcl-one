@@ -71,6 +71,11 @@ export const REMOTE_FLAG = {
    */
   bevyAvatarPreview: "shop-bevy-avatar-preview",
   /**
+   * The web Shop's switch for the holiday campaign's decorations (the snowflake in the bar, beside Favorites). Off, the
+   * bar has no switch and every visitor gets the decorations, a visitor who turned them off before included.
+   */
+  holidayDecorationsSwitch: "shop-holiday-decorations-switch",
+  /**
    * An email account paying on Ethereum from its own address: its ETH for the network fee and its Ethereum MANA for the
    * price (Sites' features/shop/market/ethereum). It is not the final word: the web Shop offers it only with this on AND
    * a thirdweb in-app session for the signed-in account here (`useEthereumByEmail`), and the in-app wallet's sender reads

@@ -1,12 +1,18 @@
+/* Figma NotificationsPanel product=web: 420px wide, hugging its content; bg/surface-overlay with elevation/overlay (a
+   0 4px 16px black-50 shadow and a 25px background blur), a 0.5px border/strong border, radius/md, 12px above the
+   header and 24px below the list. */
 .dialog {
   width: min(26.25rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   box-sizing: border-box;
-  padding: 0;
+  padding: var(--dcl-space-12) 0 var(--dcl-space-24);
   overflow: hidden;
-  border: 1px solid var(--dcl-border-default);
-  border-radius: var(--dcl-radius-lg);
+  border: 0.5px solid var(--dcl-border-strong);
+  border-radius: var(--dcl-radius-md);
   background: var(--dcl-bg-surface-overlay);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--dcl-neutrals-black) 50%, transparent);
+  -webkit-backdrop-filter: blur(12.5px);
+  backdrop-filter: blur(12.5px);
   color: var(--dcl-text-primary);
   font-family: Inter, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -19,41 +25,30 @@
 .dialog::backdrop {
   background: var(--dcl-bg-backdrop);
 }
-.empty h3 {
-  font-size: var(--dcl-font-size-body-lg);
-  line-height: 1.25;
-  margin: 0;
-}
-@media (min-width: 768px) {
-  .dialog[data-presentation='popover'] .close:not(:focus-visible) {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-}
+/* The list's EventEntry rows (product=web), 12px apart inside 16px side margins. */
 .list {
   display: grid;
   gap: var(--dcl-space-12);
   margin: 0;
-  padding: var(--dcl-space-16);
+  padding: var(--dcl-space-12) var(--dcl-space-16) 0;
   list-style: none;
 }
+/* A row that is not an event draws EventEntry's product=web look: no background of its own, a Transparencies/White 10
+   hover, radius/md. */
 .dialog .row {
   display: flex;
   align-items: center;
   gap: var(--dcl-space-12);
-  min-height: 88px;
+  min-height: 94px;
   padding: var(--dcl-space-12) var(--dcl-space-16);
   box-sizing: border-box;
-  border-radius: var(--dcl-radius-lg);
+  border-radius: var(--dcl-radius-md);
   color: inherit;
   text-decoration: none;
 }
 a.row:hover,
 a.row:focus-visible {
-  background: var(--dcl-bg-hover);
+  background: var(--dcl-transparencies-white-10);
 }
 .media {
   position: relative;
@@ -61,15 +56,16 @@ a.row:focus-visible {
   width: 50px;
   height: 50px;
 }
+/* The type icon: a 22px badge on the thumbnail's corner, or the whole 48px picture of a notification about the account. */
 .badge {
-  width: 22px;
-  height: 22px;
-}
-.media svg,
-.media .badge {
   position: absolute;
   right: 0;
   bottom: 0;
+}
+.typeIcon {
+  position: absolute;
+  top: 1px;
+  left: 1px;
 }
 .thumbnail {
   width: 48px;
@@ -79,50 +75,74 @@ a.row:focus-visible {
   border-radius: var(--dcl-radius-full);
 }
 .copy {
-  display: grid;
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: var(--dcl-space-4);
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: var(--dcl-font-size-body-sm);
-  line-height: 1.4;
 }
-.copy strong {
-  font-size: var(--dcl-font-size-body-md);
+.title {
+  composes: text626f64792f6d642d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
 }
-.copy small {
+.description {
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  line-height: 20px;
+}
+.time {
+  composes: text626f64792f7873 from '../../../foundations/typography/text-styles.module.css';
   color: var(--dcl-text-secondary);
 }
-.dialog[data-presentation='popover'] .list small {
-  color: var(--dcl-text-primary);
-}
+/* state=empty: the illustration, a heading/4 title and a body/md message whose link is action/primary. */
 .empty {
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: var(--dcl-space-12);
-  min-height: 344px;
-  padding: var(--dcl-space-16);
+  gap: var(--dcl-space-16);
+  padding: var(--dcl-space-48) var(--dcl-space-16) var(--dcl-space-24);
   box-sizing: border-box;
   text-align: center;
 }
-.empty p {
+.emptyTitle {
+  composes: text68656164696e672f34 from '../../../foundations/typography/text-styles.module.css';
   margin: 0;
-  color: var(--dcl-text-secondary);
 }
-.empty a {
+.emptyMessage {
+  composes: text626f64792f6d64 from '../../../foundations/typography/text-styles.module.css';
+  margin: 0;
+  color: var(--dcl-neutrals-gray);
+}
+.emptyMessage a {
   color: var(--dcl-action-primary);
-  font-weight: bold;
+  font-weight: 600;
+  text-decoration: underline;
 }
 .status {
   margin: var(--dcl-space-16);
 }
+/* Anchored under the bell, 420px wide, at most 600px tall and inside the viewport. */
 .dialog[data-presentation='popover'] {
   position: absolute;
   inset: calc(100% + var(--dcl-space-16)) 0 auto auto;
   z-index: 2;
-  max-height: min(30rem, 65dvh);
+  max-height: min(600px, calc(100dvh - 120px));
   margin: 0;
-  box-shadow: 0 var(--dcl-space-8) var(--dcl-space-24) var(--dcl-transparencies-black-40);
+}
+/* The timestamps keep body text contrast over a busy page under the translucent panel. */
+.dialog[data-presentation='popover'] .list small {
+  color: var(--dcl-text-primary);
+}
+
+/* From 768px the close stays out of sight until it takes keyboard focus: the bell, Escape and a press outside close
+   the panel. */
+@media (min-width: 768px) {
+  .dialog[data-presentation='popover'] .close:not(:focus-visible) {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
 }
 
 @media (max-width: 1023px) {
@@ -132,16 +152,8 @@ a.row:focus-visible {
   }
 }
 
-.list li[data-unread] .row::after {
-  display: inline-block;
-  width: var(--dcl-space-8);
-  height: var(--dcl-space-8);
-  flex: none;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-action-primary);
-  content: '';
-}
-
+/* Figma viewport=mobile (390x780: the screen under the 64px bar): below 768px the inbox fills the screen under the
+   navigation bar, square, with its close in view, its list scrolling on its own and its empty message centred. */
 @media (max-width: 767px) {
   .dialog[data-presentation] {
     position: fixed;
@@ -154,11 +166,10 @@ a.row:focus-visible {
     border: 0;
     border-radius: 0;
     padding-bottom: max(var(--dcl-space-24), env(safe-area-inset-bottom));
-    -webkit-backdrop-filter: blur(12.5px);
-    backdrop-filter: blur(12.5px);
   }
-  .dialog .close {
-    background: var(--dcl-transparencies-black-40);
+  /* The bar stays in view above the inbox: no backdrop over it. */
+  .dialog[data-presentation='popover']::backdrop {
+    background: transparent;
   }
   .dialog [role='region'] {
     overscroll-behavior: contain;
@@ -166,4 +177,14 @@ a.row:focus-visible {
   .empty {
     min-height: 100%;
   }
+}
+
+.list li[data-unread] .row::after {
+  display: inline-block;
+  width: var(--dcl-space-8);
+  height: var(--dcl-space-8);
+  flex: none;
+  border-radius: var(--dcl-radius-full);
+  background: var(--dcl-action-primary);
+  content: '';
 }

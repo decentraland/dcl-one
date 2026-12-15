@@ -11,7 +11,7 @@ use clap::Args;
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
@@ -98,7 +98,7 @@ pub struct MarketUpstreamsConfig {
 
 /// The marketplace: the collections and items mirrors, the trade ownership RPCs, the
 /// operator bearer, the catalog cache and the chain indexes.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketplaceConfig {
     // marketplace (src/marketplace, the old catalyrst-market surface): the
     // collections and items mirrors, the ownership RPCs of POST /v1/trades,
@@ -406,7 +406,7 @@ pub struct MarketplaceConfig {
 
 /// The economy (`shop::evm`): the meta-transaction relay, its signers and the NAME custody
 /// chain.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct EconomyConfig {
     // economy (src/shop/evm, the old catalyrst-economy env table): the
     // meta-transaction relay policy, the broadcast paths, its signers and
@@ -545,12 +545,6 @@ pub struct EconomyConfig {
 
     #[arg(long, env = "USD_PEGGED_SLIPPAGE_BPS", default_value_t = 100)]
     pub usd_pegged_slippage_bps: u64,
-}
-
-impl std::fmt::Debug for ShopConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShopConfig").finish_non_exhaustive()
-    }
 }
 
 /// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
@@ -750,7 +744,7 @@ pub struct ShopConfig {
     )]
     pub credits_name_route_across_integrator_id: String,
 
-    /// The most MANA over the NAME price a route may take from the executor, below the NAME price (upstream's buffer cap).
+    /// The most MANA over the NAME price a route may take from the executor (upstream's buffer cap), 2 to 50.
     #[arg(
         long,
         env = "CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA",

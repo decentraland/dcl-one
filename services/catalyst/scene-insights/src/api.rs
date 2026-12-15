@@ -90,6 +90,7 @@ impl InFlight {
         let mut counts = self.counts.lock();
         let n = counts.entry(address.to_owned()).or_insert(0);
         if *n >= MAX_IN_FLIGHT_PER_ADDRESS {
+            crate::metrics::REJECTED.handle(["signer"]).increment(1);
             return Err(ApiError::too_many(
                 "Too many requests running for this address; wait for one to finish",
                 1,
@@ -159,10 +160,13 @@ impl AppState {
         self.stopping.subscribe()
     }
 
-    fn limit(&self, key: &str) -> Result<(), ApiError> {
+    fn limit(&self, key: &str, reason: &'static str) -> Result<(), ApiError> {
         match self.limiter.check(key) {
             RateLimitDecision::Allow => Ok(()),
-            RateLimitDecision::Deny => Err(ApiError::too_many("Too many requests", 10)),
+            RateLimitDecision::Deny => {
+                crate::metrics::REJECTED.handle([reason]).increment(1);
+                Err(ApiError::too_many("Too many requests", 10))
+            }
         }
     }
 
@@ -175,11 +179,11 @@ impl AppState {
         scene: &ScenePath,
     ) -> Result<Admitted, ApiError> {
         if let Some(source) = catalyst_shared::eip1654_budget::current_source() {
-            self.limit(&format!("source:{source}"))?;
+            self.limit(&format!("source:{source}"), "source_rate")?;
         }
         let target = SceneTarget::from_path(&scene.realm, &scene.parcel)?;
         let caller = verify(&self.verifiers, operation, &uri.0, headers).await?;
-        self.limit(&format!("address:{}", caller.address))?;
+        self.limit(&format!("address:{}", caller.address), "signer_rate")?;
         let in_flight = self.in_flight.enter(&caller.address)?;
         let grant = self.access.authorize(&target, &caller.address).await?;
         let key = grant.scene.key();
@@ -200,20 +204,34 @@ impl AppState {
 pub type Shared = Arc<AppState>;
 
 pub fn router(state: Shared) -> Router {
-    Router::new()
-        .route(&format!("{SCENE_ROUTE}/logs"), get(logs))
-        .route(&format!("{SCENE_ROUTE}/executions"), get(executions))
-        .route(&format!("{SCENE_ROUTE}/metrics"), get(metric_names))
-        .route(
-            &format!("{SCENE_ROUTE}/metrics/{{metric}}/series"),
-            get(metric_series),
-        )
+    let mut api = Router::new();
+    for (suffix, handler) in [
+        ("logs", get(logs)),
+        ("executions", get(executions)),
+        ("metrics", get(metric_names)),
+        ("metrics/{metric}/series", get(metric_series)),
+    ] {
+        let route = format!("{SCENE_ROUTE}/{suffix}");
+        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::GATEWAY_TIMEOUT] {
+            for method in [axum::http::Method::GET, axum::http::Method::HEAD] {
+                dcl_metrics::http::initialize_request_counter(
+                    "scene-insights",
+                    &route,
+                    &method,
+                    status,
+                );
+            }
+        }
+        api = api.route(&route, handler);
+    }
+    let api = api
         .fallback(|| async { ApiError::not_found("No such route") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "Only GET is served")
         })
         .layer(axum::middleware::map_response(no_store))
-        .with_state(state)
+        .with_state(state);
+    dcl_metrics::http::instrument(api, "scene-insights")
 }
 
 /// Every answer is one wallet's view of a scene: never stored by a cache.

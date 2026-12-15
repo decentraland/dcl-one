@@ -98,6 +98,9 @@ suite drives these pages with every service faked; see its README.
   upper-body items and recomputed on save.
 - **Thumbnails are 1024×1024.** Categories with a pose (`upper_body`, `skin`) render offscreen with three.js, falling
   back to the preview screenshot. A thumbnail from the zip or picked by the creator is never regenerated.
+- **The thumbnail editor frames the item as it will be captured**: without the floor's shadow and glow (the preview's
+  `shadow=off` and `glow=off` in the frame's URL, where both renderers read them), and with an emote playing over and over, so the creator can
+  wait for the frame to keep.
 - **One hidden preview iframe per modal measures each file in turn.** It sits behind the dialog at opacity 0.01,
   never off-screen or at opacity 0, where Chrome throttles a cross-origin iframe (Unity took about ten times longer).
   A run gets 45s to see its model load on a fresh iframe (20s after) and 75s to read it; on overrun the iframe is
