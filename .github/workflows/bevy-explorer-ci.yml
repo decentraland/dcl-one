@@ -439,6 +439,9 @@ jobs:
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-render.jsonl
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib --target-dir target/fork-tests -- pipeline_pacing
       - name: Take the scene runtime from its job
         if: runner.os == 'Linux'
         uses: ./.github/actions/bevy-explorer-scene-runtime

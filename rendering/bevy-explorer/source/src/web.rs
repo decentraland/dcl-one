@@ -639,6 +639,11 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
 
     let mut app = decentraland_app.build(decentraland_app_config);
 
+    if app.world().contains_resource::<WorldHold>() {
+        app.sub_app_mut(bevy::render::RenderApp)
+            .add_systems(bevy::render::ExtractSchedule, pace_world_entry);
+    }
+
     // on wasm we need to explicitly specify key binds for the platform
     let user_agent = js_sys::global()
         .dyn_into::<web_sys::WorkerGlobalScope>()
@@ -1006,5 +1011,17 @@ impl PipelineCompilationHandler for PipelineHandler {
                 let _ = wasm_bindgen_futures::JsFuture::from(wait_for_async_pipelines()).await;
             }
         })
+    }
+}
+
+/// Arm the render queue once when Jump In releases the lobby.
+fn pace_world_entry(
+    hold: bevy::render::Extract<Option<Res<WorldHold>>>,
+    mut cache: ResMut<bevy::render::render_resource::PipelineCache>,
+    mut started: Local<bool>,
+) {
+    if !*started && hold.is_none() {
+        cache.pace_pipeline_starts(std::time::Duration::from_secs(6));
+        *started = true;
     }
 }
