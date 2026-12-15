@@ -11,18 +11,18 @@ use common::{
     inputs::MOVE_SET,
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, LocomotionSpeeds,
-        PlayerModifiers, PrimaryPlayerRes, PrimaryUser, SceneDrivenAnim,
-        SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest, EMOTE_TRANSITION_SECONDS,
+        avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, GroundCarry,
+        LocomotionSpeeds, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes, PrimaryUser,
+        SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest,
+        EMOTE_TRANSITION_SECONDS,
     },
 };
 use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
-            AvatarAnimationState, ColliderLayer, MovementAnimation, PbAvatarLocomotionSettings,
-            PbAvatarMovement, PbAvatarMovementInfo, PbPhysicsCombinedForce,
-            PbPhysicsCombinedImpulse,
+            AvatarAnimationState, MovementAnimation, PbAvatarLocomotionSettings, PbAvatarMovement,
+            PbAvatarMovementInfo, PbPhysicsCombinedForce, PbPhysicsCombinedImpulse,
         },
     },
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
@@ -39,12 +39,10 @@ use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::{
         avatar_modifier_area::InputModifier,
-        mesh_collider::{
-            ColliderId, PreviousColliderTransform, SceneColliderData, GROUND_COLLISION_MASK,
-        },
+        mesh_collider::{slide_avatar, ColliderId, PreviousColliderTransform, SceneColliderData},
         AddCrdtInterfaceExt,
     },
-    ContainingScene, SceneEntity, SceneUpdates,
+    ContainerEntity, ContainingScene, SceneEntity, SceneUpdates,
 };
 
 pub struct AvatarMovementPlugin;
@@ -69,6 +67,7 @@ impl Plugin for AvatarMovementPlugin {
         );
 
         app.init_resource::<AvatarMovementInfo>();
+        app.add_event::<PlayerTeleported>();
         app.init_resource::<LastMovementStep>();
         app.register_required_components::<PrimaryUser, LocomotionSpeeds>();
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
@@ -444,6 +443,12 @@ pub(crate) struct MovementPeriod {
     requested_velocity: Option<Vector3>,
     actual_velocity: Option<Vector3>,
     external_velocity: Option<Vector3>,
+    // the pushes of external_velocity apart: impulses summed, forces as force * time, divided by
+    // the period's time when they are sent
+    legacy_impulse: Option<Vector3>,
+    physics_impulse: Option<Vector3>,
+    legacy_force_time: Option<Vector3>,
+    physics_force_time: Option<Vector3>,
     // how far collision resolution pushed the player, and over how much time. Reported as the
     // mean push velocity, not a total: the engine holds a scene's velocity over the frames the
     // scene misses, so a collider pushing at a steady speed pushes again each frame and a total
@@ -597,23 +602,41 @@ pub fn apply_impulses(
 ) {
     let containing_scenes = containing_scenes.get(player.0);
 
+    let add = |sum: &mut Option<Vector3>, push: Vector3| {
+        *sum = Some(sum.unwrap_or_default() + push);
+    };
+    // a split push is reported only when a scene sent it, so a scene can tell none from zero
+    let add_sent = |sum: &mut Option<Vector3>, sent: Option<Vector3>| {
+        if sent.is_some() {
+            add(sum, finite_push(sent));
+        }
+    };
+
     for (impulse, entity) in impulses {
         if !containing_scenes.contains(&entity.root) {
             continue;
         }
 
-        info.0.external_velocity =
-            Some(info.0.external_velocity.unwrap_or_default() + finite_push(impulse.0.vector));
+        add_sent(&mut info.0.legacy_impulse, impulse.0.vector);
+        add_sent(&mut info.0.physics_impulse, impulse.0.physics_vector);
+        add(
+            &mut info.0.external_velocity,
+            finite_push(impulse.0.vector) + finite_push(impulse.0.physics_vector),
+        );
     }
 
+    // forces are reported per frame as forces here, and as their mean over a scene's period by
+    // `accumulate_movement_periods`
     for (force, entity) in forces {
         if !containing_scenes.contains(&entity.root) {
             continue;
         }
 
-        info.0.external_velocity = Some(
-            info.0.external_velocity.unwrap_or_default()
-                + finite_push(force.0.vector) * time.delta_secs(),
+        add_sent(&mut info.0.legacy_force, force.0.vector);
+        add_sent(&mut info.0.physics_force, force.0.physics_vector);
+        add(
+            &mut info.0.external_velocity,
+            (finite_push(force.0.vector) + finite_push(force.0.physics_vector)) * time.delta_secs(),
         );
     }
 }
@@ -640,8 +663,9 @@ fn finite_push(vector: Option<Vector3>) -> Vector3 {
 
 // Whether scene-driven movement should be suppressed this frame: either an explicit
 // suppression is held (e.g. movePlayerTo interpolation), OR the active AvatarMovement
-// was initiated before the most recent movePlayerTo-imposed facing — such a tick read a
-// pre-teleport transform, so applying its orientation would clobber the imposed facing.
+// was initiated before the most recent movePlayerTo placement — such a tick read a
+// pre-teleport transform: its velocity was for where the player was, and applying its
+// orientation would clobber an imposed facing.
 // Strict `>` (here as `<=` to suppress) treats a same-frame dispatch as stale, since
 // `last_sent` is captured before the restricted-action runs and shares the frame's timestamp.
 fn movement_suppressed(
@@ -736,10 +760,9 @@ pub(crate) fn apply_movement(
         warn!("move disabling {} colliders", disabled.len());
     }
 
-    let mut position = transform.translation.as_dvec3();
-    let mut time = time_res.delta_secs_f64();
+    let position = transform.translation.as_dvec3();
+    let time = time_res.delta_secs_f64();
     let mut velocity = requested.as_dvec3();
-    let mut steps = 0;
 
     // deliberately penetrating (placed here by movePlayerTo, or a collider appeared around
     // us): don't move deeper into whatever we're inside, but otherwise let the scene walk us out
@@ -756,37 +779,18 @@ pub(crate) fn apply_movement(
         .map(|(e, collider_data)| (e, collider_data.avatar_inside().clone()))
         .collect();
 
-    while steps < 60 && time > 1e-10 {
-        steps += 1;
-        let mut step_time = time;
-        let mut contact_normal = DVec3::ZERO;
-        if movement_control.suppress_clipping.is_empty() {
-            for (e, mut collider_data) in scenes.iter_mut() {
-                if let Some(hit) = collider_data.cast_avatar_nearest_in_scene(
-                    position,
-                    velocity,
-                    step_time,
-                    ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
-                    false,
-                    false,
-                    disabled
-                        .get(&e)
-                        .into_iter()
-                        .chain(inside.get(&e))
-                        .flatten()
-                        .collect(),
-                    -PLAYER_COLLIDER_OVERLAP,
-                ) {
-                    step_time = hit.toi as f64;
-                    contact_normal = hit.normal.as_dvec3();
-                }
-            }
-        }
-
-        position += velocity * step_time + contact_normal * PLAYER_COLLIDER_OVERLAP as f64;
-        velocity = velocity - (velocity.dot(contact_normal).min(0.0) * contact_normal);
-        time -= step_time;
-    }
+    let (position, velocity, steps) = if movement_control.suppress_clipping.is_empty() {
+        slide_avatar(&mut scenes, position, velocity, time, |scene| {
+            disabled
+                .get(&scene)
+                .into_iter()
+                .chain(inside.get(&scene))
+                .flatten()
+                .collect()
+        })
+    } else {
+        (position + velocity * time, velocity, 1)
+    };
 
     debug!(
         "move {:.7} + {:.7} = {:.7} ({steps} iterations)",
@@ -940,22 +944,41 @@ fn is_startup_portable(scene: &RendererSceneContext, portables: &PortableScenes)
 
 // (scene entity, collider id) of collider player is standing on
 #[derive(Component, Default)]
+#[require(GroundCarry)]
 pub struct GroundCollider(pub Option<(Entity, ColliderId, GlobalTransform)>);
 
 fn apply_ground_collider_movement(
-    ground_transforms: Query<(&GlobalTransform, &PreviousColliderTransform)>,
-    mut player: Query<(&mut Transform, &GroundCollider), With<PrimaryUser>>,
+    ground_transforms: Query<(
+        &GlobalTransform,
+        &PreviousColliderTransform,
+        &ContainerEntity,
+    )>,
+    scenes: Query<&RendererSceneContext>,
+    mut player: Query<(&mut Transform, &GroundCollider, &mut GroundCarry), With<PrimaryUser>>,
     frame: Res<FrameCount>,
     // mut info: ResMut<AvatarMovementInfo>,
     // time: Res<Time>,
     movement_control: Res<EngineMovementControl>,
+    mut teleports: EventReader<PlayerTeleported>,
 ) {
-    if movement_control.avatar_physics_suppressed() {
+    let teleported = teleports.read().last().is_some();
+    let Ok((mut transform, ground, mut carry)) = player.single_mut() else {
+        return;
+    };
+    // A teleport leaves the ground the player stood on: what that ground carried it at is not
+    // sent from the new place.
+    if teleported {
+        *carry = GroundCarry::default();
         return;
     }
 
-    let Ok((mut transform, GroundCollider(Some((ground_entity, _, _))))) = player.single_mut()
-    else {
+    if movement_control.avatar_physics_suppressed() {
+        *carry = GroundCarry::default();
+        return;
+    }
+
+    let GroundCollider(Some((ground_entity, _, _))) = ground else {
+        *carry = GroundCarry::default();
         return;
     };
 
@@ -965,8 +988,10 @@ fn apply_ground_collider_movement(
             prev_transform,
             updated,
         },
+        container,
     )) = ground_transforms.get(*ground_entity)
     else {
+        *carry = GroundCarry::default();
         return;
     };
 
@@ -990,11 +1015,22 @@ fn apply_ground_collider_movement(
             transform.translation, new_translation
         );
 
-        if (new_translation - transform.translation).length() < 5.0 {
+        let moved = new_translation - transform.translation;
+        if moved.length() < 5.0 {
             // don't add ground collider movement to external_velocity, else we bounce/slide off everything
             transform.translation = new_translation;
+            carry.moved_since_tick += moved;
         } else {
             debug!("skipped");
+        }
+    }
+
+    // On a frame the ground's scene ticked, the carry becomes the ground's move over that tick,
+    // over the tick's length; on any other frame it stays as it was.
+    if let Ok(scene) = scenes.get(container.root) {
+        if scene.last_update_frame == frame.0 && scene.last_update_dt > 0.0 {
+            carry.velocity = carry.moved_since_tick / scene.last_update_dt as f32;
+            carry.moved_since_tick = Vec3::ZERO;
         }
     }
 }
@@ -1186,7 +1222,8 @@ fn broadcast_movement_info(
         With<PrimaryUser>,
     >,
     feedback: Res<SceneDrivenAnimationFeedback>,
-    mut scenes: Query<(&mut RendererSceneContext, &MovementPeriod)>,
+    movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
     mut buf: Local<Vec<u8>>,
 ) {
@@ -1209,17 +1246,33 @@ fn broadcast_movement_info(
 
     debug!("broadcast {:?}", info.0);
 
-    for (mut context, period) in scenes.iter_mut() {
+    let controller = movement.single().ok().map(|movement| movement.scene());
+
+    for (scene, mut context, period) in scenes.iter_mut() {
         let mut scene_info = info.0.clone();
         scene_info.previous_step_time = period.time as f32;
         scene_info.requested_velocity = period.requested_velocity;
         scene_info.actual_velocity = period.actual_velocity;
-        scene_info.external_velocity = if period.collision_push_time > 0.0 {
-            let push = period.collision_push / period.collision_push_time as f32;
-            Some(period.external_velocity.unwrap_or_default() + Vector3::world_vec_from_vec3(&push))
-        } else {
-            period.external_velocity
+        let collider_velocity = (period.collision_push_time > 0.0).then(|| {
+            Vector3::world_vec_from_vec3(
+                &(period.collision_push / period.collision_push_time as f32),
+            )
+        });
+        scene_info.external_velocity = match collider_velocity {
+            Some(push) => Some(period.external_velocity.unwrap_or_default() + push),
+            None => period.external_velocity,
         };
+        scene_info.collider_velocity = collider_velocity;
+        scene_info.legacy_impulse = period.legacy_impulse;
+        scene_info.physics_impulse = period.physics_impulse;
+        let mean = |force_time: Option<Vector3>| {
+            force_time
+                .filter(|_| period.time > 0.0)
+                .map(|f| f * (1.0 / period.time as f32))
+        };
+        scene_info.legacy_force = mean(period.legacy_force_time);
+        scene_info.physics_force = mean(period.physics_force_time);
+        scene_info.controlled = controller == Some(scene);
         // walk_target is a world-space position, scenes read it relative to their origin
         if let Some(target) = scene_info.walk_target.as_mut() {
             target.x -= context.base.x as f32 * PARCEL_SIZE;
@@ -1247,6 +1300,12 @@ fn broadcast_movement_info(
         walk_target: None,
         walk_threshold: None,
         active_animation_state: None,
+        legacy_impulse: None,
+        legacy_force: None,
+        physics_impulse: None,
+        physics_force: None,
+        collider_velocity: None,
+        controlled: false,
     }
 }
 
@@ -1276,10 +1335,24 @@ fn accumulate_movement_periods(
         period.time += dt;
         period.requested_velocity = info.0.requested_velocity;
         period.actual_velocity = info.0.actual_velocity;
-        if let Some(external) = info.0.external_velocity.as_ref() {
-            period.external_velocity =
-                Some(period.external_velocity.unwrap_or_default() + *external);
-        }
+        let add = |sum: &mut Option<Vector3>, push: Option<Vector3>, scale: f32| {
+            if let Some(push) = push {
+                *sum = Some(sum.unwrap_or_default() + push * scale);
+            }
+        };
+        add(&mut period.external_velocity, info.0.external_velocity, 1.0);
+        add(&mut period.legacy_impulse, info.0.legacy_impulse, 1.0);
+        add(&mut period.physics_impulse, info.0.physics_impulse, 1.0);
+        add(
+            &mut period.legacy_force_time,
+            info.0.legacy_force,
+            dt as f32,
+        );
+        add(
+            &mut period.physics_force_time,
+            info.0.physics_force,
+            dt as f32,
+        );
         if push != Vec3::ZERO {
             period.collision_push += push;
             period.collision_push_time += dt;
@@ -1564,6 +1637,89 @@ mod tests {
         hold_physics(&mut app, false);
         run_for(&mut app, player, Vec3::ZERO, 1);
         assert_eq!(velocity_of(&app, player), Vec3::ZERO);
+    }
+
+    /// The ground's carry stays as it was between ticks of the ground's scene, and a teleport
+    /// clears it.
+    #[test]
+    fn a_teleport_clears_what_the_ground_carried_the_player_at() {
+        let (mut app, player) = player_on_ground(Vec3::ZERO, u32::MAX);
+        let carry = |app: &App| app.world().get::<GroundCarry>(player).unwrap().velocity;
+
+        app.update();
+        assert_eq!(carry(&app), Vec3::X);
+
+        app.world_mut().send_event(PlayerTeleported {
+            position: Vec3::ZERO,
+        });
+        app.update();
+        assert_eq!(carry(&app), Vec3::ZERO);
+    }
+
+    /// The ground a teleport takes the player off does not move it in the teleport's frame, nor
+    /// count towards what the ground carries it at.
+    #[test]
+    fn the_ground_a_teleport_leaves_does_not_move_the_player() {
+        let step = Vec3::new(0.25, 0.0, 0.0);
+        let (mut app, player) = player_on_ground(step, 0);
+        let state = |app: &App| {
+            (
+                app.world().get::<Transform>(player).unwrap().translation,
+                app.world()
+                    .get::<GroundCarry>(player)
+                    .unwrap()
+                    .moved_since_tick,
+            )
+        };
+
+        app.update();
+        assert_eq!(state(&app), (step, step));
+
+        app.world_mut().send_event(PlayerTeleported {
+            position: Vec3::ZERO,
+        });
+        app.update();
+        assert_eq!(state(&app), (step, Vec3::ZERO));
+    }
+
+    /// An app that runs `apply_ground_collider_movement` alone, and its player: it stands on a
+    /// ground that moved by `moved` in the frame `updated`, and is carried at 1 m/s along X.
+    fn player_on_ground(moved: Vec3, updated: u32) -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<FrameCount>()
+            .init_resource::<EngineMovementControl>()
+            .add_event::<PlayerTeleported>()
+            .add_systems(PostUpdate, apply_ground_collider_movement);
+        let root = app.world_mut().spawn_empty().id();
+        let ground = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(moved),
+                PreviousColliderTransform {
+                    prev_transform: GlobalTransform::IDENTITY,
+                    updated,
+                },
+                ContainerEntity {
+                    container: root,
+                    root,
+                    container_id: SceneEntityId::ROOT,
+                },
+            ))
+            .id();
+        let id = ColliderId::new(SceneEntityId::ROOT, None, 0);
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                Transform::default(),
+                GroundCollider(Some((ground, id, GlobalTransform::IDENTITY))),
+                GroundCarry {
+                    velocity: Vec3::X,
+                    ..default()
+                },
+            ))
+            .id();
+        (app, player)
     }
 
     #[test]

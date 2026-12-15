@@ -14,6 +14,8 @@ import {
   GeneralBell,
   GeneralCopy,
   GeneralEdit,
+  GeneralExternalLink,
+  GeneralLink,
   GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
@@ -196,6 +198,25 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'plain-label',
+        title: 'A label kept as written',
+        note: 'labelStyle="plain" draws a title someone wrote in body/sm-strong, with 20px icons at md: a profile\'s link buttons.',
+        render: () => (
+          <div className={layout.row}>
+            <Button
+              variant="tertiary"
+              size="md"
+              labelStyle="plain"
+              href="#link"
+              startIcon={<GeneralLink />}
+              endIcon={<GeneralExternalLink />}
+            >
+              My portfolio
+            </Button>
+          </div>
+        )
+      },
+      {
         id: 'sizes',
         title: 'Sizes, desktop and mobile',
         render: () => (
@@ -354,6 +375,18 @@ export const actionEntries: GalleryEntry[] = [
               </Button>
               <Button appearance="hud" size="sm" radius="md">
                 radius md
+              </Button>
+              <Button appearance="hud" size="card">
+                Buy
+              </Button>
+              <Button
+                appearance="hud"
+                variant="secondary"
+                size="cardIcon"
+                href="#item"
+                aria-label="Open the item on the web"
+              >
+                <GeneralExternalLink size={20} />
               </Button>
             </div>
             <div className={layout.strip}>
@@ -952,6 +985,16 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="plain" aria-label="Dismiss" />
             <CloseButton variant="thick" />
             <CloseButton variant="thick" size="lg" />
+          </div>
+        )
+      },
+      {
+        id: 'cover',
+        title: 'The cover control: at every width, and from 768px only',
+        render: () => (
+          <div className={layout.row}>
+            <CloseButton variant="filled" appearance="cover" />
+            <CloseButton variant="filled" appearance="desktop-cover" />
           </div>
         )
       },

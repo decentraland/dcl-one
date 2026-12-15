@@ -93,10 +93,10 @@ function workerReady(worker) {
 }
 
 /**
- * Records an uncaught worker error as context for the crash watchdog. A worker
- * thread that traps (panic / OOM) while holding a lock can deadlock the other
- * shared-memory threads with no exception on the main thread; the resulting
- * heartbeat stall is what actually surfaces the overlay, with this as the reason.
+ * Records an uncaught worker error as context for the crash watchdog. The
+ * panic hook reports Rust panics directly, even if the engine keeps beating.
+ * Other traps such as OOM can leave a lock held and stall the heartbeat,
+ * which triggers the overlay with the recorded error.
  * @param {string} name - worker name for logging
  * @returns {(e: ErrorEvent) => void}
  */
@@ -229,6 +229,9 @@ export async function initEngine() {
   // Versioned CDN base in prod (set by the host before boot); fall back to this module's own
   // directory — NOT the page path, which is the React app's URL in same-document mode.
   const publicUrl = window.PUBLIC_URL || new URL(".", import.meta.url).href.replace(/\/$/, "");
+  // A host may have started this download already (preloadEngine in the HUD's EngineHost.tsx, whose
+  // ENGINE_WASM_PATH names the same file: change both together); the fetch below then takes that
+  // response.
   const wasmUrl = `${publicUrl}/pkg/webgpu_build_bg.wasm`;
 
   // Fetch manifest for expected WASM size (used when Content-Length is missing due to CDN compression)

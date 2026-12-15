@@ -102,11 +102,9 @@ publish()
 // there is no overlay here.
 ;(function () {
   let shown = false
-  // Set when the crash came from the FLOOD detector: there the heartbeat never stopped, so
-  // "frames resumed" is not evidence of recovery — only a host dismiss (__rearmCrashWatchdog)
-  // clears this latch. Without it the stall watchdog's auto-rearm would clear `shown` ~4s in,
-  // the still-running flood would re-trip, and the crash cycle would repeat forever.
-  let floodLatched = false
+  // A worker panic, GPU loss or error flood can leave the heartbeat running.
+  // Only a host dismiss (__rearmCrashWatchdog) clears these crashes.
+  let crashLatched = false
   let lastError = null
   let lastBeat = 0
   let beatsSeen = false
@@ -115,10 +113,9 @@ publish()
   const HANG_TICKS = 8 // ~16s with no corroborating error
   const ERROR_CONFIRM_TICKS = 2 // ~4s after a recorded error
 
-  // "Alive but rendering-dead" detector. The stall watchdog above only catches a FROZEN engine (the
-  // heartbeat stops). A render loop that keeps beating while every frame throws the SAME error — e.g. a
-  // wgpu pipeline/attachment mismatch that blanks the screen and spams the console — sails past it, so
-  // catch it by the flood: the same fatal-class engine error repeating FATAL_REPEATS times within
+  // A render loop can keep beating while every frame throws the same error, e.g. a
+  // pipeline/attachment mismatch. Detect that failure independently of stalls and panics.
+  // Count the same fatal-class engine error repeating FATAL_REPEATS times within
   // FATAL_WINDOW_MS ⇒ runtime crash. Scene (UGC) console.error lives in the sandbox WORKER's own
   // console and never reaches this main-thread patch, so this stream is engine-core only. Signatures are
   // whitespace-normalized but otherwise EXACT (numbers/urls kept) so distinct errors — different assets,
@@ -156,9 +153,10 @@ publish()
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
-    if (shown || window.__engineExited) return
+    // A panic can supersede a recoverable stall while its modal is still open.
+    if (window.__engineExited || crashLatched || (shown && source !== 'panic')) return
     shown = true
-    if (latch) floodLatched = true
+    if (latch) crashLatched = true
     const msg = errMessage(err)
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
@@ -179,7 +177,7 @@ publish()
   // Re-arm from a clean slate (host dismissed the modal, or frames resumed).
   function rearm() {
     shown = false
-    floodLatched = false
+    crashLatched = false
     lastError = null
     lastBeat = nowMs()
     missedTicks = 0
@@ -237,7 +235,7 @@ publish()
   console.error = function () {
     try {
       const first = arguments[0]
-      if (typeof first === 'string' && first.indexOf('panicked at') !== -1) {
+      if (typeof first === 'string' && first.startsWith('panicked at ')) {
         window.__bevyPanic = { message: String(first), at: nowMs() }
         // the benchmark's stream (below): the engine's panic hook handed over the panic's block and
         // the run ended before this line arrived; when the block did not arrive, the page ends it
@@ -251,8 +249,8 @@ publish()
   }
 
   // Engine LOG lines — including every error!() — come through console.LOG, not console.error:
-  // bevy_log's wasm path (LogPlugin with no custom_layer) is tracing-wasm, whose only console
-  // binding is `log`. Each event is a 4-arg styled call whose first argument starts with the level
+  // the engine's wasm logging (src/logging) is tracing-wasm, whose only console binding is
+  // `log`. Each event is a 4-arg styled call whose first argument starts with the level
   // ("%cERROR%c src/lib.rs:505 …"). So the flood detector has to listen here, or the wgpu storm this
   // watchdog exists for never reaches it. FATAL_SIGNALS keeps the benign ERROR spam out.
   const origConsoleLog = console.log.bind(console)
@@ -288,11 +286,15 @@ publish()
     const advanced = beatCount !== lastBeatCount
     lastBeatCount = beatCount
 
+    // A worker can abort during a temporary stall. Report the panic before
+    // resumed frames can clear it. Further ticks leave the latched crash alone.
+    if (crashLatched) return
+    if (lastError?.source === 'panic') {
+      crash(lastError.err, 'panic', true, null)
+      return
+    }
     if (shown) {
-      // Frames back for two consecutive ticks → transient stall, re-arm. Never for a flood crash:
-      // there the frames never stopped (that's the whole point), so this would clear the latch and
-      // let the ongoing flood re-trip every few seconds. Only a host dismiss re-arms that one.
-      if (floodLatched) return
+      // Two consecutive advances clear a transient stall.
       recoverTicks = advanced ? recoverTicks + 1 : 0
       if (recoverTicks >= 2) {
         rearm()
@@ -302,13 +304,6 @@ publish()
       // as a hang: until then it may still recover, and the run with it.
       missedTicks = advanced ? 0 : missedTicks + 1
       if (missedTicks >= HANG_TICKS && !window.__engineExited) endRun('watchdog')
-      return
-    }
-    // A panic on a worker the engine does not wait on (the async-compute pool) leaves the heartbeat
-    // going: the web build aborts on panic, so that worker is gone and its work never lands. Bevy's
-    // workers are the only ones whose console reaches this page. Latched: the frames never stopped.
-    if (lastError?.source === 'panic') {
-      crash(lastError.err, 'panic', true, null)
       return
     }
     if (advanced) { missedTicks = 0; return }

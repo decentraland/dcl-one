@@ -184,6 +184,41 @@ describe('a crash the watchdog confirms', () => {
 })
 
 describe('an engine panic', () => {
+  it('ignores a page error quoting the panic marker', () => {
+    const host = vi.fn()
+    const crash = vi.fn()
+    page.__onEngineCrash = host
+    page.__perfStream = { crash }
+    page.__engineHeartbeat?.()
+    console.error('remote request failed: panicked at upstream')
+    tick()
+    expect(host).not.toHaveBeenCalled()
+    expect(crash).not.toHaveBeenCalled()
+  })
+
+  it('reports a worker panic during a recoverable stall and keeps it latched when frames resume', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    page.reportEngineError?.('a HUD request was rejected', 'unhandledrejection')
+    ticksUntil(() => host.mock.calls.length > 0)
+    expect(host).toHaveBeenCalledExactlyOnceWith('a HUD request was rejected', 'unhandledrejection')
+    page.__engineHeartbeat?.()
+    tick()
+    const panic = 'panicked at src/lib.rs:5:9:\nworker stopped'
+    console.error(panic)
+    for (let i = 0; i < 4; i++) {
+      page.__engineHeartbeat?.()
+      tick()
+    }
+    expect(host).toHaveBeenCalledTimes(2)
+    expect(host).toHaveBeenLastCalledWith(panic, 'panic')
+    page.__rearmCrashWatchdog?.()
+    page.__engineHeartbeat?.()
+    tick()
+    expect(host).toHaveBeenCalledTimes(2)
+  })
+
   it('whose block the engine handed over gets no second one from the console line that follows', async () => {
     const own = ownStream(engine.perfTake)
     page.__perfStream = own.stream
