@@ -148,7 +148,8 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0135_shop_land_data_time",
             "0136_shop_account_listing_authz_event_guard",
             "0137_credits_name_route_settlement",
-            "0138_credits_spent_elsewhere",
+            "0138_shared_feature_flags",
+            "0139_credits_spent_elsewhere",
         ])
         .collect()
 }
@@ -622,7 +623,7 @@ async fn name_route_settlement_upgrade_keeps_settled_rows_and_adds_the_route_nam
     old.drop().await;
 }
 
-/// Step 0138 over rows of every kind 0137 allows: they are kept, the new kind is
+/// Step 0139 over rows of every kind 0137 allows: they are kept, the new kind is
 /// accepted, an unknown one still refused, and the check stays validated.
 #[tokio::test]
 async fn spent_elsewhere_upgrade_keeps_settled_rows_of_every_kind() {
@@ -655,7 +656,7 @@ async fn spent_elsewhere_upgrade_keeps_settled_rows_of_every_kind() {
     assert!(settle(3, "spent_elsewhere").await.is_err());
     sqlx::raw_sql(include_str!(concat!(
         env!("DCL_ONE_ROOT"),
-        "/schemas/migrations/0138_credits_spent_elsewhere.sql"
+        "/schemas/migrations/0139_credits_spent_elsewhere.sql"
     )))
     .execute(&old.pool)
     .await

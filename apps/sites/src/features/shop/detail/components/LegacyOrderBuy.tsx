@@ -208,13 +208,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
             Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
           </DialogNote>
           {changed ? (
-            <DialogWarning status testId="purchase-changed">
+            <DialogWarning testId="purchase-changed">
               This listing changed. Close and review it again.
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning status>{blocked}</DialogWarning> : null}
+          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
           {!blocked && wrongNetwork ? (
-            <DialogWarning status testId="order-network">
+            <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
@@ -240,7 +240,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
           <DialogCtas stack={!!txUrl}>
-            <DialogButton variant="secondary" full={!txUrl} onClick={close}>
+            <DialogButton variant="secondary" onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (

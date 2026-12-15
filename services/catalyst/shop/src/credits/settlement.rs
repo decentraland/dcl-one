@@ -1134,6 +1134,7 @@ impl Credits {
                 })?;
         }
         tx.commit().await?;
+        crate::jobs::notify(&self.pool, alerts::WAKE).await;
         // This pass inserted the log's settlement row (its key), so the log
         // and the pledge's move are counted once, after the commit.
         metrics::settlement(kind, recovered);

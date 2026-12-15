@@ -3553,7 +3553,7 @@ async fn periodic_pass_dispatches_refunds_and_expires_notices_through_sale_looku
         .execute(pool)
         .await
         .unwrap();
-    let tick = || tokio::time::timeout(Duration::from_secs(5), run_pass(pool, &live, &http));
+    let tick = || tokio::time::timeout(Duration::from_secs(5), run_pass(pool, &live, &http, true));
     for (n, state) in ["reserved", "pending"].iter().enumerate() {
         let mut busy = event(&format!("busy-{state}"), at - 20);
         busy.data["hash"] = json!(state);

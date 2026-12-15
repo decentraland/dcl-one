@@ -9421,7 +9421,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
         transaction: &mut sqlx::PgConnection,
         notifications: &[crate::comms::interfaces::UserNotification],
     ) -> Result<(), sqlx::Error> {
-        use crate::shared::notifications::{NewNotification, insert_notifications};
+        use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
         use std::sync::atomic::Ordering;
         let batch: Vec<_> = notifications
             .iter()
@@ -9433,7 +9433,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
                 occurred_at: notice.occurred_at,
             })
             .collect();
-        insert_notifications(transaction, &batch).await?;
+        insert_notifications_without_wake(transaction, &batch).await?;
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if call == self.fail_on_call.load(Ordering::SeqCst) {
             return Err(sqlx::Error::Protocol("injected user notice failure".into()));

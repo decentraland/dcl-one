@@ -1235,18 +1235,17 @@ mod tests {
                 .unwrap()
                 .contains("https://images.example.org/email/seasonal-icon.png")
         );
-        let pending =
-            json!({"image":"https://assets-cdn.decentraland.org/credits/notification-icon.png"});
+        let pending = json!({"image":"https://assets-cdn.decentraland.org/streaming/streaming-notification.png"});
         let event = render("events_started", &pending);
         assert!(
             event["content"]
                 .as_str()
                 .unwrap()
-                .contains("https://images.example.org/icons/credits/notification-icon.png")
+                .contains("https://images.example.org/icons/streaming/streaming-notification.png")
         );
         assert_eq!(
             pending["image"],
-            "https://assets-cdn.decentraland.org/credits/notification-icon.png"
+            "https://assets-cdn.decentraland.org/streaming/streaming-notification.png"
         );
     }
 

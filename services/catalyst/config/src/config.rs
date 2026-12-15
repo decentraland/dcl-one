@@ -149,7 +149,65 @@ pub struct Config {
     pub admin: AdminConfig,
 }
 
+/// Inputs contributed by the enabled consumers to one site-wide publication.
+pub struct FlagSource<'a> {
+    pub base: &'a str,
+    pub apps: &'static [&'static str],
+    pub interval: std::time::Duration,
+    pub audience: Option<(&'static str, &'a str)>,
+    pub timeout: Option<std::time::Duration>,
+}
+
+pub struct FlagInputs<'a> {
+    pub site: (&'static str, &'a str),
+    pub sources: [FlagSource<'a>; 3],
+}
+
 impl Config {
+    pub fn flag_inputs(&self) -> FlagInputs<'_> {
+        use std::time::Duration;
+        let site = if self.shop.shop_feature_flags_origin.trim().is_empty() {
+            ("SHOP_BASE_URL", self.shop.shop_base_url.as_str())
+        } else {
+            (
+                "SHOP_FEATURE_FLAGS_ORIGIN",
+                self.shop.shop_feature_flags_origin.as_str(),
+            )
+        };
+        let social = &self.social;
+        let shop = &self.shop;
+        FlagInputs {
+            site,
+            sources: [
+                FlagSource {
+                    base: &social.social_feature_flags_url,
+                    apps: &["dapps"],
+                    interval: match social.social_feature_flags_refresh_ms {
+                        0 => Duration::from_secs(240),
+                        ms => Duration::from_millis(ms),
+                    },
+                    audience: Some(("SERVICE_BASE_URL", &social.social_service_base_url)),
+                    timeout: (social.social_feature_flags_timeout_ms > 0)
+                        .then(|| Duration::from_millis(social.social_feature_flags_timeout_ms)),
+                },
+                FlagSource {
+                    base: &shop.shop_feature_flags_url,
+                    apps: &["dapps"],
+                    interval: Duration::from_secs(shop.shop_feature_flags_refresh_secs),
+                    audience: None,
+                    timeout: None,
+                },
+                FlagSource {
+                    base: &shop.credits_feature_flags_url,
+                    apps: &["dapps", "explorer"],
+                    interval: Duration::from_secs(shop.credits_feature_flags_refresh_secs),
+                    audience: Some(("CREDITS_SERVER_URL", &shop.credits_server_url)),
+                    timeout: None,
+                },
+            ],
+        }
+    }
+
     fn artwork_base(&self, configured: &str, suffix: &str) -> String {
         let base = configured.trim().trim_end_matches('/');
         let mount = format!(
