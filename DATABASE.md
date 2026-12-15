@@ -289,6 +289,35 @@ area's schema is an edge in `[edges]` like any other.
 The time these functions add to their writes is not measured. Measure the
 write with and without the trigger before changing one.
 
+## Periodic job wake-ups
+
+A `serve` process with eligible subscribers opens one extra PostgreSQL
+session for `job-wakes`. It shares that session across jobs, including on
+standbys. The connection budget reserves this slot on every server.
+Plain API replicas open it only when a local subscriber such as the
+shared feature flag cache is installed.
+Fleet runners also listen to `new_deployment`, and with badge processing
+enabled, `social.client_events`. The listener recognizes the `profile:`
+prefix and discards the payloads. It never logs client event data.
+
+Each `catalyst_jobs` payload names a topic. Every database role can send
+hints. A hint only shortens the wait for an eligible handler or local cache
+subscriber. Each pass checks the durable state and the same eligibility
+rules as its scheduled pass. A burst leaves at most one extra pass pending
+per handler, with at least one second between a successful pass and an early
+restart. High-volume deployment, badge, catalogue and marketplace index
+handlers wait at least one quarter of their normal interval between a
+successful pass and an early restart. Every lease acquisition applies
+the configured startup delay and jitter. Failed passes retain their backoff.
+
+The listener needs a session connection. It rechecks all subscribers after
+subscribing and reconnecting, pings after 30 idle seconds and bounds
+registration and ping waits at five seconds. Its private pool allows one
+connection, including while a stalled connection closes. During an outage
+the normal timers recover outstanding work. The `job-wakes` report shows
+the listener's status. Measure hint volume and additional database reads
+under sustained traffic before extending any recovery interval.
+
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
@@ -2259,7 +2288,7 @@ checks. Other domains keep their existing body and drain policy.
 
 Community and friendship producers write native notification rows through the
 existing SQL pool. Notification insertion also creates the email delivery row;
-the existing delivery worker owns email attempts. Community recipients follow
+the dispatcher owns email attempts. Community recipients follow
 membership and subscription opt-outs. These producers do not publish an AWS
 event or depend on an external notifications worker. Failure behavior at each
 producer remains explicit: best-effort community/friendship notifications do
@@ -2942,7 +2971,7 @@ schema migrate` has recorded step `0029_explore_parity`; it refuses to run earli
 psql "$DATABASE_URL" -X -f schemas/releases/explore-retired-hook-tables.sql
 ```
 
-Until it runs, every pass of the `moderation-hook` job first moves the pending rows of
+Until it runs, every pass of the `moderation-hook` handler first moves the pending rows of
 the old events table into the outbox, so the release finds few or none; it moves the
 rest in the same transaction, keeps the earlier of the two activation instants and
 drops delivered and dead-letter rows with the tables. The drop is not reversible: a
@@ -4698,6 +4727,49 @@ the stamp index scans of `collection_events_collection_created_idx` (under
 0.03 ms); a validation's verdict an index scan of
 `collection_events_verdict_validation_idx` (0.01 ms).
 
+## Notification wake sources
+
+Each producer queues durable work or publishes a range and signals its topic.
+One [notification dispatcher](docs/adr/2026-12-15-notification-wakes.md)
+per eligible server handles all the sources and channels below. These are
+handler and lease names. Only `notification-dispatch` appears in the job
+registry for these 23 handlers. Per-handler metrics keep the original
+names. The dispatcher checks each handler's lease, eligibility and deadline
+independently. Timers cover missed signals, older producers and future
+deadlines. An API-only replica does not start a dispatcher.
+
+| Input | Handlers that can run early | Decision checked again |
+|---|---|---|
+| Confirmed LAND publication | `land-transfer-notifications` | The published network, registries, block and rewrite counter still cover the page. |
+| Polygon NFT, sale or trade publication, Ethereum trade publication, completed catalogue mirror or collections publication | `sale-notifications`, `royalty-notifications`, `bid-notifications`, `transfer-received-notifications`, `badges-sales` on their respective sources | Check source readiness, ownership, purchase evidence and catalogue coverage. Gift detection waits for both Polygon NFT and trade data. |
+| Rental and Polygon MANA publications | `rental-notifications`, `tip-notifications` respectively | Expiry follows published chain time. Each tip request already tries to resolve its own claim. |
+| Effective coupon creation or catalogue publication | `favorite-discount-notifications` | Scheduled start, retry delay and recipient caps still apply. |
+| Profile or catalogue changes, deployment and Segment inserts, eligible presence inserts | `friend-first-wear`, `badges-deployments`, `badges-client-events`, `badges-presence` on their respective sources | Read durable history and apply the badge or first-wear rules. Full recounts and lost-leave sweeps remain on timers. |
+| Community voice room close or referral tier granted | `community-voice-chat-notifications`, `social-referral-rewards` respectively | Recheck room activity and generation before the WebSocket and RPC end event, or drain due rewards. |
+| Event transition, moderation hook enqueue | `event-notifications`, `moderation-hook` respectively | Drain stored intents or hooks. Event reminders, starts and endings still require the clock. |
+| Updated catalogue or transition to available | `shop-notify-availability`, then `shop-notify-deliveries` | Recheck availability and claim eligible waitlist rows. |
+| Stripe grant | `credits-purchase-receipts` | Recheck payment status, recipient and claim before sending. |
+| Stripe events, settlement, expiry or a queued daily summary | `credits-alerts`, `shop-activity` | Check alert ownership and deadlines. Early financial passes keep chain scans on a separate deadline. |
+| New pending email delivery | `notification-deliveries` with a configured sender and signing key | Claim due rows and recheck preferences. Direct inbox batches signal only for new pending email. |
+
+The LAND indexer signals after the fenced publication commits and outside
+its publication deadline. The first Social pass seeds the singleton
+`social.land_transfer_cursor` at the newest published transfer. Each
+subsequent page reads at most 200 log positions. Just before committing
+a seed or a page with its notices, Social verifies the publication with
+`FOR SHARE SKIP LOCKED` on `land_authz.index_cursor`. A concurrent writer
+or changed history rolls back that transaction. The next pass reads the
+current publication. An already delivered notice whose recipient changes
+in a deep reorganization still requires reconciliation.
+
+The event intent, moderation hook and mail writers signal after commit.
+Only the outer transaction owner can signal a write made in a savepoint.
+An unavailable listener or an exhausted PostgreSQL notification queue
+can delay the next pass without rolling back a committed write. Monitor
+`pg_notification_queue_usage()` and the delay until delivery. Some batch
+producers signal a completed operation even when filters or deduplication
+leave no work. Every handler checks durable rows again.
+
 ## Email outbox claims
 
 `social.notification_deliveries` (Social's email channel) and
@@ -6321,7 +6393,7 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   credits-server reported that the node doesn't, are listed in the module's
   doc.
 
-The writer of delivery is the leased `credits-alerts` job, every 15 seconds
+The dispatcher runs the leased `credits-alerts` handler on a signal or every 15 seconds
 where `OPS_WRITES_ENABLED` is on. It claims up to 20 due `pending` rows
 (`alerts_due_idx`, `FOR UPDATE SKIP LOCKED`), tentatively incrementing
 `attempts` and pushing `next_attempt_at` out by a five-minute lease. It then
@@ -6801,7 +6873,7 @@ pack purchase, keyed by `credits.purchases.id`. The webhook's grant
 (`handlers/stripe.rs`, `credit_settled`) inserts it in the transaction that
 flips the purchase and moves the wallet, `ON CONFLICT DO NOTHING`, with the
 address the buyer typed into Checkout when the settling session event carried
-it. The leased `credits-purchase-receipts` job (with `OPS_WRITES_ENABLED`, every
+it. The `credits-purchase-receipts` handler (with `OPS_WRITES_ENABLED`, on a signal or every
 `SHOP_NOTIFY_DELIVERY_INTERVAL_SECS`) claims up to 50 due rows by the partial
 index on `(next_attempt_at, purchase_id) WHERE status = 'pending'`
 (`FOR UPDATE SKIP LOCKED`, counting the attempt and leasing the row for five
@@ -12862,7 +12934,7 @@ pass in steady state; none on a pass that changes nothing.
   rest on later passes. The places mirror's rows (`raw.source` other than
   `content` or `worlds`) are never returned by the derive upserts and never
   notify.
-- Delivery: the existing `moderation-hook` job, which runs when operator writes
+- Delivery: the existing `moderation-hook` handler, which runs when operator writes
   are on or the ingestion webhook is set; the moderation channels are only
   delivered with operator writes. A `places_ingestion` row is delivered only
   within 24 hours of its capture (the claim's filter), and the retention

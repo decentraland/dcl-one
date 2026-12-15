@@ -453,7 +453,7 @@ describe('DateRangePicker boundaries', () => {
     await user.click(screen.getByRole('button', { name: 'Full range' }))
     expect(apply).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Apply' }))
-    expect(apply).toHaveBeenCalledWith(range)
+    expect(apply).toHaveBeenCalledWith(range, 'within')
   })
 
   it('moves the pair one month at a time and stops at each limit', async () => {
@@ -738,5 +738,108 @@ describe('DateRangePicker resized after moving to another month', () => {
     rerender(<DateRangePicker {...props} monthSelect compact onApply={apply} />)
     expect(grids()[0]).toHaveAccessibleName('October 2026')
     expect(select).toHaveFocus()
+  })
+})
+
+describe("DateRangePicker in the Shop's look", () => {
+  const props = { value: { start: '2026-10-20', end: '2026-10-26' }, locale: 'en-US', onApply: vi.fn(), onCancel: vi.fn() }
+  const marks = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-theme]')].map(({ dataset }) => [dataset.variant, dataset.theme])
+
+  it.each([
+    { variant: 'shop' as const, theme: undefined, expected: ['shop', 'dark'] },
+    { variant: 'shop' as const, theme: 'light' as const, expected: ['shop', 'dark'] },
+    { variant: undefined, theme: 'light' as const, expected: [undefined, 'light'] },
+    { variant: undefined, theme: undefined, expected: [undefined, 'dark'] }
+  ])('should mark the dropdown and its panel as $expected for variant $variant and theme $theme', async ({ variant, theme, expected }) => {
+    const user = userEvent.setup()
+    const { container } = render(<DateRangeDropdown {...props} variant={variant} theme={theme} triggerLabel="Period" />)
+    await user.click(screen.getByRole('button', { name: 'Period' }))
+    expect(marks(container)).toEqual([expected, expected])
+  })
+
+  it('should not be offered for a single day', () => {
+    const day = (
+      // @ts-expect-error A single-day calendar has no Shop look.
+      <DateRangeDropdown selection="day" variant="shop" triggerLabel="Day" value="2026-12-15" today="2026-12-15" todayLabel="Today" onSelect={vi.fn()} />
+    )
+    expect(day).toBeDefined()
+  })
+})
+
+describe('DateRangePicker with two presets that cover the same days', () => {
+  // As on 7 January: the year so far is also the last seven days.
+  const week = { start: '2026-01-01', end: '2026-01-07' }
+  const props = {
+    locale: 'en-US',
+    max: '2026-01-07',
+    value: week,
+    presets: [
+      { id: '7d', label: 'Last 7 days', range: week },
+      { id: 'year', label: 'This year', range: { ...week } },
+      { id: 'two', label: 'Last 2 days', range: { start: '2026-01-06', end: '2026-01-07' } }
+    ],
+    onCancel: vi.fn()
+  }
+  const apply = vi.fn()
+  const preset = (name: string) => screen.getByRole('button', { name })
+  const marked = () => props.presets.map(({ label }) => label).filter((label) => preset(label).getAttribute('aria-pressed') === 'true')
+  const day = (name: string) => screen.getByRole('button', { name })
+  let user: UserEvent
+
+  beforeEach(() => {
+    apply.mockClear()
+    user = userEvent.setup()
+  })
+
+  it.each([
+    ['Last 7 days', '7d'],
+    ['This year', 'year']
+  ])('should mark %s alone once chosen, and apply it by its id', async (label, id) => {
+    render(<DateRangePicker {...props} presetId="two" value={props.presets[2]!.range} onApply={apply} />)
+    expect(marked()).toEqual(['Last 2 days'])
+    await user.click(preset(label))
+    expect(marked()).toEqual([label])
+    await user.click(preset('Apply'))
+    expect(apply).toHaveBeenCalledExactlyOnceWith(week, id)
+  })
+
+  it.each([
+    ['7d', 'Last 7 days'],
+    ['year', 'This year']
+  ])('should open with the preset named by %s marked, and go back to it on Cancel', async (presetId, label) => {
+    render(<DateRangePicker {...props} presetId={presetId} onApply={apply} />)
+    expect(marked()).toEqual([label])
+    await user.click(preset('Last 2 days'))
+    expect(marked()).toEqual(['Last 2 days'])
+    await user.click(preset('Cancel'))
+    expect(marked()).toEqual([label])
+  })
+
+  it('should apply the preset pressed at once when compact', async () => {
+    render(<DateRangePickerMobile {...props} presetId="7d" onApply={apply} />)
+    expect(marked()).toEqual(['Last 7 days'])
+    await user.click(preset('This year'))
+    expect(apply).toHaveBeenCalledExactlyOnceWith(week, 'year')
+  })
+
+  it('should mark none and name none when the days are picked by hand or no preset is given', async () => {
+    const { unmount } = render(<DateRangePicker {...props} onApply={apply} />)
+    expect(marked()).toEqual([])
+    unmount()
+    render(<DateRangePicker {...props} presetId="year" onApply={apply} />)
+    await user.click(day('Thursday, January 1, 2026'))
+    await user.click(day('Wednesday, January 7, 2026'))
+    expect(marked()).toEqual([])
+    await user.click(preset('Apply'))
+    expect(apply.mock.calls).toEqual([[week]])
+  })
+
+  it('should still mark and name a preset that alone covers days picked by hand', async () => {
+    render(<DateRangePicker {...props} presetId="year" onApply={apply} />)
+    await user.click(day('Tuesday, January 6, 2026'))
+    await user.click(day('Wednesday, January 7, 2026'))
+    expect(marked()).toEqual(['Last 2 days'])
+    await user.click(preset('Apply'))
+    expect(apply).toHaveBeenCalledExactlyOnceWith(props.presets[2]!.range, 'two')
   })
 })

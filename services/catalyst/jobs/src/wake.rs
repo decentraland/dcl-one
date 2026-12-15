@@ -1,0 +1,354 @@
+//! PostgreSQL carries hints only. The job still reads its durable inputs on
+//! every pass and its timer covers missing, delayed and discarded hints.
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use sqlx::PgPool;
+use sqlx::postgres::{PgListener, PgPoolOptions};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use crate::{JobContext, Jobs, PeriodicCfg};
+
+const CHANNEL: &str = "catalyst_jobs";
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wake subscribers after committing the work. Send a static topic only.
+/// The caller's commit remains successful even if the hint is lost.
+pub async fn notify(pool: &PgPool, topic: &str) {
+    let send = sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CHANNEL)
+        .bind(topic)
+        .execute(pool);
+    match tokio::time::timeout(Duration::from_secs(1), send).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "job wake failed"),
+        Err(_) => tracing::warn!("job wake timed out"),
+    }
+}
+
+type Routes = &'static [(&'static str, &'static str, &'static str)];
+
+#[derive(Default)]
+pub(super) struct Wakes {
+    pool: Option<PgPool>,
+    routes: Routes,
+    started: OnceLock<()>,
+    subscribers: Arc<Subscribers>,
+}
+
+#[derive(Default)]
+struct Subscribers(Mutex<HashMap<&'static str, Vec<Weak<Notify>>>>);
+
+impl Subscribers {
+    fn subscribe(&self, topics: &[&'static str]) -> Arc<Notify> {
+        let wake = Arc::new(Notify::new());
+        let mut by_topic = self.0.lock();
+        for &topic in topics {
+            let jobs = by_topic.entry(topic).or_default();
+            jobs.retain(|job| job.strong_count() > 0);
+            jobs.push(Arc::downgrade(&wake));
+        }
+        wake
+    }
+
+    fn signal(&self, topic: &str) {
+        if let Some(jobs) = self.0.lock().get(topic) {
+            for job in jobs.iter().filter_map(Weak::upgrade) {
+                // One pending permit per job even when several topics fired.
+                job.notify_one();
+            }
+        }
+    }
+
+    fn catch_up(&self) {
+        for jobs in self.0.lock().values() {
+            for job in jobs.iter().filter_map(Weak::upgrade) {
+                job.notify_one();
+            }
+        }
+    }
+
+    fn dispatch(&self, routes: Routes, channel: &str, payload: &str) {
+        if channel == CHANNEL {
+            self.signal(payload);
+        } else {
+            for &(source, prefix, topic) in routes {
+                if channel == source && payload.starts_with(prefix) {
+                    self.signal(topic);
+                }
+            }
+        }
+    }
+}
+
+impl Jobs {
+    /// Supply the database for wake-ups in a single-process registry.
+    /// [`Jobs::with_leases`] already uses its lease database.
+    pub fn with_wake_pool(mut self, pool: PgPool) -> Self {
+        self.wakes.pool = Some(pool);
+        self
+    }
+
+    /// Map existing PostgreSQL channels to job topics. Each entry is a
+    /// (channel, payload prefix, topic) tuple. Payloads stay in the listener.
+    pub fn with_wake_channels(mut self, routes: Routes) -> Self {
+        self.wakes.routes = routes;
+        self
+    }
+
+    pub(super) fn subscribe(&self, cfg: &PeriodicCfg) -> Option<Arc<Notify>> {
+        if cfg.wake_topics.is_empty() {
+            return None;
+        }
+        let wake = self.wakes.subscribers.subscribe(&cfg.wake_topics);
+        if let Some(pool) = &self.wakes.pool {
+            self.wakes.started.get_or_init(|| {
+                let subscribers = self.wakes.subscribers.clone();
+                let routes = self.wakes.routes;
+                // LISTEN belongs to a session. A separate one-slot pool
+                // bounds reconnects and leaves the serving pool available.
+                let listener_pool = PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_lazy_with((*pool.connect_options()).clone());
+                self.spawn("job-wakes", move |ctx| async move {
+                    tokio::select! {
+                        biased;
+                        _ = ctx.cancel.cancelled() => {}
+                        _ = listen(&ctx, &listener_pool, routes, &subscribers) => {}
+                    }
+                    Ok(())
+                });
+            });
+        }
+        Some(wake)
+    }
+}
+
+async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &Subscribers) {
+    let mut channels = vec![CHANNEL];
+    for &(source, _, _) in routes {
+        if !channels.contains(&source) {
+            channels.push(source);
+        }
+    }
+    let mut retry = Duration::from_secs(1);
+    loop {
+        let registered = async {
+            let mut listener = PgListener::connect_with(pool).await?;
+            listener.listen_all(channels.iter().copied()).await?;
+            Ok::<_, sqlx::Error>(listener)
+        };
+        let result: sqlx::Result<()> = async {
+            let mut listener = tokio::time::timeout(TIMEOUT, registered)
+                .await
+                .map_err(|_| sqlx::Error::PoolTimedOut)??;
+            retry = Duration::from_secs(1);
+            ctx.progress("listening");
+            subscribers.catch_up();
+            loop {
+                match tokio::time::timeout(Duration::from_secs(30), listener.try_recv()).await {
+                    Ok(Ok(Some(message))) => {
+                        subscribers.dispatch(routes, message.channel(), message.payload());
+                    }
+                    Ok(Ok(None)) => subscribers.catch_up(),
+                    Ok(Err(error)) => return Err(error),
+                    Err(_) => {
+                        tokio::time::timeout(
+                            TIMEOUT,
+                            sqlx::query("SELECT 1").execute(&mut listener),
+                        )
+                        .await
+                        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+                    }
+                }
+            }
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "job wake listener disconnected");
+            ctx.error("job wake listener disconnected");
+            ctx.progress("retrying");
+        }
+        tokio::time::sleep(retry).await;
+        retry = (retry * 2).min(Duration::from_secs(30));
+    }
+}
+
+pub(super) async fn wait(
+    cancel: &CancellationToken,
+    delay: Duration,
+    wake: Option<&Notify>,
+) -> bool {
+    let Some(wake) = wake else {
+        return crate::sleep_or_cancel(cancel, delay).await;
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => false,
+        _ = tokio::time::sleep(delay) => true,
+        _ = async {
+            // Bound the rate of extra passes under a continuous event stream.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            wake.notified().await;
+        } => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn bursts_during_a_pass_coalesce_across_topics_and_the_timer_still_fires() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        let start = tokio::time::Instant::now();
+        jobs.spawn_periodic(
+            "subscriber",
+            PeriodicCfg::every(Duration::from_secs(60))
+                .with_wake("first")
+                .with_wake("second"),
+            move |_| {
+                let tx = tx.clone();
+                async move {
+                    tx.send(start.elapsed()).unwrap();
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(passes.recv().await, Some(Duration::ZERO));
+        for _ in 0..100 {
+            jobs.wakes.subscribers.signal("first");
+            jobs.wakes.subscribers.signal("second");
+        }
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(3)));
+        jobs.wakes.subscribers.signal("other");
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(65)));
+        // The current pass finishes its two seconds of work on shutdown.
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hints_do_not_preempt_failure_backoff_or_survive_the_retry() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let mut n = 0;
+        jobs.spawn_periodic_leased(
+            "flaky",
+            PeriodicCfg::every(Duration::from_secs(10))
+                .with_error_backoff(Duration::from_secs(30))
+                .with_wake("source"),
+            move |_| {
+                n += 1;
+                tx.send(start.elapsed()).unwrap();
+                std::future::ready(if n <= 2 {
+                    Err(anyhow::anyhow!("offline"))
+                } else {
+                    Ok(())
+                })
+            },
+        );
+        for at in [0, 10] {
+            assert_eq!(passes.recv().await, Some(Duration::from_secs(at)));
+            jobs.wakes.subscribers.signal("source");
+        }
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(30)));
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(40)));
+        jobs.wakes.subscribers.signal("source");
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(41)));
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn channel_filters_and_reconnect_catch_up_only_signal_live_subscribers() {
+        let subscribers = Subscribers::default();
+        let all = subscribers.subscribe(&["all"]);
+        let profiles = subscribers.subscribe(&["profiles"]);
+        let routes: Routes = &[("events", "", "all"), ("events", "profile:", "profiles")];
+        subscribers.dispatch(routes, "events", "scene:1");
+        assert!(all.notified().now_or_never().is_some());
+        assert!(profiles.notified().now_or_never().is_none());
+        subscribers.dispatch(routes, "events", "profile:2");
+        assert!(all.notified().now_or_never().is_some());
+        assert!(profiles.notified().now_or_never().is_some());
+        drop(all);
+        subscribers.catch_up();
+        assert!(profiles.notified().now_or_never().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_listener_catches_up_and_resubscribes() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        // Label only this test's listener. Its lazy parent opens no session.
+        let name = format!("wake-test-{}", uuid::Uuid::new_v4());
+        let options = (*pool.connect_options()).clone().application_name(&name);
+        let jobs = Jobs::new().with_wake_pool(PgPoolOptions::new().connect_lazy_with(options));
+        let signal = jobs
+            .subscribe(&PeriodicCfg::every(Duration::from_secs(600)).with_wake("reconnected"))
+            .unwrap();
+        let receive = || tokio::time::timeout(Duration::from_secs(10), signal.notified());
+        receive().await.expect("initial registration");
+        let stopped: Vec<bool> = sqlx::query_scalar(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+             WHERE application_name = $1 AND datname = current_database() AND usename = current_user",
+        )
+        .bind(&name)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stopped, [true]);
+        receive().await.expect("catch up after reconnect");
+        notify(&pool, "reconnected").await;
+        receive().await.expect("message on replacement session");
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_listener_serves_multiple_topics_and_leaves_a_single_slot_pool_free() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let jobs = Jobs::new()
+            .with_wake_pool(pool.clone())
+            .with_wake_channels(&[("test_native_job", "changed:", "native")]);
+        let cfg = PeriodicCfg::every(Duration::from_secs(600));
+        let a = jobs.subscribe(&cfg.clone().with_wake("test_hint")).unwrap();
+        let b = jobs.subscribe(&cfg.with_wake("native")).unwrap();
+        let receive = |signal: Arc<Notify>| async move {
+            tokio::time::timeout(Duration::from_secs(10), signal.notified())
+                .await
+                .expect("listener did not wake subscriber");
+        };
+        // Registration sends one catch-up to cover the window before LISTEN.
+        receive(a.clone()).await;
+        receive(b.clone()).await;
+        assert_eq!(jobs.report().len(), 1);
+        notify(&pool, "test_hint").await;
+        receive(a.clone()).await;
+        assert!(b.notified().now_or_never().is_none());
+        // A later message on the same connection confirms the listener has
+        // observed every commit up to that point.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_notify('catalyst_jobs', 'test_hint')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        sqlx::query("SELECT pg_notify('test_native_job', 'changed:1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        receive(b).await;
+        assert!(a.notified().now_or_never().is_none());
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+}

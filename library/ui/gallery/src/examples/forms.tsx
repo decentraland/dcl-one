@@ -336,10 +336,11 @@ function DateRangeDemo() {
   )
 }
 
-function MonthSelectDemo() {
+function MonthSelectDemo({ variant }: { variant?: 'shop' }) {
   const [range, setRange] = useState(sampleDateRange)
   return (
     <DateRangeDropdown
+      variant={variant}
       monthSelect
       triggerLabel={formatDateRange(range, 'en-US')}
       value={range}
@@ -857,6 +858,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'month-select',
         title: 'Pick an interval years back, with month and year selects',
         render: () => <MonthSelectDemo />
+      },
+      {
+        id: 'shop',
+        title: "The Shop's look, as My Store's period",
+        render: () => <MonthSelectDemo variant="shop" />
       },
       { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
       {

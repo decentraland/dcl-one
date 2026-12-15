@@ -254,24 +254,28 @@ describe('when the first month is named by its month and year selects', () => {
   }
 
   // Spanish has the longest month name of the languages tried: septiembre.
-  it.each([320, 360, 389, 390, 767, 768, 820, 1023, 1024, 1440])(
-    'should show them whole and clear of the arrows beside the presets at %ipx',
-    async (width) => {
-      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es')
-      await b.evaluate(
-        '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
-      )
-      await frames()
-      expect(await selects()).toEqual(whole)
-    }
-  )
+  describe.each(['default', 'shop'])('in the %s look', (variant) => {
+    const query = `&months=select&presets=1&min=2020-01-01&locale=es&variant=${variant}`
 
-  it.each([320, 360, 389, 390, 641, 767])(
-    'should show them whole in the two-month layout a host keeps at %ipx',
-    async (width) => {
-      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es&compact=0')
-      await frames()
-      expect(await selects()).toEqual(whole)
-    }
-  )
+    it.each([320, 360, 389, 390, 767, 768, 820, 1023, 1024, 1440])(
+      'should show them whole and clear of the arrows beside the presets at %ipx',
+      async (width) => {
+        await openWide(width, query)
+        await b.evaluate(
+          '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
+        )
+        await frames()
+        expect(await selects()).toEqual(whole)
+      }
+    )
+
+    it.each([320, 360, 389, 390, 641, 767])(
+      'should show them whole in the two-month layout a host keeps at %ipx',
+      async (width) => {
+        await openWide(width, `${query}&compact=0`)
+        await frames()
+        expect(await selects()).toEqual(whole)
+      }
+    )
+  })
 })

@@ -1537,9 +1537,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if config.writes.social_writes_enabled {
         badges::jobs::spawn(&social.badges, &jobs);
         let communities = social.communities.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "social-referral-rewards",
-            jobs::PeriodicCfg::every(Duration::from_secs(60)),
+            jobs::PeriodicCfg::every(Duration::from_secs(60))
+                .with_wake(crate::shared::notifications::wake::REFERRAL),
             move |_ctx| {
                 let communities = communities.clone();
                 async move {
@@ -1767,6 +1768,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     );
     jobs.verify_lease_names().await?;
+    jobs.start_notification_dispatcher();
     run_http(addr, app, connector_lifecycle, &jobs).await
 }
 
