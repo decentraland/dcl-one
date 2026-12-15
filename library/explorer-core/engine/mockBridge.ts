@@ -406,7 +406,10 @@ const REFERENCE_BODY: Wearable[] = [
   { urn: 'urn:decentraland:off-chain:base-avatars:eyes_00', name: 'Eyes_00', rarity: 'base', category: 'eyes', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:eyes_00'), equipped: true }
 ]
 /** The catalogue of the account the mock plays. */
-const wardrobe = (): Wearable[] => (mockAccount() === 'empty' ? referenceWardrobe : mockWearables)
+// The default account also owns the Neon Tiara collectible, first in its grid, so the detail panel shows a minted
+// number and a creator.
+const wardrobe = (): Wearable[] =>
+  mockAccount() === 'empty' ? referenceWardrobe : [MOCK_COLLECTIBLE_EQUIPPED[0]!, ...mockWearables]
 const equippedNow = (): Wearable[] =>
   mockAccount() === 'empty'
     ? [...REFERENCE_BODY.filter((w) => w.equipped), ...referenceWardrobe.filter((w) => w.equipped)].sort((a, b) => LOOK_ORDER.indexOf(a.category) - LOOK_ORDER.indexOf(b.category))
