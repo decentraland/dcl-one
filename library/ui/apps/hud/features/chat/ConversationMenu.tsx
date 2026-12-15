@@ -10,7 +10,7 @@ import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { communityIdOf } from '@explorer-core/engine/communityChannel'
 import { track } from '@explorer-core/lib/analytics'
 import { autoTranslates, setAutoTranslate } from '@explorer-core/features/chat/translation'
-import { GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
+import { focusMenu, GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
 import { ContextMenu, type ContextMenuItem } from '../../design'
 import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
 import { KebabDots } from './ChatIcons'
@@ -109,7 +109,7 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
   // keyboard focus moves into the menu when it opens
   useEffect(() => {
     if (!byKeyboard) return
-    menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+    focusMenu(menu.current)
   }, [byKeyboard])
   // Tab leaves the menu from its button, so the browser's Tab moves on from there
   useEffect(() => {
@@ -152,7 +152,7 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
   // keyboard focus moves into the menu when its page changes
   useEffect(() => {
     if (openedWith !== 'keyboard') return
-    menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+    focusMenu(menu.current)
     // `menu` is a ref
   }, [openedWith, page])
   // the conversation's own setting; none means the default from the Chat settings tab applies

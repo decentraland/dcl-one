@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useModalEscape } from '../Tooltip/ModalPortalContext'
-import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
+import { ContextMenu, focusMenu, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
 import styles from './ContextMenu.module.css'
 import type { PressedWith } from './pressedWith'
 
@@ -128,7 +128,7 @@ function OpenAnchoredMenu({
     const node = root.current
     const from = ignored.current ?? document.activeElement
     opener.current = from
-    node?.querySelector<HTMLElement>(FIRST_ROW)?.focus()
+    focusMenu(node)
     return () => {
       const active = document.activeElement
       const lost = active == null || active === document.body || node?.contains(active) === true

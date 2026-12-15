@@ -347,6 +347,7 @@ function ToggleItem({
   }
   // The keys whose keydown the row took, so it takes their keyup and no other.
   const taken = useRef(new Set<string>())
+  const pointerDown = useRef(false)
   const change = (next: boolean): void => {
     if (item.disabled === true) return
     setOn(next)
@@ -368,7 +369,9 @@ function ToggleItem({
       onClick={(event) => {
         if (event.target instanceof HTMLInputElement) return
         change(!on)
-        if (pressedWith(event) === 'pointer') {
+        const source = pressedWith(event, pointerDown.current)
+        pointerDown.current = false
+        if (source === 'pointer') {
           // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
           const row = event.currentTarget
           setTimeout(() => {
@@ -376,6 +379,8 @@ function ToggleItem({
           })
         }
       }}
+      onPointerDown={(event) => { pointerDown.current = event.button === 0 }}
+      onPointerCancel={() => { pointerDown.current = false }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         // A held key toggles once, as a native switch does; its repeats are taken all the same.

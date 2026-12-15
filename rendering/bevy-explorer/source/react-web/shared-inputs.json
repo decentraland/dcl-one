@@ -17406,7 +17406,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "e4c3bd36be7bbfe2b0d3eeff08deec1b98b7cd85e8e402e21f5e0c26ee60c743"
+      "sha256": "ddc9964939779be1b836dd14bc0eca0466b46332c9e910559ab45089b040ec4e"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -22286,7 +22286,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "0529d912e8ccd4669d568319e38fd71682c7d1614d84b7f87f9d49391af83884"
+      "sha256": "9fcff055cc776e39470ed5e649b075fbe10fe898527aa506a3c940db0777b317"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
@@ -22294,7 +22294,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "cc2ffe97bd1851ea1200fd120a6a9cfa7da5effebdf974dcb6e63e40ee98951c"
+      "sha256": "3d119c669bf9cf1cbd210910d2387c1eeec8326d089b3721c5f0e785ee4eff36"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -22310,7 +22310,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
-      "sha256": "f00c0b64be635cee30f9c02ce7e75d6acd5bccbaf0c736c0c632d3564746db26"
+      "sha256": "f9a09a4e02d19c52b6e6d47f06e770082bbda3ce9ba32e1ea8cfc6f8bf58cfc1"
     },
     {
       "path": "library/ui/components/CopyFeedback/CopyFeedback.module.css",
@@ -23250,7 +23250,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "99068f1db7d4356fd2abe6282f915bf424e7b09c59df27d1b243a1fe4fefe2ce"
+      "sha256": "74235ad74a37500acdc482cacbcc63467adeb7c748cdc330bd2ea9a26d1b1a5c"
     },
     {
       "path": "library/ui/link.helpers.ts",
