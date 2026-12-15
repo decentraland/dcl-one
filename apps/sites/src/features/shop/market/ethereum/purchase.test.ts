@@ -1,0 +1,272 @@
+import { keccak256, type Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { landNetwork } from "@shop/land/contracts";
+import { LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { registerBoundSender } from "@shop/market/lib/intentProvider";
+import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
+import { parseAbi } from "viem";
+import { EthereumPurchaseStore, pairedCause, UNCONFIRMED_AFTER_MS } from "./purchase";
+import type { SendRecord } from "./records";
+import { createEthereumSender } from "./sender";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { purchaseKey, type EthereumPurchase } from "./venue";
+
+const net = landNetwork(TEST_CHAIN);
+const MANA = manaToken(TEST_CHAIN).address;
+const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
+const LEGACY_ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
+
+describe("an email account's Ethereum purchase", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+  let signer: ReturnType<typeof testSigner>;
+  let records: ReturnType<typeof memoryRecords>;
+  let clock: number;
+  let mined: (raw: Hex) => { status: 0 | 1 } | null;
+  let sleeps = 0;
+
+  function store(purchase: EthereumPurchase = NAME, wait?: (ms: number) => Promise<void>) {
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, lock: queueLock(), records, signer: async () => signer, capable: () => true });
+    const provider = { request: async () => Promise.reject(new Error("plain request")) };
+    registerBoundSender(provider, (tx, intent, step) => send(signer.address, tx, intent, step));
+    return new EthereumPurchaseStore(purchase, {
+      chainId: TEST_CHAIN,
+      account: signer.address,
+      provider: () => provider,
+      records,
+      now: () => clock,
+      sleep:
+        wait ??
+        (async (ms) => {
+          clock += ms;
+          // A watch that never stops would loop here for ever: fail it instead.
+          if (++sleeps > 10_000) throw new Error("the watch never ended");
+        }),
+    });
+  }
+
+  const settle = async (s: EthereumPurchaseStore) => {
+    for (let i = 0; i < 50 && (s.snapshot().busy || s.snapshot().send?.kind === "sending"); i++) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+    signer = testSigner();
+    records = memoryRecords();
+    clock = 1_800_000_000_000;
+    mined = () => ({ status: 1 });
+    sleeps = 0;
+    scriptCall(chain, MANA, ERC20_READS, "balanceOf", 200n * 10n ** 18n);
+    scriptCall(chain, MANA, ERC20_READS, "allowance", 0n);
+    scriptCall(chain, net.nameRegistrar, registrarAbi, "available", true);
+    chain.estimate = (call) => (call.to.toLowerCase() === MANA.toLowerCase() ? 46_000n : 200_000n);
+    chain.broadcast = (raw) => {
+      const hash = keccak256(raw);
+      const outcome = mined(raw);
+      if (outcome) chain.receipts.set(hash, { status: outcome.status, gasUsed: 40_000n, price: 11_000_000_000n, block: chain.block });
+      chain.minedNonce += 1n;
+      chain.pendingNonce += 1;
+      return hash;
+    };
+  });
+
+  afterEach(() => restore());
+
+  describe("when the allowance is short", () => {
+    it("should review an approve of the venue's own amount, then the registration", async () => {
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot().review).toEqual({
+        spender: "the NAMEs contract",
+        price: NAME_PRICE_WEI,
+        approve: NAME_PRICE_WEI,
+        fee: { likely: (46_000n + 400_000n) * 11_000_000_000n, max: (55_200n + 400_000n) * 21_000_000_000n },
+        steps: ["approve", "register"],
+      });
+      expect(s.snapshot().funds).toEqual({
+        mana: { needed: NAME_PRICE_WEI, balance: 200n * 10n ** 18n },
+        eth: { likelyFee: (46_000n + 400_000n) * 11_000_000_000n, maxFee: (55_200n + 400_000n) * 21_000_000_000n, balance: 10n ** 18n },
+      });
+    });
+
+    it("should send the approve, then the registration, and complete", async () => {
+      const s = store();
+      await s.refresh();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toEqual({
+        kind: "complete",
+        item: NAME.item,
+        price: NAME_PRICE_WEI,
+        steps: [
+          { step: "approve", state: "confirmed", fee: 40_000n * 11_000_000_000n },
+          { step: "register", state: "confirmed", fee: 40_000n * 11_000_000_000n },
+        ],
+      });
+      expect(chain.sent).toHaveLength(2);
+      expect(s.snapshot().mustStayOpen).toBe(false);
+    });
+  });
+
+  describe("when the allowance is set but short", () => {
+    it("should reset it, approve the venue's amount and register, shown as one approve step", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 18n);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ approve: NAME_PRICE_WEI, steps: ["approve", "register"] });
+      await s.confirm();
+      await settle(s);
+      expect(chain.sent).toHaveLength(3);
+      expect(s.snapshot().send).toEqual({
+        kind: "complete",
+        item: NAME.item,
+        price: NAME_PRICE_WEI,
+        steps: [
+          { step: "approve", state: "confirmed", fee: 2n * 40_000n * 11_000_000_000n },
+          { step: "register", state: "confirmed", fee: 40_000n * 11_000_000_000n },
+        ],
+      });
+    });
+  });
+
+  describe("when the allowance already covers the price", () => {
+    it("should review the registration alone", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ approve: null, steps: ["register"] });
+    });
+  });
+
+  describe("when the fee rises past the confirmed ceiling before the registration", () => {
+    it("should send nothing more until the new fee is confirmed", async () => {
+      const s = store();
+      await s.refresh();
+      mined = (raw) => {
+        chain.baseFee = 50_000_000_000n;
+        return { status: 1 };
+        void raw;
+      };
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "confirmed" }, { step: "register", state: "waiting" }] });
+      expect(chain.sent).toHaveLength(1);
+      await s.confirmFee();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(chain.sent).toHaveLength(2);
+    });
+  });
+
+  describe("when the registration, estimated once the approve landed, needs more gas than was confirmed", () => {
+    it("should send nothing more until the new fee is confirmed", async () => {
+      const s = store();
+      await s.refresh();
+      mined = () => {
+        chain.estimate = (call) => (call.to.toLowerCase() === MANA.toLowerCase() ? 46_000n : 500_000n);
+        return { status: 1 };
+      };
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "confirmed" }, { step: "register", state: "waiting" }] });
+      expect(chain.sent).toHaveLength(1);
+    });
+  });
+
+  describe("when the registration reverts", () => {
+    it("should fail as reverted, the approve confirmed", async () => {
+      const s = store();
+      await s.refresh();
+      let sends = 0;
+      mined = () => ({ status: ++sends === 2 ? 0 : 1 });
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "confirmed" }, { step: "register", state: "failed" }] });
+    });
+  });
+
+  describe("when no receipt comes within the window", () => {
+    it("should read as unconfirmed, never sent again", async () => {
+      const s = store();
+      await s.refresh();
+      mined = () => null;
+      chain.broadcast = (raw) => keccak256(raw);
+      await s.confirm();
+      for (let i = 0; i < 200 && s.snapshot().send?.kind !== "unconfirmed"; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(clock).toBeGreaterThanOrEqual(1_800_000_000_000 + UNCONFIRMED_AFTER_MS);
+      expect(s.snapshot().send).toEqual({ kind: "unconfirmed" });
+      expect(chain.sent).toHaveLength(1);
+    });
+  });
+
+  describe("when the venue no longer sells before the first step", () => {
+    it("should name a taken NAME, with no step", async () => {
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [] });
+      expect(s.snapshot().review).toBeNull();
+    });
+
+    it("should name a gone legacy order as ended, never taken", async () => {
+      const legacy = LEGACY_MARKETPLACE[TEST_CHAIN]!.address;
+      scriptCall(chain, legacy, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
+      const purchase: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } };
+      const s = store(purchase);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] });
+    });
+  });
+
+  describe("when the records hold this purchase", () => {
+    const recorded = (overrides: Partial<SendRecord>): SendRecord => ({
+      purchase: purchaseKey(NAME, TEST_CHAIN),
+      step: "approve",
+      hash: `0x${"cd".repeat(32)}`,
+      nonce: 4,
+      maxFee: "1",
+      sentAt: clock - 1000,
+      ...overrides,
+    });
+
+    it("should show a step on its way, with no review and no new confirm", async () => {
+      records.write(signer.address, [recorded({})]);
+      // The step stays on its way: the watch waits for a receipt that doesn't come in this test.
+      const s = store(NAME, () => new Promise(() => {}));
+      s.start();
+      for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot().send).toEqual({ kind: "sending", steps: [{ step: "approve", state: "sent" }, { step: "register", state: "waiting" }] });
+      expect(s.snapshot().review).toBeNull();
+      await s.confirm();
+      expect(chain.sent).toEqual([]);
+      s.cancel();
+    });
+
+    it("should show an approve that went through before the page closed as stopped, the approve kept", async () => {
+      records.write(signer.address, [recorded({ outcome: "success", fee: "7" })]);
+      const s = store();
+      s.start();
+      for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 7n }, { step: "register", state: "waiting" }] });
+    });
+  });
+});
+
+describe("pairedCause", () => {
+  const legacy = { kind: "legacy", marketplace: LEGACY_MARKETPLACE[TEST_CHAIN]!.address, nft: net.land, tokenId: 7n, price: 5n, fingerprint: null } as const;
+  const name = { kind: "name", controller: net.nameController, name: "juanito" } as const;
+
+  it("should keep a listing's cause only for a purchase", () => {
+    expect(pairedCause("sold", legacy)).toBe("sold");
+    expect(pairedCause("listing-ended", legacy)).toBe("listing-ended");
+    expect(pairedCause("name-taken", legacy)).toBeNull();
+  });
+
+  it("should keep the NAME's cause only for a registration", () => {
+    expect(pairedCause("name-taken", name)).toBe("name-taken");
+    expect(pairedCause("sold", name)).toBeNull();
+    expect(pairedCause("listing-ended", name)).toBeNull();
+  });
+});

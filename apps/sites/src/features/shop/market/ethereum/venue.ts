@@ -1,0 +1,182 @@
+// What an email account buys on Ethereum, from what the item page already holds for a browser wallet: a legacy order
+// (an L1 resale, a LAND parcel, an Estate with the fingerprint read on open), a signed trade, or a NAME. From it come the
+// venue the guard checks (`@shop/market/lib/sendIntent`), the key its records are kept under, and the reads that tell,
+// before anything is sent, whether the venue would still sell: a cause is given only on positive evidence.
+import { keccak256, parseAbi, type Hex } from "viem";
+
+import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
+import { CHAIN } from "@shop/model/chain";
+import { withCapHeadroom, type ManaWei } from "@shop/model/money";
+import { landNetwork } from "@shop/land/contracts";
+import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { registrarAbi } from "@shop/names/name";
+import type { EthereumChainId, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
+import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
+import { callAt } from "./chain";
+
+/** A legacy order as the item page holds it. */
+export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
+
+export type EthereumPurchase =
+  /** `fingerprint`: an Estate's, read when its dialog opened (`readEstateFingerprint`); none for anything else. */
+  | { kind: "legacy"; order: LegacyOrderInput; fingerprint?: Hex | null; item: ShopEthereumItem }
+  /** `manaQuote`: the node's MANA quote for a USD-pegged trade, as the page holds it. */
+  | { kind: "trade"; trade: Trade; manaQuote?: ManaWei | null; item: ShopEthereumItem }
+  | { kind: "name"; name: string; item: ShopEthereumItem };
+
+/** The chain a purchase settles on. */
+export function purchaseChain(purchase: EthereumPurchase, buildChainId: EthereumChainId): number {
+  switch (purchase.kind) {
+    case "legacy":
+      return purchase.order.chainId;
+    case "trade":
+      return purchase.trade.chainId;
+    case "name":
+      return buildChainId;
+  }
+}
+
+/** The key a purchase's records and state are kept under: the same item bought again is the same purchase. */
+export function purchaseKey(purchase: EthereumPurchase, buildChainId: EthereumChainId): string {
+  const chain = purchaseChain(purchase, buildChainId);
+  switch (purchase.kind) {
+    case "legacy":
+      return `${chain}:legacy:${purchase.order.contractAddress.toLowerCase()}:${purchase.order.tokenId}`;
+    case "trade":
+      return `${chain}:trade:${purchase.trade.contract.toLowerCase()}:${keccak256(purchase.trade.signature as Hex)}`;
+    case "name":
+      return `${chain}:name:${purchase.name.toLowerCase()}`;
+  }
+}
+
+/** The step names the screens use: a NAME's purchase step is its registration. */
+export function screenStep(purchase: EthereumPurchase, step: "approve" | "buy"): ShopEthereumStep {
+  return step === "approve" ? "approve" : purchase.kind === "name" ? "register" : "buy";
+}
+
+/** Who takes the MANA once it is allowed, as the approve step names it. */
+export function spenderLabel(purchase: EthereumPurchase): string {
+  return purchase.kind === "name" ? "the NAMEs contract" : "the Marketplace";
+}
+
+/** The MANA a USD-pegged trade may take: the node's quote with the cap headroom the browser-wallet path allows. */
+export const USD_PEGGED_HEADROOM_PCT = 105;
+
+/**
+ * The venue the guard checks, or null when the purchase can't be bought from here (another chain, a contract outside
+ * the book, a USD-pegged trade without a quote, an Estate without its fingerprint). Built from the purchase and the
+ * account alone: nothing is read.
+ */
+export function venueOf(purchase: EthereumPurchase, account: string, chainId: EthereumChainId): EthereumVenue | null {
+  if (purchaseChain(purchase, chainId) !== chainId) return null;
+  switch (purchase.kind) {
+    case "legacy": {
+      const book = LEGACY_MARKETPLACE[chainId];
+      const named = purchase.order.marketplaceAddress?.toLowerCase();
+      if (!book || (named && named !== book.address.toLowerCase()) || !/^\d+$/.test(purchase.order.tokenId) || !/^\d+$/.test(purchase.order.price)) return null;
+      const estate = purchase.order.contractAddress.toLowerCase() === landNetwork(chainId).estate.toLowerCase();
+      const fingerprint = estate ? (purchase.fingerprint ?? null) : null;
+      if (estate && fingerprint === null) return null;
+      return {
+        kind: "legacy",
+        marketplace: book.address.toLowerCase(),
+        nft: purchase.order.contractAddress.toLowerCase(),
+        tokenId: BigInt(purchase.order.tokenId),
+        price: BigInt(purchase.order.price),
+        fingerprint,
+      };
+    }
+    case "trade": {
+      const market = marketplaceForTrade({ contract: purchase.trade.contract, chainId });
+      const sent = purchase.trade.sent[0];
+      const leg = purchase.trade.received[0];
+      if (!market || !sent || sent.assetType !== TRADE_ASSET.ERC721 || !leg || !("amount" in leg)) return null;
+      let manaCap: bigint;
+      if (leg.assetType === TRADE_ASSET.ERC20) manaCap = BigInt(leg.amount);
+      else {
+        const quote = purchase.manaQuote ?? null;
+        const capped = quote === null ? null : withCapHeadroom(quote, USD_PEGGED_HEADROOM_PCT);
+        if (capped === null) return null;
+        manaCap = capped;
+      }
+      const trade = onChainTrade(purchase.trade, account) as unknown as OnChainTrade;
+      return { kind: "trade", marketplace: market.address.toLowerCase(), nft: { contract: sent.contractAddress.toLowerCase(), tokenId: BigInt(sent.tokenId) }, trade, manaCap };
+    }
+    case "name":
+      return { kind: "name", controller: landNetwork(chainId).nameController.toLowerCase(), name: purchase.name };
+  }
+}
+
+const ESTATE_REGISTRY_ABI = parseAbi(["function verifyFingerprint(uint256 estateId, bytes fingerprint) view returns (bool)"]);
+const LEGACY_ORDER_ABI = parseAbi([
+  "function orderByAssetId(address nftAddress, uint256 assetId) view returns (bytes32 id, address seller, address nftAddress, uint256 price, uint256 expiresAt)",
+]);
+const TRADES_STATE_ABI = parseAbi([
+  "function paused() view returns (bool)",
+  "function cancelledSignatures(bytes32) view returns (bool)",
+  "function signatureUses(bytes32) view returns (uint256)",
+  "function contractSignatureIndex() view returns (uint256)",
+  "function signerSignatureIndex(address) view returns (uint256)",
+]);
+
+/**
+ * Whether the venue would still sell at `block`, apart from the allowance: `live`, or `ended` with the cause the reads
+ * prove (null when they prove the listing can't be bought but not why), or `unknown` when a read failed. A cause names
+ * only what the chain shows: `sold` when a trade's uses are spent, `listing-ended` when the listing is gone, cancelled,
+ * expired, repriced or its seller no longer holds the token (or an Estate no longer has the composition reviewed),
+ * `name-taken` when the registrar no longer has the NAME.
+ */
+export type VenueState = { kind: "live" } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "unknown" };
+
+export async function venueState(venue: EthereumVenue, chainId: EthereumChainId, block: bigint, nowMs: number): Promise<VenueState> {
+  const nowSeconds = BigInt(Math.floor(nowMs / 1000));
+  try {
+    switch (venue.kind) {
+      case "legacy": {
+        const [, seller, , price, expiresAt] = (await callAt(chainId, block, {
+          address: venue.marketplace,
+          abi: LEGACY_ORDER_ABI,
+          functionName: "orderByAssetId",
+          args: [venue.nft, venue.tokenId],
+        })) as readonly [Hex, string, string, bigint, bigint];
+        if (/^0x0{40}$/i.test(seller) || price !== venue.price || expiresAt <= nowSeconds) return { kind: "ended", cause: "listing-ended" };
+        const owner = (await callAt(chainId, block, { address: venue.nft, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string;
+        if (owner.toLowerCase() !== seller.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
+        if (venue.fingerprint === null) return { kind: "live" };
+        const same = (await callAt(chainId, block, { address: venue.nft, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.tokenId, venue.fingerprint] })) as boolean;
+        return same ? { kind: "live" } : { kind: "ended", cause: "listing-ended" };
+      }
+      case "trade": {
+        const trade = venue.trade;
+        const signature = keccak256(trade.signature);
+        const read = (functionName: "paused" | "contractSignatureIndex") => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName });
+        const [paused, cancelled, uses, contractIndex, signerIndex, owner] = (await Promise.all([
+          read("paused"),
+          callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "cancelledSignatures", args: [signature] }),
+          callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signatureUses", args: [signature] }),
+          read("contractSignatureIndex"),
+          callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }),
+          callAt(chainId, block, { address: venue.nft.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.nft.tokenId] }),
+        ])) as readonly [boolean, boolean, bigint, bigint, bigint, string];
+        if (uses >= trade.checks.uses) return { kind: "ended", cause: "sold" };
+        if (cancelled || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex) return { kind: "ended", cause: "listing-ended" };
+        if (trade.checks.expiration <= nowSeconds || owner.toLowerCase() !== trade.signer.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
+        // A paused venue can't sell now, which says nothing of the listing itself.
+        return paused ? { kind: "ended", cause: null } : { kind: "live" };
+      }
+      case "name": {
+        const registrar = landNetwork(chainId).nameRegistrar;
+        const available = (await callAt(chainId, block, { address: registrar, abi: registrarAbi, functionName: "available", args: [venue.name] })) as boolean;
+        return available ? { kind: "live" } : { kind: "ended", cause: "name-taken" };
+      }
+    }
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+
+/** The book's MANA token on `chainId`, lowercase. */
+export const ethereumMana = (chainId: EthereumChainId): string => manaToken(chainId).address.toLowerCase();
+
+/** The chains this build sends on. */
+export const isEthereumChainId = (chainId: number): chainId is EthereumChainId => chainId === CHAIN.ETHEREUM || chainId === CHAIN.SEPOLIA;
