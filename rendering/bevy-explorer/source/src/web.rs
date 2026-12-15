@@ -306,6 +306,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = "pipelineBacklog")]
     fn pipeline_backlog() -> usize;
+
+    #[wasm_bindgen(js_name = "setDeferredPipelines")]
+    fn set_deferred_pipelines(count: usize);
 }
 
 /// Page side: forwards the browser's pointer-lock state to the engine (see platform/wasm.rs).
@@ -1004,6 +1007,10 @@ fn decentraland_app_arguments(options: &EngineRunOptions) -> DecentralandArgumen
 pub struct PipelineHandler;
 
 impl PipelineCompilationHandler for PipelineHandler {
+    fn set_deferred_count(&self, count: usize) {
+        set_deferred_pipelines(count);
+    }
+
     fn pending_count(&self) -> usize {
         pipeline_backlog()
     }
@@ -1019,7 +1026,15 @@ impl PipelineCompilationHandler for PipelineHandler {
             if !last_pipeline_was_valid() {
                 wasm_bindgen_futures::JsFuture::from(wait_for_async_pipelines())
                     .await
-                    .map_err(|_| PipelineCacheError::RenderPipelineRejected)?;
+                    .map_err(|error| {
+                        let reason = js_sys::Reflect::get(&error, &"message".into())
+                            .ok()
+                            .and_then(|message| message.as_string())
+                            .or_else(|| error.as_string())
+                            .unwrap_or_else(|| "unknown GPU error".into());
+                        let label = desc.label.unwrap_or("unlabelled");
+                        PipelineCacheError::RenderPipelineRejected(format!("{label}: {reason}"))
+                    })?;
             }
             Ok(())
         })

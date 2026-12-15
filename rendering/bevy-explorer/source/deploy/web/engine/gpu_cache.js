@@ -1,4 +1,20 @@
 var count = 0;
+let lastPipeline;
+let deferredPipelines = 0;
+let compiling = false;
+
+function updateCompiling() {
+  const busy = deferredPipelines > 0 || globalThis.pendingAsyncPipelineCount > 0;
+  if (busy !== compiling) {
+    compiling = busy;
+    globalThis.__setShaderCompiling?.(busy);
+  }
+}
+
+globalThis.setDeferredPipelines = count => {
+  deferredPipelines = count;
+  updateCompiling();
+};
 
 function simpleHash(s) {
   var h = 0x811c9dc5;
@@ -314,6 +330,7 @@ function patchWebgpuAdapter(fakeAsync) {
       const createPipeline = device.createRenderPipeline;
 
       globalThis.pendingAsyncPipelineCount = 0;
+      globalThis.setDeferredPipelines(0);
       globalThis.lastPipelineWasValidFlag = false;
       lastPipeline = undefined;
       const itemType = "pipeline";
@@ -334,10 +351,10 @@ function patchWebgpuAdapter(fakeAsync) {
         if (!globalThis.nextPipelineCanFail) {
           return createItem(itemType, createPipeline, args, jsonArgs, hash);
         }
-        globalThis.__setShaderCompiling?.(true);
         globalThis.nextPipelineCanFail = false;
         globalThis.lastPipelineWasValidFlag = false;
         globalThis.pendingAsyncPipelineCount++;
+        updateCompiling();
 
         // The handler reads this promise synchronously before yielding. Only the
         // loading indicator needs to wait for every outstanding compilation.
@@ -348,9 +365,7 @@ function patchWebgpuAdapter(fakeAsync) {
           persistItem(itemType, hash, jsonArgs);
         }).finally(() => {
           globalThis.pendingAsyncPipelineCount--;
-          if (globalThis.pendingAsyncPipelineCount === 0) {
-            globalThis.__setShaderCompiling?.(false);
-          }
+          updateCompiling();
         });
 
         return placeholderPipeline;
@@ -490,7 +505,6 @@ globalThis.lastPipelineWasValid = function() {
 
 globalThis.pipelineBacklog = () => globalThis.pendingAsyncPipelineCount;
 
-let lastPipeline;
 globalThis.waitForPipelines = function() {
     const pending = lastPipeline;
     lastPipeline = undefined;

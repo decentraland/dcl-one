@@ -334,7 +334,7 @@ window.__setEngineTextFocus = (focused) => {
 }
 
 // gpu_cache.js (on the render worker) shows the page's #shader-compiling indicator while it
-// compiles pipelines asynchronously; the HUD's renderBusy probe reads it.
+// has deferred starts or pending device requests. The HUD reads it through renderBusy.
 window.__setShaderCompiling = (on) => {
   const el = document.getElementById('shader-compiling')
   if (el) el.style.display = on ? 'flex' : 'none'

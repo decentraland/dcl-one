@@ -129,6 +129,16 @@ test('each pipeline can render when its own compilation finishes', async t => {
     return globalThis.waitForPipelines();
   };
 
+  const changes = [];
+  const previous = globalThis.__setShaderCompiling;
+  t.after(() => { globalThis.__setShaderCompiling = previous; });
+  globalThis.__setShaderCompiling = busy => changes.push(busy);
+  globalThis.setDeferredPipelines(4);
+  globalThis.setDeferredPipelines(2);
+  assert.deepEqual(changes, [true]);
+  globalThis.setDeferredPipelines(0);
+  assert.deepEqual(changes, [true, false]);
+  changes.length = 0;
   let slowReady = false;
   const slow = start('slow').then(() => { slowReady = true; });
   const fast = start('fast');
@@ -142,13 +152,23 @@ test('each pipeline can render when its own compilation finishes', async t => {
   assert.equal(slowReady, false);
   assert.equal(device.createRenderPipeline({ label: 'fast' }), pipeline);
 
+  globalThis.setDeferredPipelines(1);
+  await setImmediate();
+  const persisted = () => writes.filter(w => w.name === 'pipeline').length;
+  const beforeFailure = persisted();
   pending.get('failed').reject(new Error('compile failed'));
   await assert.rejects(failed, /compile failed/);
+  await setImmediate();
+  assert.equal(persisted(), beforeFailure);
   assert.equal(globalThis.pendingAsyncPipelineCount, 2);
   pending.get('slow').resolve({});
   pending.get('fourth').resolve({});
   await Promise.all([slow, fourth]);
   assert.equal(globalThis.pendingAsyncPipelineCount, 0);
+
+  assert.deepEqual(changes, [true]);
+  globalThis.setDeferredPipelines(0);
+  assert.deepEqual(changes, [true, false]);
 
   // A rejected descriptor must not turn into a cache hit.
   const retry = start('failed');
