@@ -8,7 +8,7 @@ import { enterAsGuest, fakeProfileState, fakeSession, renderSession, type Harnes
 
 const grey = { color: { r: 0.5, g: 0.5, b: 0.5, a: 1 } }
 const outfit = { bodyShape: '', eyes: grey, hair: grey, skin: grey, wearables: [], forceRender: [] }
-const QUESTION = 'Are you sure you want to delete this Outfit?'
+const QUESTION = 'Are you sure you want to delete this outfit?'
 
 describe('the session while the scene works on a saved outfit', () => {
   let h: Harness

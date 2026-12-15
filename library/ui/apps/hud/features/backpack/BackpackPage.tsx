@@ -617,7 +617,7 @@ export function BackpackPage({
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
-    void showConfirmation({ text: 'Are you sure you want to delete this Outfit?', image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
+    void showConfirmation({ text: 'Are you sure you want to delete this outfit?', image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
       if (yes) backpack.deleteOutfit(slot)
     })
   }
