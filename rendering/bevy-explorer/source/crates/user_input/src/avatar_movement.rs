@@ -11,10 +11,10 @@ use common::{
     inputs::MOVE_SET,
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, GroundCarry,
-        LocomotionSpeeds, PermissionType, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes,
-        PrimaryUser, SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest,
-        EMOTE_TRANSITION_SECONDS,
+        avatar_tilt_quat, names_local_file_paths, AppConfig, AvatarDynamicState,
+        EngineMovementControl, GroundCarry, LocomotionSpeeds, PermissionState, PermissionType,
+        PlayerModifiers, PlayerTeleported, PrimaryPlayerRes, PrimaryUser, SceneDrivenAnim,
+        SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest, EMOTE_TRANSITION_SECONDS,
     },
 };
 use dcl_component::{
@@ -169,31 +169,25 @@ fn update_priority_scene(
     }
 }
 
-/// On a scene served by a local dev server that animated the player: the player's answer to
-/// [`PermissionType::SendLocalFilePaths`], whether its clip and sounds go out to other players.
-/// Asked once for each scene, so a stored rule changed later applies when the scene loads again.
-#[derive(Component)]
-struct LocalFilePathsAnswer(bool);
-
-/// Whether a scene's files are named by their path on this machine: a local dev server's
-/// `b64-<base64(absolute path and machine id)>` hashes.
-fn names_local_file_paths(scene_hash: &str) -> bool {
-    scene_hash.starts_with("b64-")
-}
-
 // Resolves the active scene's `MovementAnimation.src` against the scene content map
 // (path -> content hash) and writes a ready-to-play request onto the primary player's
 // `SceneDrivenAnim` component for the avatar animation system to consume.
 //
 // A held physics suppression does not stop it: the engine moves the avatar itself then and reports
 // that velocity (`AvatarMovementInfo::actual_velocity`), and the scene still animates the avatar.
+//
+// A clip from a scene served by a local dev server is withheld from other players until
+// [`PermissionType::SendLocalFilePaths`] allows it, asked for each clip the scene plays.
 fn update_scene_driven_animation(
     mut commands: Commands,
     player: Query<(Entity, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
-    scenes: Query<(&RendererSceneContext, Option<&LocalFilePathsAnswer>)>,
+    scenes: Query<&RendererSceneContext>,
     portables: Res<PortableScenes>,
     ipfas: IpfsAssetServer,
-    mut permission: Permission<Entity>,
+    // a clip by its scene and content hash
+    mut permission: Permission<(Entity, String)>,
+    // the clip of a scene served by a local dev server last played, and its permission
+    mut clip_permission: Local<Option<((Entity, String), PermissionState)>>,
     mut logged_failures: Local<HashSet<String>>,
 ) {
     const TY: PermissionType = PermissionType::SendLocalFilePaths;
@@ -201,32 +195,13 @@ fn update_scene_driven_animation(
         return;
     };
     let scene_ent = active.scene();
-    let unasked = active.component.animation.is_some()
-        && scenes
-            .get(scene_ent)
-            .is_ok_and(|(ctx, answer)| answer.is_none() && names_local_file_paths(&ctx.hash));
-    // asked before draining, so that an answer the stored rules give at once applies this frame
-    if unasked {
-        permission.check_unique(TY, scene_ent, scene_ent, None, true);
-    }
-    let allowed: Vec<_> = permission.drain_success(TY).collect();
-    let refused: Vec<_> = permission.drain_fail(TY).collect();
-    for (scene, answer) in allowed
-        .iter()
-        .map(|scene| (*scene, true))
-        .chain(refused.into_iter().map(|scene| (scene, false)))
-    {
-        commands
-            .entity(scene)
-            .try_insert(LocalFilePathsAnswer(answer));
-    }
 
-    let request = (|| {
+    let mut request = (|| {
         let anim = active.component.animation.as_ref()?;
         if scene_ent == Entity::PLACEHOLDER {
             return None;
         }
-        let (ctx, answer) = scenes.get(scene_ent).ok()?;
+        let ctx = scenes.get(scene_ent).ok()?;
         let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
             ctx.hash.to_string(),
             anim.src.to_lowercase(),
@@ -284,11 +259,41 @@ fn update_scene_driven_animation(
             seek: anim.playback_time,
             sounds,
             movement_scene: is_startup_portable(ctx, &portables),
-            withheld: names_local_file_paths(&ctx.hash)
-                && !answer.is_some_and(|answer| answer.0)
-                && !allowed.contains(&scene_ent),
+            withheld: false,
         })
     })();
+
+    let clip = request
+        .as_ref()
+        .filter(|request| names_local_file_paths(&request.scene_hash))
+        .map(|request| (scene_ent, request.content_hash.clone()));
+    // asked before draining, so that an answer the stored rules give at once applies this frame
+    if let Some(clip) = &clip {
+        if clip_permission
+            .as_ref()
+            .is_none_or(|(asked, _)| asked != clip)
+        {
+            permission.check_unique(TY, scene_ent, clip.clone(), None, true);
+            *clip_permission = Some((clip.clone(), PermissionState::Pending));
+        }
+    }
+    // an answer for a clip no longer playing is dropped
+    let mut answers: Vec<_> = permission
+        .drain_success(TY)
+        .map(|clip| (clip, true))
+        .collect();
+    answers.extend(permission.drain_fail(TY).map(|clip| (clip, false)));
+    for (answered, allowed) in answers {
+        if let Some((asked, state)) = clip_permission.as_mut() {
+            if *asked == answered {
+                *state = PermissionState::Resolved(allowed);
+            }
+        }
+    }
+    if let Some(request) = request.as_mut() {
+        request.withheld = clip
+            .is_some_and(|clip| *clip_permission != Some((clip, PermissionState::Resolved(true))));
+    }
 
     commands
         .entity(primary)
@@ -1803,7 +1808,10 @@ mod tests {
         );
         ipfs.add_collection(
             scene_hash.to_owned(),
-            ContentMap::from_content([("Walk.glb".to_owned(), "bafywalk".to_owned())]),
+            ContentMap::from_content([
+                ("Walk.glb".to_owned(), "bafywalk".to_owned()),
+                ("Run.glb".to_owned(), "bafyrun".to_owned()),
+            ]),
             None,
             None,
         );
@@ -1958,6 +1966,32 @@ mod tests {
         assert_eq!(request.ty, PermissionType::SendLocalFilePaths);
         request.sender.send(true);
         assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+    }
+
+    /// a yes for one clip is for that clip: the scene's next clip is asked again
+    #[test]
+    fn a_one_time_yes_covers_only_the_clip_it_was_given_for() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+        let mut manager = app
+            .world_mut()
+            .resource_mut::<scene_runner::permissions::PermissionManager>();
+        manager.pending.pop_front().unwrap().sender.send(true);
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+
+        app.world_mut()
+            .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .component
+            .animation
+            .as_mut()
+            .unwrap()
+            .src = "Run.glb".to_owned();
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+        let manager = app
+            .world()
+            .resource::<scene_runner::permissions::PermissionManager>();
+        assert_eq!(manager.pending.len(), 1, "asked again");
     }
 }
 

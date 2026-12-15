@@ -871,6 +871,27 @@ pub struct LiveScenes {
     pub block_new_scenes: bool,
 }
 
+impl LiveScenes {
+    /// The live scene a scene emote's urn (`…:scene-emote:{scene hash}-{file hash}-{loop}`)
+    /// names. A scene hash may hold `-` itself, so the longest hash the emote starts with wins.
+    pub fn scene_of_emote(&self, urn: &str) -> Option<Entity> {
+        const PREFIX: &str = "urn:decentraland:off-chain:scene-emote:";
+        let emote = urn
+            .get(PREFIX.len()..)
+            .filter(|_| urn[..PREFIX.len()].eq_ignore_ascii_case(PREFIX))?;
+        self.scenes
+            .iter()
+            .filter(|(hash, _)| {
+                emote
+                    .get(..hash.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(hash))
+                    && emote[hash.len()..].starts_with('-')
+            })
+            .max_by_key(|(hash, _)| hash.len())
+            .map(|(_, scene)| *scene)
+    }
+}
+
 /// The scene hashes the lifecycle loads around the player, as of its last pass: the load distance
 /// and the live ring, banned scenes left out, before it defers the rest to a loading current
 /// scene. A scene a pointer names but this leaves out is not spawned while the player is at

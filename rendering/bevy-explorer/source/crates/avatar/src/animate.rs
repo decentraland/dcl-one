@@ -567,18 +567,27 @@ fn handle_trigger_emotes(
 // one-shot can carry its resolved duration and a loop is known. A start goes out on first appearance
 // (or a switch to a different urn); a looping emote also sends an explicit stop when it ends —
 // one-shots end on the receiver's own timer (and the Pulse server's), so they need no stop.
+//
+// A scene emote from a scene served by a local dev server names its scene and file by their paths
+// on this machine: its start goes out only once `SendLocalFilePaths` allows it, asked for each
+// start, and its stop only if its start went out.
 #[cfg(feature = "explorer")]
 fn broadcast_emote(
     q: Query<(&ActiveEmote, &MaskedEmote), With<PrimaryUser>>,
     emotes: CollectibleManager<Emote>,
     transports: Query<&Transport>,
+    live_scenes: Res<scene_runner::initialize_scene::LiveScenes>,
+    mut perms: Permission<comms::Emote>,
     // the emote we last announced a start for
     mut last: Local<Option<EmotePlayback>>,
+    // the id of that start while it waits for `SendLocalFilePaths`, or was refused it
+    mut unsent: Local<Option<u32>>,
     mut count: Local<u32>,
     time: Res<Time>,
     mut senders: Local<Vec<RpcEventSender>>,
     mut subscribe_events: EventReader<RpcCallEvent>,
 ) {
+    const TY: common::structs::PermissionType = common::structs::PermissionType::SendLocalFilePaths;
     // gather any event receivers
     for sender in subscribe_events.read().filter_map(|ev| match &ev.call {
         RpcCall::SubscribePlayerExpression { sender } => Some(sender),
@@ -616,28 +625,34 @@ fn broadcast_emote(
             } else {
                 emote.duration_ms
             };
-            broadcast(
-                transports.iter(),
-                BroadcastTarget::PULSE,
-                false,
-                comms::Emote {
-                    urn: urn.to_owned(),
-                    incremental_id: *count,
-                    timestamp: time.elapsed_secs_f64(),
-                    duration_ms,
-                    stopping: false,
-                    mask: emote.mask,
-                },
-            );
-            senders.retain(|sender| {
-                let _ = sender.send(format!("{{ \"expressionId\": \"{urn}\" }}"));
-                !sender.is_closed()
-            });
+            let start = comms::Emote {
+                urn: urn.to_owned(),
+                incremental_id: *count,
+                timestamp: time.elapsed_secs_f64(),
+                duration_ms,
+                stopping: false,
+                mask: emote.mask,
+            };
+            if emote
+                .urn
+                .scene_emote()
+                .is_some_and(common::structs::names_local_file_paths)
+            {
+                // asked before draining, so that an answer the stored rules give at once sends it
+                // this frame; one whose scene is not live is not asked, and does not go out
+                *unsent = Some(*count);
+                if let Some(scene) = live_scenes.scene_of_emote(emote.urn.as_str()) {
+                    perms.check(TY, scene, start, None, true);
+                }
+            } else {
+                *unsent = None;
+                announce_start(&transports, &mut senders, start);
+            }
         }
         // A looping emote ended: send an explicit stop. One-shots end on the receiver's own timer
         // (and the Pulse server's), so they need no stop and fall through to the `_` arm, except
         // one too long for Pulse, which goes out durationless like a loop.
-        (Some(emote), None) if ends_with_stop(emote) => {
+        (Some(emote), None) if ends_with_stop(emote) && unsent.is_none() => {
             *count += 1;
             let urn = emotes.source_urn(&emote.urn);
             debug!("sending emote stop: {urn}");
@@ -658,10 +673,39 @@ fn broadcast_emote(
         _ => {}
     }
 
+    // a start allowed while its emote still plays goes out; one for an emote since replaced or
+    // ended does not
+    for start in perms.drain_success(TY) {
+        if *unsent == Some(start.incremental_id) {
+            *unsent = None;
+            announce_start(&transports, &mut senders, start);
+        }
+    }
+    for _ in perms.drain_fail(TY) {}
+
+    if current.is_none() {
+        *unsent = None;
+    }
     // Track the current emote so the next frame can detect a change; `None` when nothing is
     // playing. Set in one place so the unchanged `_` case can't drop the state and re-fire the
     // start.
     *last = current;
+}
+
+/// Sends an emote's start to the other players and to the scenes subscribed to the player's
+/// expressions.
+#[cfg(feature = "explorer")]
+fn announce_start(
+    transports: &Query<&Transport>,
+    senders: &mut Vec<RpcEventSender>,
+    start: comms::Emote,
+) {
+    let urn = start.urn.clone();
+    broadcast(transports.iter(), BroadcastTarget::PULSE, false, start);
+    senders.retain(|sender| {
+        let _ = sender.send(format!("{{ \"expressionId\": \"{urn}\" }}"));
+        !sender.is_closed()
+    });
 }
 
 /// Whether an emote that stops playing needs an explicit stop on the wire: a loop, or a one-shot

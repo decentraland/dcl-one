@@ -1731,3 +1731,28 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         "https://realm/about:1:2"
     );
 }
+
+/// a scene emote's urn names the live scene its hash starts with, whatever the urn's case, and the
+/// longest such hash when one scene's hash starts another's
+#[test]
+fn a_scene_emote_names_the_live_scene_its_urn_starts_with() {
+    let short = Entity::from_raw(1);
+    let long = Entity::from_raw(2);
+    let mut live = LiveScenes::default();
+    live.scenes.insert("b64-QUJD".to_owned(), short);
+    live.scenes.insert("b64-QUJD-RA==".to_owned(), long);
+
+    let urn =
+        |scene: &str| format!("urn:decentraland:off-chain:scene-emote:{scene}-bafyfile-false");
+    assert_eq!(live.scene_of_emote(&urn("b64-QUJD")), Some(short));
+    assert_eq!(live.scene_of_emote(&urn("b64-QUJD-RA==")), Some(long));
+    assert_eq!(
+        live.scene_of_emote(&urn("b64-QUJD").to_lowercase()),
+        Some(short)
+    );
+    assert_eq!(live.scene_of_emote(&urn("b64-other")), None);
+    assert_eq!(
+        live.scene_of_emote("urn:decentraland:matic:collections-v2:0xabc:0"),
+        None
+    );
+}

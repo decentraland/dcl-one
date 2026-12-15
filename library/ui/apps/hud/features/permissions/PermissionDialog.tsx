@@ -34,7 +34,7 @@ const PASSIVE: Record<string, string> = {
   Websocket: 'open a web socket to communicate with a remote server',
   OpenUrl: 'open a url in your browser',
   OpenExplorerUi: 'open an explorer menu panel (map, backpack, settings, ...) or the purchase confirmation for an item',
-  SendLocalFilePaths: 'send other players the paths of its files on this computer, with the animations and sounds it plays on your avatar'
+  SendLocalFilePaths: 'send other players the paths of its files on this computer'
 }
 
 /** The "wants permission to …" clause for a permission type. */

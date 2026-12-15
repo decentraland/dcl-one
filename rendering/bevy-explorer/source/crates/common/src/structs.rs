@@ -2517,6 +2517,12 @@ pub struct NearbyVoiceDisabled;
 #[derive(Component)]
 pub struct VoiceOffAnswer(pub Option<bool>);
 
+/// Whether a scene's files are named by their path on this machine: a local dev server's
+/// `b64-<base64(absolute path and machine id)>` hashes.
+pub fn names_local_file_paths(scene_hash: &str) -> bool {
+    scene_hash.starts_with("b64-")
+}
+
 /// On the root of a scene loaded as a portable experience whose scene.json also declares
 /// `isPortableExperience: true`: the only scenes whose `MapPin`s are read.
 #[derive(Component)]
@@ -2616,7 +2622,7 @@ impl PermissionStrings for PermissionType {
                 "open an explorer menu panel (map, backpack, settings, ...) or the purchase confirmation for an item"
             }
             PermissionType::SendLocalFilePaths => {
-                "send other players the paths of its files on this computer, with the animations and sounds it plays on your avatar"
+                "send other players the paths of its files on this computer"
             }
         }
     }
