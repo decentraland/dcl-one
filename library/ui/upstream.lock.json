@@ -4206,7 +4206,7 @@
           "deviation": "dcl-one-only"
         },
         "library/ui/figma/test/fixtures/library/package.json": {
-          "sha256": "18e7cdaef79bd082be93f8261f5172d10ae1058ce33c749308105c2117bb86b5",
+          "sha256": "f6f1a96ed470bd0947655671ee22e75fa428ab3c82b5b9f8671fe6c05b949be9",
           "fds": null,
           "deviation": "capture-removed"
         },
