@@ -30,9 +30,13 @@ pub struct Links {
 }
 
 impl Links {
-    /// A stored image for a notice: posters on the node's poster mount (absolute when
-    /// `PUBLIC_URL` is set), the default on the asset mount, anything else as stored.
+    /// Slack can fetch the bundled image only when the node has a public base.
     fn image(&self, image: &str) -> String {
+        if self.public_base.is_none()
+            && crate::node_assets::uses_bundled_event_default(image.trim())
+        {
+            return String::new();
+        }
         crate::node_assets::notice_image_url(image, self.public_base.as_deref(), &self.asset_base)
     }
 
@@ -610,6 +614,10 @@ mod tests {
                 "https://assets.example.org/events/assets/event-default.webp",
             ),
             (
+                "https://events.decentraland.org/images/event-default.jpg",
+                "https://assets.example.org/events/assets/event-default.webp",
+            ),
+            (
                 "https://img.example.org/p.png",
                 "https://img.example.org/p.png",
             ),
@@ -633,17 +641,32 @@ mod tests {
             &links(),
         );
         assert!(notice["blocks"][1].get("accessory").is_none());
-        // Without `PUBLIC_URL` a poster is root-relative: the notice goes out without the image.
+        let no_public_base = Links {
+            public_base: None,
+            ..links()
+        };
+        for stored in [
+            "/poster/abc.webp",
+            "/assets/event-default.webp",
+            "https://events.decentraland.org/images/event-default.jpg",
+            "https://decentraland.org/events/images/event-default.jpg",
+        ] {
+            let notice = message(
+                "ev-4",
+                "submitted",
+                &labels(&json!({"name":"Poster","image":stored})),
+                &no_public_base,
+            );
+            assert!(notice["blocks"][1].get("accessory").is_none(), "{stored}");
+        }
+        let custom = "https://img.example.org/p.png";
         let notice = message(
             "ev-4",
             "submitted",
-            &labels(&json!({"name":"Poster","image":"/poster/abc.webp"})),
-            &Links {
-                public_base: None,
-                ..links()
-            },
+            &labels(&json!({"name":"Poster","image":custom})),
+            &no_public_base,
         );
-        assert!(notice["blocks"][1].get("accessory").is_none());
+        assert_eq!(notice["blocks"][1]["accessory"]["image_url"], custom);
     }
 
     /// `Slack/utils.ts:83-220`: approved (self-approval suffix), rejected and

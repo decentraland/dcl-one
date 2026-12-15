@@ -2808,6 +2808,41 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{cleared}");
         assert_eq!(cleared["data"]["image"], restored["data"]["image"]);
+
+        store_legacy().await.unwrap();
+        let (status, echoed) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":super::super::posters::DEFAULT_EVENT_IMAGE})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{echoed}");
+        assert_eq!(echoed["data"]["image"], restored["data"]["image"]);
+        let (stored_image, source): (String, String) = sqlx::query_as(
+            "SELECT raw->>'image', raw->>'_image_source' FROM explore.event WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_image, legacy);
+        assert_eq!(source, "generated");
+        let (status, moved_to_land) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"world":false,"server":null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved_to_land}");
+        assert_eq!(moved_to_land["data"]["world"], false);
+        assert_eq!(
+            moved_to_land["data"]["image"],
+            "https://api.decentraland.org/v1/parcels/10/-20/map.png"
+        );
     }
 
     #[tokio::test]

@@ -470,10 +470,16 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        assert_eq!(
-            default_image(&world, EVENTS),
-            crate::node_assets::DEFAULT_EVENT_IMAGE
-        );
+        for base in [
+            EVENTS,
+            "https://decentraland.org/events",
+            "https://decentraland.org/events/",
+        ] {
+            assert_eq!(
+                default_image(&world, base),
+                crate::node_assets::DEFAULT_EVENT_IMAGE
+            );
+        }
         assert_eq!(
             default_image(&world, "https://events.example.org/"),
             "https://events.example.org/images/event-default.jpg"

@@ -47,7 +47,8 @@ pub(super) async fn resolve<'e>(
     // Retain the legacy policy for another spelling of an existing local poster.
     if let PosterWrite::Replace(Some(stored)) = write
         && matches!(input, PosterInput::Local(_) | PosterInput::Default)
-        && node_assets::event_poster_input(stored, settings, expected_kind) == Some(input)
+        && (node_assets::event_poster_input(stored, settings, expected_kind) == Some(input)
+            || (input == PosterInput::Default && node_assets::is_legacy_event_default(stored)))
     {
         return Ok(stored.to_owned());
     }

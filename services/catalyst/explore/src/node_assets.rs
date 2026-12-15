@@ -17,6 +17,10 @@ pub(crate) fn is_legacy_event_default(image: &str) -> bool {
     )
 }
 
+pub(crate) fn uses_bundled_event_default(image: &str) -> bool {
+    image == DEFAULT_EVENT_IMAGE || is_legacy_event_default(image)
+}
+
 pub(crate) fn poster_path(path: &str) -> Option<(&str, &str)> {
     let (kind, file) = path.strip_prefix('/')?.split_once('/')?;
     (matches!(kind, "poster" | "poster-vertical") && valid_file(file)).then_some((kind, file))
@@ -44,7 +48,7 @@ pub(crate) fn event_image_url(
 
 /// The bundled default also replaces the legacy site's retired default.
 fn absolute_default_image(image: &str, events_asset_base: &str) -> String {
-    if image == DEFAULT_EVENT_IMAGE || is_legacy_event_default(image) {
+    if uses_bundled_event_default(image) {
         format!(
             "{}{DEFAULT_EVENT_IMAGE}",
             events_asset_base.trim_end_matches('/')
@@ -476,6 +480,7 @@ mod tests {
 
     #[test]
     fn only_the_retired_world_defaults_project_to_the_bundle() {
+        let base = "https://node.example/prefix";
         let assets = "https://node.example/prefix/events";
         let expected = "https://node.example/prefix/events/assets/event-default.webp";
         for image in [
@@ -483,15 +488,26 @@ mod tests {
             "https://decentraland.org/events/images/event-default.jpg",
         ] {
             assert_eq!(super::event_image_url(image, None, None, assets), expected);
+            assert_eq!(
+                super::event_image_url(image, Some(base), Some(base), assets),
+                expected
+            );
             assert_eq!(super::notice_image_url(image, None, assets), expected);
         }
         for image in [
             "https://events.decentraland.org.example.org/images/event-default.jpg",
             "https://events.decentraland.org/images/event-default.jpg?v=custom",
+            "https://events.decentraland.org/images/event-default.jpg#custom",
+            "http://events.decentraland.org/images/event-default.jpg",
+            "https://EVENTS.DECENTRALAND.ORG/images/event-default.jpg",
             "https://events.example.org/images/event-default.jpg",
             "https://events.decentraland.org/custom/images/event-default.jpg",
         ] {
             assert_eq!(super::notice_image_url(image, None, assets), image);
+            assert_eq!(
+                super::event_image_url(image, Some(base), Some(base), assets),
+                image
+            );
         }
     }
 
