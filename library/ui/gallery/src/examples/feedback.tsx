@@ -66,7 +66,8 @@ const blockieExamples: { seed: string; size: ProfilePicSize }[] = [
   { seed: '0xabcdef0123456789abcdef0123456789abcdef01', size: 48 },
   { seed: '0x0000000000000000000000000000000000000001', size: 40 },
   { seed: '0x1111111111111111111111111111111111111111', size: 32 },
-  { seed: '0x2222222222222222222222222222222222222222', size: 24 }
+  { seed: '0x2222222222222222222222222222222222222222', size: 24 },
+  { seed: '0x3333333333333333333333333333333333333333', size: 20 }
 ]
 const rarityTagRarities: RarityTagRarity[] = [
   'base',

@@ -321,6 +321,34 @@ describe('when a default ProfilePic uses the blockie fallback', () => {
     expect(container.querySelector('path')).toHaveAttribute('d', blockiePath(ADDRESS))
   })
 
+  it('should draw the blockie at every size, 20px included', () => {
+    for (const size of [76, 72, 60, 56, 48, 40, 32, 28, 24, 20] as const) {
+      const { container, unmount } = render(<ProfilePic name="Mojito" alt="" size={size} fallback="blockie" seed={ADDRESS} />)
+      expect(container.querySelector('path')).toHaveAttribute('d', blockiePath(ADDRESS))
+      unmount()
+    }
+  })
+
+  it('should draw the background alone for a seed with no foreground cell', () => {
+    const empty = '0x944daf16d1499b7d6054a6b82320bab74b5c58aa'
+    expect(blockiePath(empty)).toBe('')
+    const { container } = render(<ProfilePic name="Mojito" size={48} fallback="blockie" seed={empty} />)
+    const fallback = screen.getByRole('img', { name: 'Mojito' })
+    expect(fallback.textContent).toBe('')
+    expect(fallback.querySelector('rect')).not.toBeNull()
+    expect(fallback.querySelector('path')).toHaveAttribute('d', '')
+    expect(container.firstElementChild).toHaveAttribute('data-fallback', 'blockie')
+  })
+
+  it('should mark the root only while the blockie shows', () => {
+    const { container } = render(
+      <ProfilePic name="Mojito" src="/mojito.png" size={40} fallback="blockie" seed={ADDRESS} />
+    )
+    expect(container.firstElementChild).not.toHaveAttribute('data-fallback')
+    fireEvent.error(screen.getByRole('img', { name: 'Mojito' }))
+    expect(container.firstElementChild).toHaveAttribute('data-fallback', 'blockie')
+  })
+
   it('should show the initial for a blank seed', () => {
     const { container } = render(<ProfilePic name="mojito" size={48} fallback="blockie" seed="  " />)
     expect(screen.getByRole('img', { name: 'mojito' })).toHaveTextContent(/^M$/)

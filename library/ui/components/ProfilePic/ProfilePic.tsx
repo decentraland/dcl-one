@@ -186,7 +186,9 @@ function DefaultProfilePic({
     if (src && element?.complete && element.naturalWidth === 0) setFailed(src)
   }, [src])
   const shown = src !== undefined && src !== '' && failed !== src
-  const blockie = fallback === 'blockie' && seed?.trim() ? blockiePath(seed) : undefined
+  // The blockie shows when it is the fallback, its seed is not blank and no picture is shown. A seed can have no
+  // foreground cell: its blockie is the background alone.
+  const showsBlockie = fallback === 'blockie' && !!seed?.trim() && !shown
   return (
     <span
       {...rest}
@@ -194,7 +196,7 @@ function DefaultProfilePic({
       data-size={size}
       data-compact-on-mobile={compactOnMobile || undefined}
       data-ring={ring ? undefined : 'none'}
-      data-fallback={blockie ? 'blockie' : fallback === 'gradient' ? 'gradient' : undefined}
+      data-fallback={showsBlockie ? 'blockie' : fallback === 'gradient' ? 'gradient' : undefined}
       style={nameColor ? ({ ...style, '--profile-pic-name-color': nameColor } as CSSProperties) : style}
     >
       <span className={styles.picture}>
@@ -215,10 +217,10 @@ function DefaultProfilePic({
           />
         ) : (
           <span
-            className={blockie ? styles.blockie : styles.initial}
+            className={showsBlockie ? styles.blockie : styles.initial}
             {...(alt.trim() ? { role: 'img', 'aria-label': alt } : { 'aria-hidden': true })}
           >
-            {blockie ? (
+            {showsBlockie ? (
               <svg
                 viewBox={`0 0 ${BLOCKIE_CELLS} ${BLOCKIE_CELLS}`}
                 shapeRendering="crispEdges"
@@ -226,7 +228,7 @@ function DefaultProfilePic({
                 focusable="false"
               >
                 <rect className={styles.blockieBack} width={BLOCKIE_CELLS} height={BLOCKIE_CELLS} />
-                <path className={styles.blockieCells} d={blockie} />
+                <path className={styles.blockieCells} d={blockiePath(seed!)} />
               </svg>
             ) : fallback === 'gradient' ? (
               size >= 48 ? (
