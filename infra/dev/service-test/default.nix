@@ -27,7 +27,9 @@ let
     inherit pnpm;
     src = ./fixture/apps/sites;
     fetcherVersion = 4;
-    hash = "sha256-+GnKyRkf2l47dpVmG3wy7LOpGKvMeAVsV7d9v+1JycU=";
+    # Placeholder: the fixture lockfile moved to vite 8.3.8. No CI job builds this test, so the
+    # real hash comes from the first local `nix build`, which prints it as "got: sha256-...".
+    hash = pkgs.lib.fakeHash;
   };
   store = "/home/dev/.local/share/pnpm-store";
   userPnpmConfig = pkgs.writeText "config.yaml" ''
