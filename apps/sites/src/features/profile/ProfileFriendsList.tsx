@@ -1,6 +1,6 @@
-import { useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 
 import { ProfileFriendsButton, ProfileFriendsDialog } from "@dcl/one-ui";
 import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
@@ -106,6 +106,60 @@ export function ProfileFriendsAction({
           close={() => setOpenCount(null)}
           triggerRef={triggerRef}
           fallbackFocusRef={fallbackFocusRef}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const PREVIEW_NAMES = ["Kiara", "Moonwalker", "pixelpunk", "Nova", "Bit_Bard", "Lumen", "Zed", "Aria", "ghostfox", "Ondine"];
+
+/**
+ * `?mock=friends` on a development build: the friends dialog over invented friends, open on load, for looking at it
+ * without a signed-in wallet, on any profile. More pages come as the list scrolls, as the real one does.
+ */
+export function useFriendsPreview(): boolean {
+  const [params] = useSearchParams();
+  return import.meta.env.DEV && params.get("mock") === "friends";
+}
+
+export function ProfileFriendsPreview() {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  // Opened once on the client: the server renders the page without the dialog.
+  useEffect(() => setOpen(true), []);
+  const [shown, setShown] = useState(12);
+  const total = 30;
+  const friends = Array.from({ length: shown }, (_, i) => {
+    const address = `0x${(i + 1).toString(16).padStart(4, "0")}${"a1b2c3d4".repeat(4)}${"0".repeat(4)}`;
+    const name = `${PREVIEW_NAMES[i % PREVIEW_NAMES.length]}${i < PREVIEW_NAMES.length ? "" : i}`;
+    const verified = i % 3 === 0;
+    return {
+      key: address,
+      href: profileHref(address),
+      name,
+      addressLabel: shortAddress(address),
+      nameColor: getAvatarBackgroundColor(getDisplayName(name, verified, address)),
+      verified,
+    };
+  });
+  return (
+    <>
+      <ProfileFriendsButton count={total} triggerRef={triggerRef} onOpen={() => setOpen(true)} />
+      {open ? (
+        <ProfileFriendsDialog
+          total={total}
+          friends={friends}
+          pending={false}
+          failed={false}
+          showMore={shown < total}
+          loadingMore={false}
+          moreFailed={false}
+          close={() => setOpen(false)}
+          onRetry={() => undefined}
+          onMore={() => setShown((n) => Math.min(total, n + 12))}
+          returnFocusRef={triggerRef}
+          linkComponent={Link}
         />
       ) : null}
     </>
