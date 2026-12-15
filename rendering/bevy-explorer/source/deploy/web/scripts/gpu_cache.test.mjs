@@ -5,6 +5,8 @@ import { initGpuCache } from '../engine/gpu_cache.js';
 
 // Capture snapshots at the IndexedDB boundary, including the structured clone of the index.
 const writes = [];
+const changes = [];
+globalThis.postMessage = message => changes.push(message.__bevy_shader_compiling);
 let onPut;
 function request(result) {
   const req = { result };
@@ -129,10 +131,7 @@ test('each pipeline can render when its own compilation finishes', async t => {
     return globalThis.waitForPipelines();
   };
 
-  const changes = [];
-  const previous = globalThis.__setShaderCompiling;
-  t.after(() => { globalThis.__setShaderCompiling = previous; });
-  globalThis.__setShaderCompiling = busy => changes.push(busy);
+  changes.length = 0;
   globalThis.setDeferredPipelines(4);
   globalThis.setDeferredPipelines(2);
   assert.deepEqual(changes, [true]);

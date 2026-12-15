@@ -7,7 +7,8 @@ function updateCompiling() {
   const busy = deferredPipelines > 0 || globalThis.pendingAsyncPipelineCount > 0;
   if (busy !== compiling) {
     compiling = busy;
-    globalThis.__setShaderCompiling?.(busy);
+    // The render worker owns the queues. Only the page can update the HUD.
+    globalThis.postMessage({ __bevy_shader_compiling: busy });
   }
 }
 
