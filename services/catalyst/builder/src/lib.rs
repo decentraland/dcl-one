@@ -575,6 +575,7 @@ impl State {
             settings.links.clone(),
             pool.clone(),
             blobs.clone(),
+            settings.validator_secret.is_some(),
         );
         let mut limits = limits::Limits::default();
         limits.node_bytes = settings.unpublished_max_bytes.unwrap_or(limits.node_bytes);

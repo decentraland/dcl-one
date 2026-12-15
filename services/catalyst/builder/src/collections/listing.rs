@@ -350,6 +350,16 @@ fn curation_condition(status: &str, review_flow: bool) -> String {
     }
 }
 
+/// Whether the collection `$1` is in the committee's queue to review (the
+/// listing's `status=to_review`), from the chain copy as it stands.
+pub(crate) fn to_review(review_flow: bool) -> String {
+    format!(
+        "SELECT {} FROM {} WHERE c.id = $1",
+        curation_condition("to_review", review_flow),
+        chain_state::collections_as_copied()
+    )
+}
+
 /// A listing request, validated.
 pub struct Listing {
     filters: Vec<Filter>,

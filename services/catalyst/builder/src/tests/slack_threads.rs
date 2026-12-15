@@ -22,6 +22,22 @@ async fn threads(pool: &PgPool, collection: Uuid) -> Vec<(String, String, Vec<St
     .unwrap()
 }
 
+/// The chain copy holds the published collection `id`, not approved and
+/// never reviewed, as a first publication leaves it.
+async fn copy_lists(pool: &PgPool, id: Uuid) {
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, \
+           is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+         SELECT 'matic', lower(contract_address), 137, name, eth_address, eth_address, 'urn:c', true, false, true, \
+           1, 1, 1, timezone('UTC', now()) \
+         FROM builder.collections WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// Turns the review flow on beside the automated review, so verdicts change
 /// the curation and the timeline.
 async fn review_flow(node: &Node) {
@@ -56,6 +72,7 @@ async fn a_review_is_one_thread_whose_root_shows_its_state_and_reports_the_verdi
     review_flow(&node).await;
     let (id, items) = published(&node, "Threaded", 2).await;
     node.state.notices.settled().await;
+    copy_lists(&node.pool, id).await;
     let slack = &node.slack;
     let posts = slack.calls("chat.postMessage");
     assert_eq!(posts.len(), 1, "{posts:?}");
@@ -245,6 +262,54 @@ async fn without_the_review_flow_a_verdict_is_not_reported() {
     assert!(node.slack.calls("files.getUploadURLExternal").is_empty());
     assert!(
         threads(&node.pool, id).await[0].2.is_empty(),
-        "no automated review is on the timeline, so the root shows none"
+        "the copy doesn't list the collection yet, and no automated review is on the timeline"
+    );
+    copy_lists(&node.pool, id).await;
+    node.state.notices.sync(&node.state.guarded, id);
+    node.state.notices.settled().await;
+    assert_eq!(
+        threads(&node.pool, id).await[0].2,
+        ["review-pls"],
+        "without the review flow the verdict leaves the collection in the curators' queue"
+    );
+}
+
+#[tokio::test]
+async fn a_collection_the_automated_review_passed_waits_for_a_curator() {
+    let Some(node) = node().await else {
+        return;
+    };
+    review_flow(&node).await;
+    let (id, _) = published(&node, "Passed", 1).await;
+    node.state.notices.settled().await;
+    copy_lists(&node.pool, id).await;
+    node.state.notices.sync(&node.state.guarded, id);
+    node.state.notices.settled().await;
+    assert_eq!(
+        threads(&node.pool, id).await[0].2,
+        ["hourglass_flowing_sand"],
+        "the automated review runs, so the collection is not in the curators' queue yet"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM builder.collection_curations WHERE collection_id = $1"
+        )
+        .bind(id)
+        .fetch_one(&node.pool)
+        .await
+        .unwrap(),
+        0,
+        "a first publication opens no curation"
+    );
+
+    let (_, claimed) = claim(&node).await;
+    assert_eq!(
+        verdict(&node, id, &result_of(&claimed, "passed")).await.0,
+        204
+    );
+    node.state.notices.settled().await;
+    assert_eq!(
+        threads(&node.pool, id).await[0].2,
+        ["review-pls", "large_green_circle"]
     );
 }

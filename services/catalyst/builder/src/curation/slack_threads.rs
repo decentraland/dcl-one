@@ -9,7 +9,9 @@
 //! there is none, when its root is gone or when it is in another channel
 //! than the configured one. After every notice, report and sync the root's
 //! reactions are set to the review's state ([`reactions`]) and diffed
-//! against the ones the bot set before, which the row keeps.
+//! against the ones the bot set before, which the row keeps. The root shows
+//! `review-pls` exactly while the committee's queue lists the collection to
+//! review, so the two never disagree.
 
 use chrono::NaiveDateTime;
 use serde_json::{Map, Value, json};
@@ -60,6 +62,9 @@ pub(crate) struct Curation<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct ReviewState<'a> {
     pub curation: Option<Curation<'a>>,
+    /// The collection is in the committee's queue to review
+    /// ([`crate::collections::listing::to_review`]).
+    pub awaiting: bool,
     pub started_at: Option<NaiveDateTime>,
     /// The newest start's verdict: its event type and payload.
     pub verdict: Option<(String, Map<String, Value>)>,
@@ -99,12 +104,9 @@ pub(crate) fn reactions(state: &ReviewState<'_>) -> Vec<&'static str> {
             assigned: true,
             ..
         }) => Some(ASSIGNED),
-        // While the automated review runs, the collection isn't in the curators' queue yet.
-        Some(Curation {
-            status: "pending", ..
-        }) => (automated != Some(AUTOMATED_RUNNING)).then_some(AWAITING_CURATOR),
         _ => None,
-    };
+    }
+    .or(state.awaiting.then_some(AWAITING_CURATOR));
     curator.into_iter().chain(automated).collect()
 }
 
@@ -211,6 +213,16 @@ impl Bot {
         collection: Uuid,
     ) -> sqlx::Result<Option<(Collection, OwnedState)>> {
         let mut conn = self.pool.acquire().await?;
+        let flow = crate::review::enabled_with(&mut conn, self.validator)
+            .await
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let awaiting: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(
+            crate::collections::listing::to_review(flow),
+        ))
+        .bind(collection)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(false);
         let row: Option<CollectionRow> = sqlx::query_as(
             "SELECT c.name, c.eth_address, c.third_party_id IS NOT NULL, \
                k.status, k.assignee, k.reviewed_by, \
@@ -270,6 +282,7 @@ impl Bot {
             },
             OwnedState {
                 status,
+                awaiting,
                 assigned: assignee.is_some(),
                 by_validator: !third_party && reviewed_by.as_deref() == Some(VALIDATOR),
                 started_at,
@@ -472,6 +485,7 @@ impl Bot {
 #[derive(Debug, Default)]
 pub(crate) struct OwnedState {
     status: Option<String>,
+    awaiting: bool,
     assigned: bool,
     by_validator: bool,
     started_at: Option<NaiveDateTime>,
@@ -487,6 +501,7 @@ impl OwnedState {
                 assigned: self.assigned,
                 by_validator: self.by_validator,
             }),
+            awaiting: self.awaiting,
             started_at: self.started_at,
             verdict: self.verdict.clone(),
             approved_at: self.approved_at,
@@ -522,10 +537,11 @@ mod tests {
         assert_eq!(reactions(&ReviewState::default()), none);
         assert_eq!(
             reactions(&ReviewState {
-                curation: curation("pending"),
+                awaiting: true,
                 ..Default::default()
             }),
-            [AWAITING_CURATOR]
+            [AWAITING_CURATOR],
+            "a published collection no curation was opened for yet is in the queue"
         );
         assert_eq!(
             reactions(&ReviewState {
@@ -551,7 +567,18 @@ mod tests {
         );
         assert_eq!(
             reactions(&ReviewState {
+                awaiting: true,
+                started_at: at(1),
+                verdict: verdict("review.automated_passed", json!({ "items": [] })),
+                ..Default::default()
+            }),
+            [AWAITING_CURATOR, AUTOMATED_PASSED],
+            "a pass with no curation yet waits for a curator"
+        );
+        assert_eq!(
+            reactions(&ReviewState {
                 curation: curation("pending"),
+                awaiting: true,
                 started_at: at(1),
                 verdict: verdict(
                     "review.automated_passed",
@@ -582,24 +609,33 @@ mod tests {
             }),
             [REJECTED]
         );
+        assert_eq!(
+            reactions(&ReviewState {
+                curation: curation("approved"),
+                ..Default::default()
+            }),
+            [APPROVED]
+        );
     }
 
     #[test]
     fn an_error_runs_until_it_is_final_and_an_old_run_belongs_to_its_review() {
-        let error = |reason: &str| ReviewState {
+        let error = |reason: &str, awaiting: bool| ReviewState {
             curation: curation("pending"),
+            awaiting,
             started_at: at(1),
             verdict: verdict("review.automated_error", json!({ "reason": reason })),
             ..Default::default()
         };
-        assert_eq!(reactions(&error("timeout")), [AUTOMATED_RUNNING]);
+        assert_eq!(reactions(&error("timeout", false)), [AUTOMATED_RUNNING]);
         assert_eq!(
-            reactions(&error("sweep_exhausted")),
+            reactions(&error("sweep_exhausted", true)),
             [AWAITING_CURATOR, AUTOMATED_UNDECIDED]
         );
         assert_eq!(
             reactions(&ReviewState {
                 curation: curation("pending"),
+                awaiting: true,
                 started_at: at(1),
                 verdict: verdict("review.human_required", json!({})),
                 ..Default::default()
@@ -608,6 +644,7 @@ mod tests {
         );
         let old_run = ReviewState {
             curation: curation("pending"),
+            awaiting: true,
             started_at: at(1),
             verdict: verdict("review.automated_passed", json!({})),
             approved_at: at(2),
@@ -615,6 +652,7 @@ mod tests {
         assert_eq!(reactions(&old_run), [AWAITING_CURATOR]);
         let approved = ReviewState {
             curation: curation("approved"),
+            awaiting: false,
             ..old_run
         };
         assert_eq!(reactions(&approved), [APPROVED, AUTOMATED_PASSED]);

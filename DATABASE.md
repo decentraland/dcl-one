@@ -5126,9 +5126,14 @@ never holding a connection across a Slack call:
   then `item_curations_item_created_key`), its newest
   `review.automated_started` event and its newest `review.approved` event
   (`collection_events_collection_created_idx`); the start's verdict is read
-  as "Builder review timeline workload" reads it. The reactions those call
-  for are diffed against the row's `reactions`, and the row is updated by
-  primary key only when Slack took a change.
+  as "Builder review timeline workload" reads it. A second statement asks
+  whether the committee's queue lists the collection to review: the
+  listing's `status=to_review` condition over the collection by primary key
+  with its `shop.collections` row (primary key), under the review flow
+  switch read as the listing reads it; the copy is read as it stands, with
+  no readiness check, since it only decides a reaction. The reactions those
+  call for are diffed against the row's `reactions`, and the row is updated
+  by primary key only when Slack took a change.
 - Reaction syncs also follow a first review request, a retry and every item
   curation write; a curator decision, assignment, comment, appeal and
   validator verdict reach it through their notice or report.

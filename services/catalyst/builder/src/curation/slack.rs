@@ -340,6 +340,7 @@ pub struct Notices {
     pub links: Links,
     pool: PgPool,
     blobs: Arc<Storage>,
+    validator: bool,
     in_flight: Arc<AtomicUsize>,
     queues: Queues,
     turns: Arc<AtomicU64>,
@@ -356,13 +357,21 @@ impl std::fmt::Debug for Notices {
 }
 
 impl Notices {
-    /// `pool` holds the review threads, `blobs` the validator's pictures.
-    pub fn new(slack: Option<Slack>, links: Links, pool: PgPool, blobs: Arc<Storage>) -> Self {
+    /// `pool` holds the review threads, `blobs` the validator's pictures;
+    /// `validator` is whether its secret is set, which the review flow needs.
+    pub fn new(
+        slack: Option<Slack>,
+        links: Links,
+        pool: PgPool,
+        blobs: Arc<Storage>,
+        validator: bool,
+    ) -> Self {
         Self {
             slack,
             links,
             pool,
             blobs,
+            validator,
             in_flight: Arc::default(),
             queues: Arc::default(),
             turns: Arc::default(),
@@ -423,6 +432,7 @@ impl Notices {
             links: self.links.clone(),
             pool: self.pool.clone(),
             blobs: self.blobs.clone(),
+            validator: self.validator,
             channel_id: self.channel_id.clone(),
         })
     }
@@ -508,6 +518,8 @@ pub(crate) struct Bot {
     pub links: Links,
     pub pool: PgPool,
     pub blobs: Arc<Storage>,
+    /// Whether the validator's secret is set ([`crate::review::enabled`]).
+    pub validator: bool,
     /// The channel's id, learned from Slack's answers: the configured
     /// channel may be a name, and Slack answers and reacts only by id.
     pub channel_id: Arc<Mutex<Option<String>>>,

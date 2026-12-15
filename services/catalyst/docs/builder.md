@@ -403,8 +403,8 @@ review flow (`builder-auto-curation-review-flow`) is on, reports each
 verdict there with the validator's pictures: it needs the `chat:write`,
 `reactions:write` and `files:write` scopes, and `files:read` keeps a
 report's items in order without a fixed pause. A review awaiting a
-curator is marked with the custom emoji `review-pls`, which the workspace
-must have.
+curator, which is a collection the committee's queue lists to review, is
+marked with the custom emoji `review-pls`, which the workspace must have.
 
 | Service | Settings | Without them |
 | --- | --- | --- |

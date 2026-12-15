@@ -121,7 +121,16 @@ pub(crate) async fn features_on(
     state: &State,
     features: &[&str],
 ) -> Result<bool, ApiError> {
-    if state.settings.validator_secret.is_none() {
+    flags_on(conn, state.settings.validator_secret.is_some(), features).await
+}
+
+/// [`features_on`] for a caller that holds only whether the secret is set.
+pub(crate) async fn flags_on(
+    conn: &mut PgConnection,
+    secret: bool,
+    features: &[&str],
+) -> Result<bool, ApiError> {
+    if !secret {
         return Ok(false);
     }
     let snapshot = feature_flags::stored(conn, APP).await?;

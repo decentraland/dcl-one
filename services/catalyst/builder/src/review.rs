@@ -71,7 +71,13 @@ pub const VALIDATOR: &str = "validator";
 /// ([`validator::enabled`]) and so is `builder-auto-curation-review-flow`,
 /// as the boolean `true`; read on `conn`.
 pub async fn enabled(conn: &mut PgConnection, state: &State) -> Result<bool, ApiError> {
-    validator::features_on(conn, state, &[validator::FEATURE, FEATURE]).await
+    enabled_with(conn, state.settings.validator_secret.is_some()).await
+}
+
+/// [`enabled`] for a caller that holds only whether the validator's secret
+/// is set.
+pub(crate) async fn enabled_with(conn: &mut PgConnection, secret: bool) -> Result<bool, ApiError> {
+    validator::flags_on(conn, secret, &[validator::FEATURE, FEATURE]).await
 }
 
 fn conflict(message: &str, collection: Uuid) -> ApiError {
