@@ -238,6 +238,20 @@ function bidsPage(body: unknown): { results: Bid[]; total: number } {
   return { results: b.results ?? [], total: b.total ?? 0 };
 }
 
+/** The most bids the server answers at once, whatever is asked. */
+const BIDS_PAGE = 100;
+
+/** Every open bid `bidder` made, over as many pages as they take. Throws when a page can't be read or comes back short. */
+export async function fetchOpenBidsOf(client: ShopClient, bidder: string): Promise<Bid[]> {
+  const made = new Map<string, Bid>();
+  for (let offset = 0; ; offset += BIDS_PAGE) {
+    const { results, total } = bidsPage(await client.market.bids({ bidder: bidder.toLowerCase(), status: "open", limit: BIDS_PAGE, offset }));
+    for (const bid of results) made.set(bid.id, bid);
+    if (offset + results.length >= total) return [...made.values()];
+    if (results.length === 0) throw new Error("The list of bids ended early.");
+  }
+}
+
 /** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */
 export async function fetchBidsByAddress(client: ShopClient, address: string): Promise<{ received: Bid[]; made: Bid[] }> {
   const owner = address.toLowerCase();

@@ -12,7 +12,8 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { parseManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import type { Bid } from "@shop/market/lib/api";
+import { fetchOpenBidsOf, type Bid } from "@shop/market/lib/api";
+import { shopClient } from "@play/shop/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
 import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
@@ -30,8 +31,22 @@ export function isBidTrade(bid: Bid): boolean {
 }
 
 /**
- * PLACE_BID: allow the marketplace to take the bid's MANA when it is accepted, sign the bid trade, post it.
- * Returns the stored trade.
+ * The MANA the bidder's open bids on `marketplace` take if they are all accepted. One allowance pays for every bid there,
+ * and approving sets it rather than adding to it, so a new bid's approval counts these too. A legacy bid, or one on
+ * another chain or marketplace, draws on its own.
+ */
+async function openBidsMana(bidder: string, chainId: ChainId, marketplace: string): Promise<bigint> {
+  const open = await fetchOpenBidsOf(shopClient(), bidder).catch(() => {
+    throw new Error("We couldn't check your other offers. Nothing was sent; try again in a moment.");
+  });
+  return open
+    .filter((b) => isBidTrade(b) && b.bidder.toLowerCase() === bidder && b.chainId === chainId && b.tradeContractAddress?.toLowerCase() === marketplace.toLowerCase())
+    .reduce((sum, b) => sum + (bidPrice(b) ?? 0n), 0n);
+}
+
+/**
+ * PLACE_BID: allow the marketplace to take this bid's MANA, and that of the bidder's other open bids, when they are
+ * accepted; sign the bid trade, post it. Returns the stored trade.
  */
 export async function placeBid(opts: {
   provider: Eip1193Provider;
@@ -46,7 +61,17 @@ export async function placeBid(opts: {
 }): Promise<Trade> {
   const marketplace = latestOffChainMarketplace(opts.target.chainId);
   opts.onPhase?.("approving");
-  await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId: opts.target.chainId, spender: marketplace.address, amount: opts.priceWei, wait: opts.wait });
+  const owner = await walletAccount(opts.provider);
+  const others = await openBidsMana(owner, opts.target.chainId, marketplace.address);
+  await ensureManaAllowance({
+    provider: opts.provider,
+    review: opts.review,
+    chainId: opts.target.chainId,
+    spender: marketplace.address,
+    amount: others + opts.priceWei,
+    owner,
+    wait: opts.wait,
+  });
   opts.onPhase?.("signing");
   const trade = await createBidTrade({
     provider: opts.provider,

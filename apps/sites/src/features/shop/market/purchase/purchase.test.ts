@@ -8,7 +8,8 @@ import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import { LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
+import type { Bid } from "@shop/market/lib/api";
+import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
 import { fakeChain, fakeWallet, noWait, STALL } from "../testing";
@@ -47,9 +48,9 @@ afterEach(() => {
 });
 
 describe("bids are MANA only", () => {
-  it("placing a bid approves exactly the bid's MANA (relayed on Polygon), signs, and posts", async () => {
+  /** Places a 3 MANA bid with `allowance` already given; `made` answers each page of the bidder's open bids. */
+  async function place(made: (wallet: string, offset: number) => { results: Bid[]; total: number } | null, allowance = 0n) {
     const wallet = fakeWallet();
-    let allowance = 0n;
     restore = fakeChain({
       contracts: {
         [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
@@ -57,13 +58,23 @@ describe("bids are MANA only", () => {
       },
     });
     const phases: string[] = [];
-    const posted: unknown[] = [];
+    const posted: { type: string }[] = [];
     const { setShopClient } = await import("@play/shop/api");
     const { fakeShop } = await import("../testing");
-    const shop = fakeShop([{ method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "t-9", contract: MARKET } } }) }]);
+    const shop = fakeShop([
+      {
+        method: "GET",
+        path: /^\/v1\/bids$/,
+        reply: ({ url }) => {
+          const page = made(wallet.address.toLowerCase(), Number(url.searchParams.get("offset")));
+          return page ? { body: { ok: true, data: page } } : { status: 503, body: { ok: false } };
+        },
+      },
+      { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body as { type: string }), { status: 201, body: { ok: true, data: { ...(body as object), id: "t-9", contract: MARKET } } }) },
+    ]);
     setShopClient(shop.client);
     try {
-      const trade = await placeBid({ review: reviewAttempt(),
+      const placed = placeBid({ review: reviewAttempt(),
         provider: wallet,
         target: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42" },
         priceWei: manaFromWhole(3),
@@ -71,16 +82,58 @@ describe("bids are MANA only", () => {
         onPhase: (p) => phases.push(p),
         wait: noWait,
       });
-      expect(trade.id).toBe("t-9");
+      const outcome = await placed.then((trade) => ({ trade, error: null }), (error: Error) => ({ trade: null, error }));
+      return { ...outcome, phases, posted, shop };
     } finally {
       setShopClient(null);
     }
+  }
+  const approved = () => lower(decodeFunctionData({ abi: ERC20_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]!.params[1] }).args![1] as Hex }).args);
+  const mine = (id: string, whole: number, opts: Partial<Bid> = {}) => (wallet: string) => bid({ id, bidder: wallet, price: MANA(whole), tradeContractAddress: MARKET, ...opts });
+
+  it("placing a bid approves exactly the bid's MANA (relayed on Polygon), signs, and posts", async () => {
+    const { trade, phases, posted, shop } = await place(() => ({ results: [], total: 0 }));
+    expect(trade?.id).toBe("t-9");
     expect(phases).toEqual(["approving", "signing", "publishing"]);
-    const approve = decodeFunctionData({ abi: ERC20_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]!.params[1] }).args![1] as Hex });
-    expect(lower(approve.args)).toEqual([MARKET, manaFromWhole(3)]);
-    expect((posted[0] as { type: string }).type).toBe("bid");
-    expect(shop.requests[0]!.signed).toBe(true);
-    allowance = manaFromWhole(3);
+    expect(approved()).toEqual([MARKET, manaFromWhole(3)]);
+    expect(posted[0]!.type).toBe("bid");
+    expect(shop.requests.find((r) => r.method === "POST")!.signed).toBe(true);
+  });
+
+  it("approves what every open bid on that marketplace needs, not the new one alone", async () => {
+    const rows = [
+      mine("a", 5),
+      mine("b", 2),
+      // None of these draws on this allowance.
+      mine("legacy", 100, { tradeId: undefined, tradeContractAddress: undefined, bidAddress: LEGACY_BID_ROW.bidAddress }),
+      mine("ethereum", 100, { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }),
+      mine("older marketplace", 100, { tradeContractAddress: BOOK.collection }),
+      mine("someone else's", 100, { bidder: BOOK.creator }),
+    ];
+    await place((wallet) => ({ results: rows.map((row) => row(wallet)), total: rows.length }), manaFromWhole(7));
+    expect(approved()).toEqual([MARKET, manaFromWhole(10)]);
+  });
+
+  it("asks for no approval when the allowance already covers every open bid and the new one", async () => {
+    const { trade } = await place((wallet) => ({ results: [mine("a", 5)(wallet)], total: 1 }), manaFromWhole(8));
+    expect(trade?.id).toBe("t-9");
+    expect(relayed).toHaveLength(0);
+  });
+
+  it("counts the open bids past the first page", async () => {
+    const { shop } = await place((wallet, offset) => ({ results: Array.from({ length: offset ? 20 : 100 }, (_, i) => mine(`${offset + i}`, 1)(wallet)), total: 120 }));
+    expect(approved()).toEqual([MARKET, manaFromWhole(123)]);
+    expect(shop.requests.filter((r) => r.method === "GET").map((r) => r.url.searchParams.get("offset"))).toEqual(["0", "100"]);
+  });
+
+  it.each([
+    ["can't be read", () => null],
+    ["end before their count", () => ({ results: [], total: 4 })],
+  ])("sends nothing when the other open bids %s", async (_, made) => {
+    const { error, posted } = await place(made);
+    expect(error?.message).toMatch(/couldn't check your other offers. Nothing was sent/);
+    expect(relayed).toHaveLength(0);
+    expect(posted).toHaveLength(0);
   });
 
   it("accepting a legacy bid sends the token to the Bid contract with the bid id; a trade bid accepts on the marketplace", async () => {
