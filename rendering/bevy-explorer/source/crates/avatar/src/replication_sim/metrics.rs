@@ -768,7 +768,7 @@ mod tests {
     /// clip change on time against the body; the one shift over the run calls it early
     #[test]
     fn a_lag_that_eases_plays_its_clips_on_time() {
-        // the jog, back to `Idle` at 4 s, when the eased lag is near its 100 ms floor
+        // the jog, back to `Idle` at 4 s, while the eased lag is still falling (about 140 ms)
         let jog_then_idle = |t: f64| Sample {
             selection: Some((if t < 4.0 { Clip::Run } else { Clip::Idle }, 0.0)),
             ..jog_at(t)
