@@ -12,8 +12,8 @@ import { notificationIcon } from './notification-media'
 
 export { notificationMedia } from './notification-media'
 
-// Figma's viewport=mobile layout: the popover fills the screen below this width.
-const PHONE = '(max-width: 1023px)'
+// Figma's viewport=mobile layout: the popover fills the screen under the bar below this width.
+const PHONE = '(max-width: 767px)'
 
 type Row = {
   type?: string
@@ -65,10 +65,10 @@ export default function SitesNotificationsDialog({
     if (isPopover) {
       const control = dialog.parentElement
       const media = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE) : null
-      // Below 1024px the panel fills the screen, so it is a modal dialog there: the focus moves in, the covered page
-      // leaves keyboard navigation, and Escape or Close gives the focus back to the bell. Above it, it is a nonmodal
-      // panel under the bell that closes when the focus or a press goes elsewhere. Crossing the width while it is open
-      // opens it again the other way.
+      // Below 768px the panel fills the screen under the bar, so it is a modal dialog there: the focus moves in, the
+      // covered page leaves keyboard navigation, and Escape or Close gives the focus back to the bell. From 768px it
+      // is a nonmodal panel under the bell that closes when the focus or a press goes elsewhere. Crossing the width
+      // while it is open opens it again the other way.
       const place = () => {
         const phone = media?.matches ?? false
         if (dialog.open && modalRef.current === phone) return

@@ -7,7 +7,7 @@ beforeAll(page.open, 120_000);
 afterAll(page.close);
 
 type Box = { left: number; right: number; top: number; bottom: number; width: number; height: number };
-type Layout = { panel: Box; bell: Box; close: Box; title: { size: string; weight: string } };
+type Layout = { panel: Box; bar: Box; bell: Box; close: Box; title: { size: string; weight: string } };
 
 const PANEL = "header dialog[open]";
 
@@ -22,6 +22,7 @@ async function at(width: number, height: number) {
     const title = getComputedStyle(panel.querySelector("h2"));
     return {
       panel: box(panel),
+      bar: box(document.querySelector("header")),
       bell: box(document.querySelector('header nav button[aria-label^="Notifications"]')),
       close: box(panel.querySelector('button[aria-label="Close"]')),
       title: { size: title.fontSize, weight: title.fontWeight },
@@ -55,8 +56,9 @@ describe("the notifications panel on a 390px phone", () => {
     layout = await at(390, 780);
   }, 60_000);
 
-  it("fills the screen", () => {
-    expect(layout.panel).toMatchObject({ left: 0, top: 0, width: 390, height: 780 });
+  it("fills the screen under the bar, as Figma's 390x780 viewport=mobile does", () => {
+    expect(layout.panel).toMatchObject({ left: 0, width: 390, bottom: 780 });
+    expect(Math.abs(layout.panel.top - layout.bar.bottom)).toBeLessThanOrEqual(1);
   });
 
   it("shows the 30px close inside it", () => {
@@ -170,7 +172,7 @@ describe("the notifications panel and the keyboard on a 390px phone", () => {
   }, 60_000);
 });
 
-describe("the notifications panel when the window crosses 1024px while it is open", () => {
+describe("the notifications panel when the window crosses 768px while it is open", () => {
   const resize = (width: number) =>
     page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
 
