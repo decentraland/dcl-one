@@ -20,7 +20,7 @@ import { type AssetNodeItem } from '../ProjectAssetExplorer/types';
 
 import FileInput from '../FileInput';
 import type { InputRef } from '../FileInput/FileInput';
-import { Modal, ModalTitleBar } from '../Modal';
+import { Modal } from '../Modal';
 import { Dropdown } from '../ui/Dropdown';
 import { Message, MessageType } from '../ui/Message';
 import { Slider } from './Slider';
@@ -36,6 +36,12 @@ import {
 } from './types';
 
 import './ImportAsset.css';
+
+/** The heading of the error view: how many of the selected files cannot be imported. */
+function failedToImportMessage(assets: { error?: unknown }[]): string {
+  const failed = assets.filter($ => $.error).length;
+  return failed > 1 ? `${failed} assets failed to import` : 'Asset failed to import';
+}
 
 type NativeFileDrop = { files: File[] };
 
@@ -399,27 +405,21 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
         className="ImportAssetModal Modal--glow"
         overlayClassName="ImportAssetModalOverlay"
       >
-        <ModalTitleBar
-          title="Import Assets"
-          onClose={cancelImport}
-        />
-        <div className="ImportAssetBody">
-          {areAssetsValid ? (
-            <Slider
-              assets={pendingAssets}
-              onSubmit={submitImport}
-              onCancel={cancelImport}
-              isNameAvailable={isNameAvailable}
-              isImporting={isImporting}
-            />
-          ) : (
-            <Error
-              assets={pendingAssets}
-              errorMessage={importError ?? 'Asset failed to import'}
-              primaryAction={{ name: 'OK', onClick: cancelImport }}
-            />
-          )}
-        </div>
+        {areAssetsValid ? (
+          <Slider
+            assets={pendingAssets}
+            onSubmit={submitImport}
+            onCancel={cancelImport}
+            isNameAvailable={isNameAvailable}
+            isImporting={isImporting}
+          />
+        ) : (
+          <Error
+            assets={pendingAssets}
+            errorMessage={importError ?? failedToImportMessage(pendingAssets)}
+            primaryAction={{ name: 'OK', onClick: cancelImport }}
+          />
+        )}
       </Modal>
     </>
   );

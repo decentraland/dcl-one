@@ -1,5 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, useId } from 'react';
 import { IoIosArrowBack, IoIosArrowForward } from 'react-icons/io';
+import { FiInfo } from 'react-icons/fi';
 import { cx } from '../../../lib/utils/cx';
 
 import { AssetPreview } from '../../AssetPreview';
@@ -20,6 +21,11 @@ interface AssetSlidesProps {
   isNameUnique: (asset: Asset) => boolean;
 }
 
+/**
+ * One asset at a time: its preview between the two arrows, its place in the list, and its name
+ * and size underneath. Every preview stays mounted, hidden unless it is the current one, so the
+ * ones off screen keep loading.
+ */
 export function AssetSlides({
   uploadedAssets,
   currentSlide,
@@ -29,6 +35,7 @@ export function AssetSlides({
   onNameChange,
   isNameUnique,
 }: AssetSlidesProps) {
+  const nameId = useId();
   const handlePrevClick = useCallback(() => {
     onSlideChange(Math.max(0, currentSlide - 1));
   }, [currentSlide, onSlideChange]);
@@ -38,26 +45,28 @@ export function AssetSlides({
   }, [currentSlide, uploadedAssets.length, onSlideChange]);
 
   const manyAssets = uploadedAssets.length > 1;
-  const leftArrowDisabled = currentSlide <= 0;
-  const rightArrowDisabled = currentSlide >= uploadedAssets.length - 1;
+  const current = uploadedAssets[currentSlide];
 
   return (
     <div className="content">
-      {manyAssets && (
-        <span
-          className={cx('left', { disabled: leftArrowDisabled })}
-          onClick={handlePrevClick}
-        >
-          <IoIosArrowBack />
-        </span>
-      )}
-      <div className="slides">
-        {uploadedAssets.map(($, i) => (
-          <div
-            className={cx('asset', { active: currentSlide === i })}
-            key={i}
+      <div className="preview-row">
+        {manyAssets && (
+          <button
+            type="button"
+            className="nav-arrow"
+            aria-label="Previous asset"
+            onClick={handlePrevClick}
+            disabled={currentSlide <= 0}
           >
-            <div>
+            <IoIosArrowBack />
+          </button>
+        )}
+        <div className="slides">
+          {uploadedAssets.map(($, i) => (
+            <div
+              className={cx('asset', { active: currentSlide === i })}
+              key={i}
+            >
               <AssetPreview
                 value={$.blob}
                 resources={getAssetResources($)}
@@ -65,23 +74,42 @@ export function AssetSlides({
                 queued={isPreviewQueued($)}
                 isEmote={$.isEmote}
               />
-              <Input
-                value={$.name}
-                onChange={onNameChange(i)}
-              />
-              {!isNameUnique($) && <span className="name-error">Filename already exists</span>}
             </div>
-            <span className="size">{getAssetSize($)}</span>
-          </div>
-        ))}
+          ))}
+        </div>
+        {manyAssets && (
+          <button
+            type="button"
+            className="nav-arrow"
+            aria-label="Next asset"
+            onClick={handleNextClick}
+            disabled={currentSlide >= uploadedAssets.length - 1}
+          >
+            <IoIosArrowForward />
+          </button>
+        )}
       </div>
       {manyAssets && (
-        <span
-          className={cx('right', { disabled: rightArrowDisabled })}
-          onClick={handleNextClick}
-        >
-          <IoIosArrowForward />
-        </span>
+        <p className="counter">
+          {currentSlide + 1} of {uploadedAssets.length}
+        </p>
+      )}
+      {current && (
+        <div className="name-field">
+          <label htmlFor={nameId}>Asset name</label>
+          {/* Keyed by slide: the field keeps its own text, and each asset has its own name. */}
+          <Input
+            key={currentSlide}
+            id={nameId}
+            value={current.name}
+            onChange={onNameChange(currentSlide)}
+          />
+          {!isNameUnique(current) && <span className="name-error">Filename already exists</span>}
+          <span className="hint">
+            <FiInfo aria-hidden />
+            {getAssetSize(current)}
+          </span>
+        </div>
       )}
     </div>
   );

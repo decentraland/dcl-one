@@ -65,46 +65,8 @@
   flex-shrink: 0;
 }
 
-/* The import dialog follows the Creator Hub modal pattern of the design, like the Remove Unused
-   Assets wizard: the shared `Modal--glow` panel under a `ModalTitleBar` (Modal.css). The scene
-   settings reuse `ImportAssetModal` for a plain error, without the panel. */
-
-.ImportAssetModal.Modal:not(.Modal--glow) h2 {
-  text-align: center;
-}
-
-.ImportAssetModal.Modal--glow {
-  width: 600px;
-}
-
-.ImportAssetBody {
-  display: flex;
-  flex-direction: column;
-  padding: 32px 64px 48px;
-}
-
-.ImportAssetBody .ImportError {
-  margin-top: 0;
-}
-
-.ImportAssetBody .ImportError h3 {
-  margin: 0;
-  color: var(--palette-neutral-softWhite);
-  font-size: var(--type-h5-semi-size);
-  font-weight: var(--type-h5-semi-weight);
-  line-height: 1.25;
-  text-align: center;
-}
-
-.ImportAssetBody .ImportError .errors,
-.ImportAssetBody .ImportError .description {
-  color: var(--palette-neutral-gray3);
-  font-size: 13px;
-}
-
-.ImportAssetBody .ImportError .actions-container {
-  padding-top: var(--s-5);
-}
+/* The import dialog is in the Creator Hub modal pattern of the design: the shared `Modal--glow`
+   panel (Modal.css). The Slider and the error view lay out what goes in it. */
 
 /* Field Mode Styles */
 .ImportAssetField {

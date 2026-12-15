@@ -19,8 +19,7 @@ import type { Entity } from '@dcl/ecs';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { Tree } from '../Tree';
 import type { DropType } from '../Tree/utils';
-import { Modal } from '../Modal';
-import { Button } from '../Button';
+import { ConfirmModal } from '../Modal';
 import FolderIcon from '../Icons/Folder';
 import { PanelToggleIcon } from '../Icons/AssetsPanel';
 import { CopyPathIcon, NewFolderIcon } from '../Icons/ContextMenu';
@@ -966,32 +965,17 @@ function ProjectView({ folders, thumbnails }: Props) {
 
   return (
     <>
-      <Modal
+      <ConfirmModal
         isOpen={!!modal?.isOpen}
-        onRequestClose={handleModalClose}
+        title={`Delete ${modal && modal.values.length > 1 ? 'these assets' : 'this asset'}?`}
+        confirmLabel="Delete anyway"
+        onConfirm={handleConfirm}
+        onCancel={handleModalClose}
         className="RemoveAsset"
       >
-        <h2>
-          ⚠️ Removing {modal && modal.values.length > 1 ? 'these assets' : 'this asset'} will break
-          some components
-        </h2>
-        <div>
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={handleConfirm}
-          >
-            Delete anyway
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={handleModalClose}
-          >
-            Cancel
-          </Button>
-        </div>
-      </Modal>
+        Removing {modal && modal.values.length > 1 ? 'these assets' : 'this asset'} will break some
+        components.
+      </ConfirmModal>
       <div
         className="ProjectView"
         ref={containerRef}

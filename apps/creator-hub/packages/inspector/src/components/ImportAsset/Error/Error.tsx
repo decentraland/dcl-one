@@ -32,22 +32,24 @@ export function Error({
   }, []);
 
   return (
-    <div className="ImportError">
+    <div className="ImportError ModalBody ModalBody--message">
       <div className="alert-icon"></div>
-      <h3>{errorMessage}</h3>
+      <h2 className="ModalTitle">{errorMessage}</h2>
       {description ? <p className="description">{description}</p> : null}
-      <div className="errors">
-        {assets.map(
-          ($, i) =>
-            $.error && (
-              <ErrorMessage
-                key={i}
-                asset={$}
-                message={getErrorMessage($.error)}
-              />
-            ),
-        )}
-      </div>
+      {assets.some($ => $.error) && (
+        <div className="errors">
+          {assets.map(
+            ($, i) =>
+              $.error && (
+                <ErrorMessage
+                  key={i}
+                  asset={$}
+                  message={getErrorMessage($.error)}
+                />
+              ),
+          )}
+        </div>
+      )}
       <div
         className={cx('actions-container', 'ModalActions', {
           'space-between': !!secondaryAction,
@@ -82,8 +84,8 @@ function ErrorMessage({ asset, message }: { asset: PropTypes['assets'][0]; messa
   const showInline = asset.error?.type === 'dimensions' && !!errorMessage;
   return (
     <span>
-      {formatFileName(asset)}
-      {` - ${showInline ? errorMessage : message}`}
+      <strong>{formatFileName(asset)}</strong>
+      <span className="reason">{showInline ? errorMessage : message}</span>
       {errorMessage && !showInline && (
         <InfoTooltip
           text={errorMessage}

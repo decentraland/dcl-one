@@ -32,6 +32,7 @@ describe('Slider', () => {
       <Slider
         assets={assets}
         onSubmit={onSubmit}
+        onCancel={() => {}}
         isNameAvailable={() => true}
       />,
     );
@@ -60,6 +61,7 @@ describe('Slider', () => {
         <Slider
           assets={[model(0)]}
           onSubmit={onSubmit}
+          onCancel={() => {}}
           isNameAvailable={() => true}
         />,
       );

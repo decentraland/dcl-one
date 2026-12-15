@@ -9,7 +9,7 @@ import { DEFAULT_UNDO_MAX_SIZE } from '../../lib/data-layer/host/utils/undo-redo
 import { setRemovedFiles } from '../../redux/clean-assets';
 import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
 import { useAppDispatch } from '../../redux/hooks';
-import { Modal, ModalTitleBar } from '../Modal';
+import { ConfirmModal, Modal, ModalTitleBar } from '../Modal';
 import { Button } from '../Button';
 import CleanupIcon from '../Icons/Cleanup';
 import { CheckboxField } from '../ui';
@@ -334,36 +334,19 @@ const CleanAssets: React.FC<Props> = ({
           </div>
         </div>
       </div>
-      {showConfirmation && (
-        <Modal
-          isOpen={showConfirmation}
-          onRequestClose={() => setShowConfirmation(false)}
-          className="CleanAssetsConfirm"
-          overlayClassName="CleanAssetsConfirmOverlay"
-        >
-          <h2 className="title">Remove selected?</h2>
-          <p className="warning">
-            Some selected files might be in use. Removing them from the scene could cause the scene
-            to stop working.
-          </p>
-          <div className="actions ModalActions">
-            <Button
-              variant="secondary"
-              size="lg"
-              onClick={() => setShowConfirmation(false)}
-            >
-              Back
-            </Button>
-            <Button
-              variant="primary"
-              size="lg"
-              onClick={handleRemoveSelected}
-            >
-              Remove
-            </Button>
-          </div>
-        </Modal>
-      )}
+      <ConfirmModal
+        isOpen={showConfirmation}
+        title="Remove selected?"
+        confirmLabel="Remove"
+        cancelLabel="Back"
+        onConfirm={handleRemoveSelected}
+        onCancel={() => setShowConfirmation(false)}
+        className="CleanAssetsConfirm"
+        overlayClassName="CleanAssetsConfirmOverlay"
+      >
+        Some selected files might be in use. Removing them from the scene could cause the scene to
+        stop working.
+      </ConfirmModal>
     </Modal>
   );
 };

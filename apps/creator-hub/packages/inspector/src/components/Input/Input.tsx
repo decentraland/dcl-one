@@ -20,6 +20,7 @@ const getRolesFromTarget = (target: HTMLElement | null): Roles => {
 };
 
 const Input = ({
+  id,
   value,
   onCancel,
   onSubmit,
@@ -75,6 +76,7 @@ const Input = ({
 
   return (
     <input
+      id={id}
       className="Input"
       ref={ref}
       type="text"

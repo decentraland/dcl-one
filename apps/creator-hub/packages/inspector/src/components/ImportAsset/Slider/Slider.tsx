@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Error } from '../Error';
 import { Button } from '../../Button';
-import { LoadingSpinner } from '../../Loading';
+import Spinner from '@atoms/Spinner';
+import { ModalTitleBar } from '../../Modal';
 import type { Asset } from '../types';
 import { determineAssetType, formatFileName } from '../utils';
 import { AssetSlides } from './AssetSlides';
@@ -111,10 +112,7 @@ export function Slider({
   );
 
   const manyAssets = uploadedAssets.length > 1;
-  const countText = `${slide + 1}/${uploadedAssets.length}`;
-  const importText = isImporting
-    ? 'IMPORTING...'
-    : `IMPORT${manyAssets ? ` ALL (${uploadedAssets.length})` : ''}`;
+  const importText = `Import${manyAssets ? ` all (${uploadedAssets.length})` : ''}`;
 
   const isNameUnique = useCallback(
     (asset: Asset) => !invalidNames.has(formatFileName(asset)),
@@ -137,66 +135,73 @@ export function Slider({
 
   // The files are being checked for avatar animations, one model at a time. The dialog is already
   // open, so it says so: with many models this takes a few seconds.
-  if (!uploadedAssets.length) {
-    return (
-      <div className="Slider checking">
-        <div className="checking-spinner">
-          <LoadingSpinner />
-        </div>
-        <p className="status">Checking files…</p>
-      </div>
-    );
-  }
+  if (!uploadedAssets.length) return <Waiting text="Checking files…" />;
+  if (isImporting) return <Waiting text="Importing…" />;
 
   return (
     <>
       {step === ImportStep.UPLOAD && (
-        <div className="Slider">
-          {manyAssets && <span className="counter">{countText}</span>}
-          <AssetSlides
-            uploadedAssets={uploadedAssets}
-            currentSlide={slide}
-            onSlideChange={setSlide}
-            onScreenshot={handleScreenshot}
-            isPreviewQueued={isPreviewQueued}
-            onNameChange={handleNameChange}
-            isNameUnique={isNameUnique}
+        <>
+          <ModalTitleBar
+            title="Import Assets"
+            onClose={onCancel}
           />
-          {/* The files were validated before this dialog opened, so the import waits for nothing
-              here: previews are optional, and a model imported before its preview answered gets
-              its thumbnail from the asset explorer, which draws one for every model without. */}
-          <div className="ModalActions">
-            {onCancel && (
+          <div className="Slider ModalBody">
+            <AssetSlides
+              uploadedAssets={uploadedAssets}
+              currentSlide={slide}
+              onSlideChange={setSlide}
+              onScreenshot={handleScreenshot}
+              isPreviewQueued={isPreviewQueued}
+              onNameChange={handleNameChange}
+              isNameUnique={isNameUnique}
+            />
+            {/* The files were validated before this dialog opened, so the import waits for
+                nothing here: previews are optional, and a model imported before its preview
+                answered gets its thumbnail from the asset explorer, which draws one for every
+                model without. */}
+            <div className="ModalActions">
               <Button
                 variant="secondary"
                 size="lg"
                 onClick={onCancel}
-                disabled={isImporting}
               >
                 Cancel
               </Button>
-            )}
-            <Button
-              variant="primary"
-              size="lg"
-              onClick={handleConfirmImport}
-              disabled={isImporting}
-            >
-              {importText}
-            </Button>
+              <Button
+                variant="primary"
+                size="lg"
+                onClick={handleConfirmImport}
+              >
+                {importText}
+              </Button>
+            </div>
           </div>
-        </div>
+        </>
       )}
       {step === ImportStep.CONFIRM && (
         <>
           <Error
             assets={invalidAssets}
-            errorMessage={`Replace assets? ${invalidAssetsErrorMessage}`}
+            errorMessage="Replace assets?"
+            description={invalidAssetsErrorMessage}
             primaryAction={{ name: 'Replace', onClick: handleSubmit }}
             secondaryAction={{ name: 'Back', onClick: () => setStep(ImportStep.UPLOAD) }}
           />
         </>
       )}
     </>
+  );
+}
+
+/** The dialog while it only waits: the loading state of the design, without a title bar. */
+function Waiting({ text }: { text: string }) {
+  return (
+    <div className="ModalBody ModalBody--message">
+      <div className="ModalLoading">
+        <Spinner size={34} />
+        <p>{text}</p>
+      </div>
+    </div>
   );
 }
