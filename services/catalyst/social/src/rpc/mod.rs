@@ -95,7 +95,7 @@ use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `AUTH_WINDOW_SECS`: how long the first frame may take to arrive, and how
     /// old its signature may be, when the `WS_AUTH_*` settings are unset.
@@ -138,6 +138,12 @@ pub struct Settings {
     pub commit_hash: Option<String>,
     pub current_version: Option<String>,
     pub profile_source: Option<Arc<crate::communities::profiles::RegistryReader>>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Default for Settings {

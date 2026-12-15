@@ -336,6 +336,23 @@ function DateRangeDemo() {
   )
 }
 
+function MonthSelectDemo() {
+  const [range, setRange] = useState(sampleDateRange)
+  return (
+    <DateRangeDropdown
+      monthSelect
+      triggerLabel={formatDateRange(range, 'en-US')}
+      value={range}
+      min="2020-01-01"
+      max="2026-10-26"
+      locale="en-US"
+      presets={rangePresets}
+      onApply={setRange}
+      onCancel={() => undefined}
+    />
+  )
+}
+
 function StartingDayDemo() {
   const [value, setValue] = useState('2026-10-26')
   // As Sites' All Events names it: the trigger is an icon on phones, so its name carries the chosen day.
@@ -430,7 +447,10 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
-type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+type PaymentRow = Omit<
+  Extract<PaymentOptionProps, { name: string }>,
+  'name' | 'checked' | 'onSelect'
+>
 
 const paymentRows: PaymentRow[] = [
   {
@@ -785,6 +805,11 @@ export const formEntries: GalleryEntry[] = [
     minHeight: 600,
     examples: [
       { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
+      {
+        id: 'month-select',
+        title: 'Pick an interval years back, with month and year selects',
+        render: () => <MonthSelectDemo />
+      },
       { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
       {
         id: 'parts',

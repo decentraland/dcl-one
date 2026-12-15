@@ -458,7 +458,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         };
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
-            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: unset EVENTS_MIRROR_UPSTREAM first"
+            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
         );
     }
     let configured_public_base =
@@ -1274,11 +1274,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         referral_settings(&config),
     ));
     // `client-login` sits behind the social writes switch; so does this credit.
-    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
-        referral.clone()
-    } else {
-        Arc::new(comms::interfaces::NoLoginRecorder)
-    };
+    let logins = config
+        .writes
+        .social_writes_enabled
+        .then(|| referral.clone() as Arc<dyn comms::interfaces::LoginRecorder>);
     let comms_stage = comms_states(
         &config,
         &pool,

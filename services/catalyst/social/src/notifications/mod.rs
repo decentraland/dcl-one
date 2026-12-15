@@ -60,7 +60,7 @@ pub use crate::shared::notifications::{DEFAULT_CDN_URL, cdn_asset};
 
 /// The settings `serve` resolves from `Config`; env names are the old
 /// binary's where they map 1:1 (`main.rs` of catalyrst-notifications).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `CATALYRST_NOTIFICATIONS_ADMIN_TOKEN`: bearer of `POST /notifications/broadcast`; unset refuses it.
     pub admin_token: Option<String>,
@@ -107,6 +107,12 @@ pub struct Settings {
     /// queues the old `:runner:` upcoming-event notice through it, one per
     /// occurrence; off, it queues none.
     pub event_slack_notices: bool,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Default for Settings {
