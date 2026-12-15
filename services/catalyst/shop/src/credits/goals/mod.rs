@@ -638,6 +638,10 @@ async fn process_pass(
 }
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
+    // A read-only node must never acquire a writer’s lease.
+    if !state.settings.writes_enabled {
+        return;
+    }
     reminders::spawn(state, jobs);
     let state = Arc::clone(state);
     let last_sample = Arc::new(parking_lot::Mutex::new(None));
@@ -648,9 +652,6 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
             let state = state.clone();
             let last_sample = last_sample.clone();
             async move {
-                if !state.settings.writes_enabled {
-                    return Ok(());
-                }
                 let (n, sample) = process_pass(&state, &last_sample).await?;
                 let message = format!("{n} photo goal receipts committed");
                 ctx.progress(match sample {

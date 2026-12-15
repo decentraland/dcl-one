@@ -102,6 +102,10 @@ async fn store_handler(
             }
             let mut response =
                 (StatusCode::from_u16(status).unwrap(), answer.clone()).into_response();
+            response.headers_mut().insert(
+                "x-clickhouse-summary",
+                r#"{"read_rows":"234","read_bytes":1234}"#.parse().unwrap(),
+            );
             if status != 200
                 && let Some(code) = answer
                     .strip_prefix("Code: ")
@@ -1219,4 +1223,332 @@ async fn the_parcel_is_signed_raw_as_x_comma_y() {
     );
     let (status, _, _) = call(&h.app, request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn monitoring_exposes_operations_and_outcomes_only_on_the_probe_listener() {
+    use catalyst_scene_insights::metrics;
+    use tracing_subscriber::prelude::*;
+
+    let handle = metrics::install().unwrap();
+    let h = harness_with(
+        TailSettings {
+            poll: Duration::from_millis(10),
+            ..TailSettings::default()
+        },
+        Duration::from_secs(60),
+    )
+    .await;
+    let monitor = serve(h.health.clone().merge(metrics::router(handle))).await;
+    let path = format!("{GENESIS}/logs");
+    let now = chrono::Utc::now().timestamp_millis();
+    rule(
+        &h,
+        "AS start_ms",
+        200,
+        &json!({"start_ms":now-2000}).to_string(),
+        false,
+    );
+    rule(&h, "AS inserted_ms", 503, "Code: 202. busy", true);
+    rule(
+        &h,
+        "AS inserted_ms",
+        200,
+        &log_row(EVENT, (now - 1000) * 1_000_000, "private-message"),
+        true,
+    );
+    rule(
+        &h,
+        "FROM scene_logs",
+        200,
+        &log_row(EVENT, now * 1_000_000, "private-message"),
+        true,
+    );
+
+    let (status, _, _) = call(&h.app, signed(&h.member, &path, ALL)).await;
+    assert_eq!(status, StatusCode::OK);
+    let response = h
+        .app
+        .clone()
+        .oneshot(tail_request(signed(&h.member, &path, ALL)))
+        .await
+        .unwrap();
+    let delivered = frames(response, |events| events.iter().any(|e| is_event(e, "log"))).await;
+    assert!(delivered.iter().any(|e| is_event(e, "log")));
+    let (status, _, _) = call(
+        &h.app,
+        Request::get("/metrics").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    tracing::subscriber::with_default(
+        tracing_subscriber::registry().with(metrics::LogMetrics),
+        || {
+            tracing::warn!("private-warning");
+        },
+    );
+
+    let down = harness().await;
+    down.node.lock().bare_404 = true;
+    let (status, _, _) = call(&down.app, signed(&down.member, &path, ALL)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let tails = catalyst_scene_insights::tail::Tails::new(1);
+    let _open = tails.open("first", None).unwrap();
+    assert!(tails.open("second", None).is_err());
+    let _ =
+        catalyst_scene_insights::auth::auth_error(dcl_auth::request::RequestAuthError::RateLimited);
+    let response = reqwest::get(format!("{monitor}/metrics")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        dcl_metrics::CONTENT_TYPE
+    );
+    let body = response.text().await.unwrap();
+    for sample in [
+        "dcl_http_requests_total{",
+        "route=\"/v1/realms/{realm}/scenes/{parcel}/logs\"",
+        "level=\"WARNING\"",
+        "status_code=\"200\"",
+        "dcl_http_request_duration_seconds_bucket{",
+        "component=\"scene-insights\"",
+        "status_code=\"404\"",
+        "wkc_logger_logs_total{",
+        "insights_clickhouse_query_duration_seconds_count{",
+        "insights_clickhouse_read_rows_total{",
+        "insights_clickhouse_read_bytes_total{",
+        "insights_clickhouse_result_rows_total{",
+        "insights_clickhouse_queries_rejected_total{",
+        "insights_upstream_request_duration_seconds_count{",
+        "insights_requests_rejected_total{",
+        "insights_tail_streams_rejected_total{",
+        "insights_tail_backpressure_pauses_total{",
+        "reason=\"store_capacity\"",
+        "outcome=\"capacity\"",
+        "insights_scene_access_total{",
+        "insights_scene_access_cache_total{",
+        "result=\"hit\"",
+        "insights_tail_active_streams ",
+        "insights_tail_events_total ",
+        "insights_tail_bytes_total ",
+        "insights_tail_freshness_seconds_count ",
+        "insights_tail_closed_total{",
+    ] {
+        assert!(body.contains(sample), "missing {sample}");
+    }
+    for private in [
+        GENESIS,
+        "private-message",
+        "private-warning",
+        "bafygenesis",
+        "example-password",
+        "FROM scene_logs",
+    ] {
+        assert!(!body.contains(private));
+    }
+}
+
+// A local recorder isolates exact counts from other contract tests. The tail
+// task and its consumer both run on this runtime's only thread.
+#[tokio::test(flavor = "current_thread")]
+async fn tail_counts_live_and_replay_bytes_and_distinguishes_shutdown_from_client_drop() {
+    use catalyst_scene_insights::metrics;
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let h = harness().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    rule(
+        &h,
+        "AS start_ms",
+        200,
+        &json!({"start_ms":now-2000}).to_string(),
+        false,
+    );
+    rule(
+        &h,
+        "AS inserted_ms",
+        200,
+        &log_row(EVENT, (now - 1000) * 1_000_000, "live"),
+        true,
+    );
+    rule(
+        &h,
+        "FROM scene_logs",
+        200,
+        &log_row(EVENT, (now - 3000) * 1_000_000, "replay"),
+        true,
+    );
+    let url = format!("{GENESIS}/logs?limit=1");
+    let open = || {
+        h.app
+            .clone()
+            .oneshot(tail_request(signed(&h.member, &url, ALL)))
+    };
+    let mut stream = open().await.unwrap().into_body();
+    let mut bytes = 0;
+    for expected in ["retry:", "replay", "live"] {
+        let frame = tokio::time::timeout(Duration::from_secs(2), stream.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&frame).contains(expected));
+        if expected != "retry:" {
+            bytes += frame.len();
+        }
+    }
+    let text = recorder.handle().render();
+    for expected in [
+        "insights_tail_active_streams 1".to_string(),
+        "insights_tail_events_total 2".to_string(),
+        format!("insights_tail_bytes_total {bytes}"),
+        "insights_tail_freshness_seconds_count 1".to_string(),
+        "insights_clickhouse_read_rows_total{query=\"tail_logs\"} 234".to_string(),
+        "insights_clickhouse_read_bytes_total{query=\"tail_logs\"} 1234".to_string(),
+    ] {
+        assert!(
+            text.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !recorder
+            .handle()
+            .render()
+            .contains("insights_tail_closed_total{reason=\"client\"} 1")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let response = open().await.unwrap();
+    h.state.stop_tails();
+    frames(response, |_| false).await;
+    let text = recorder.handle().render();
+    assert!(
+        text.lines()
+            .any(|line| line == "insights_tail_active_streams 0")
+    );
+    assert!(
+        text.lines()
+            .any(|line| line == "insights_tail_closed_total{reason=\"shutdown\"} 1")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn malformed_land_flags_count_as_invalid_body() {
+    use catalyst_scene_insights::metrics;
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let h = harness().await;
+    h.node.lock().land = json!({format!("{}@-12,80", h.member.address()): {"owner":"invalid"}});
+    let (status, _, _) = call(&h.app, signed(&h.member, &format!("{GENESIS}/logs"), ALL)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let text = recorder.handle().render();
+    assert!(text.contains(r#"insights_upstream_request_duration_seconds_count{endpoint="land_flags",outcome="invalid_body"} 1"#));
+    assert!(!text.contains("endpoint=\"land_flags\",outcome=\"ok\""));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_authorization_shares_one_decision_and_seeds_http_errors() {
+    use catalyst_scene_insights::{metrics, scene::SceneTarget};
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let h = harness().await;
+    let target = SceneTarget::from_path("main", "-12,81").unwrap();
+    let address = h.member.address().to_lowercase();
+    let authorize = || h.state.access.authorize(&target, &address);
+    let (first, second) = tokio::join!(authorize(), authorize());
+    assert!(first.is_ok() && second.is_ok());
+    let text = recorder.handle().render();
+    for result in ["miss", "hit"] {
+        assert!(
+            text.contains(&format!(
+                r#"insights_scene_access_cache_total{{cache="decision",result="{result}"}} 1"#
+            )),
+            "{text}"
+        );
+    }
+    for status in ["503", "504"] {
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("dcl_http_requests_total{")
+                    && line.ends_with(&format!("status_code=\"{status}\"}} 0")))
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn signed_contract_login_records_the_verifiers_rpc() {
+    use catalyst_scene_insights::{auth, metrics};
+    use dcl_auth::rpc_validator::RpcEip1654Validator;
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let url = serve(Router::new().route(
+        "/",
+        post(|| async { axum::Json(json!({"error":{"code":-32000,"message":"fixture"}})) }),
+    ))
+    .await;
+    let validators = Verifiers::new(Some(Arc::new(RpcEip1654Validator::new(
+        url,
+        reqwest::Client::new(),
+    ))))
+    .unwrap();
+    let mut request = signed(&Wallet::random().unwrap(), &format!("{GENESIS}/logs"), ALL);
+    let key = "x-identity-auth-chain-1";
+    let mut link: Value = serde_json::from_slice(request.headers()[key].as_bytes()).unwrap();
+    link["type"] = json!("ECDSA_EIP_1654_SCOPED_EPHEMERAL");
+    request
+        .headers_mut()
+        .insert(key, link.to_string().parse().unwrap());
+    assert!(
+        auth::verify(
+            &validators,
+            auth::Operation::LogsRead,
+            request.uri(),
+            request.headers()
+        )
+        .await
+        .is_err()
+    );
+    let text = recorder.handle().render();
+    assert!(
+        text.contains("insights_signature_rpc_duration_seconds_count{"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_successful_response_counts_as_response_too_large() {
+    use catalyst_scene_insights::metrics;
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let h = harness().await;
+    h.node.lock().genesis.as_mut().unwrap()["padding"] = json!("x".repeat(8 * 1024 * 1024));
+    let (status, _, _) = call(&h.app, signed(&h.member, &format!("{GENESIS}/logs"), ALL)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        recorder
+            .handle()
+            .render()
+            .contains(r#"outcome="response_too_large"} 1"#)
+    );
 }

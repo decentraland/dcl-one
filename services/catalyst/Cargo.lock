@@ -2249,6 +2249,7 @@ dependencies = [
  "clap",
  "dcl-auth",
  "dcl-http",
+ "dcl-metrics",
  "futures",
  "http-body-util",
  "ipnet",

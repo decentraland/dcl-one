@@ -576,10 +576,12 @@ mod tests {
                 REPORTS_PER_NETWORK_PER_HOUR,
             ),
         ] {
-            let processes = [
-                FleetLimiter::new(scope, budget, REPORT_WINDOW),
-                FleetLimiter::new(scope, budget, REPORT_WINDOW),
-            ];
+            // Exercise the shared budget even when PostgreSQL takes longer
+            // than the deadline for falling back to the local limiter.
+            let processes = std::array::from_fn::<_, 2, _>(|_| {
+                FleetLimiter::new(scope, budget, REPORT_WINDOW)
+                    .with_store_deadline(crate::shared::test_wait::HANG_GUARD)
+            });
             let key = fresh("shared");
             let mut admitted = 0;
             for attempt in 0..(2 * budget as usize) {
