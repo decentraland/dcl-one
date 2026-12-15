@@ -1,10 +1,10 @@
 // An offer on an item or a token, as the design system's Web file draws it (Send Offer (DCL-ONE), 3628:11047): the web
 // modal with its title bar and the buyer's MANA balance, a line saying what to set, the item as a cart-item, the price
 // and the expiration date side by side (stacked on a phone), and Send offer across the card; then "Offer sent!" with
-// the success illustration, My offers and Continue shopping. Not in the design, kept from the page it replaces: a
-// notice above the item (the network, an earlier offer), a note under the fields (who pays the gas), the write's
-// progress, and a message in place of the fields when the buyer can't offer. The caller owns the offer, the balance and
-// the write; this only draws them.
+// the success illustration, My offers and Continue shopping, one under the other on a phone. Not in the design, kept
+// from the page it replaces: a notice above the item (the network, an earlier offer), a note under the fields (who pays
+// the gas), the write's progress, and a message in place of the fields when the buyer can't offer. The caller owns the
+// offer, the balance and the write; this only draws them.
 
 import { useId, type MouseEventHandler, type ReactNode } from 'react'
 
@@ -86,16 +86,15 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
         layout="titled"
         title="Offer sent!"
         onClose={onClose}
-        actions={
-          <>
-            <Button size="lg" viewport="responsive" variant="secondary" href={step.myOffers.href} onClick={step.myOffers.onClick}>
-              My offers
-            </Button>
-            <Button size="lg" viewport="responsive" onClick={step.onContinue}>
-              Continue shopping
-            </Button>
-          </>
-        }
+        actionsLayout="stack-on-phone"
+        actions={[
+          <Button key="offers" size="lg" viewport="responsive" variant="secondary" href={step.myOffers.href} onClick={step.myOffers.onClick}>
+            My offers
+          </Button>,
+          <Button key="continue" size="lg" viewport="responsive" onClick={step.onContinue}>
+            Continue shopping
+          </Button>
+        ]}
       >
         <div className={styles.sent} role="status">
           <img className={styles.illustration} src={illustrationSuccess} alt="" width={60} height={60} />

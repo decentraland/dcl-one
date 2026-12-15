@@ -88,4 +88,23 @@ describe('when the offer is sent', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue shopping' }))
     expect(onContinue).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    { where: 'side by side', phone: false, order: ['My offers', 'Continue shopping'] },
+    { where: 'on a phone, the main one first', phone: true, order: ['Continue shopping', 'My offers'] }
+  ])('should order its two actions $where', ({ phone, order }) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: phone && query === '(max-width: 767px)',
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }))
+    try {
+      render(<ShopSendOffer item={ITEM} step={{ kind: 'sent', myOffers: { href: '/offers' }, onContinue: vi.fn() }} onClose={() => {}} />)
+      const actions = [screen.getByRole('link', { name: 'My offers' }), screen.getByRole('button', { name: 'Continue shopping' })]
+      actions.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+      expect(actions.map((action) => action.textContent?.trim())).toEqual(order)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
