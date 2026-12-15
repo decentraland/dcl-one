@@ -579,6 +579,7 @@ fn broadcast_emote(
     emotes: CollectibleManager<Emote>,
     transports: Query<&Transport>,
     live_scenes: Res<scene_runner::initialize_scene::LiveScenes>,
+    scenes: Query<&scene_runner::renderer_context::RendererSceneContext>,
     // a start, and when it was asked for
     mut perms: Permission<(comms::Emote, f64)>,
     // the emote we last announced a start for
@@ -604,13 +605,13 @@ fn broadcast_emote(
     // clip loads, which is also where `repeat` gets `default_repeat` folded in). Gating on it means
     // we never announce a start with a stale `repeat`/`duration` — an emote that never resolves is
     // simply never sent. A finished one-shot has ended.
-    let current = q.single().ok().and_then(|(_, active, masked, _)| {
+    let player = q.single().ok();
+    let current = player.and_then(|(_, active, masked, _)| {
         playing(active, masked)
             .filter(|playback| !playback.finished && playback.duration_ms.is_some())
             .cloned()
     });
 
-    let player = q.single().ok();
     let asked = player.and_then(|(_, _, _, local_emote)| local_emote);
     let mut local_emote = asked.cloned();
     let prev = last.take();
@@ -629,9 +630,17 @@ fn broadcast_emote(
         (p, Some(emote))
             if p.as_ref().map(|p| (&p.urn, p.mask)) != Some((&emote.urn, emote.mask)) =>
         {
-            let local_scene =
-                local_scene_of(&emote.urn).map(|scene| live_scenes.scenes.get(scene).copied());
-            if local_scene.is_some() {
+            let local = local_scene_of(&emote.urn);
+            // only a portable is asked: any other local scene is the realm's own, and the players
+            // in that realm have it from the same server, paths and all
+            let ask = local
+                .map(|scene| live_scenes.scenes.get(scene).copied())
+                .filter(|scene| {
+                    scene
+                        .and_then(|scene| scenes.get(scene).ok())
+                        .is_none_or(|ctx| ctx.is_portable)
+                });
+            if ask.is_some() {
                 // nothing replaces the emote on the wire while the start waits: stop it
                 if let Some(p) = p.as_ref().filter(|p| prev_sent && ends_with_stop(p)) {
                     *count += 1;
@@ -662,24 +671,21 @@ fn broadcast_emote(
                 stopping: false,
                 mask: emote.mask,
             };
-            match local_scene {
+            local_emote = local.map(|_| LocalSceneEmote {
+                urn: emote.urn.as_str().to_owned(),
+                id: *count,
+                sent: ask.is_none(),
+            });
+            match ask {
                 // asked before draining, so that an answer the stored rules give at once sends it
                 // this frame; one whose scene is not live is not asked, and does not go out
                 Some(scene) => {
-                    local_emote = Some(LocalSceneEmote {
-                        urn: emote.urn.as_str().to_owned(),
-                        id: *count,
-                        sent: false,
-                    });
                     if let Some(scene) = scene {
                         let asked_at = time.elapsed_secs_f64();
                         perms.check(TY, scene, (start, asked_at), None, true);
                     }
                 }
-                None => {
-                    local_emote = None;
-                    announce_start(&transports, &mut senders, start);
-                }
+                None => announce_start(&transports, &mut senders, start),
             }
         }
         // A looping emote ended: send an explicit stop. One-shots end on the receiver's own timer
@@ -732,8 +738,9 @@ fn broadcast_emote(
 }
 
 /// On the local player while it plays a scene emote of a scene served by a local dev server
-/// ([`local_scene_of`]): its urn, the id of its start, and whether `SendLocalFilePaths` let that
-/// start go out to other players. Until it has, `emote_report` tells only the scene it came from.
+/// ([`local_scene_of`]): its urn, the id of its start, and whether that start went out to other
+/// players, which a portable's does once `SendLocalFilePaths` allows it. Until it has,
+/// `emote_report` tells only the scene it came from.
 #[cfg(feature = "explorer")]
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocalSceneEmote {
@@ -3026,9 +3033,13 @@ mod local_file_paths_tests {
         },
     };
     use comms::{NetworkMessage, TransportType};
+    use dcl_component::{
+        proto_components::sdk::components::{EmoteState, PbAvatarEmoteCommand},
+        DclReader, FromDclReader, SceneComponentId, SceneEntityId,
+    };
     use ipfs::{IpfsIo, IpfsResource};
     use scene_runner::{
-        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        initialize_scene::{LiveScenes, PortableScenes, PortableSource, ScenePointers},
         permissions::PermissionManager,
         renderer_context::RendererSceneContext,
     };
@@ -3057,6 +3068,40 @@ mod local_file_paths_tests {
         player: Entity,
         wire: mpsc::Receiver<NetworkMessage>,
         expressions: RpcStreamReceiver<String>,
+    }
+
+    /// Adds a live portable to `app`.
+    fn add_portable(app: &mut App, hash: &str) -> Entity {
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            dcl_types::SceneId(scene),
+            hash.to_owned(),
+            String::new(),
+            true,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(scene).insert(context);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert(hash.to_owned(), scene);
+        app.world_mut().resource_mut::<PortableScenes>().insert(
+            hash.to_owned(),
+            PortableSource::new(hash.to_owned(), None, None, false),
+        );
+        scene
     }
 
     fn harness(rule: Option<PermissionValue>) -> Harness {
@@ -3093,33 +3138,9 @@ mod local_file_paths_tests {
             .init_resource::<PermissionManager>()
             .add_event::<PermissionUsed>()
             .add_event::<RpcCallEvent>()
-            .add_systems(Update, broadcast_emote);
+            .add_systems(Update, broadcast_emote.before(SceneSets::RestrictedActions));
 
-        let scene = app.world_mut().spawn_empty().id();
-        let context = RendererSceneContext::new(
-            dcl_types::SceneId(scene),
-            LOCAL_SCENE.to_owned(),
-            String::new(),
-            true,
-            0,
-            String::new(),
-            IVec2::ZERO,
-            default(),
-            Vec::new(),
-            default(),
-            Vec::new(),
-            scene,
-            0.0,
-            false,
-            "",
-            false,
-            false,
-        );
-        app.world_mut().entity_mut(scene).insert(context);
-        app.world_mut()
-            .resource_mut::<LiveScenes>()
-            .scenes
-            .insert(LOCAL_SCENE.to_owned(), scene);
+        add_portable(&mut app, LOCAL_SCENE);
 
         let player = app
             .world_mut()
@@ -3197,6 +3218,35 @@ mod local_file_paths_tests {
                 .map(|local_emote| (local_emote.urn.clone(), local_emote.sent))
         }
 
+        /// Raises what playback reports of the player's emote, for the next frame.
+        fn report(&mut self, event: EmoteLifecycle) {
+            self.app.world_mut().send_event(EmoteLifecycleEvent {
+                avatar: self.player,
+                event,
+                source: EmoteLifecycleSource::Playback,
+            });
+        }
+
+        /// The states `scene` was told of the player's emotes, in order.
+        fn heard(&self, scene: Entity) -> Vec<EmoteState> {
+            let scene = self.app.world().get::<RendererSceneContext>(scene).unwrap();
+            let Some(told) = scene
+                .crdt_store
+                .go
+                .get(&SceneComponentId::AVATAR_EMOTE_COMMAND)
+                .and_then(|told| told.0.get(&SceneEntityId::PLAYER))
+            else {
+                return Vec::new();
+            };
+            told.iter()
+                .map(|entry| {
+                    PbAvatarEmoteCommand::from_reader(&mut DclReader::new(&entry.data))
+                        .unwrap()
+                        .state()
+                })
+                .collect()
+        }
+
         /// Answers the open `SendLocalFilePaths` prompt.
         fn answer(&mut self, allow: bool) {
             let mut manager = self.app.world_mut().resource_mut::<PermissionManager>();
@@ -3214,6 +3264,57 @@ mod local_file_paths_tests {
         assert_eq!(harness.sent(), (1, vec![local_emote()]));
         harness.play(None);
         assert_eq!(harness.sent(), (1, vec![]));
+    }
+
+    /// the emote of the local realm's own scene goes out with no question: the realm's players have
+    /// that scene from the same server
+    #[test]
+    fn the_local_realms_own_emote_goes_out_unasked() {
+        let mut harness = harness(None);
+        let scene = harness.app.world().resource::<LiveScenes>().scenes[LOCAL_SCENE];
+        harness
+            .app
+            .world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .is_portable = false;
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![local_emote()]));
+        assert_eq!(harness.marked(), Some((local_emote(), true)));
+        let manager = harness.app.world().resource::<PermissionManager>();
+        assert!(manager.pending.is_empty());
+    }
+
+    /// what `emote_report` tells the emote's own scene and another one as it plays and runs out:
+    /// both hear it start and finish when it went out, the other one nothing when it was refused
+    #[test]
+    fn other_scenes_hear_a_local_emote_finish_only_if_its_start_went_out() {
+        let played = [EmoteState::EsStarted, EmoteState::EsFinished];
+        for (rule, other_hears) in [
+            (PermissionValue::Allow, played.as_slice()),
+            (PermissionValue::Deny, &[]),
+        ] {
+            let mut harness = harness(Some(rule));
+            let own = harness.app.world().resource::<LiveScenes>().scenes[LOCAL_SCENE];
+            let other = add_portable(&mut harness.app, "bafyother");
+            harness
+                .app
+                .init_resource::<comms::global_crdt::CrdtContexts>()
+                .add_plugins(crate::emote_report::EmoteReportPlugin);
+
+            harness.report(EmoteLifecycle::Started {
+                urn: local_emote(),
+                r#loop: true,
+                mask: EmoteMask::FullBody,
+            });
+            harness.play(Some(&local_emote()));
+            harness.play(Some(&local_emote()));
+            harness.report(EmoteLifecycle::Finished);
+            harness.play(None);
+            harness.play(None);
+            assert_eq!(harness.heard(own), played, "{rule:?}");
+            assert_eq!(harness.heard(other), other_hears, "{rule:?}");
+        }
     }
 
     /// a refused start does not go out, and nor does its stop; the loop it replaced is stopped

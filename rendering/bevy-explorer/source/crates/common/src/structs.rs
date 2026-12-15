@@ -484,6 +484,7 @@ impl SceneDrivenAnimationRequest {
     pub fn usable_seek(&self) -> Option<f32> {
         self.seek.map(|seek| if seek >= 0.0 { seek } else { 0.0 })
     }
+
     /// Whether the clip, its sounds and its seek go out to other players: a clip of a scene served
     /// by a local dev server only once the player allowed it ([`LocalFilePathsClip`]).
     pub fn goes_out(&self, local_clip: Option<&LocalFilePathsClip>) -> bool {
@@ -2530,8 +2531,8 @@ pub fn names_local_file_paths(scene_hash: &str) -> bool {
 
 /// On the primary player while a scene plays a clip on it from a scene served by a local dev
 /// server ([`names_local_file_paths`]): the clip, by its scene and content hash, and the answer
-/// of the `SendLocalFilePaths` permission for it. Until that is a yes, the clip, its sounds and
-/// its seek go out to no other player.
+/// of the `SendLocalFilePaths` permission for it, which only a portable's clip is asked for.
+/// Until that is a yes, the clip, its sounds and its seek go out to no other player.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct LocalFilePathsClip {
     pub scene: Entity,

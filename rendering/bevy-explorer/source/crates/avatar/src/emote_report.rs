@@ -160,16 +160,30 @@ fn flush_emote_reports(
                 (targets, foreign.scene_id)
             }
             // A local dev server's scene emote names its files by their paths: while its start
-            // has not gone out to other players, only the scene it came from hears it.
+            // has not gone out to other players, only the scene it came from hears it. A scene
+            // told of one that has hears it end, though the player no longer plays it.
             (None, Some(_), _) => {
-                let held = unsent_local_scenes(&queue, local_emote);
+                let starting = queue
+                    .pending
+                    .iter()
+                    .filter_map(|transition| match transition {
+                        EmoteLifecycle::Started { urn, .. } => Some(urn),
+                        _ => None,
+                    });
+                let starting = unsent_local_scenes(starting, local_emote);
+                let reported = queue.reported.as_ref().map(|(urn, ..)| urn);
+                let reported = unsent_local_scenes(reported, local_emote);
+                let hears = |held: &[String], hash: &str| {
+                    held.is_empty() || held.iter().any(|held| held == hash)
+                };
                 (
                     containing_scene
                         .get_area(avatar, PLAYER_COLLIDER_RADIUS)
                         .into_iter()
                         .filter(|scene| {
-                            scenes.get(*scene).is_ok_and(|scene| {
-                                held.is_empty() || held.iter().any(|hash| **hash == *scene.hash)
+                            scenes.get(*scene).is_ok_and(|ctx| {
+                                hears(&starting, &ctx.hash)
+                                    && (queue.told.contains(scene) || hears(&reported, &ctx.hash))
                             })
                         })
                         .collect(),
@@ -201,21 +215,13 @@ fn flush_emote_reports(
     }
 }
 
-/// The scenes of the local dev server scene emotes the local player plays or is about to report
-/// whose start has not gone out to other players ([`LocalSceneEmote`]).
-fn unsent_local_scenes(
-    queue: &EmoteReportQueue,
+/// The scenes of the local dev server scene emotes among `urns` whose start has not gone out to
+/// other players ([`LocalSceneEmote`]).
+fn unsent_local_scenes<'a>(
+    urns: impl IntoIterator<Item = &'a String>,
     local_emote: Option<&LocalSceneEmote>,
 ) -> Vec<String> {
-    let started = queue
-        .pending
-        .iter()
-        .filter_map(|transition| match transition {
-            EmoteLifecycle::Started { urn, .. } => Some(urn),
-            _ => None,
-        });
-    started
-        .chain(queue.reported.as_ref().map(|(urn, ..)| urn))
+    urns.into_iter()
         .filter(|urn| {
             local_emote.is_none_or(|local_emote| !local_emote.sent || local_emote.urn != **urn)
         })
@@ -610,8 +616,8 @@ mod tests {
         assert_eq!(queue.reported, Some((CACHED.to_owned(), false, FULL)));
     }
 
-    /// a local dev server's scene emote, reported or about to be, keeps the report to its own scene
-    /// until its start went out to other players; any other emote does not
+    /// a local dev server's scene emote names its scene until its start went out to other players;
+    /// any other emote does not
     #[test]
     fn a_local_scene_emote_is_held_to_its_scene_until_its_start_went_out() {
         const LOCAL_SCENE: &str = "b64-L2hvbWUvZGV2L3NjZW5lLW1hY2hpbmU=";
@@ -619,36 +625,19 @@ mod tests {
             format!("urn:decentraland:off-chain:scene-emote:{LOCAL_SCENE}-b64-d2F2ZQ==-true");
         let deployed = "urn:decentraland:off-chain:scene-emote:bafyscene-bafyfile-true";
 
-        let pending = EmoteReportQueue {
-            pending: [start(CACHED), start(&local)].into(),
-            ..default()
-        };
-        assert_eq!(unsent_local_scenes(&pending, None), vec![LOCAL_SCENE]);
+        let urns = [CACHED.to_owned(), deployed.to_owned(), local.clone()];
+        assert_eq!(unsent_local_scenes(&urns, None), vec![LOCAL_SCENE]);
         let asked = LocalSceneEmote {
-            urn: local.clone(),
+            urn: local,
             id: 1,
             sent: false,
         };
-        assert_eq!(
-            unsent_local_scenes(&pending, Some(&asked)),
-            vec![LOCAL_SCENE]
-        );
+        assert_eq!(unsent_local_scenes(&urns, Some(&asked)), vec![LOCAL_SCENE]);
         let sent = LocalSceneEmote {
             sent: true,
             ..asked
         };
-        assert!(unsent_local_scenes(&pending, Some(&sent)).is_empty());
-
-        let reported = EmoteReportQueue {
-            reported: Some((local.clone(), true, FULL)),
-            ..default()
-        };
-        assert_eq!(unsent_local_scenes(&reported, None), vec![LOCAL_SCENE]);
-
-        let other = EmoteReportQueue {
-            pending: [start(deployed), start(CACHED)].into(),
-            ..default()
-        };
-        assert!(unsent_local_scenes(&other, None).is_empty());
+        assert!(unsent_local_scenes(&urns, Some(&sent)).is_empty());
+        assert!(unsent_local_scenes(&urns[..2], None).is_empty());
     }
 }

@@ -179,7 +179,8 @@ fn update_priority_scene(
 //
 // A clip from a scene served by a local dev server is withheld from other players until
 // [`PermissionType::SendLocalFilePaths`] allows it, asked for each clip the scene plays
-// ([`LocalFilePathsClip`]).
+// ([`LocalFilePathsClip`]). Only a portable is asked: any other such scene is the realm's own, and
+// the players in that realm have it from the same server, paths and all.
 fn update_scene_driven_animation(
     mut commands: Commands,
     player: Query<
@@ -284,11 +285,16 @@ fn update_scene_driven_animation(
                 .as_ref()
                 .is_none_or(|asked| (asked.scene, &asked.content_hash) != (scene, &content_hash))
             {
-                permission.check_unique(TY, scene, (scene, content_hash.clone()), None, true);
+                let answer = if scenes.get(scene).is_ok_and(|ctx| !ctx.is_portable) {
+                    PermissionState::Resolved(true)
+                } else {
+                    permission.check_unique(TY, scene, (scene, content_hash.clone()), None, true);
+                    PermissionState::Pending
+                };
                 local_clip = Some(LocalFilePathsClip {
                     scene,
                     content_hash,
-                    answer: PermissionState::Pending,
+                    answer,
                 });
             }
         }
@@ -1974,6 +1980,27 @@ mod tests {
             "a stored allow applies on the clip's first frame"
         );
         assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+    }
+
+    /// the clip of the local realm's own scene goes out with no question: the realm's players have
+    /// that scene from the same server
+    #[test]
+    fn the_local_realms_own_clip_goes_out_unasked() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        let scene = app
+            .world()
+            .get::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .scene;
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .is_portable = false;
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+        let manager = app
+            .world()
+            .resource::<scene_runner::permissions::PermissionManager>();
+        assert!(manager.pending.is_empty());
     }
 
     /// with no rule stored the player is asked once, and the clip goes out on a yes

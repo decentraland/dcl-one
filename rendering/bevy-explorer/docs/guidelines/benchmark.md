@@ -344,7 +344,7 @@ and `AutopilotPhase`.
   answered without UI by a fixed table (`common::autopilot::permission`): Fetch and Websocket
   allowed, since scenes need them for their workload; Teleport, ChangeRealm, portables, Web3,
   clipboard and OpenUrl denied, so the player stays at spawn; SendLocalFilePaths denied, so no
-  local file path reaches other players. What the normal rules would ask a person for a scene the
+  local portable's file path reaches other players. What the normal rules would ask a person for a scene the
   player is not in is denied; Fetch, Websocket and HideAvatarsNametags, which any scene may use,
   follow the table. Stored rules are ignored, so every machine runs the
   same policy.
