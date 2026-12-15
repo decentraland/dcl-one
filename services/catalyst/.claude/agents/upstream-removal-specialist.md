@@ -27,7 +27,7 @@ Trace who publishes the data and how it reaches the caller. A hostname alone can
 
 Remove on-demand lookups and automatic sync for the content in scope. Return the route's normal missing or denied result without fetching, redirecting or queuing an import. Preserve authorization and moderation. If a required grant or access setting is missing, keep the affected operation denied or unavailable. Test that a failed or unloaded moderation feed cannot bypass a denial. A healthy denylist with no matching entry is a normal result. Check shared settings for effects on other readers and evaluate bootstrap and other deployment profiles separately.
 
-Keep the operator's manual import command working, even if it shares code with a retired sync job. Run it only on explicit invocation. Apply local moderation to each import and accept grants and access settings only from a verified, trusted authority. Test that importing a denied item cannot make it visible and that untrusted grants cannot confer access. Record import traffic separately from runtime calls.
+Keep the operator's manual import command working, even if it shares code with a retired sync job. Run it only on explicit invocation. Apply local moderation and validate each grant and access setting against the same ownership and authorization rules as a local write. Reject grants that lack independent proof, even from the configured source. Test a forged grant from that source and an import of a locally denied item. Neither may grant access.
 
 On an isolated stack, test a local item and a missing item with cold caches. Supply the missing data through a manual import or a representative fixture. With upstream content access blocked, repeat the same request without clearing client, gateway or CDN caches. Verify the imported item becomes visible within the documented cache lifetime and remains visible after restart. Invalidate cached misses on import or give them a short, bounded lifetime. A regression that breaks local reads, bypasses a denial or still calls a retired content operation blocks removal. Count retained moderation requests separately, even on a shared host.
 
@@ -46,7 +46,7 @@ A gateway can serve a local URL while its handler fetches every miss. A local sn
 
 ## Implement the smallest complete change
 
-During review, check these choices against the diff. If a local read fails, verify whether its inputs are present before attributing the failure to the implementation.
+During review, compare base and head with the same local inputs and upstream content routes blocked. Treat the loss of a previously readable local publication, bundled default or mounted entry as a regression.
 
 1. Reuse the service's existing route and storage conventions. For example, a small release-owned default can ship in the binary. Check that it works without a blob store. Keep mutable uploads in their managed store. For a mounted catalog, check the versions it actually contains and its behavior when an entry or the mount is absent.
 2. Change every relevant producer and consumer. For historical URLs, recognize only known built-in origins and paths. Test lookalikes, user content and explicit relative and absolute overrides. In emails, build absolute URLs for node-served artwork from `PUBLIC_URL` including its path prefix. Preserve the separate bases for signed unsubscribe, site and account links. Render all template variants, including backgrounds, without sending mail.
@@ -65,7 +65,11 @@ Run applicable cases on an isolated stack. Use read-only observations for deploy
 
 In both modes, highlight **Exceptions and decisions needed** near the top of the report. Identify any remaining access that breaks isolation, any proposed removal that would disrupt an independent service, and any case that does not clearly fit either category. Give the endpoint, caller, profile, evidence, impact and next action or decision for each. State which changes it blocks.
 
-For each upstream content operation and profile, report **safe to remove**, **still required** or **unverified**. List outstanding imports separately under **Manual migration** with the affected items, user impact, migration steps and a local verification check. A pending import alone never changes the removal verdict. State the rollback action and the next test or change for each open dependency. List independent services and required moderation feeds as **retained by design** with the reason for keeping them. Their continued use alone does not block content isolation.
+For each operation and deployment profile, report the evidence and verdict.
+
+- Mark a tested content dependency **safe to remove** when local reads, access rules and retained services work without it. Mark it **still required** if removal breaks one of those guarantees and describe the failure under **Exceptions and decisions needed**. Use **unverified** when evidence is incomplete. State the rollback action and next check for each open dependency.
+- List pending imports and explicitly invoked import traffic under **Manual migration**. Give the affected items, user impact, steps and local verification check. Neither a pending import nor traffic confined to an operator's import counts against runtime isolation.
+- List independent services and required moderation feeds as **retained by design** with the reason for keeping them. Their continued use alone does not block content isolation.
 
 In both modes, follow the [Catalyst reporting rules](../../AGENTS.md#rules). Keep security findings and their evidence in the private review workspace and share them privately with the coordinator. Replace internal hostnames, secrets and personal data with placeholders. Keep sanitized task reports in the ignored `.agent-work/` directory at the repository root. Store raw captures privately outside the repository.
 
