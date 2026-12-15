@@ -174,9 +174,9 @@ export const FLOWS: BuyFlow[] = [
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), checkout: { balanceCents: 50 } }),
     steps: [
       OPEN,
-      { id: "packs", title: "Buy shows the shortfall and the packs", act: BUY_NOW, shows: ["Buy Credits and Item", "Insufficient Funds."], within: DIALOG },
-      { id: "pack", title: "They pick a pack", act: { click: { role: "button", name: { pattern: "^100", flags: "i" }, within: DIALOG } }, shows: ["$11.99"], within: DIALOG },
-      { id: "card", title: "Buy goes to pay by card", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Buy Credits and Item"], within: DIALOG, handoff: "https://checkout.stripe.com/c/pay/demo" },
+      { id: "packs", title: "Buy shows the shortfall and the packs", act: BUY_NOW, shows: ["Buy Item", "Insufficient Funds.", "USD"], within: DIALOG },
+      { id: "pack", title: "They pick a pack", act: { click: { role: "radio", name: { pattern: "^100", flags: "i" }, within: DIALOG } }, shows: ["$11.99 USD"], within: DIALOG, checked: { role: "radio", name: { pattern: "^100", flags: "i" }, within: DIALOG } },
+      { id: "card", title: "Buy goes to pay by card", act: { click: { role: "button", name: { pattern: "^buy credits$", flags: "i" }, within: DIALOG } }, shows: ["Buy Item"], within: DIALOG, handoff: "https://checkout.stripe.com/c/pay/demo" },
     ],
   },
   {

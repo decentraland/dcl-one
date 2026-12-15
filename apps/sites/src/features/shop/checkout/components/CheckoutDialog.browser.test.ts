@@ -228,11 +228,51 @@ describe("a row whose label is too long to share a phone's row", () => {
     }
   }, 60_000);
 
+  it.each([360, 390])("at %i px keeps Buy Credits beside Cancel, both labels inside their controls", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 640, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=credits");
+      expect(await fit()).toEqual({ label: "Buy Credits", inside: true, stacked: false, first: "cancel", reached: true });
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+
   it("keeps the two side by side on a desktop", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     try {
       await open("labels=switch");
       expect(await fit()).toEqual({ label: "Switch to Ethereum", inside: true, stacked: false, first: "cancel", reached: true });
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
+describe("the no-funds screen's Credits packs", () => {
+  type Packs = { rows: number; heights: number[]; inside: boolean };
+  const packs = () =>
+    page.evaluate<Packs>(`(() => {
+      const labels = [...document.querySelectorAll("[data-testid=packs] label")];
+      const tops = new Set(labels.map((l) => Math.round(l.getBoundingClientRect().top)));
+      const inside = labels.every((l) => {
+        const box = l.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(l);
+        return [...range.getClientRects()].filter((r) => r.width > 0).every((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5);
+      });
+      return { rows: tops.size, heights: [...new Set(labels.map((l) => Math.round(l.getBoundingClientRect().height)))], inside };
+    })()`);
+
+  it.each([
+    [360, 2, 64],
+    [390, 2, 64],
+    [1440, 1, 84],
+  ])("at %i px draws %i row(s) of %ipx packs, each pack's text inside it", async (width, rows, height) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=packs");
+      expect(await packs()).toEqual({ rows, heights: [height], inside: true });
     } finally {
       await page.send("Emulation.clearDeviceMetricsOverride");
     }

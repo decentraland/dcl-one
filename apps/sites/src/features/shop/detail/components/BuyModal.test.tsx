@@ -452,19 +452,26 @@ describe("Buy now's dialog", () => {
     expect(within(dialog).getByTestId("buy-modal-balance").querySelector(".shop-sr")).toBeNull();
   });
 
-  it("short on Credits with no MANA to pay: Buy Credits and Item, the shortfall, the packs that finish it, and Stripe", async () => {
+  it("short on Credits with no MANA to pay: Buy Item, the shortfall, the packs that finish it, and Stripe", async () => {
     const { demo, opened, lineId } = renderBuy({ session: "web2", balanceCents: 30 });
     const dialog = await settledDialog();
-    expect(within(dialog).getByRole("heading", { name: /^Buy Credits and Item — / })).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { name: /^Buy Item — / })).toBeTruthy();
     expect(within(dialog).getByTestId("buy-modal-balance")).toHaveTextContent("My Credits Balance:3");
     expect(within(dialog).getByTestId("buy-modal-balance").querySelector(".shop-sr")).toHaveTextContent(/^3 Credits$/);
     // 115 cents against 30: 85 short, 9 whole Credits.
-    expect(within(dialog).getByTestId("buy-modal-insufficient")).toHaveTextContent("Insufficient Funds. You will need to buy 9 Credits to purchase this item. Learn More");
+    expect(within(dialog).getByTestId("buy-modal-insufficient")).toHaveTextContent(/^Insufficient Funds\. You will need to buy 9 Credits to purchase this item\.$/);
     expect(within(dialog).getByTestId("buy-modal-asset")).toHaveTextContent("Rainbow Hat");
-    const packs = within(dialog).getAllByTestId("credit-pack");
-    expect(packs.map((p) => p.textContent)).toEqual(["40($5.99)", "100($11.99)", "260($29.99)", "540($59.99)"]);
+    // The packs are one choice of radios, each named by its Credits and described by its price.
+    const packs = within(within(dialog).getByTestId("credit-packs")).getAllByRole("radio");
+    expect(packs).toHaveLength(4);
+    // jsdom's computation drops the space a browser keeps between the figure and its unit.
+    ([[40, "($5.99)"], [100, "($11.99)"], [260, "($29.99)"], [540, "($59.99)"]] as const).forEach(([credits, price], i) => {
+      expect(packs[i]).toHaveAccessibleName(new RegExp(`^${credits}\\s*Credits$`));
+      expect(packs[i]).toHaveAccessibleDescription(price);
+    });
     // The cheapest pack that finishes the purchase is picked, and the total follows the pick.
-    expect(packs[0]).toHaveAttribute("aria-pressed", "true");
+    expect(packs[0]).toBeChecked();
+    expect(within(dialog).getByTestId("topup-total")).toHaveTextContent(/\$5\.99 USD$/);
     // The total is the orange coin and the pack's Credits, read once with their unit.
     const total = () => within(dialog).getByTestId("topup-total-credits");
     expect(within(total()).getByText("40", { selector: "[aria-hidden]" })).toBeTruthy();
@@ -474,6 +481,8 @@ describe("Buy now's dialog", () => {
     fireEvent.click(packs[1]!);
     expect(within(total()).getByText("100", { selector: "[aria-hidden]" })).toBeTruthy();
     expect(total().querySelector(".shop-sr")).toHaveTextContent(/^100 Credits$/);
+    expect(within(dialog).getByTestId("topup-total")).toHaveTextContent(/\$11\.99 USD$/);
+    expect(within(dialog).getByTestId("buy-modal-topup")).toHaveTextContent("Buy Credits");
     fireEvent.click(within(dialog).getByTestId("buy-modal-topup"));
     await waitFor(() => expect(opened).toEqual(["https://checkout.stripe.com/c/pay/demo"]));
     expect(demo.shop.log.find((r) => r.name === "createPackOrder")?.body).toMatchObject({ packId: "pack_10" });
@@ -489,7 +498,7 @@ describe("Buy now's dialog", () => {
     const dialog = await settledDialog();
     expect(within(dialog).getByTestId("buy-modal-insufficient")).toHaveTextContent("Insufficient Funds. You will need to buy 9 Credits to purchase this item. Buying Credits by card is paused for now.");
     expect(within(dialog).getByTestId("buy-modal-card-closed")).toHaveAttribute("data-card", "paused");
-    expect(within(dialog).queryAllByTestId("credit-pack")).toHaveLength(0);
+    expect(within(dialog).queryByTestId("credit-packs")).toBeNull();
     expect(within(dialog).queryByTestId("buy-modal-topup")).toBeNull();
     expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
   });
@@ -507,7 +516,7 @@ describe("Buy now's dialog", () => {
     const check = heldOffers();
     const { demo, line, lineId } = renderBuy({ session: "web2", balanceCents: 30 }, { seenAt: Date.now(), tweak: (d) => void (d.services.fetchOffers = check.fetchOffers) });
     const dialog = await settledDialog();
-    expect(within(dialog).getByRole("heading", { name: /^Buy Credits and Item — / })).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { name: /^Buy Item — / })).toBeTruthy();
     const topUp = within(dialog).getByTestId("buy-modal-topup");
     expect(topUp).toBeDisabled();
     fireEvent.click(topUp);
@@ -523,19 +532,21 @@ describe("Buy now's dialog", () => {
     const check = heldOffers();
     const { demo, line, lineId } = renderBuy({ session: "web2", balanceCents: 30 }, { seenAt: Date.now(), tweak: (d) => void (d.services.fetchOffers = check.fetchOffers) });
     const dialog = await settledDialog();
-    fireEvent.click(within(dialog).getAllByTestId("credit-pack")[0]!);
-    expect(within(dialog).getAllByTestId("credit-pack")[0]).toHaveAttribute("aria-pressed", "true");
+    const packs = () => within(within(dialog).getByTestId("credit-packs")).getAllByRole("radio");
+    fireEvent.click(packs()[0]!);
+    expect(packs()[0]).toBeChecked();
     // The checked price leaves 57 Credits short: the 40-Credit pack the buyer picked is no longer offered.
     const seen = line.seen!;
     await check.answer({ [lineId]: { ...seen, quotes: seen.quotes.map((q) => (q.method === "credits" ? { ...q, quoted: usdCents(600) } : q)) } });
-    await waitFor(() => expect(within(dialog).getAllByTestId("credit-pack").map((p) => p.textContent)).toEqual(["100($11.99)", "260($29.99)", "540($59.99)"]));
-    expect(within(dialog).getAllByTestId("credit-pack").some((p) => p.getAttribute("aria-pressed") === "true")).toBe(false);
+    await waitFor(() => expect(packs()).toHaveLength(3));
+    [100, 260, 540].forEach((credits, i) => expect(packs()[i]).toHaveAccessibleName(new RegExp(`^${credits}\\s*Credits$`)));
+    expect(packs().some((p) => (p as HTMLInputElement).checked)).toBe(false);
     const topUp = within(dialog).getByTestId("buy-modal-topup");
     expect(topUp).toBeDisabled();
     fireEvent.click(topUp);
     expect(demo.shop.log.filter((r) => r.name === "createPackOrder")).toHaveLength(0);
 
-    fireEvent.click(within(dialog).getAllByTestId("credit-pack")[0]!);
+    fireEvent.click(packs()[0]!);
     expect(within(dialog).getByTestId("buy-modal-topup")).toBeEnabled();
     fireEvent.click(within(dialog).getByTestId("buy-modal-topup"));
     await waitFor(() => expect(demo.shop.log.filter((r) => r.name === "createPackOrder").map((r) => r.body)).toEqual([expect.objectContaining({ packId: "pack_10" })]));

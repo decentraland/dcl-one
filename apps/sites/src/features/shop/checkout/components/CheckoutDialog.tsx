@@ -12,6 +12,7 @@ import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,15 +33,13 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { Alert, Button, CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { Alert, Button, CreditsPack, CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
-import { SHOP_BASE } from "@shop/route-aliases";
 import buyErrorArt from "../assets/buy-error.png?url";
-import packCoin from "../assets/pack-coin.webp?url";
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import styles from "./CheckoutDialog.module.css";
@@ -53,9 +52,10 @@ const TEXT = {
   needToBuy: "You will need to buy",
   toPurchaseOne: "to purchase this item.",
   toPurchaseMany: "to purchase these items.",
-  learnMore: "Learn More",
+  packs: "Choose a Credits pack",
   cancel: "Cancel",
   buy: "Buy",
+  buyCredits: "Buy Credits",
   errorHeadline: "We couldn't complete your purchase this time.",
   errorBody: "Don't worry, your Credits are safe. Please try again in a moment.",
   tryAgain: "Try again",
@@ -354,8 +354,6 @@ export function NoFundsBody(props: {
   units: number;
   /** The items, as `DialogAsset`s (several in a `DialogAssetList`). */
   items: ReactNode;
-  /** The cart's banner puts Learn More on a line of its own, as upstream's. */
-  learnMoreBelow?: boolean;
   /**
    * The price is still being checked: the shortfall is the shown offer's, which the check may change (a lower price, an
    * item gone), so no pack can be bought until the check confirms the Credits still fall short.
@@ -380,6 +378,8 @@ export function NoFundsBody(props: {
   const offer = useMemo(() => offerablePacks(packs.slice(0, MAX_OFFER_PACKS), props.shortfall), [packs, props.shortfall]);
   const cover = offer.packs.find((p) => p.credits >= props.shortfall) ?? offer.packs[offer.packs.length - 1];
   const [picked, setPicked] = useState<string | null>(null);
+  // One radio group per dialog.
+  const packGroup = useId();
   const selectedId = picked ?? cover?.id ?? null;
   // Only a pack the offer still holds can be bought: when a new shortfall drops the buyer's pick, nothing is selected
   // until they pick again, rather than another pack they did not choose.
@@ -445,54 +445,50 @@ export function NoFundsBody(props: {
 
   return (
     <DialogBody>
+      {/* Figma `shop-purchase-modal` no-funds: the warning, the items, the packs sharing one row and the total. */}
       <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
-          <b>{TEXT.insufficient}</b> {TEXT.needToBuy} <b>{`${props.shortfall.toLocaleString("en-US")} Credits`}</b> {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
-          {iap ? (
-            // Credits are sold in the app there: the way forward, since this dialog offers no packs.
-            <>
-              {props.learnMoreBelow ? <br /> : " "}
-              {TEXT.inApp}
-            </>
-          ) : closed ? (
-            <>
-              {props.learnMoreBelow ? <br /> : " "}
-              <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
-                {CARD_CLOSED[closed]}
-              </span>
-            </>
-          ) : (
-            <>
-              {props.learnMoreBelow ? <br /> : " "}
-              <a className={styles.warningLink} href={`${SHOP_BASE}/credits`} target="_blank" rel="noopener noreferrer">
-                {TEXT.learnMore}
-              </a>
-            </>
-          )}
+        {TEXT.insufficient} {TEXT.needToBuy} {`${props.shortfall.toLocaleString("en-US")} Credits`} {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
+        {iap ? (
+          // Credits are sold in the app there: the way forward, since this dialog offers no packs.
+          <> {TEXT.inApp}</>
+        ) : closed ? (
+          <>
+            {" "}
+            <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
+              {CARD_CLOSED[closed]}
+            </span>
+          </>
+        ) : null}
       </Alert>
       {props.items}
       {noPacks ? null : (
         <>
-          <div className={styles.packs} data-testid="credit-packs">
+          {/* A press on a pack is the buyer's pick, the one already ticked included (a radio's change event skips it):
+              a new shortfall that drops it then leaves nothing ticked, rather than another pack they did not choose. */}
+          <fieldset
+            className={styles.packs}
+            data-testid="credit-packs"
+            onClick={(e) => {
+              const pressed = e.target;
+              if (pressed instanceof HTMLInputElement && pressed.type === "radio" && pressed.name === packGroup) setPicked(pressed.value);
+            }}
+          >
+            <legend className={styles.sr}>{TEXT.packs}</legend>
             {offer.packs.map((p) => (
-              <button
+              <CreditsPack
                 key={p.id}
-                type="button"
-                className={styles.pack}
-                data-testid="credit-pack"
-                data-on={p.id === selectedId || undefined}
-                aria-pressed={p.id === selectedId}
-                aria-label={`${p.credits.toLocaleString("en-US")} Credits for $${p.usd.toFixed(2)}`}
-                onClick={() => setPicked(p.id)}
-              >
-                <img className={styles.packIco} src={packCoin} alt="" />
-                <span className={styles.packAmount}>{p.credits.toLocaleString("en-US")}</span>
-                <span className={styles.packUsd}>(${p.usd.toFixed(2)})</span>
-              </button>
+                name={packGroup}
+                value={p.id}
+                checked={p.id === selectedId}
+                onSelect={setPicked}
+                credits={p.credits.toLocaleString("en-US")}
+                usd={`($${p.usd.toFixed(2)})`}
+              />
             ))}
-          </div>
-          <div className={styles.total}>
-            <ShopCatalogueCreditsAmount credits={selected?.credits ?? 0} colour full className={styles.totalCredits} coinClassName={styles.totalIco} testId="topup-total-credits" />
-            <span className={styles.totalUsd}>${(selected?.usd ?? 0).toFixed(2)}</span>
+          </fieldset>
+          <div className={styles.total} data-testid="topup-total">
+            <ShopCatalogueCreditsAmount credits={selected?.credits ?? 0} size="lg" colour full testId="topup-total-credits" />
+            <span className={styles.totalUsd}>${(selected?.usd ?? 0).toFixed(2)} USD</span>
           </div>
         </>
       )}
@@ -504,7 +500,7 @@ export function NoFundsBody(props: {
         </DialogButton>
         {noPacks ? null : (
           <DialogButton variant="primary" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
-            {TEXT.buy}
+            {TEXT.buyCredits}
           </DialogButton>
         )}
       </DialogCtas>

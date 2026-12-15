@@ -56,7 +56,7 @@ import PaymentMethodStep, { type StepRail, type StepRails } from "./PaymentMetho
 
 const TEXT = {
   titleBuy: "Buy Item",
-  titleNoFunds: "Buy Credits and Item",
+  titleNoFunds: "Buy Item",
   titleComplete: "Purchase complete!",
   titleError: "Oops! Something went wrong",
   close: "Close",

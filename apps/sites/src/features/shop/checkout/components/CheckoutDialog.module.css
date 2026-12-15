@@ -19,7 +19,6 @@
   --ckm-overlay: var(--shop-overlay, rgba(0, 0, 0, 0.4));
   --ckm-modal-tile: var(--shop-modal-tile, #3f1365);
   --ckm-red: var(--shop-dcl-red, #ff2d55);
-  --ckm-buy: var(--shop-buy-btn, linear-gradient(180.93deg, #ff7439 2.82%, #ff2d55 97.47%));
   --ckm-progress: linear-gradient(90deg, var(--ckm-red) 0%, var(--shop-flare-amber, #ffbc5b) 100%);
   position: relative;
   display: flex;
@@ -171,97 +170,33 @@
   color: var(--ckm-soft-white);
 }
 
-/* The insufficient-funds banner: warm peach fill with the warning glyph. */
-/* Learn More, ending the warning's text in its own size. */
-.warningLink {
-  font: inherit;
-  font-weight: 600;
-  color: inherit;
-  text-decoration: underline;
-}
-.warningLink:hover {
-  color: var(--ckm-gray4);
-}
-
-/* The 6px inset is what the selected tile's lift grows into; the negative margin gives it back to the body's stack. */
+/* Figma `shop-purchase-modal` no-funds: the credits-packs share one row (Fill), 12px apart, 32px over the total, which
+   sits 12px over the buttons: the Credits at price lg on the left, the dollars in body/md-strong on the right. */
 .packs {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: 12px;
-  margin: -6px 0;
-  padding: 6px;
-}
-.pack {
-  position: relative;
-  flex: 1 1 140px;
-  height: 109px;
-  border: 1px solid transparent;
-  background: var(--ckm-modal-tile);
-  border-radius: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  cursor: pointer;
-  padding: 3px;
-  font: inherit;
-  transition:
-    transform 0.12s ease,
-    border-color 0.12s ease,
-    border-width 0.12s ease,
-    padding 0.12s ease;
-}
-/* The buy gradient as the ring: the flat fill clipped to the padding box, the gradient to the border box. */
-.pack:hover:not(:disabled),
-.pack[data-on] {
+  min-width: 0;
+  margin: 0;
   padding: 0;
-  border-color: transparent;
-  border-width: 4px;
-  background-image: linear-gradient(var(--ckm-modal-tile), var(--ckm-modal-tile)), var(--ckm-buy);
-  background-origin: border-box;
-  background-clip: padding-box, border-box;
+  border: 0;
 }
-.pack[data-on] {
-  transform: scale(1.03);
-}
-.packIco {
-  width: 24px;
-  height: 26px;
-  flex: none;
-}
-.packAmount {
-  font-size: 24px;
-  font-weight: 500;
-  color: var(--ckm-soft-white);
-}
-.packUsd {
-  font-size: 14px;
-  color: var(--ckm-soft-white);
-}
-
 .total {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-top: 2px solid var(--ckm-glass);
-  padding-top: 12px;
-}
-.totalCredits {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--ckm-soft-white);
-}
-.totalIco {
-  width: 22px;
-  height: 22px;
+  margin-top: 8px;
 }
 .totalUsd {
-  font-size: 14px;
+  font-size: var(--dcl-font-size-body-md-strong);
   font-weight: 600;
-  color: var(--ckm-soft-white);
+  line-height: 1.5;
+  color: var(--dcl-text-primary);
+  white-space: nowrap;
+}
+.total + .ctas {
+  margin-top: -12px;
 }
 
 /* Figma `shop-purchase-modal`'s Buttons: 32px under the body (its 24px gap and 8px more), side by side at the same
@@ -455,19 +390,9 @@
   .name {
     font-size: 16px;
   }
-  /* Phones get a fixed 2x2: wrapping by content width could leave three rows. */
+  /* Phones get a fixed 2x2 of the 64px packs (Figma credits-pack viewport=mobile). */
   .packs {
-    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px 12px;
-  }
-  .pack {
-    height: 83px;
-    gap: 6px;
-    min-width: 0;
-  }
-  .pack[data-on] {
-    transform: none;
   }
   /* One CTA per row where both labels are long, the primary on top. */
   .ctas[data-stack] {

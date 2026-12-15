@@ -15,7 +15,7 @@ import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, Proc
 
 const TEXT = {
   titleBuy: "Buy Items",
-  titleNoFunds: "Buy Credits and Items",
+  titleNoFunds: "Buy Items",
   titleError: "Oops! Something went wrong",
   preparing: "Preparing your purchase…",
   completing: "Completing your purchase…",
@@ -62,7 +62,6 @@ export default function CartCheckoutModal(props: {
           testId="cart-checkout"
           shortfall={phase.shortfall}
           units={units}
-          learnMoreBelow
           items={
             <DialogAssetList>
               {props.lines.map((l) => (

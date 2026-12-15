@@ -11,7 +11,8 @@
 //     controls of its own;
 //   - `labels=switch`, `labels=switching` or `labels=tx`: the resale dialogs' rows whose label is too long to share a
 //     phone's row (LegacyOrderBuy.tsx, LandTradeBuy.tsx): Cancel with Switch to Ethereum, Cancel with the switch's
-//     disabled "Confirm in your wallet…", and Close with the View transaction link.
+//     disabled "Confirm in your wallet…", and Close with the View transaction link; `labels=credits`, the no-funds
+//     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card.
 // The page writes the state on <html> once drawn, and counts on <html> each time the dialog asks to close.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -20,8 +21,9 @@ import "@dcl/one-ui/foundations/typography/inter.css";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Modal } from "@dcl/one-ui";
+import { CreditsPack, Modal } from "@dcl/one-ui";
 import { DialogButton, DialogCtas, DialogLinkButton, DialogShell } from "./CheckoutDialog";
+import styles from "./CheckoutDialog.module.css";
 
 document.body.style.margin = "0";
 const state = sessionStorage.getItem("fixture") ?? "";
@@ -51,6 +53,30 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
         <DialogLinkButton variant="primary" href={`https://etherscan.io/tx/0x${"a".repeat(64)}`} target="_blank" rel="noreferrer" data-testid="long">
           View transaction
         </DialogLinkButton>
+      </DialogCtas>
+    );
+  if (labels === "packs")
+    return (
+      <fieldset className={styles.packs} data-testid="packs">
+        {[
+          [40, "5.99"],
+          [100, "11.99"],
+          [260, "29.99"],
+          [540, "59.99"],
+        ].map(([credits, usd]) => (
+          <CreditsPack key={credits} name="packs" value={String(credits)} checked={credits === 40} onSelect={() => {}} credits={String(credits)} usd={`($${usd})`} />
+        ))}
+      </fieldset>
+    );
+  if (labels === "credits")
+    return (
+      <DialogCtas>
+        <DialogButton variant="secondary" onClick={onClose} data-testid="cancel">
+          Cancel
+        </DialogButton>
+        <DialogButton variant="primary" data-testid="long">
+          Buy Credits
+        </DialogButton>
       </DialogCtas>
     );
   if (labels === "switch" || labels === "switching")
@@ -174,7 +200,7 @@ function Page() {
       {wallet === "before" ? walletNode : null}
       {open && approving ? <Authorize onApproved={() => setApproving(false)} /> : null}
       {open && !approving ? (
-        <DialogShell title="Buy Item" subject="Nacho Hat" balance={{ credits: 1250 }} testId="checkout" busy={busy} onClose={close}>
+        <DialogShell title="Buy Item" subject="Nacho Hat" balance={{ credits: 1250 }} testId="checkout" busy={busy} onClose={close} wide={labels === "packs"}>
           <Purchase onClose={close} switched={approved} />
           {nested ? <NestedWallet /> : null}
           {replace ? (
