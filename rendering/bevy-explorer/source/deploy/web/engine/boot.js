@@ -157,6 +157,11 @@ publish()
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
+    // A worker error alone can be recoverable. Ignore late relay messages after a fatal crash.
+    if (source === 'gpu' || source === 'panic' || source === 'render worker') {
+      renderCrashed = true
+      window.__setShaderCompiling?.(false)
+    }
     if (latch) floodLatched = true
     const msg = errMessage(err)
     if (endsRun) endRun(endsRun)
@@ -335,7 +340,9 @@ window.__setEngineTextFocus = (focused) => {
 
 // gpu_cache.js (on the render worker) shows the page's #shader-compiling indicator while it
 // has deferred starts or pending device requests. The HUD reads it through renderBusy.
+let renderCrashed = false
 window.__setShaderCompiling = (on) => {
+  if (on && renderCrashed) return
   const el = document.getElementById('shader-compiling')
   if (el) el.style.display = on ? 'flex' : 'none'
 }

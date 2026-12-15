@@ -148,7 +148,7 @@ pub fn engine_perf_take() -> JsValue {
 // carries the startup handoffs; the entries below are the exports its workers call.
 
 // Page functions (boot.js / engine.js define them on the window): looked up on `self`, which
-// on the engine worker is the relay bevy::web_worker installs for them.
+// on the engine and render workers is the relay bevy::web_worker installs for them.
 #[bevy::web_worker::page_functions]
 #[wasm_bindgen(js_namespace = self)]
 extern "C" {
@@ -176,7 +176,7 @@ extern "C" {
     #[wasm_bindgen(js_name = "__setEngineTextFocus")]
     fn set_engine_text_focus(focused: bool);
 
-    /// Called by gpu_cache.js through the render worker's page relay.
+    /// Installs the render worker relay for gpu_cache.js. There is no Rust caller.
     #[wasm_bindgen(js_name = "__setShaderCompiling")]
     fn set_shader_compiling(on: bool);
 

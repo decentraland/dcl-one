@@ -193,8 +193,8 @@ across workers:
 - The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
   `bevy_text`, `bevy_pbr`, and the `bevy_render` pacing tests) run in the CI step
   “Test the patched Bevy crates”. They are git dependencies, so `cargo test --all` never runs them.
-  Write the tree with `python3
-  tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
+  Write the tree with `python3 tooling/patched-sources.py materialise bevy`.
+  Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
   bevy_transform -p bevy_text --lib --features

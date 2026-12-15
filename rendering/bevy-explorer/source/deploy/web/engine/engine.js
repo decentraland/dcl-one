@@ -102,7 +102,6 @@ function workerReady(worker) {
  */
 function workerCrashHandler(name) {
   return (e) => {
-    if (name === "render") window.__setShaderCompiling?.(false);
     if (window.reportEngineError) {
       window.reportEngineError(e.message || `${name} worker crashed`, `${name} worker`);
     } else {

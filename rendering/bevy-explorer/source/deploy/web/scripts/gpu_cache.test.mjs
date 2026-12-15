@@ -194,3 +194,29 @@ test('device loss clears the loading indicator', async () => {
   await delay(0);
   assert.deepEqual(changes, [true, false]);
 });
+
+test('pipeline requests spanning or following device loss leave no backlog', async t => {
+  const device = await new GPUAdapter().requestDevice({});
+  let finish;
+  t.mock.method(device, 'createRenderPipelineAsync', () => new Promise(resolve => { finish = resolve; }));
+  function start(label) {
+    globalThis.allowADummyPipeline();
+    device.createRenderPipeline({ label });
+    return globalThis.waitForPipelines();
+  }
+  changes.length = 0;
+  const pending = start('before loss');
+  assert.equal(globalThis.pipelineBacklog(), 1);
+  loseDevice({ reason: 'destroyed' });
+  await delay(0);
+  finish({});
+  await pending;
+  globalThis.setDeferredPipelines(1);
+  const late = start('after loss');
+  assert.equal(globalThis.pipelineBacklog(), 0);
+  finish({});
+  await late;
+  await delay(0);
+  assert.equal(globalThis.pipelineBacklog(), 0);
+  assert.deepEqual(changes, [true, false]);
+});

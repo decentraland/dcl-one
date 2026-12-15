@@ -22,7 +22,7 @@ function updateCompiling() {
 }
 
 globalThis.setDeferredPipelines = count => {
-  deferredPipelines = count;
+  deferredPipelines = gpuSessionState.device?.__gpu_lost ? 0 : count;
   updateCompiling();
 };
 
@@ -270,7 +270,7 @@ function patchWebgpuAdapter(fakeAsync) {
   const originalRequestDevice = GPUAdapter.prototype.requestDevice;
   GPUAdapter.prototype.requestDevice = async function (descriptor) {
     const jsonDescriptor = JSON.stringify(descriptor || {});
-    if (gpuSessionState.deviceDescriptor === jsonDescriptor) {
+    if (!gpuSessionState.device?.__gpu_lost && gpuSessionState.deviceDescriptor === jsonDescriptor) {
       console.log("[GPU Cache] using precached device");
       armDeviceLost(gpuSessionState.device);
       return gpuSessionState.device;
@@ -367,11 +367,14 @@ function patchWebgpuAdapter(fakeAsync) {
         }
         globalThis.nextPipelineCanFail = false;
         globalThis.lastPipelineWasValidFlag = false;
-        globalThis.pendingAsyncPipelineCount++;
-        updateCompiling();
+        if (!device.__gpu_lost && gpuSessionState.device === device) {
+          globalThis.pendingAsyncPipelineCount++;
+          updateCompiling();
+        }
 
         // The handler reads its own promise synchronously before yielding.
         lastPipeline = device.createRenderPipelineAsync(args[0]).then((item) => {
+          if (device.__gpu_lost || gpuSessionState.device !== device) return;
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);

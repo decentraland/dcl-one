@@ -31,6 +31,7 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
 
 type PageStream = { crash(source: string): unknown; panicked?(block: string): unknown }
 type PageWindow = Window & {
+  __setShaderCompiling?(on: boolean): void
   __bevyPerfStream?: { path: string; csv: boolean }
   __perfStream?: PageStream
   __perfAppend?: (name: string, text: string) => void
@@ -134,6 +135,22 @@ beforeEach(() => {
 })
 
 describe('a crash the watchdog confirms', () => {
+  it('ignores queued compiler updates after a fatal GPU error', () => {
+    page.__perfStream = { crash: vi.fn() }
+    const indicator = document.createElement('div')
+    indicator.id = 'shader-compiling'
+    document.body.append(indicator)
+    try {
+      page.__setShaderCompiling?.(true)
+      expect(indicator.style.display).toBe('flex')
+      console.error('[gpu fatal] the WebGPU device was lost')
+      page.__setShaderCompiling?.(true)
+      expect(indicator.style.display).toBe('none')
+    } finally {
+      indicator.remove()
+    }
+  })
+
   it('ends the benchmark stream as a failure, naming what stopped the engine, as a lost GPU device does', () => {
     const crash = vi.fn()
     const host = vi.fn()
