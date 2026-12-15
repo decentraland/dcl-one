@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ExploreConfig {
     // explore: the places, world-catalogue and events mirrors (the old
     // catalyrst-places / catalyrst-events names).
