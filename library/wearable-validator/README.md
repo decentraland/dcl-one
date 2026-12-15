@@ -106,6 +106,12 @@ own `version`. Tools outside this tree, such as the Blender toolkit, read it fro
 by that path: it is not moved or renamed, and the keys they read (`version`, `triangles`, `textures`, `materials`,
 `emote`, `fileSize` and what they hold) keep their names and places.
 
+## Changing the rule book
+
+The job (`services/wearable-validator`) and Sites (`apps/sites`) depend on this folder as a `file:` package: their
+`pnpm install` copies it into their `node_modules`. After changing it, run `pnpm install` in each again, or they keep
+running the copy they had.
+
 ## CLI
 
 From this folder, after `pnpm install`:

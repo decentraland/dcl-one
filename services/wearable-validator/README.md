@@ -45,7 +45,8 @@ job starts another. An item the renderer cannot load, or that draws nothing on i
 
 ## Commands
 
-From this folder, after `pnpm install`:
+From this folder, after `pnpm install`. The install copies the rule book from `library/wearable-validator` into
+`node_modules`, so run it again after changing the rule book:
 
 ```sh
 pnpm run job                              # the job, against the BUILDER_API_URL the environment names
