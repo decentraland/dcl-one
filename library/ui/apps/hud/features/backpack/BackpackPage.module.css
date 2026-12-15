@@ -350,7 +350,7 @@
 .slotList {
   position: absolute;
   left: 28px;
-  top: 50px;
+  top: 34px;
   display: flex;
   flex-direction: column;
   gap: 4.7px;
@@ -370,6 +370,19 @@
   width: 226px;
   height: 1px;
   background: var(--divider-pink);
+}
+.gridAreaEmotes {
+  left: 363px;
+  top: 53px;
+}
+.gridAreaEmotes .breadcrumb {
+  margin-bottom: 50px;
+}
+.gridAreaEmotes .grid {
+  margin-left: 2.5px;
+}
+.gridAreaEmotes .pager {
+  top: 753px;
 }
 .chipDeck {
   display: flex;
