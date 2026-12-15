@@ -47,13 +47,14 @@ pub fn start(
     run(&canvas, base_domain.as_deref(), &flags.unwrap_or_default());
 }
 
-/// Diagnostic switches (`flags`, comma-separated) for the camera pipeline.
+/// Diagnostic switches (`flags`, comma-separated) for the camera pipeline and loading.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct StageFlags {
     pub no_bloom: bool,
     pub no_msaa: bool,
     pub sdr: bool,
     pub clear_surface: bool,
+    pub timings: bool,
 }
 
 pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
@@ -62,6 +63,7 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
         no_msaa: flags.split(',').any(|f| f == "nomsaa"),
         sdr: flags.split(',').any(|f| f == "sdr"),
         clear_surface: flags.split(',').any(|f| f == "clearsurface"),
+        timings: flags.split(',').any(|f| f == "timings"),
     };
     info!("{stage:?}");
     if let Some(domain) = base_domain {
