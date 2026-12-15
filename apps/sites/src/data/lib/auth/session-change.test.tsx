@@ -42,6 +42,7 @@ describe("session change", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("marks the change for any answer of /auth/callback, a refusal included (it clears the cookie)", async () => {
@@ -166,7 +167,6 @@ describe("session change", () => {
     await act(() => router.navigate("/places"));
     expect(loads.count).toBe(afterRecovery);
     router.dispose();
-    vi.mocked(console.error).mockRestore();
   });
 
   it("keeps the change when root's own reload fails, and applies it on the next one that succeeds", async () => {
@@ -204,7 +204,6 @@ describe("session change", () => {
     expect(reload).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(sessionChangePending()).toBe(false));
     router.dispose();
-    vi.mocked(console.error).mockRestore();
   });
 
   it("leaves the account out and reloads root's data in place after a sign-out in another tab", async () => {
