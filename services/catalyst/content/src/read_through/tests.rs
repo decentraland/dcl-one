@@ -912,7 +912,7 @@ async fn without_read_through_a_miss_answers_as_before_and_nothing_is_asked() {
 /// Recreate Content API state over the same database and storage. Active entity reads and
 /// both blob mounts continue serving local data and leave upstream-only data absent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn disabled_read_through_serves_held_content_without_contacting_either_source() {
+async fn disabled_read_through_keeps_active_entity_and_blob_reads_local() {
     let peer = start_fake().await;
     let worlds = start_fake().await;
     require_test_db!(Some(node) = Node::new("isolated", &peer, HANG_GUARD, false).await);
