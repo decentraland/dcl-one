@@ -126,10 +126,11 @@ pinned callers build. Each is a known difference, not an approval.
 - dcl-one's one addition on the pinned `/api` answers is a response header,
   `X-Population-State: fresh|stale|unavailable`, on every answer that carries a live count
   and listed in `Access-Control-Expose-Headers`; no body changes with it.
-- While the population is unknown, `connected_addresses` is `null` on `/api/events`,
-  `/api/destinations` and `/api/places` with `with_connected_users`, where the old events
-  service always sent an array (`[]` for an unknown room). unity-explorer's `EventDTO` reads the field as nullable; a known empty
-  place still sends `[]`, and `user_count` stays the integer `0` on every `/api` route.
+- While the population is unknown, `connected_addresses` is `null` on `/api/events` and
+  `/api/destinations` with `with_connected_users`, where the old events service always sent
+  an array (`[]` for an unknown room). unity-explorer's `EventDTO` reads the field as
+  nullable; a known empty place still sends `[]`. Every pinned `/api` route keeps
+  `user_count` as the integer `0` and says it is unknown through the header above.
 - `GET /api/map` and `GET /api/map/places` with `order_by=most_active` answer the full
   headcount-ordered set with its real `total`, where the old places service pages twice
   and reports the page length as `total` (`getMapPlacesMostActive.ts:60-98`,
