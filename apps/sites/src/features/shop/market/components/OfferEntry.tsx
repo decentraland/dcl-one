@@ -52,10 +52,11 @@ function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { con
   const owner = useIsOwner(query.data ?? null);
   if (query.isPending) return <Reading onClose={onClose} />;
   const token = query.data;
-  if (query.isError || !token || !sameAddress(token.contractAddress, contractAddress) || token.tokenId !== tokenId)
+  // A later read that fails keeps the last answer: the dialog stays on it, and so does an offer being sent.
+  if (!token || !sameAddress(token.contractAddress, contractAddress) || token.tokenId !== tokenId)
     return (
       <Unavailable
-        message={query.isError ? <LoadFailure error={query.error} what="This item" onRetry={() => void query.refetch()} /> : <p role="alert">This item does not exist or is not indexed yet.</p>}
+        message={query.isError && !token ? <LoadFailure error={query.error} what="This item" onRetry={() => void query.refetch()} /> : <p role="alert">This item does not exist or is not indexed yet.</p>}
         onClose={onClose}
       />
     );
@@ -78,7 +79,8 @@ function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: stri
     queryFn: async () => (await shopClient().catalog.items<{ data?: CreditCatalogItem[] }>({ contractAddress, itemId, first: 1 })).data?.[0] ?? null,
   });
   if (query.isPending) return <Reading onClose={onClose} />;
-  if (query.isError) return <Unavailable message={<LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} />} onClose={onClose} />;
+  // As for a token: only a read with no answer yet is a failure to show.
+  if (query.isError && !query.data) return <Unavailable message={<LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} />} onClose={onClose} />;
   const item = query.data;
   // A bid names the collection and item it is for, and is signed (by an in-app signer, without a prompt): only on an
   // item the catalogue knows, never on whatever contract a link names.

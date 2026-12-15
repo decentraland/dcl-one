@@ -66,6 +66,16 @@ describe('when the offer dialog shows its form', () => {
     expect(ready.onSend).toHaveBeenCalledOnce()
   })
 
+  it('should say an amount too long for the button whole, right over it', () => {
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ price: '999999.5', amount: '99,999.5', canSend: true })} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Offer 99,999.5 MANA' })).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText(/You're offering/)).toBeNull()
+    rerender(<ShopSendOffer item={ITEM} step={form({ price: '1000000', amount: '1,000,000', canSend: true })} onClose={() => {}} />)
+    const send = screen.getByRole('button', { name: 'Send offer' })
+    expect(send).toHaveAccessibleDescription("You're offering 1,000,000 MANA")
+    expect(screen.getByText(/You're offering/).querySelector('[data-network="polygon"]')).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it('should offer Cancel beside Send offer, which closes without sending', () => {
     const step = form({ price: '12.5', canSend: true })
     const onClose = vi.fn()

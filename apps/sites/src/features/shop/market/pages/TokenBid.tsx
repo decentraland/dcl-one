@@ -5,6 +5,7 @@
 // offer dialog open over it, so a link that names an offer still lands on one. Closing the dialog leaves the item's
 // page. Without the Marketplace's offers (the "mana" audience) the link lands on the page alone.
 
+import { useState } from "react";
 import { Navigate, useNavigate } from "react-router";
 
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
@@ -18,12 +19,15 @@ function OfferRoute() {
   const ids = useTokenParams();
   const navigate = useNavigate();
   const access = useMarketplaceAccess("mana");
+  // Once the dialog is open it waits out an access being read again, as a wallet changing account (OfferEntry).
+  const [opened, setOpened] = useState(false);
+  if (access === "on" && !opened) setOpened(true);
   // A link that names no item: the item's page says so.
   if (!ids) return null;
   const itemHref = ids.tokenId
     ? shopPath("tokenDetail", { contractAddress: ids.contractAddress, tokenId: ids.tokenId })
     : shopPath("itemDetail", { contractAddress: ids.contractAddress, itemId: ids.itemId! });
-  if (access === "pending") return null;
+  if (access === "pending" && !opened) return null;
   if (access === "off") return <Navigate to={itemHref} replace />;
   return (
     <OfferEntry

@@ -69,10 +69,17 @@ export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pi
   return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
 }
 
-/** The exact amount for the button, or none when it is too long to fit there: the field above still has it. */
-function buttonAmount(wei: ManaWei | null): string | undefined {
-  const text = wei === null ? "" : formatMana(wei, { group: true });
-  return text && text.length <= 8 ? text : undefined;
+/** What is typed, as exact MANA. "2." and ".5" are amounts too, on the way to "2.5" or whole; anything else is not. */
+function typedMana(text: string): ManaWei | null {
+  return parseManaInput(text.trim().replace(/^(\d+)\.$/, "$1").replace(/^\.(?=\d)/, "0."));
+}
+
+/** What is wrong with a price that isn't an amount; nothing while it is still zero, as "0." on the way to "0.5". */
+function priceProblem(text: string): string | undefined {
+  const typed = text.trim();
+  if (/^0*\.?0*$/.test(typed)) return undefined;
+  if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
+  return "Enter a MANA amount, with a point for decimals, such as 2.5.";
 }
 
 /** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
@@ -139,13 +146,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
   const write = useWrite(isOwner || !signs || !!block);
-  const amount = useMemo(() => parseManaInput(price), [price]);
+  const amount = useMemo(() => typedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
   // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
   const covered = amount !== null && balance.isSuccess && balance.data >= amount;
-  const invalidPrice = price.trim() !== "" && !amount;
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -210,7 +216,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 priceInUsd: manaInUsd(amount, rate),
                 // Kept as typed: dropping a character could turn one amount into another ("2,5" into 25).
                 onPrice: setPrice,
-                priceError: short ? "You don't have enough MANA." : invalidPrice ? "Enter a MANA amount, with a point for decimals, such as 2.5." : undefined,
+                priceError: short ? "You don't have enough MANA." : amount === null ? priceProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
                 onExpiresAt: setExpiresAt,
@@ -235,7 +241,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   </>
                 ),
                 busy: write.busy,
-                amount: buttonAmount(amount),
+                amount: amount === null ? undefined : formatMana(amount, { group: true }),
                 canSend: covered && !invalidDate && !write.busy,
                 onSend: submit,
               };

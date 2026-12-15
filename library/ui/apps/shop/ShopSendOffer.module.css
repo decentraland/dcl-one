@@ -38,6 +38,18 @@
     white-space: nowrap;
   }
 
+  /* An amount too long for the button, right over the buttons; a long run of decimals breaks onto the next line. */
+  .amount {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .amount svg {
+    vertical-align: -0.125em;
+  }
+
   .price {
     display: inline-flex;
     flex-wrap: wrap;

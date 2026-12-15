@@ -718,11 +718,21 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     fireEvent.click(await screen.findByTestId("activity-make-offer"));
   };
 
-  it.each(["2,5", "-2", "1e3", "2.5.1", "0", "1.0000000000000000001", "2 5"])("keeps %s as typed, says it isn't an amount, and never sends it", async (value) => {
+  const NOT_MANA = "Enter a MANA amount, with a point for decimals, such as 2.5.";
+  it.each([
+    ["2,5", NOT_MANA],
+    ["-2", NOT_MANA],
+    ["1e3", NOT_MANA],
+    ["2.5.1", NOT_MANA],
+    ["2..", NOT_MANA],
+    ["..5", NOT_MANA],
+    ["2 5", NOT_MANA],
+    ["1.0000000000000000001", "MANA has up to 18 decimals."],
+  ])("keeps %s as typed, says it isn't an amount, and never sends it", async (value, problem) => {
     const m = mount();
     await type(value);
     expect(screen.getByLabelText("Price")).toHaveValue(value);
-    expect(await screen.findByText("Enter a MANA amount, with a point for decimals, such as 2.5.")).toBeInTheDocument();
+    expect(await screen.findByText(problem)).toBeInTheDocument();
     expect(send()).toBeDisabled();
     fireEvent.submit(form());
     m.untouched();
@@ -732,6 +742,8 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     ["2.5", "2500000000000000000"],
     ["12", "12000000000000000000"],
     ["0.000000000000000001", "1"],
+    ["2.", "2000000000000000000"],
+    [".5", "500000000000000000"],
   ])("sends %s as exactly that many wei", async (value, wei) => {
     const m = mount();
     await type(value);
@@ -741,14 +753,28 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([wei]);
   });
 
-  it("says on the button what it sends, and leaves an amount too long for it to the field", async () => {
+  it("shows no error on the way to an amount, and sends nothing while it is zero", async () => {
+    const m = mount();
+    await screen.findByText(/My MANA Balance/);
+    for (const value of ["0", "0.", "0.0", ".", "0.05", "2", "2.", "2.5"]) {
+      await type(value);
+      expect(screen.getByLabelText("Price")).not.toBeInvalid();
+      if (!/[1-9]/.test(value)) {
+        expect(send()).toBeDisabled();
+        fireEvent.submit(form());
+      }
+    }
+    m.untouched();
+  });
+
+  it("says what it sends on the button, or whole over it when it is too long to fit", async () => {
     mount();
     await type("2500");
     expect(screen.getByRole("button", { name: "Offer 2,500 MANA" })).toBeInTheDocument();
     await type("2,5");
     expect(screen.getByRole("button", { name: "Send offer" })).toBeDisabled();
     await type("1234.123456789");
-    expect(screen.getByRole("button", { name: "Send offer" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send offer" })).toHaveAccessibleDescription("You're offering 1,234.123456789 MANA");
     expect(screen.getByLabelText("Price")).toHaveValue("1234.123456789");
   });
 
@@ -763,9 +789,76 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(m.posted).toHaveLength(1);
   });
 
-  it("waits, without closing, while the wallet is being read again, and sends nothing meanwhile", async () => {
-    const m = mount({ path: TOKEN });
-    await openFromPage();
+  it.each([
+    ["a token", "token", `${TOKEN}/bid`],
+    ["an item", "catalog-item", `${ITEM}/bid`],
+  ])("keeps an offer under way on %s when reading it again fails", async (_, key, path) => {
+    let fails = false;
+    const orFail = (route: FakeRoute): FakeRoute => ({ ...route, reply: (req) => (fails ? { status: 503, body: { ok: false } } : route.reply(req)) });
+    const m = mount({
+      path,
+      tokens: orFail(tokenOf(listed)),
+      items: orFail({ method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [catalogued], total: 1 } }) }),
+    });
+    // The wallet's prompt stays open: coming back from it is what reads the page again.
+    const request = m.wallet.request.bind(m.wallet);
+    let sign!: () => void;
+    const prompt = new Promise<void>((resolve) => { sign = resolve; });
+    let asked = false;
+    vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+      if (args.method === "eth_signTypedData_v4") {
+        asked = true;
+        await prompt;
+      }
+      return request(args);
+    });
+    await type("2.5");
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.click(send());
+    await waitFor(() => expect(asked).toBe(true));
+    fails = true;
+    await act(() => m.client.refetchQueries({ queryKey: [key] }));
+    expect(m.client.getQueryCache().findAll({ queryKey: [key] }).map((query) => query.state.status)).toEqual(["error"]);
+    expect(screen.getByLabelText("Price")).toHaveValue("2.5");
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
+    sign();
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([MANA("2.5")]);
+  });
+
+  it.each([
+    ["a token", `${TOKEN}/bid`],
+    ["an item", `${ITEM}/bid`],
+  ])("says %s could not be read when its first read fails, and opens once a retry reads it", async (_, path) => {
+    let fails = true;
+    const orFail = (route: FakeRoute): FakeRoute => ({ ...route, reply: (req) => (fails ? { status: 503, body: { ok: false } } : route.reply(req)) });
+    mount({
+      path,
+      tokens: orFail(tokenOf(listed)),
+      items: orFail({ method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [catalogued], total: 1 } }) }),
+    });
+    const retry = () => within(screen.getByRole("dialog", { name: "Make an offer" })).getByRole("button", { name: "Try again" });
+    await waitFor(() => expect(retry()).toBeInTheDocument());
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    fails = false;
+    fireEvent.click(retry());
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+  });
+
+  it("opens no dialog on an offer link until the account's access is known", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path: `${TOKEN}/bid`, who: "web2", wallet, manaHeld: null, host: { provider: () => wallet }, routes: [tokenOf(listed)] });
+    expect(await screen.findAllByText("Glow Visor")).not.toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["the token's page", TOKEN],
+    ["an offer link", `${TOKEN}/bid`],
+  ])("waits, without closing, while the wallet is being read again, and sends nothing meanwhile, from %s", async (_, path) => {
+    const m = mount({ path });
+    if (path === TOKEN) await openFromPage();
     await type("2.5");
     await waitFor(() => expect(send()).toBeEnabled());
     act(() => m.setHost({ resolving: true }));

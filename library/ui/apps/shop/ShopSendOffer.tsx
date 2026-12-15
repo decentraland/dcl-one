@@ -56,7 +56,10 @@ export type ShopSendOfferStep =
       status?: ReactNode
       /** A write is running: the fields and the close button wait. */
       busy?: boolean
-      /** The MANA that Send offer sends, which its button then says, such as "2,500"; left out while there is none. */
+      /**
+       * The MANA that Send offer sends, whole, such as "2,500"; left out while there is none. The button says it, or a line
+       * over the buttons when it is too long to fit there.
+       */
       amount?: string
       canSend: boolean
       onSend: () => void
@@ -83,9 +86,13 @@ export type ShopSendOfferProps = {
   onClose: () => void
 }
 
+/** The longest amount that fits on the button, at the dialog's narrowest. */
+const BUTTON_AMOUNT = 8
+
 /** The offer dialog: `form` while the buyer sets it, `message` when they can't, `sent` once it is out. */
 export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSendOfferProps) {
   const formId = useId()
+  const amountId = useId()
   if (step.kind === 'sent')
     return (
       <Modal
@@ -118,6 +125,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
     closeOnBackdrop: false,
     onClose
   } as const
+  // An amount too long for the button is never left out: an email account signs it without being asked again.
+  const spelledOut = step.kind === 'form' && step.amount && step.amount.length > BUTTON_AMOUNT ? { amount: step.amount, network: step.network } : null
   const body = (
     <div className={styles.body}>
       <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>
@@ -175,6 +184,11 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               onChange={(event) => step.onExpiresAt(event.target.value)}
             />
           </div>
+          {spelledOut ? (
+            <p id={amountId} className={styles.amount}>
+              You&apos;re offering <ShopManaMark network={spelledOut.network} size={16} tip={false} /> <strong>{spelledOut.amount} MANA</strong>
+            </p>
+          ) : null}
           {step.status}
         </form>
       ) : (
@@ -191,10 +205,18 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
         <Button key="cancel" size="lg" viewport="responsive" variant="secondary" disabled={busy} onClick={onClose}>
           Cancel
         </Button>,
-        <Button key="send" size="lg" viewport="responsive" type="submit" form={formId} disabled={!step.canSend || busy}>
+        <Button
+          key="send"
+          size="lg"
+          viewport="responsive"
+          type="submit"
+          form={formId}
+          disabled={!step.canSend || busy}
+          aria-describedby={spelledOut ? amountId : undefined}
+        >
           {busy ? (
             'Sending…'
-          ) : step.amount ? (
+          ) : step.amount && !spelledOut ? (
             <span className={styles.offer}>
               Offer <ShopManaMark network={step.network} size={18} tip={false} /> {step.amount} MANA
             </span>
