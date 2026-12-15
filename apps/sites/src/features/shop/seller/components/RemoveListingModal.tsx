@@ -71,18 +71,17 @@ export function RemoveListing({ token }: { token: TokenRecord }) {
       <WriteStatus state={write.state} />
       {gaslessFailed ? (
         <>
-          <Alert
-            tone="error"
-            data-testid="shop-gasless-failed"
-            control={
-              <Button size="sm" variant="secondary" disabled={write.busy} onClick={() => void cancel("direct")}>
-                Cancel and pay the gas
-              </Button>
-            }
-          >
+          {/* The paid way out goes under the message, not in the Alert's control slot: beside the text it squeezed the
+              message into a narrow column on a phone. */}
+          <Alert tone="error" data-testid="shop-gasless-failed">
             The free cancellation did not go through. You can cancel with a regular transaction; your wallet pays the network fee.
           </Alert>
           <NetworkNotice chainId={token.chainId} />
+          <div className="mk-actions">
+            <Button size="sm" variant="secondary" disabled={write.busy} onClick={() => void cancel("direct")}>
+              Cancel and pay the gas
+            </Button>
+          </div>
         </>
       ) : null}
     </div>
