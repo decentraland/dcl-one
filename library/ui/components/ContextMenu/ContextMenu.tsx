@@ -112,7 +112,7 @@ function groupOptions(items: ContextMenuItem[], rows: ReactNode[]): ReactNode[] 
   const result: ReactNode[] = []
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
-    if (item.kind !== 'title' || !item.groupOptions || typeof item.label !== 'string') {
+    if (item?.kind !== 'title' || !item.groupOptions || typeof item.label !== 'string') {
       result.push(rows[i])
       continue
     }
