@@ -25,7 +25,7 @@ import { useSeo } from "../../discovery/catalogue-document";
 import { shopPath } from "@shop/route-pages";
 import { MarketSignIn } from "../../seller/pages/SellerSignIn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { fetchCatalogByIds } from "@shop/market/lib/catalog";
+import { fetchCatalogByIds, type FavoriteItem } from "@shop/market/lib/catalog";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { bulkPick, canEditList, fetchListPicks, getList, ListNotAvailableError, listPath, type FavoriteList as List } from "@shop/market/lib/favorites";
 import ItemCard from "../components/ItemCard";
@@ -55,6 +55,16 @@ export function timeAgo(ms: number, now = Date.now()): string {
   }
   return "";
 }
+
+/**
+ * A read the node refused (the list turned private, was deleted, or the session ended), kept as the query's data rather
+ * than its error: a later failed read keeps it, so nothing read before the refusal comes back until a read succeeds.
+ */
+const REFUSED = { refused: true } as const;
+type Refused = typeof REFUSED;
+// By shape, not identity: React Query's structural sharing hands back a copy of the stored object.
+const refusedRead = (data: unknown): data is Refused =>
+  typeof data === "object" && data !== null && "refused" in data && (data as { refused: unknown }).refused === true;
 
 /** One item's removal from the list: running, or failed with its error (a successful one leaves no entry). */
 type Removal = { kind: "running"; name: string } | { kind: "failed"; name: string; error: unknown };
@@ -93,8 +103,14 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   const itemsKey = ["favorite-list-items", list.id, viewer] as const;
   const items = useQuery({
     queryKey: itemsKey,
-    queryFn: async () => {
-      const picks = await fetchListPicks(shopClient(), list, viewer, { first: 100 });
+    queryFn: async (): Promise<FavoriteItem[] | Refused> => {
+      let picks: Awaited<ReturnType<typeof fetchListPicks>>;
+      try {
+        picks = await fetchListPicks(shopClient(), list, viewer, { first: 100 });
+      } catch (error) {
+        if (error instanceof ListNotAvailableError) return REFUSED;
+        throw error;
+      }
       return fetchCatalogByIds(picks.results.map((p) => p.itemId), shopClient());
     },
   });
@@ -102,7 +118,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   // comes back later shows no stale alert. A removal still running keeps its entry.
   // A failure that lands after such a refresh (the removal still running when the list stopped holding the item) is
   // reconciled the same way, so the effect also follows the removals.
-  const fresh = items.isSuccess ? items.data : null;
+  const fresh = items.isSuccess && !refusedRead(items.data) ? items.data : null;
   useEffect(() => {
     if (!fresh) return;
     const held = new Set(fresh.map((item) => item.key));
@@ -115,8 +131,9 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
     });
   }, [fresh, removals]);
   if (items.isPending) return <ShopFavoritesGrid loading loadingLabel="Loading the list…" />;
-  // A list the node now refuses (private, deleted, or the session gone) hides what was read before, and its controls.
-  if (items.isError && items.error instanceof ListNotAvailableError)
+  // A list the node now refuses (private, deleted, or the session gone) hides what was read before, and its controls,
+  // until a read succeeds again.
+  if (refusedRead(items.data))
     return viewer ? (
       <ShopFavoriteListState icon={notFound} title="This list is private or doesn't exist." subtitle="Try with another list." testId="shop-list-unavailable" />
     ) : (
@@ -154,7 +171,8 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
       return;
     }
     // Removed: off the grid now, whatever the reads below answer.
-    qc.setQueryData<typeof items.data>(itemsKey, (shown) => shown?.filter((other) => other.key !== item.key));
+    // A refusal read meanwhile stays: a late success never brings the old items back.
+    qc.setQueryData<FavoriteItem[] | Refused>(itemsKey, (shown) => (shown && !refusedRead(shown) ? shown.filter((other) => other.key !== item.key) : shown));
     settle(item.key, null);
     // The list's items and header ("Last updated"), and every lists read: My lists' counts and previews, and each
     // item's list memberships. A read that fails here keeps what is shown, with a notice; the removal is not sent again.
@@ -254,21 +272,36 @@ export function FavoriteListView({ listId }: { listId: string }) {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [copied, setCopied] = useState(false);
-  const list = useQuery({ queryKey: ["favorite-list", listId, account], queryFn: () => getList(shopClient(), listId, account), retry: false });
-  useSeo({ title: list.data?.name ?? "List", noindex: true });
+  const qc = useQueryClient();
+  const list = useQuery({
+    queryKey: ["favorite-list", listId, account],
+    queryFn: async (): Promise<List | Refused> => {
+      try {
+        return await getList(shopClient(), listId, account);
+      } catch (error) {
+        if (!(error instanceof ListNotAvailableError)) throw error;
+        // Its items read before the refusal go too, so a list readable again later never draws them.
+        qc.removeQueries({ queryKey: ["favorite-list-items", listId] });
+        return REFUSED;
+      }
+    },
+    retry: false,
+  });
+  useSeo({ title: list.data && !refusedRead(list.data) ? list.data.name : "List", noindex: true });
 
   if (list.isPending) return <ShopFavoritesGrid loading loadingLabel="Loading the list…" />;
-  // A list that turned private or was deleted says so, even over a copy read before; any other failed read is an error
-  // page only when nothing was read yet, and otherwise a notice over what was.
-  if (list.isError && (list.error instanceof ListNotAvailableError || !list.data)) {
-    if (list.error instanceof ListNotAvailableError && !account)
-      return (
-        <div data-testid="shop-list-signin">
-          <MarketSignIn />
-        </div>
-      );
-    if (list.error instanceof ListNotAvailableError)
-      return <ShopFavoriteListState icon={notFound} titleAs="h1" title="This list is private or doesn't exist." subtitle="Try with another list." testId="shop-list-unavailable" />;
+  // A list that turned private or was deleted says so, even over a copy read before and through later failed reads,
+  // until a read succeeds; any other failed read is an error page only when nothing was read yet, and otherwise a notice
+  // over what was.
+  if (refusedRead(list.data))
+    return account ? (
+      <ShopFavoriteListState icon={notFound} titleAs="h1" title="This list is private or doesn't exist." subtitle="Try with another list." testId="shop-list-unavailable" />
+    ) : (
+      <div data-testid="shop-list-signin">
+        <MarketSignIn />
+      </div>
+    );
+  if (list.isError && !list.data) {
     return (
       <ShopFavoriteListState
         icon={couldNotLoad}
