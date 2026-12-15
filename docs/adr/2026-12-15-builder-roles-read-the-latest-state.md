@@ -1,0 +1,97 @@
+# ADR: Everyone with a role on a Builder collection reads its latest items and files
+
+- Status: Accepted
+- Date: 2026-12-15
+- Amends: [Builder access decisions](2026-11-19-builder-access-decisions.md),
+  [Builder item files and documents](2026-11-19-builder-item-files-and-documents.md)
+  and [Preview read grants](2026-12-08-builder-preview-read-grants.md)
+
+## Context
+
+The owner, a collaborator (an on-chain manager), a manager of a linked
+collection's provider and a curator work on the same collection. Who uploaded
+a file decided part of what they read: a file one role holder named and
+another uploaded opened to neither, a curator couldn't open the files of an
+uncurated item in a linked collection under review, and a preview grant
+opened a draft's file to its uploader whether or not it had a role. Curators
+also read drafts nobody had submitted, and a failed third-party registry read
+failed the listings of wallets that hold standard collections only.
+
+## Decision
+
+- **One rule.** Everyone with a role on a collection reads the same latest
+  items, pending changes and files. Who uploaded or edited something never
+  matters.
+- **Submitted opens a collection to the committee.** A collection is submitted
+  when `chain_state::published` holds: a standard one is on chain, or the node
+  holds its publication receipt or an item's on-chain id; a linked one has an
+  item curation. It is decided for the whole collection, so a curator also
+  reads the items of a linked collection that were not submitted yet. Before
+  that, the committee reads nothing of the collection, doesn't find it in its
+  listings, and can't comment on it, sync its owner or reply in its forum
+  topic. No committee read happens for such a collection.
+- **A minter reads what any signer reads.** It keeps the collection in its own
+  list, which is how it reaches the mint flow.
+- **An upload takes over a name nobody backs.** When a role holder uploads a
+  file to an item, each of the item's names for that hash whose wallet holds
+  no upload record passes to the uploader. A video's name passes only through
+  the videos route, and counts only with that route's record. Naming a hash
+  still opens nothing, and a name whose wallet holds the bytes never moves.
+- **Files open by role.** A signed read opens a file a counting name, the
+  item's video included, gives to the owner, a manager of the provider or,
+  once submitted, the committee. A wallet still reads its own uploads at the
+  hash route. While the committee index can't tell, a curator gets the 404 of
+  an absent file.
+- **A grant opens by role on its collection.** The granted route decides its
+  signer's role on the granted collection and serves any file a counting name
+  of it holds; a signer without a role gets published items' files only. An
+  uploader without a role learns nothing about which collection names its
+  file. While the role can't be told, published items' files still open and
+  every other hash answers 503.
+- **A registry outage leaves standard collections alone.** A wallet's own
+  listings wait at most 2 seconds for the registry, then answer 200 with the
+  standard rows. `GET /v1/{address}/collections` and `GET /v1/curations` add
+  `third_parties_unavailable: true` beside `data`, and no field otherwise.
+  Reads and writes of a linked collection by id still answer 503.
+- **`/create` shows the outage under the Linked filter alone.** The Linked and
+  All chips drop their counts and the Linked filter says that linked
+  collections can't be loaded. Each outage is reported once.
+
+## Consequences
+
+- A name that no wallet's bytes back, saved before this decision, stays closed
+  until a role holder uploads the file again.
+- A file read checks a signer against at most 20 providers, so a curator or a
+  manager can miss a file that linked items of more providers name.
+- A granted read decides the role on every request, from registry and
+  committee reads at most 5 seconds old. No standing is cached.
+- A client that ignores `third_parties_unavailable` shows a wallet's linked
+  collections as missing during an outage.
+- A wallet that holds only linked collections sees the main view's empty state
+  during an outage, since only the Linked filter tells of it.
+
+## Feasibility
+
+The [design feasibility gate](../design-feasibility.md) applies, since the
+answers depend on the registry and committee indexes and on every replica.
+Outcome: READY for `/create` and the Explorer preview, with any number of
+replicas.
+
+| Failure | Signal | What happens |
+| --- | --- | --- |
+| The registry can't tell, or hangs | The read fails or passes 2 seconds | Own listings answer without linked rows and say so; linked reads by id answer 503 |
+| The committee index can't tell | The read fails | A curator reads submitted collections as any signer; private files answer 404 |
+| The chain copy is stale | The decision view refuses | Granted files of published items and an owner's drafts still open; others answer 503 |
+
+No state is shared between replicas, so each decides alone from the database.
+
+## Alternatives considered
+
+- **A stored "bytes held" flag per name.** It needs a migration and a backfill
+  for the same two write rules.
+- **A name that takes a sibling item's writer on save.** Any role holder's
+  upload already repairs it.
+- **A cached standing per grant.** The registry and committee reads are
+  already shared for 5 seconds.
+- **503 for a whole listing during a registry outage.** It hides a creator's
+  standard collections, which the registry can't change.

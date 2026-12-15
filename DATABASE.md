@@ -3518,12 +3518,11 @@ items:
 | One collection's derived state (every write guard, `GET /v1/collections/{id}`) | `builder.collections` primary key, the copy joined by its primary key, `items_collection_created_idx` | 0.03 to 0.04 ms |
 | An owner's drafts | `collections_owner_idx`, then per row as above | 0.1 ms |
 | The public search, `LIMIT 1000` | a scan of `builder.collections` filtered by name, the copy hash-joined once | 25 ms (1,111 matches), 53 ms (every row), 13 ms (none) |
-| The committee's drafts, `LIMIT 1000` | the same join; the node's own records probed per row, which costs the plan past the JIT threshold | 272 ms, 191 ms of it JIT |
-| The committee's item drafts, `LIMIT 1000` | an anti join of `builder.items` to `collections_pkey`, a copy probe per item | 547 ms when every item's collection is published |
+| The committee's item listing (`GET /v1/items`), published collections only, `LIMIT 1000` | a sequential scan of `builder.collections` with the copy hash-joined and the node's own records hashed once, then a hash join with `builder.items` | 45 ms for the ids, JIT off (6,319 published collections of 51,745, 22,034 of 316,181 items; synthetic rows) |
 
 No index on the copy is added: every probe is a primary-key lookup. The two
-committee listings read every row's derived state; they are signed and
-committee-only.
+committee listings read the derived state of published collections only; they
+are signed and committee-only.
 
 Freshness: a collection deployed outside the node's own flow reads as a
 draft until the next collections pass, up to three times
@@ -3612,15 +3611,19 @@ The builder answers a collection's body and its two listings from
 (`services/catalyst/builder/src/collections/`).
 
 - `GET /v1/collections`, the committee's listing: signed, current committee
-  members only; the curation page asks 12 rows at a time, sorted by
-  relevance, published only. At most 1,000 rows per response.
+  members only, published collections only; the curation page asks 12 rows at
+  a time, sorted by relevance. At most 1,000 rows per response. Published is
+  `chain_state`'s rule, the copy's row included, not the public search's
+  narrower set: 22 ms to count over 51,745 synthetic collections.
 - `GET /v1/collections?q=..&is_published=true`, the public search: anyone,
   within its source address's read budget (`builder::limits`); the
   marketplace sends `status=approved&limit=5` per keystroke. At most 1,000
   rows.
 - `GET /v1/{address}/collections`: signed by that address; pages of 20, or
   the address's unpublished collections unpaginated. At most 5,000 rows (the
-  largest owner holds 1,542 collections).
+  largest owner holds 1,542 collections). While the registry can't tell within
+  2 seconds, it holds the standard rows alone and says
+  `third_parties_unavailable`.
 - `GET` and `PUT /v1/collections/{id}`: one collection; a save locks its
   row, takes an advisory lock on the name (standard) or URN (third party) it
   claims, and checks that no other collection has it. A third-party save
@@ -3744,8 +3747,8 @@ and committee-only.
 
 The builder answers items as builder-server does
 (`services/catalyst/builder/src/items/`): one item by id, a collection's
-items, an address's items, every item for the committee, the save, the
-delete and the file upload.
+items, an address's items, every published collection's items for the
+committee, the save, the delete and the file upload.
 
 Tables and what they hold:
 
@@ -3780,7 +3783,7 @@ Workload, at about 116,000 items, 51,700 collections and 420,000 content rows
 | --- | --- | --- |
 | a collection's items, ids then bodies (largest collection 12,665 items) | `items_collection_created_idx` | ids 3 ms; a page of 50 under 1 ms; all 12,665 bodies about 110 to 160 ms |
 | an address's items: its items with no collection, the items of the standard collections it owns (stored owner while the copy lacks the collection, the copy's `creator` once it holds it) and of its providers' collections | `items_owner_updated_idx`, `collections_owner_idx`, the copy's primary key and `collections_creator_idx`, `items_collection_created_idx` | 28 ms for a page of 60 with its total, for the owner of 1,542 collections at the reference scale (a hash join over the copy's 52,000 rows) |
-| `GET /v1/items`, the 1,000 oldest | `items_created_idx`, then primary keys | ids under 1 ms; their 1,000 bodies about 10 ms |
+| `GET /v1/items`, the 1,000 oldest of published collections | sequential scans: the published collections by the chain copy and the node's own records, then their items | ids 45 ms over 316,181 synthetic items; their 1,000 bodies about 10 ms |
 | a listing's document bytes, before its bodies (data, metrics, mappings and each file name and hash of the page's items) | primary key, `item_contents_pkey` | read with the bodies' transaction; a listing over 64 MiB is refused before its bodies |
 | an item save by URN, before its access decision: the item at the path's full URN in one of the provider's collections | `items_urn_idx` (partial, `urn_suffix IS NOT NULL`), then `collections_pkey` | 0.28 ms on 115,000 synthetic items in 500 collections, against a 12 ms scan without the index |
 | one item by id with its chain merge | primary keys | under 0.3 ms |
@@ -3931,13 +3934,17 @@ The builder serves item files from the blob store's item-files tree
 `FILE_READ` in `services/catalyst/builder/src/access.rs`, decides each
 request before any byte is read.
 
-Each `builder.item_contents` row keeps `named_by`, the wallet whose save wrote
-that name (`items/save.rs`: a re-sent file and hash, or a hash the item
+Each `builder.item_contents` row keeps `named_by`, the wallet the name belongs
+to: the one whose save wrote it (`items/save.rs`: a re-sent file and hash, or a hash the item
 already named under another file name, keeps its writer; a hash the item
-didn't name takes the saving signer; the import writes the item's owner). An
+didn't name takes the saving signer; the import writes the item's owner), until
+an upload to the item by another role holder brings bytes that wallet holds no
+record of, which moves the name to the uploader in the upload's transaction (by
+`item_contents_pkey` and `uploaded_contents_pkey`). An
 item's `video` is a name too, with its writer in `builder.items.video_named_by`
 (kept while the video is, else the writer of the item's own entry for that
-hash, else the saving signer; the import writes the owner). A name counts only
+hash, else the saving signer; the import writes the owner), and moves the same
+way on a video upload, only for a record of the videos route. A name counts only
 while `builder.uploaded_contents` holds `(hash, named_by)`, or
 `(video, video_named_by)` for a video.
 
@@ -3949,8 +3956,9 @@ It reads, never writes:
   `(video, video_named_by)` (`items_video_idx`) for each of those wallets,
   then `builder.items` and `builder.collections` by primary key: whether a
   name that counts sits in a published item (a third-party item with an item
-  curation, `item_curations_item_created_key`), or, for an entry, in an item the signer owns or whose
-  third-party collection it manages.
+  curation, `item_curations_item_created_key`), or in an item the signer owns,
+  whose third-party collection it manages or, for the committee, whose
+  third-party collection was submitted.
 - The chain copy row of each standard collection (`shop.collections` by
   network and contract, any age) and the node's own publication records, for
   whether the collection is published.
@@ -3971,6 +3979,20 @@ and generic plans):
 | an absent hash | under 0.2 ms |
 | worst case: a hash no published item names, its bytes held by a wallet that names it in 100,000 of its own drafts | about 100 ms |
 
+Measured again on PostgreSQL 18 with JIT off, over synthetic rows of the same
+collection, item and chain-copy counts plus 200,000 items for the worst cases
+(medians of 15 runs; custom and generic plans; `before` is the statement
+without the video and committee branches, on the same rows):
+
+| Request | Before | Now |
+| --- | --- | --- |
+| an unsigned read of a published item's file | 0.55 / 0.06 ms | 0.62 / 0.05 ms |
+| a stranger's signed read of one a wallet with the bytes also names in 100,000 drafts | 0.98 / 0.07 ms | 1.06 / 0.05 ms |
+| an absent hash, signed | 0.86 / 0.07 ms | 1.18 / 0.05 ms |
+| a private video, by a stranger | 1.02 / 0.05 ms | 1.22 / 0.07 ms |
+| a private file its holder names in 100,000 loose drafts, by a stranger | 277 / 277 ms | 280 / 277 ms |
+| a private file its holder names in 100,000 items of one linked collection, by a stranger | 439 / 450 ms | 433 / 424 ms |
+
 Every probe is index-served (`uploaded_contents_pkey`,
 `item_contents_hash_named_by_idx`, primary keys,
 `items_minted_collection_idx`). A request's cost grows only with the names
@@ -3985,10 +4007,11 @@ cost grows linearly with its own names (about 100 ms at 100,000). Per-signer
 limits on saves bound it.
 
 Preview grants (`GET` and `HEAD /v1/storage/preview/{grant}/contents/{hash}`,
-[ADR](docs/adr/2026-12-08-builder-preview-read-grants.md)) add one read-only
-statement before `FILE_READ`, which then runs for the grant's signer:
-`GRANTED_FILE` in `access.rs`, whether an item of the granted collection names
-the hash, `EXISTS` on `builder.item_contents` by `hash` (an index led by
+[ADR](docs/adr/2026-12-08-builder-preview-read-grants.md)) never run
+`FILE_READ`: the grant's signer is decided on the granted collection as its item
+listing is, then one read-only statement, `GRANTED_FILE` in `access.rs`, asks
+whether an item of that collection names the hash in a name that counts and,
+for a signer without a role, whether that item is published: `EXISTS` on `builder.item_contents` by `hash` (an index led by
 `hash`) joined to `builder.items` by primary key and filtered on
 `collection_id`, or `EXISTS` on `builder.items` by `video`
 (`items_video_idx`) and `collection_id`. It is planned per call
@@ -4000,25 +4023,30 @@ hash named by 100,000 items outside the granted collection: 0.2 ms for a
 50-item collection, 63 to 108 ms for a 20,000-item one, and under 0.1 ms for
 a hash few items name. A cached generic plan always took the hash side, 80 to
 120 ms for the 50-item collection, and `auto` mode chose it after five
-executions. A grant that doesn't verify reaches no SQL. The node stores
+executions. With the record and published checks, on the synthetic rows above
+(medians of 9 runs, custom plans): 0.2 ms with a role and 0.5 ms without for a
+16-item collection, whether or not 100,000 other items name the hash, and 64 ms
+for a 100,000-item one; 71 ms where none of 100,000 items naming the hash is
+published and the signer has no role. The role decision before it was not
+measured. A grant that doesn't verify reaches no SQL. The node stores
 no grant, so no table, index or release is added.
 
 Invariants:
 
-- The answer depends on the hash and the verified signer only, or on the
+- The answer depends on the hash and the verified signer's roles only, or on the
   hash, the grant's signer and its collection. A hash that isn't a canonical
   CID never reaches SQL or the store.
-- `GRANTED_FILE` writes nothing and takes no lock. It and `FILE_READ` run in
-  separate snapshots and each can only narrow the answer, so a save between
-  them yields an answer that was right at one of the two instants, or a
-  refusal.
+- `GRANTED_FILE` writes nothing and takes no lock. It and the role decision run
+  in separate snapshots, so a change between them yields an answer that was
+  right at one of the two instants, or a refusal.
 - A stale copy never grants. The copy never deletes a collection row, so a
-  row of any age proves a collection on chain; the decision takes no
-  `DecisionView` and no committee read, and a stale copy only leaves a
-  collection the node holds no record of unpublished a while longer.
+  row of any age proves a collection on chain; `FILE_READ` takes no
+  `DecisionView`, and a stale copy only leaves a collection the node holds no
+  record of unpublished a while longer. A grant's role needs a fresh copy;
+  without one it opens published items' files alone.
 - An upload record is the only proof a wallet holds a file, and a name in an
-  item opens a file only when its writer holds one. On-chain roles never
-  stand in for the writer.
+  item opens a file only when its wallet holds one. A role on the item never
+  stands in for the bytes.
 - A save or a delete that leaves no item naming a hash removes its upload
   records in the same transaction, so the file is refused at once. A record
   that no item names (an imported record whose item is gone, a blob of a
@@ -4332,7 +4360,7 @@ Statements:
 | a decision about a collection or item | whether it is third-party; the collection row with its provider's row (`LEFT JOIN`) | `collections_pkey`, `items_pkey`, `virtual_third_parties_pkey` |
 | an address's own listings and drafts | the provider ids the wallet manages: the rows naming them or listing the wallet; then `third_party_id = ANY($ids)` | `collections_linked_contract_key` (leading `third_party_id`), `items_collection_created_idx` |
 | item URN in use | the provider's items holding the item part | `collections_linked_contract_key`, `items_collection_created_idx` |
-| a signed read of a private file | the providers of the third-party items naming the hash, at most 20 | `item_contents_hash_idx`, `uploaded_contents` primary key |
+| a signed read of a private file | the providers of the third-party items naming the hash, at most 20, and whether a collection of theirs was submitted | `item_contents_hash_named_by_idx`, `items_video_idx`, `uploaded_contents` primary key |
 | `GET /v1/thirdParties/{id}/slots` | the provider's items with an item curation | `collections_linked_contract_key`, `items_collection_created_idx`, `item_curations_item_created_key` |
 | a registry read on Polygon | the cursor row, then the latest version per provider at or below its published block | `chain_cursor` primary key, `third_party_registry_provider_version_idx` |
 | `approvalData`'s receipt check on Polygon | the cursor row, then the provider's versions at or below its published block whose receipt holds the digest | `chain_cursor` primary key, `third_party_registry_provider_version_idx` (leading `provider_id`) |
@@ -4350,7 +4378,9 @@ Invariants:
   for its statement, and one read runs at a time on the node. A write
   decides on a read that started after it began and decides again inside
   its transaction from that same read. A read-only decision also takes a
-  read that started up to `kept::READ_WINDOW` (5 seconds) before it.
+  read that started up to `kept::READ_WINDOW` (5 seconds) before it. A
+  wallet's own listings wait at most `third_parties::LISTING_WAIT` (2 seconds)
+  and then leave the third-party rows out.
 - On Polygon a read sees the index's publication, never a version above the
   published block, so a decision rests on the chain as of that block: at
   most 30 minutes old by the publication rule, and unavailable past it.
@@ -4439,7 +4469,7 @@ Statements:
 | a collection's newest curation, a decision, a listing row's `curation_status` and last activity | `collection_id = $1 ORDER BY created_at DESC LIMIT 1` | `collection_curations_collection_created_key` |
 | the committee's listing by assignee and status | the newest curation per collection (`DISTINCT ON (collection_id) ... ORDER BY collection_id, created_at DESC`), filtered | sequential read of the table (4,755 rows) |
 | `GET /v1/curations` for the committee | the newest curation per collection, at most 20,000 rows | sequential read of the table and a sort |
-| `GET /v1/curations` for another wallet | the newest curation of the collections whose chain copy row names it as creator, manager or minter, and of its providers' collections | `collections_contract_address_key`, `collections_third_party_urn_idx`, then the sequential read above |
+| `GET /v1/curations` for another wallet | the newest curation of the collections whose chain copy row names it as creator, manager or minter, and of its providers' collections (left out while the registry can't tell) | `collections_contract_address_key`, `collections_third_party_urn_idx`, then the sequential read above |
 | `GET /v1/collections/:id/itemCurations` | each item of the collection joined to its curations, the newest per item, at most 20,000 rows | `items_collection_created_idx`, a hash join with the item curations |
 | `GET /v1/collections/:id/items` with `synced`, a third-party `status` or `mappingStatus=unpublished_mapping` | each item of the collection with its newest curation (`LATERAL ... LIMIT 1`) | `items_collection_created_idx`, `item_curations_item_created_key`, backward |
 | a curator's decision: the collection's newest `review.approved` or `review.rejected` | `collection_id = $1 AND type IN (...) ORDER BY created_at DESC, id DESC LIMIT 1` | `collection_events_collection_created_idx` |
