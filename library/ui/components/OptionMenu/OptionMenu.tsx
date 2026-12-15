@@ -1,15 +1,25 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { GeneralCheck } from '../../foundations/icons/general'
 import styles from './OptionMenu.module.css'
 
+/** A single choice: one option is the section's value, marked with a check. */
 export interface OptionSection<T extends string = string> {
+  kind?: 'choice'
   label: string
   options: readonly { id: T; label: string }[]
   value: T
   onChange: (id: T) => void
 }
 
+/** Options turned on and off on their own, each with a box (Figma's dropdown-entry with a filled checkbox). */
+export interface OptionToggleSection {
+  kind: 'toggle'
+  label: string
+  options: readonly { id: string; label: string; checked: boolean; onChange: (checked: boolean) => void }[]
+}
+
 export interface OptionMenuProps {
-  sections: readonly OptionSection[]
+  sections: readonly (OptionSection | OptionToggleSection)[]
   /** A press outside the list and the element that holds it (the button that toggles it sits there). */
   onClose: () => void
   /** The mark of a chosen option, 14px; it takes the check's colour. A plain check without it. */
@@ -22,7 +32,10 @@ export interface OptionMenuProps {
   className?: string
 }
 
-/** A light list of single-choice sections (sort by, view), each chosen option marked with a check. */
+/**
+ * A light list of sections: single-choice ones (sort by), each chosen option marked with a check, and toggle ones
+ * (view), each option a box of its own.
+ */
 export function OptionMenu({ sections, onClose, check, whileOpen, className }: OptionMenuProps) {
   const root = useRef<HTMLDivElement>(null)
   const opened = useRef(whileOpen)
@@ -48,23 +61,39 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
         <div key={section.label} className={styles.section}>
           {index > 0 && <span className={styles.separator} aria-hidden="true" />}
           <span className={styles.label}>{section.label}</span>
-          {section.options.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={option.id === section.value}
-              className={styles.option}
-              onClick={() => section.onChange(option.id)}
-            >
-              {option.label}
-              {option.id === section.value && (
-                <span className={styles.check} aria-hidden="true">
-                  {check ?? <CheckMark />}
-                </span>
-              )}
-            </button>
-          ))}
+          {section.kind === 'toggle'
+            ? section.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={option.checked}
+                  className={`${styles.option} ${styles.toggle}`}
+                  onClick={() => option.onChange(!option.checked)}
+                >
+                  <span className={styles.box} data-checked={option.checked || undefined} aria-hidden="true">
+                    {option.checked && <GeneralCheck size={16} />}
+                  </span>
+                  {option.label}
+                </button>
+              ))
+            : section.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={option.id === section.value}
+                  className={styles.option}
+                  onClick={() => section.onChange(option.id)}
+                >
+                  {option.label}
+                  {option.id === section.value && (
+                    <span className={styles.check} aria-hidden="true">
+                      {check ?? <CheckMark />}
+                    </span>
+                  )}
+                </button>
+              ))}
         </div>
       ))}
     </div>

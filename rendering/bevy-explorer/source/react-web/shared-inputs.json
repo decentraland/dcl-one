@@ -14978,7 +14978,7 @@
     },
     {
       "path": "library/explorer-core/features/places/placesApi.ts",
-      "sha256": "7f8acb885e1715cba45ca8873851591dc3931f932aafa10fa55286e6eb8251ed"
+      "sha256": "89d83b0bae43f007e5be85682df3864d221bd9ef3cdeaa0b1ac41913c8383389"
     },
     {
       "path": "library/explorer-core/features/pointer/cursorStore.ts",
@@ -18350,11 +18350,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "efad373d73c01574207f58afe8ac8337524f5cd1a364f8b6131714ba1d43c433"
+      "sha256": "ac0c706780186e09f9b913ecfe902f651385b2282f5800bf773871261494ef50"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
-      "sha256": "705ac5dd21ad14ce74396b8c94a71a1b42d3b0ccb5b79b158ebadb1ae4af6aef"
+      "sha256": "5661e417bad57901dbbb8a8abfaa74c9ba14827c5955300f1f30ca495f8c4f09"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.tsx",
@@ -18370,7 +18370,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/placeCategories.ts",
-      "sha256": "63fd959917a1187418a4090804e76029eec9f3645441a0c8d1bb6a095797f342"
+      "sha256": "dd637aaf240338d3d2d136e90ca00428a44ca5a42fedbc30591244b839609e1f"
     },
     {
       "path": "library/ui/apps/hud/features/places/placeDetailFormat.ts",
@@ -18382,7 +18382,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/usePlaces.ts",
-      "sha256": "a7c15fd5e77ba79a431af3fc75fe96f8bc2c2cf38c2bdd38d654106f625e3b77"
+      "sha256": "4c76a0234dc820e15939b7c079c49c27e5ba48aeef157a2f4a4209d39ead82f5"
     },
     {
       "path": "library/ui/apps/hud/features/pointer/Pointer.module.css",
@@ -19378,7 +19378,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyTravel.test.tsx",
-      "sha256": "fcee50ea56dbcb5d5f1f5603c0c020e32209645f9ec3e3fc00f65ab454daafe0"
+      "sha256": "b8fa31cecd2079b3559719b7e6e638cbb416183fa61c3542f01ef6241d7d1661"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/login.clicks.test.tsx",
@@ -19478,11 +19478,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesBrowser.signedIn.test.tsx",
-      "sha256": "0d4677414c78758b7ce306301b4ead3f8da836d74d62e756dda2410a6d764292"
+      "sha256": "8cd70999c66c8e10f1bc44729af1803e6f371a5f0fd1227e6e47cb774461afb6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesDiscovery.test.tsx",
-      "sha256": "51589c9cee7b0f1c822612725dbb02af505d47e058c66d777e364bb1df8e157e"
+      "sha256": "f4c07579b7c88d20c3e509fcd7ac62fae528a7ded6e49d0c438c584e0b3094b9"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/platformBan.test.tsx",
@@ -19666,7 +19666,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "b20d1df1181273d7c157a6dee4c0d9ad93e1f9a19a174742dd39e7b92c08fef2"
+      "sha256": "d3ba2b159e7694f84ff837d76d7b5f3b7312faf50f99ed2ddd5ebc09ca7b646b"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -22242,11 +22242,11 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "793856123f0195a8a66a21a5be7d6e753f2afb1a97da9d9a6399a6087bb8d472"
+      "sha256": "e7251a643b177e8772237db01a491be4c3a1cf976bc109c3e378cafde648871f"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
-      "sha256": "daa8b5ea149641ad3dc4e49f9b09aa5f3c97826d9e1491c5653379cf500d30b5"
+      "sha256": "a0b5a0b3343f148bd43fe7536520a351d7202eb33c08a6cced45349e39d7754d"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
@@ -22666,11 +22666,11 @@
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.module.css",
-      "sha256": "912a1520933eaf2fd62ba09521b0092dcc832c029ade067327fdb530dd022c80"
+      "sha256": "5bd662db15b9743c7ba57710f48971a8348bf3f6643ae38c9e9d1dcbff5b397f"
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.tsx",
-      "sha256": "72511c90955ab032853d3942b815750e36cbfb03bf25cc66a3be425d7f6d24f0"
+      "sha256": "2d987d796b3b7ff1903a4d1f4113daa93805802c50c0729c012c588dd735643d"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
@@ -23250,7 +23250,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "99068f1db7d4356fd2abe6282f915bf424e7b09c59df27d1b243a1fe4fefe2ce"
+      "sha256": "1874a9ae774118c4c6778673d6dda1b6077ce3d7770170e3bbec5f26e0594543"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -48121,36 +48121,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/explorer-core/lib/cancelLayers.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/explorer-core/lib/cancelLayers.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/explorer-core/lib/cancelLayers.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/ui/apps/hud/assets/map/icons/layer-poi.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/ui/apps/hud/assets/map/icons/layer-poi.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/ui/apps/hud/assets/map/icons/layer-poi.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -48162,21 +48132,6 @@
     {
       "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/ui/apps/hud/features/map/mapArt.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/ui/apps/hud/features/map/mapArt.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "to": "library/ui/apps/hud/features/map/mapArt.ts",
       "kind": "test:runtime"
     },
     {
@@ -48511,6 +48466,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/places/usePlaces.ts",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/usePlaces.ts",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/usePlaces.ts",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/usePlaces.ts",
       "to": "library/explorer-core/features/places/placesApi.ts",
       "kind": "native:runtime"
     },
@@ -48537,21 +48507,6 @@
     {
       "from": "library/ui/apps/hud/features/places/usePlaces.ts",
       "to": "library/explorer-core/lib/analytics.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/usePlaces.ts",
-      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/usePlaces.ts",
-      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/usePlaces.ts",
-      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
       "kind": "test:runtime"
     },
     {
@@ -87642,6 +87597,21 @@
     {
       "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
       "to": "library/ui/components/OptionMenu/OptionMenu.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {

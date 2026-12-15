@@ -225,7 +225,11 @@ export type { MaskIconProps } from './components/MaskIcon/MaskIcon'
 export { MenuDivider, MenuList, MenuPanel, MenuRow } from './components/MenuPanel/MenuPanel'
 export type { MenuPanelProps, MenuRowProps } from './components/MenuPanel/MenuPanel'
 export { OptionMenu } from './components/OptionMenu/OptionMenu'
-export type { OptionMenuProps, OptionSection } from './components/OptionMenu/OptionMenu'
+export type {
+  OptionMenuProps,
+  OptionSection,
+  OptionToggleSection
+} from './components/OptionMenu/OptionMenu'
 export { PagedRail } from './components/PagedRail/PagedRail'
 export type { PagedRailProps } from './components/PagedRail/PagedRail'
 export { Pager } from './components/Pager/Pager'

@@ -29,6 +29,25 @@ describe('OptionMenu', () => {
     expect(screen.getByRole('menuitemradio', { name: 'Newest' }).querySelector('svg')).not.toBeNull()
   })
 
+  it('draws a toggle section as boxes the caller turns on and off, without closing', () => {
+    const onCompatible = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <OptionMenu
+        sections={[
+          { kind: 'toggle', label: 'View', options: [{ id: 'compatible', label: 'Compatible Only', checked: true, onChange: onCompatible }] }
+        ]}
+        onClose={onClose}
+      />
+    )
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(toggle.querySelector('svg')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(onCompatible).toHaveBeenCalledWith(false)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('draws a rule before every section but the first, and nothing for no sections', () => {
     const view = render(<OptionMenu sections={sections()} onClose={() => {}} />)
     expect(view.container.querySelectorAll('span[aria-hidden="true"]:empty')).toHaveLength(1)
