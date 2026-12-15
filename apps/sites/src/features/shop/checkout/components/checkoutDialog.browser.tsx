@@ -13,7 +13,8 @@
 //     phone's row (LegacyOrderBuy.tsx, LandTradeBuy.tsx): Cancel with Switch to Ethereum, Cancel with the switch's
 //     disabled "Confirm in your wallet…", and Close with the View transaction link; `labels=credits`, the no-funds
 //     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card;
-//     `labels=asset`, an item row whose name is too long for one line, bought three times.
+//     `labels=asset`, an item row whose name is too long for one line, bought three times (`&mana=<wei>`: priced in
+//     MANA on Ethereum, that exact amount).
 // The page writes the state on <html> once drawn, and counts on <html> each time the dialog asks to close.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -25,6 +26,7 @@ import { createRoot } from "react-dom/client";
 import { CreditsPack, Modal } from "@dcl/one-ui";
 import { DialogAsset, DialogButton, DialogCtas, DialogLinkButton, DialogShell } from "./CheckoutDialog";
 import styles from "./CheckoutDialog.module.css";
+import { manaWei } from "@shop/model/money";
 
 document.body.style.margin = "0";
 const state = sessionStorage.getItem("fixture") ?? "";
@@ -56,15 +58,19 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
         </DialogLinkButton>
       </DialogCtas>
     );
-  if (labels === "asset")
+  if (labels === "asset") {
+    const mana = options.get("mana");
     return (
       <DialogAsset
         display={{ name: "A very long wearable name that never fits on one line of the dialog", category: "wearable", wearableCategory: "hat", rarity: "epic" }}
         priceCredits={12}
+        priceMana={mana ? { network: "ethereum", wei: manaWei(BigInt(mana)) } : undefined}
         quantity={3}
         testId="asset"
+        priceTestId="asset-price"
       />
     );
+  }
   if (labels === "packs")
     return (
       <fieldset className={styles.packs} data-testid="packs">

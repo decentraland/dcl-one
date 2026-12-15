@@ -322,7 +322,7 @@ export function DialogAsset({
       creator={display.creator ? { name: creator || "\u00a0" } : undefined}
       price={
         priceMana ? (
-          <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" testId={priceTestId} />
+          <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" wrap testId={priceTestId} />
         ) : (
           <ShopCatalogueCreditsAmount credits={priceCredits * quantity} size="lg" colour full testId={priceTestId} />
         )

@@ -306,6 +306,38 @@ describe("an item row with a long name", () => {
   }, 30_000);
 });
 
+describe("an item row priced in MANA", () => {
+  it.each([
+    [360, "12123456789123456789", "12.123456789123456789"],
+    [390, "12123456789123456789", "12.123456789123456789"],
+    [360, "123456789123456789123456789", "123,456,789.123456789123456789"],
+    [1440, "123456789123456789123456789", "123,456,789.123456789123456789"],
+  ])("at %i px keeps every digit of %s wei inside the row, beside its mark", async (width, wei, figure) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open(`labels=asset&mana=${wei}`);
+      const got = await page.evaluate<{ text: string; inside: boolean; mark: boolean; unit: string }>(`(() => {
+        const row = document.querySelector("[data-testid=asset]").getBoundingClientRect();
+        const price = document.querySelector("[data-testid=asset-price]");
+        const figure = [...price.children].find((c) => c.tagName === "SPAN" && !c.className.includes("unit"));
+        const range = document.createRange();
+        range.selectNodeContents(figure);
+        const rects = [...range.getClientRects()];
+        const mark = price.querySelector("svg").getBoundingClientRect();
+        return {
+          text: figure.textContent,
+          inside: rects.length > 0 && rects.every((r) => r.left >= row.left - 0.5 && r.right <= row.right + 0.5 && r.bottom <= row.bottom + 0.5),
+          mark: mark.right <= rects[0].left + 0.5 && mark.width > 0,
+          unit: price.textContent,
+        };
+      })()`);
+      expect(got).toEqual({ text: figure, inside: true, mark: true, unit: `${figure} MANA` });
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
 describe("the checkout dialog's closing", () => {
   it("closes on Escape and gives the focus back to Buy now", async () => {
     await open();
