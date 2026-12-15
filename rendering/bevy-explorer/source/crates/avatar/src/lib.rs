@@ -1542,7 +1542,7 @@ fn material_and_mirrored(
     std::iter::once(material.clone_weak()).chain(mirrored.map(|handle| handle.clone_weak()))
 }
 
-/// Undo the glTF loader's KHR_materials_emissive_strength multiplier for wearables.
+/// Avatars ignore KHR_materials_emissive_strength, so undo the loader's multiplier.
 /// Drop the source document afterward so a shared asset is adjusted only once.
 fn drop_emissive_strengths(
     gltfs: &mut Assets<Gltf>,

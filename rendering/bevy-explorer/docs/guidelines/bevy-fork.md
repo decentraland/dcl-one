@@ -156,7 +156,7 @@ across workers:
 
 - Settings on the first load of a path decide what `Gltf::source` retains. Use
   `include_document` for scene names and wearable emissive strengths. The loader moves the
-  BIN chunk into the mesh buffers. Keeping upstream's `include_source` flag preserves API
+  BIN chunk into the loader's buffers for the load. Keeping upstream's `include_source` flag preserves API
   compatibility across upgrades. It takes precedence and retains both document and BIN
   when set on that first load.
 

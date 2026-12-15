@@ -18,7 +18,7 @@ index fe3303dd810595e14483d1a11a3f65df116f16c3..5393e63f78c78aa94d81883bad4b5b15
  }
  
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index 74447cf1e7952725f29e5ab02475cce0dba7537c..34c9113c78ecac68a3468f7a1aa7ffbfc1503088 100644
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..829a8438e40839f9bb8b59aa9e604846612d5330 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
 @@ -262,8 +262,11 @@ pub struct GltfLoaderSettings {
@@ -113,7 +113,7 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..34c9113c78ecac68a3468f7a1aa7ffbf
                  } else {
                      return Err(GltfError::MissingBlob);
                  }
-@@ -2433,6 +2454,87 @@ mod test {
+@@ -2433,6 +2454,95 @@ mod test {
          app
      }
  
@@ -129,10 +129,12 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..34c9113c78ecac68a3468f7a1aa7ffbf
 +            .flat_map(f32::to_le_bytes)
 +            .collect();
 +        for (document, full, repeated) in [
++            (false, false, false),
 +            (true, false, false),
 +            (false, true, false),
 +            (true, true, false),
 +            (true, false, true),
++            (false, true, true),
 +        ] {
 +            let mut json = serde_json::json!({
 +                "asset": {"version": "2.0"},
@@ -164,8 +166,10 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..34c9113c78ecac68a3468f7a1aa7ffbf
 +            let handle: Handle<Gltf> = server.load_with_settings(
 +                "triangle.glb",
 +                move |settings: &mut super::GltfLoaderSettings| {
-+                    settings.include_document = document;
-+                    settings.include_source = full;
++                    if document || full {
++                        settings.include_document = document;
++                        settings.include_source = full;
++                    }
 +                },
 +            );
 +            run_app_until(&mut app, |_| match server.get_load_state(handle.id()) {
@@ -175,12 +179,16 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..34c9113c78ecac68a3468f7a1aa7ffbf
 +            });
 +            let world = app.world();
 +            let asset = world.resource::<Assets<Gltf>>().get(&handle).unwrap();
-+            let source = asset.source.as_ref().unwrap();
-+            assert_eq!(
-+                source.document.meshes().next().unwrap().name(),
-+                Some("Triangle")
-+            );
-+            assert_eq!(source.blob.as_deref(), full.then_some(bin.as_slice()));
++            if document || full {
++                let source = asset.source.as_ref().unwrap();
++                assert_eq!(
++                    source.document.meshes().next().unwrap().name(),
++                    Some("Triangle")
++                );
++                assert_eq!(source.blob.as_deref(), full.then_some(bin.as_slice()));
++            } else {
++                assert!(asset.source.is_none());
++            }
 +            let mesh = world
 +                .resource::<Assets<crate::GltfMesh>>()
 +                .get(&asset.meshes[0])
