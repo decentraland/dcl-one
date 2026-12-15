@@ -2082,8 +2082,10 @@ Additions use the `place_positions_path_gin` index. Routine removal checks use
 the primary keys of previously tagged places observed during derivation. The
 first pass under a lease, recovery after failure, passes with more than 4,096
 tagged candidates, and the daily repair check the whole table for stale tags.
-A tag added after its page was read can survive until the next pass if the list changes again. Both statements update only changed rows, so a settled pass writes nothing. While `explore_api.lists` holds no
-`pois` rows the removal is skipped, so the overlay alone only adds. The
+A tag added after its page was read can survive until the next pass if the list
+changes again. Both statements update only changed rows, so a settled pass
+writes nothing. A successful empty read clears derived POI tags on the rows the
+pass visits. A read error aborts POI reconciliation before either update. The
 derive upsert keeps a `poi` a row holds and never takes it from scene tags.
 
 The old `worlds.world_scene_identity` table is a frozen upgrade source only: creating
