@@ -318,13 +318,16 @@ describe('DateRangeDropdown', () => {
     cancel.mockClear()
     user = userEvent.setup()
     render(
-      <DateRangeDropdown
-        triggerLabel="Last 7 days"
-        value={{ start: '2026-10-04', end: '2026-10-10' }}
-        locale="en-US"
-        onApply={vi.fn()}
-        onCancel={cancel}
-      />
+      <>
+        <DateRangeDropdown
+          triggerLabel="Last 7 days"
+          value={{ start: '2026-10-04', end: '2026-10-10' }}
+          locale="en-US"
+          onApply={vi.fn()}
+          onCancel={cancel}
+        />
+        <button type="button">After</button>
+      </>
     )
     await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
   })
@@ -341,24 +344,19 @@ describe('DateRangeDropdown', () => {
     expect(cancel).not.toHaveBeenCalled()
   })
 
-  it('should close without cancelling on a press outside it, as Escape does', async () => {
-    await user.click(document.body)
+  it('should close on an outside press without cancelling or returning focus to the trigger', async () => {
+    await user.pointer({ keys: '[MouseLeft>]', target: document.body })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Last 7 days' })).not.toHaveFocus()
     expect(cancel).not.toHaveBeenCalled()
   })
 
-  it('should close when the focus leaves it, and leave the focus where it went', async () => {
-    const after = document.createElement('button')
-    after.textContent = 'After'
-    document.body.append(after)
-    try {
-      act(() => after.focus())
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-      expect(after).toHaveFocus()
-      expect(cancel).not.toHaveBeenCalled()
-    } finally {
-      after.remove()
-    }
+  it('should close when tabbing past Apply and leave focus on the next control', async () => {
+    act(() => screen.getByRole('button', { name: 'Apply' }).focus())
+    await user.tab()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+    expect(cancel).not.toHaveBeenCalled()
   })
 
   it('should stay open while the focus moves inside it', async () => {
@@ -428,5 +426,78 @@ describe('formatDateRange', () => {
     it('should write plain spaces around the separator', () => {
       expect(formatDateRange({ start: '2026-12-30', end: '2027-01-02' }, 'en')).toBe('Dec 30, 2026 – Jan 2, 2027')
     })
+  })
+})
+
+describe('DateRangePicker boundaries', () => {
+  const props = {
+    locale: 'en-US',
+    min: '2026-10-05',
+    max: '2026-12-10',
+    value: { start: '2026-10-07', end: '2026-10-15' },
+    onCancel: vi.fn()
+  }
+
+  it('hides presets crossing either bound and accepts a range touching both', async () => {
+    const user = userEvent.setup()
+    const apply = vi.fn()
+    const range = { start: props.min, end: props.max }
+    const presets = [
+      { id: 'before', label: 'Too early', range: { ...range, start: '2026-10-04' } },
+      { id: 'within', label: 'Full range', range },
+      { id: 'after', label: 'Too late', range: { ...range, end: '2026-12-11' } }
+    ]
+    render(<DateRangePicker {...props} presets={presets} onApply={apply} />)
+    expect(screen.queryByText('Too early')).not.toBeInTheDocument()
+    expect(screen.queryByText('Too late')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Full range' }))
+    expect(apply).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(apply).toHaveBeenCalledWith(range)
+  })
+
+  it('moves the pair one month at a time and stops at each limit', async () => {
+    const user = userEvent.setup()
+    render(<DateRangePicker {...props} onApply={vi.fn()} />)
+    const months = () =>
+      screen.getAllByText(/^[A-Z][a-z]+ 2026$/).map((heading) => heading.textContent)
+    const previous = screen.getByRole('button', { name: 'Previous month' })
+    const next = screen.getByRole('button', { name: 'Next month' })
+    expect(previous).toBeDisabled()
+    await user.click(next)
+    expect(months()).toEqual(['November 2026', 'December 2026'])
+    expect(next).toBeDisabled()
+    await user.click(previous)
+    expect(months()).toEqual(['October 2026', 'November 2026'])
+    expect(previous).toBeDisabled()
+  })
+
+  it('keeps the focused day from the second month as the dropdown narrows and widens', async () => {
+    const user = userEvent.setup()
+    const media = new EventTarget()
+    let width = 768
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 767px)' && width < 768,
+      addEventListener: media.addEventListener.bind(media),
+      removeEventListener: media.removeEventListener.bind(media)
+    }))
+    try {
+      const value = { ...props.value, end: '2026-11-20' }
+      render(<DateRangeDropdown {...props} value={value} triggerLabel="Range" onApply={vi.fn()} />)
+      await user.click(screen.getByRole('button', { name: 'Range' }))
+      const day = () => screen.getByRole('button', { name: 'Friday, November 20, 2026' })
+      expect(screen.getAllByRole('grid')).toHaveLength(2)
+      expect(day()).toHaveFocus()
+      for (width of [767, 768]) {
+        act(() => {
+          media.dispatchEvent(new Event('change'))
+        })
+        expect(screen.getAllByRole('grid')).toHaveLength(width === 767 ? 1 : 2)
+        expect(screen.getByText('November 2026')).toBeVisible()
+        expect(day()).toHaveFocus()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
