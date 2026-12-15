@@ -267,15 +267,19 @@ fn update_scene_driven_animation(
         .as_ref()
         .filter(|request| names_local_file_paths(&request.scene_hash))
         .map(|request| (scene_ent, request.content_hash.clone()));
-    // asked before draining, so that an answer the stored rules give at once applies this frame
-    if let Some(clip) = &clip {
-        if clip_permission
-            .as_ref()
-            .is_none_or(|(asked, _)| asked != clip)
-        {
-            permission.check_unique(TY, scene_ent, clip.clone(), None, true);
-            *clip_permission = Some((clip.clone(), PermissionState::Pending));
+    // asked before draining, so that an answer the stored rules give at once applies this frame;
+    // a clip that plays again is asked again
+    match &clip {
+        Some(clip) => {
+            if clip_permission
+                .as_ref()
+                .is_none_or(|(asked, _)| asked != clip)
+            {
+                permission.check_unique(TY, scene_ent, clip.clone(), None, true);
+                *clip_permission = Some((clip.clone(), PermissionState::Pending));
+            }
         }
+        None => *clip_permission = None,
     }
     // an answer for a clip no longer playing is dropped
     let mut answers: Vec<_> = permission
