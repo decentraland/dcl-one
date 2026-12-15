@@ -38,6 +38,10 @@ const PHASE_TEXT: Record<BidPhase, string> = {
   publishing: "Publishing your bid…",
 };
 
+/** The approval's text when it also covers the account's other open offers: a wallet shows this total, not the offer's. */
+const approvingAll = (covers: ManaWei) =>
+  `Allowing the marketplace to take up to ${formatMana(covers, { group: true })} MANA: this bid and your other open ones, each only if it is accepted…`;
+
 /** What an offer is made on: the token or the item, and what the dialog shows of it. */
 export type BidSubject = {
   target: BidTarget;
@@ -179,7 +183,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         expiresAtMs,
       });
       const bound = intentProvider(provider, confirmed, () => review.live());
-      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, onPhase: (phase) => progress(PHASE_TEXT[phase]) });
+      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, onPhase: (phase, covers) => progress(covers ? approvingAll(covers) : PHASE_TEXT[phase]) });
       // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["bids-by-address"] });

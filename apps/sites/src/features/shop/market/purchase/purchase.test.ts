@@ -48,8 +48,10 @@ afterEach(() => {
 });
 
 describe("bids are MANA only", () => {
+  /** A page of the bidder's open bids; null fails to load, "late" never comes. */
+  type Made = (wallet: string, offset: number) => { results: Bid[]; total: number } | null | "late";
   /** Places a 3 MANA bid with `allowance` already given; `made` answers each page of the bidder's open bids. */
-  async function place(made: (wallet: string, offset: number) => { results: Bid[]; total: number } | null, allowance = 0n) {
+  async function place(made: Made, allowance = 0n) {
     const wallet = fakeWallet();
     restore = fakeChain({
       contracts: {
@@ -58,6 +60,7 @@ describe("bids are MANA only", () => {
       },
     });
     const phases: string[] = [];
+    const covers: (bigint | undefined)[] = [];
     const posted: { type: string }[] = [];
     const { setShopClient } = await import("@play/shop/api");
     const { fakeShop } = await import("../testing");
@@ -67,6 +70,7 @@ describe("bids are MANA only", () => {
         path: /^\/v1\/bids$/,
         reply: ({ url }) => {
           const page = made(wallet.address.toLowerCase(), Number(url.searchParams.get("offset")));
+          if (page === "late") return new Promise<never>(() => {});
           return page ? { body: { ok: true, data: page } } : { status: 503, body: { ok: false } };
         },
       },
@@ -79,11 +83,11 @@ describe("bids are MANA only", () => {
         target: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42" },
         priceWei: manaFromWhole(3),
         expiresAtMs: Date.now() + 86_400_000,
-        onPhase: (p) => phases.push(p),
-        wait: noWait,
+        onPhase: (p, c) => (phases.push(p), covers.push(c)),
+        wait: { ...noWait, readTimeoutMs: 50 },
       });
       const outcome = await placed.then((trade) => ({ trade, error: null }), (error: Error) => ({ trade: null, error }));
-      return { ...outcome, phases, posted, shop };
+      return { ...outcome, phases, covers, posted, shop };
     } finally {
       setShopClient(null);
     }
@@ -92,9 +96,10 @@ describe("bids are MANA only", () => {
   const mine = (id: string, whole: number, opts: Partial<Bid> = {}) => (wallet: string) => bid({ id, bidder: wallet, price: MANA(whole), tradeContractAddress: MARKET, ...opts });
 
   it("placing a bid approves exactly the bid's MANA (relayed on Polygon), signs, and posts", async () => {
-    const { trade, phases, posted, shop } = await place(() => ({ results: [], total: 0 }));
+    const { trade, phases, covers, posted, shop } = await place(() => ({ results: [], total: 0 }));
     expect(trade?.id).toBe("t-9");
     expect(phases).toEqual(["approving", "signing", "publishing"]);
+    expect(covers).toEqual([undefined, undefined, undefined]);
     expect(approved()).toEqual([MARKET, manaFromWhole(3)]);
     expect(posted[0]!.type).toBe("bid");
     expect(shop.requests.find((r) => r.method === "POST")!.signed).toBe(true);
@@ -110,8 +115,9 @@ describe("bids are MANA only", () => {
       mine("older marketplace", 100, { tradeContractAddress: BOOK.collection }),
       mine("someone else's", 100, { bidder: BOOK.creator }),
     ];
-    await place((wallet) => ({ results: rows.map((row) => row(wallet)), total: rows.length }), manaFromWhole(7));
+    const { covers } = await place((wallet) => ({ results: rows.map((row) => row(wallet)), total: rows.length }), manaFromWhole(7));
     expect(approved()).toEqual([MARKET, manaFromWhole(10)]);
+    expect(covers).toEqual([manaFromWhole(10), undefined, undefined]);
   });
 
   it("asks for no approval when the allowance already covers every open bid and the new one", async () => {
@@ -126,8 +132,9 @@ describe("bids are MANA only", () => {
     expect(shop.requests.filter((r) => r.method === "GET").map((r) => r.url.searchParams.get("offset"))).toEqual(["0", "100"]);
   });
 
-  it.each([
+  it.each<[string, Made]>([
     ["can't be read", () => null],
+    ["don't come in time", () => "late"],
     ["end before their count", () => ({ results: [], total: 4 })],
   ])("sends nothing when the other open bids %s", async (_, made) => {
     const { error, posted } = await place(made);

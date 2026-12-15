@@ -779,11 +779,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
   });
 
   it("says it is sent as soon as it is, however slow the lists under it are", async () => {
-    let out = false;
-    const m = mount({ bids: { method: "GET", path: /^\/v1\/bids$/, reply: () => (out ? PENDING() : ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 100 } } } as never)) } });
+    const m = mount({ bids: { method: "GET", path: /^\/v1\/bids$/, reply: () => (m.posted.length > 0 ? PENDING() : ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 100 } } } as never)) } });
     await type("2.5");
     await waitFor(() => expect(send()).toBeEnabled());
-    out = true;
     fireEvent.click(send());
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
     expect(m.posted).toHaveLength(1);
@@ -1120,6 +1118,21 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       await act(() => m.router.navigate(`/shop/item/${BOOK.collection}/0/bid`));
       await screen.findByRole("form", { name: "Offer on Item Zero" });
       expect(screen.queryByText(/You already have/)).toBeNull();
+    });
+
+    it("says how much MANA it approves for all the open offers, while the approval is signed", async () => {
+      const m = mount({ bids: bids((url) => (url.searchParams.get("bidder") ? page([{ ...bidOf(url.searchParams.get("bidder")!, "other"), tokenId: "78", price: MANA(1500), tradeContractAddress: MARKET }]) : page([]))) });
+      const request = m.wallet.request.bind(m.wallet);
+      let decline!: (e: Error) => void;
+      vi.spyOn(m.wallet, "request").mockImplementation((args) => (args.method === "eth_signTypedData_v4" ? new Promise<never>((_, reject) => { decline = reject; }) : request(args)));
+      await type("2.5");
+      await waitFor(() => expect(send()).toBeEnabled());
+      fireEvent.click(send());
+      expect(await screen.findByText(/take up to 1,502.5 MANA: this bid and your other open ones/)).toBeInTheDocument();
+      await waitFor(() => expect(decline).toBeDefined());
+      decline(Object.assign(new Error("declined"), { code: 4001 }));
+      await waitFor(() => expect(send()).toBeEnabled());
+      m.untouched();
     });
 
     it("shows the new offer in the open Offers tab once it is sent", async () => {

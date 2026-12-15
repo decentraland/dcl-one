@@ -10,13 +10,13 @@
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
-import { parseManaWei } from "@shop/model/money";
+import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { fetchOpenBidsOf, type Bid } from "@shop/market/lib/api";
 import { shopClient } from "@play/shop/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
-import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
@@ -33,10 +33,10 @@ export function isBidTrade(bid: Bid): boolean {
 /**
  * The MANA the bidder's open bids on `marketplace` take if they are all accepted. One allowance pays for every bid there,
  * and approving sets it rather than adding to it, so a new bid's approval counts these too. A legacy bid, or one on
- * another chain or marketplace, draws on its own.
+ * another chain or marketplace, draws on its own. Throws when they aren't all read within `ms`.
  */
-async function openBidsMana(bidder: string, chainId: ChainId, marketplace: string): Promise<bigint> {
-  const open = await fetchOpenBidsOf(shopClient(), bidder).catch(() => {
+async function openBidsMana(bidder: string, chainId: ChainId, marketplace: string, ms: number): Promise<bigint> {
+  const open = await bounded(fetchOpenBidsOf(shopClient(), bidder), ms).catch(() => {
     throw new Error("We couldn't check your other offers. Nothing was sent; try again in a moment.");
   });
   return open
@@ -56,19 +56,22 @@ export async function placeBid(opts: {
   priceWei: bigint;
   expiresAtMs: number;
   fingerprint?: string;
-  onPhase?: (phase: BidPhase) => void;
+  /** `approving` comes with the MANA the approval covers when the bidder has other open bids there: theirs and this one's. */
+  onPhase?: (phase: BidPhase, covers?: ManaWei) => void;
   wait?: WaitOptions;
 }): Promise<Trade> {
   const marketplace = latestOffChainMarketplace(opts.target.chainId);
-  opts.onPhase?.("approving");
-  const owner = await walletAccount(opts.provider);
-  const others = await openBidsMana(owner, opts.target.chainId, marketplace.address);
+  const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
+  const owner = await bounded(walletAccount(opts.provider), ms);
+  const others = await openBidsMana(owner, opts.target.chainId, marketplace.address, ms);
+  const covers = (others + opts.priceWei) as ManaWei;
+  opts.onPhase?.("approving", others > 0n ? covers : undefined);
   await ensureManaAllowance({
     provider: opts.provider,
     review: opts.review,
     chainId: opts.target.chainId,
     spender: marketplace.address,
-    amount: others + opts.priceWei,
+    amount: covers,
     owner,
     wait: opts.wait,
   });
