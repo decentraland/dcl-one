@@ -18,7 +18,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::store::{NewNotification, insert_notifications};
+use super::store::{NewNotification, insert_notifications_without_wake};
 use crate::identity::Address;
 
 pub const KIND: &str = "land_transfer_received";
@@ -187,7 +187,7 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
             .collect();
         // With their delivery rows, in the cursor's transaction; a replayed
         // page's ids conflict and insert nothing.
-        let inserted = insert_notifications(&mut *txn, &batch).await?;
+        let inserted = insert_notifications_without_wake(&mut *txn, &batch).await?;
         sqlx::query("UPDATE social.land_transfer_cursor SET block_number = $1, log_index = $2, updated_at = timezone('UTC', now()) WHERE id = 1")
             .bind(last_block)
             .bind(last_log)

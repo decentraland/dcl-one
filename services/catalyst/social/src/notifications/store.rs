@@ -33,7 +33,7 @@ pub async fn insert_and_notify(pool: &PgPool, batch: &[NewNotification]) -> sqlx
 }
 
 pub use crate::shared::notifications::{
-    NewNotification, insert_keyed_notification, insert_notifications,
+    NewNotification, insert_keyed_notification, insert_notifications_without_wake,
 };
 
 pub fn ms_to_naive(ms: i64) -> Option<NaiveDateTime> {
@@ -873,7 +873,9 @@ mod pg_tests {
             NewNotification::now(a.clone(), "item_sold", serde_json::json!({})),
         ];
         let mut tx = pool.begin().await.unwrap();
-        insert_notifications(&mut *tx, &batch).await.unwrap();
+        insert_notifications_without_wake(&mut *tx, &batch)
+            .await
+            .unwrap();
         tx.rollback().await.unwrap();
         insert_and_notify(
             &pool,
@@ -1328,7 +1330,7 @@ mod pg_tests {
         sqlx::query("UPDATE social.subscriptions SET details='{\"ignore_all_in_app\":true}' WHERE address=$1").bind(&address).execute(c.pool()).await.unwrap();
         let legacy =
             NewNotification::now(address.clone(), "friend_first_wear", serde_json::json!({}));
-        insert_notifications(c.pool(), std::slice::from_ref(&legacy))
+        insert_notifications_without_wake(c.pool(), std::slice::from_ref(&legacy))
             .await
             .unwrap();
         let legacy_flags: (bool, bool) =
@@ -1375,9 +1377,16 @@ mod pg_tests {
             .into_iter()
             .map(|a| NewNotification::now(a.clone(), "bid_received", serde_json::json!({})))
             .collect();
-        assert_eq!(insert_notifications(&pool, &batch).await.unwrap(), 4);
         assert_eq!(
-            insert_notifications(&pool, &batch).await.unwrap(),
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
             0,
             "the id is the idempotency key"
         );
@@ -1413,7 +1422,7 @@ mod pg_tests {
             NewNotification::now(a.clone(), "bid_received", serde_json::json!({ "v": 1 }));
         first.occurred_at = ms_to_naive(1_700_000_000_000).unwrap();
         assert_eq!(
-            insert_notifications(&pool, std::slice::from_ref(&first))
+            insert_notifications_without_wake(&pool, std::slice::from_ref(&first))
                 .await
                 .unwrap(),
             1
@@ -1440,7 +1449,9 @@ mod pg_tests {
         stale.metadata = serde_json::json!({ "v": 0 });
         // A repeated id inside one batch keeps the last.
         assert_eq!(
-            insert_notifications(&pool, &[stale, again]).await.unwrap(),
+            insert_notifications_without_wake(&pool, &[stale, again])
+                .await
+                .unwrap(),
             0
         );
         let row: (serde_json::Value, i64, bool) = sqlx::query_as(
@@ -1459,7 +1470,9 @@ mod pg_tests {
         let mut other_type = first.clone();
         other_type.kind = "bid_accepted".into();
         other_type.metadata = serde_json::json!({ "v": 3 });
-        insert_notifications(&pool, &[other_type]).await.unwrap();
+        insert_notifications_without_wake(&pool, &[other_type])
+            .await
+            .unwrap();
         let kept: serde_json::Value =
             sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
                 .bind(first.id)

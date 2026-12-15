@@ -215,10 +215,13 @@ impl NewNotification {
     }
 }
 
+/// For inbox-only notices. Producers that may queue mail must use
+/// [`queue_notifications`] and signal pending delivery after the outer commit.
+///
 /// Inserts the batch with its delivery rows in one statement; returns how
 /// many were new. A repeated id refreshes metadata and time and keeps the
 /// read state; only a new row gets a delivery row, so a repeat never emails.
-pub async fn insert_notifications<'e, E>(
+pub async fn insert_notifications_without_wake<'e, E>(
     executor: E,
     batch: &[NewNotification],
 ) -> Result<u64, sqlx::Error>
@@ -239,7 +242,7 @@ where
     insert_batch(executor, batch, false).await
 }
 
-/// Social's event notices only; other producers use [`insert_notifications`].
+/// Social's event notices only; other producers use [`queue_notifications`].
 /// Event delivery opts into in-app preferences without silently changing the
 /// established behavior of other producers. Hidden rows are already read so
 /// they never enter the bell's partial unread index; email remains independent.
@@ -298,7 +301,7 @@ pub async fn insert_event_notifications(
 
 /// One notification deduplicated per `(address, broadcast_key)` (the
 /// source's event key) instead of its id, with its delivery row. A repeat of
-/// the same type refreshes metadata and time like [`insert_notifications`].
+/// the same type refreshes metadata and time like [`insert_notifications_without_wake`].
 pub async fn insert_keyed_notification<'e, E>(
     executor: E,
     broadcast_key: &str,

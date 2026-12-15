@@ -28,7 +28,7 @@ use super::notice_cursor;
 use crate::evm::contracts_addrs::DclContracts;
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
 
 pub const KIND: &str = "transfer_received";
 const PRODUCER: &str = notice_cursor::TRANSFER_RECEIVED;
@@ -217,7 +217,7 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
                 })
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        emitted += insert_notifications_without_wake(&mut *txn, &batch).await?;
         notice_cursor::advance(&mut txn, PRODUCER, None, last_block, last_log).await?;
         txn.commit().await?;
         if rows.len() < crate::market::casts::page(PAGE_SIZE) {

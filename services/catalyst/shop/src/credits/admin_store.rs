@@ -369,7 +369,11 @@ impl Credits {
                 shop_base_url: &self.shop_base_url,
                 cdn_url: &self.notifications_cdn_url,
             });
-            crate::shared::notifications::insert_notifications(&mut **tx, &[notification]).await?;
+            crate::shared::notifications::insert_notifications_without_wake(
+                &mut **tx,
+                &[notification],
+            )
+            .await?;
         }
 
         Ok((

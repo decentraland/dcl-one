@@ -17,7 +17,7 @@ use serde_json::{Value as Json, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::store::{NewNotification, insert_notifications, ms_to_naive, naive_to_ms};
+use super::store::{NewNotification, insert_notifications_without_wake, ms_to_naive, naive_to_ms};
 use crate::badges::jobs::{IdSource, Keyed, Pass, ProcessorSettings, read_ids};
 use crate::chain_index::graph::Network;
 use crate::identity::Address;
@@ -666,7 +666,7 @@ async fn complete_wear(
             })
             .cloned()
             .collect();
-        insert_notifications(&mut *tx, &filtered).await?
+        insert_notifications_without_wake(&mut *tx, &filtered).await?
     } else {
         0
     };
@@ -1589,7 +1589,7 @@ mod pg_tests {
         let (emitted, online, silent) = (fresh_address(), fresh_address(), fresh_address());
         let now_ms = chrono::Utc::now().timestamp_millis();
         let emit_at = ms_to_naive(now_ms - 30 * 60 * 1000).unwrap();
-        insert_notifications(
+        insert_notifications_without_wake(
             &pool,
             &[
                 NewNotification {
