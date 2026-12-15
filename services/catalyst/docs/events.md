@@ -75,6 +75,15 @@ The catalogue moves by the TS import (`tooling/migration/`, source `events`), no
 
 One `run events` imports every step: `schedule`, `event`, `attendance`, `attendance_reconcile`, `profile_settings` and `profile_subscription`. Posters are a separate copy (`blobs events`) because their bytes live on the legacy bucket, and the poster read-through stops with the mirror.
 
+Keep subscription writes disabled on the target throughout the import. The
+`profile_subscription` step reconciles a full snapshot. It removes a missing
+endpoint only if the target still matches its import receipt. When the source
+returns no subscriptions but receipts exist, verify that the source really is
+empty before adding `--allow-empty events/profile_subscription`. Compare owners
+and push keys in a restricted environment for endpoints with local edits or
+without receipts, including rows imported before tracking began. The endpoint
+comparison below checks membership alone.
+
 Before the window, with the mirror on, repeat as often as useful:
 
 ```sh
