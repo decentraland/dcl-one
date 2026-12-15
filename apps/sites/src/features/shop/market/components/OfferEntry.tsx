@@ -10,6 +10,7 @@ import { useEffect, type ReactNode } from "react";
 
 import { ShopSendOffer } from "@dcl/one-ui";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
 import { sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
@@ -39,6 +40,13 @@ function Reading({ onClose }: { onClose: () => void }) {
   return <Unavailable message={<p role="status">Loading the item…</p>} onClose={onClose} />;
 }
 
+/** One dialog per bidder and asset: another account, chain or item starts over, and ends what was under way. */
+function OfferFor(props: { subject: BidSubject; isOwner: boolean; onClose: () => void }) {
+  const { account } = useShopWallet();
+  const { target } = props.subject;
+  return <OfferDialog key={[account, target.chainId, target.contractAddress, "tokenId" in target ? `token ${target.tokenId}` : `item ${target.itemId}`].join(":")} {...props} />;
+}
+
 function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { contractAddress: string; tokenId: string; owned: boolean; creator: string | null; onClose: () => void }) {
   const query = useToken(contractAddress, tokenId);
   const owner = useIsOwner(query.data ?? null);
@@ -61,7 +69,7 @@ function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { con
     price: token.listing?.price?.kind === "mana" ? token.listing.price.wei : null,
     href: shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId }),
   };
-  return <OfferDialog subject={subject} isOwner={owned || owner} onClose={onClose} />;
+  return <OfferFor subject={subject} isOwner={owned || owner} onClose={onClose} />;
 }
 
 function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: string; itemId: string; onClose: () => void }) {
@@ -107,7 +115,7 @@ function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: stri
     price: itemManaPrice(item),
     href: shopPath("itemDetail", { contractAddress, itemId }),
   };
-  return <OfferDialog subject={subject} isOwner={false} onClose={onClose} />;
+  return <OfferFor subject={subject} isOwner={false} onClose={onClose} />;
 }
 
 export function OfferEntry({ contractAddress, on, owned = false, creator = null, onClose }: OfferEntryProps) {

@@ -825,6 +825,37 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       m.untouched();
     });
 
+    it.each([
+      { then: "stays the owner", back: false },
+      { then: "stops being it before the balance answers", back: true },
+    ])("stops an offer whose account becomes the token's owner during the balance check, and $then", async ({ back }) => {
+      const m = mount({ path });
+      await open();
+      await type("2.5");
+      await waitFor(() => expect(send()).toBeEnabled());
+      let answer!: (wei: bigint) => void;
+      const check = vi.spyOn(m.client, "fetchQuery").mockImplementationOnce(() => new Promise((resolve) => { answer = resolve as never; }));
+      onTestFinished(() => check.mockRestore());
+      fireEvent.click(send());
+      await waitFor(() => expect(check).toHaveBeenCalledOnce());
+      const key = ["token", BOOK.collection, "77"];
+      const before = m.client.getQueryData<{ owner: string }>(key)!;
+      act(() => void m.client.setQueryData(key, { ...before, owner: m.wallet.address }));
+      expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();
+      if (back) {
+        act(() => void m.client.setQueryData(key, before));
+        expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+      }
+      await act(async () => {
+        answer(10n ** 20n);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      expect(screen.queryByRole("dialog", { name: "Offer sent!" })).toBeNull();
+      if (back) expect(screen.getByText("This offer changed before it was signed. Nothing was sent.")).toBeInTheDocument();
+      m.untouched();
+      expect(m.wallet.signed).toHaveLength(0);
+    });
+
     it("closes for good when offers stop being open to the account, and sends nothing more", async () => {
       const offers = (on: boolean) => act(() => primeRemoteFlags({ [`dapps-${REMOTE_FLAG.marketplaceFeatures}`]: on }));
       offers(true);

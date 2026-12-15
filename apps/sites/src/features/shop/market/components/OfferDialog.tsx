@@ -16,6 +16,7 @@ import type { EvmAddress } from "@shop/model/address";
 import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
+import { ReviewEndedError } from "@shop/model/review";
 import type { WalletGuidance } from "@shop/model/settlement";
 import { RARITIES } from "@shop/discovery/lib/rarity";
 import { shopPath } from "@shop/route-pages";
@@ -115,7 +116,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const creator = useProfile(subject.creator ?? null);
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
-  const write = useWrite();
+  // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
+  const write = useWrite(isOwner || !signs || !!block);
   const amount = useMemo(() => parseManaInput(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());
@@ -139,6 +141,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       });
       if (held < amount) throw new Error("You don't have enough MANA for this offer. Nothing was sent.");
       if (!(expiresAtMs > now())) throw new Error("The expiration date has already passed. Nothing was sent.");
+      if (!review.live()) throw new ReviewEndedError("This offer changed before it was signed. Nothing was sent.");
       // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
       const confirmed = confirmIntent({
         kind: "bid",
