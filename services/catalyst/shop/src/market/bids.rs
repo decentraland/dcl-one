@@ -439,7 +439,7 @@ pub(super) async fn trades_rows(
 const BID_FIELDS: &str = "id bidAddress nftAddress tokenId bidder seller price status blockchainId blockNumber expiresAt createdAt updatedAt";
 
 fn legacy_where(f: &BidFilters, now_ms: i64) -> Value {
-    let mut w = json!({ "and": readers::graph_unexpired("expiresAt", now_ms) });
+    let mut w = json!({});
     if let Some(v) = &f.bidder {
         w["bidder"] = json!(v.to_lowercase());
     }
@@ -455,7 +455,7 @@ fn legacy_where(f: &BidFilters, now_ms: i64) -> Value {
     if let Some(v) = &f.status {
         w["status"] = json!(v);
     }
-    w
+    readers::graph_unexpired(w, "expiresAt", now_ms)
 }
 
 fn legacy_order(sort_by: Option<BidSortBy>) -> (&'static str, &'static str) {
@@ -1521,13 +1521,15 @@ mod tests {
             Some(vec!["MATIC".to_string(), "POLYGON".to_string()])
         );
         let w = legacy_where(&f, 30_007);
-        assert_eq!(w["bidder"], "0xb");
         assert_eq!(
-            w["and"],
-            json!([{ "or": [
-                { "expiresAt_gt": "30", "expiresAt_lt": "100000000000" },
-                { "expiresAt_gt": "30000", "expiresAt_gte": "100000000000" },
-            ] }])
+            w,
+            json!({ "and": [
+                { "bidder": "0xb" },
+                { "or": [
+                    { "expiresAt_gt": "30", "expiresAt_lt": "100000000000" },
+                    { "expiresAt_gt": "30000", "expiresAt_gte": "100000000000" },
+                ] },
+            ] })
         );
         assert_eq!(legacy_order(f.sort_by), ("price", "desc"));
         let mut rows = vec![minimal_bid(), full_bid()];
