@@ -4,5 +4,6 @@
   "category": "doors",
   "tags": ["door", "fence", "iron", "gate"],
   "description": "A gate made of iron. It can be opened and closed when clicked.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

@@ -4,5 +4,6 @@
   "category": "Text",
   "tags": ["bubble", "text", "message", "chat"],
   "description": "A bubble that can be used to display text.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 2
 }

@@ -4,5 +4,6 @@
   "category": "primitives",
   "tags": ["cylinder", "primitive", "shape"],
   "description": "A primitive cylinder. You can apply any color or texture to it.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

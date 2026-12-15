@@ -4,5 +4,6 @@
   "category": "Seats",
   "description": "A simple black plastic chair.",
   "tags": ["chair", "sit", "sitting", "seat", "seating", "furniture"],
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

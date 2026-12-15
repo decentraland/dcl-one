@@ -4,5 +4,6 @@
   "category": "doors",
   "tags": ["door", "cyberpunk", "neon", "sliding"],
   "description": "A cyberpunk door that slides open and closed when clicked.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

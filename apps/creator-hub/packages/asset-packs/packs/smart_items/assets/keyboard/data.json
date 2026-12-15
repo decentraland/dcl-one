@@ -4,5 +4,6 @@
   "category": "buttons",
   "tags": ["keyboard", "button", "switch", "toggle", "activate"],
   "description": "A keyboard that can be clicked to trigger actions on other smart items.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

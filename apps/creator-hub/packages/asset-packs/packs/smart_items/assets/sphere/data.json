@@ -4,5 +4,6 @@
   "category": "primitives",
   "tags": ["sphere", "shape", "3d"],
   "description": "A sphere that can be used to create a 3D shape. You can apply any color or texture to it.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

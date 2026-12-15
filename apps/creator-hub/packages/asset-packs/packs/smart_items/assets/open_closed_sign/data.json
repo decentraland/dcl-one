@@ -4,5 +4,6 @@
   "category": "Text",
   "tags": ["sign", "open", "closed"],
   "description": "A sign that displays either 'Open' or 'Closed'. Make one of its two sides visible and hide the other to choose.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 2
 }

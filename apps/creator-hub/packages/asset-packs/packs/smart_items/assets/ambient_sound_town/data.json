@@ -4,5 +4,6 @@
   "category": "sounds",
   "tags": ["town", "ambient", "sound", "soundscape"],
   "description": "An invisible item that plays the ambient sound of people speaking with an occasional beeping in the background.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

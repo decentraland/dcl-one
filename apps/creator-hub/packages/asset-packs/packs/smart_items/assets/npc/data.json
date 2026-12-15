@@ -4,5 +4,6 @@
   "category": "social",
   "tags": ["npc", "character", "avatar", "dialog", "dialogue", "conversation", "talk", "quest"],
   "description": "A character players can click to talk to. Write the conversation in its dialogs.json file, and dress it in the Avatar Shape component.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }
