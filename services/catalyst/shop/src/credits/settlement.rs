@@ -178,6 +178,13 @@ pub trait IssuanceGate: Send + Sync {
     ) -> Result<(), String> {
         Err("this gate does not check NAME routes".to_string())
     }
+
+    /// Whether `account` has code on the credits chain: a contract wallet, or
+    /// an account that delegates to one. `Err` when it cannot be read; a NAME
+    /// route then refuses.
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        Err("this gate does not read accounts".to_string())
+    }
 }
 
 /// The gate over a JSON-RPC endpoint of the credits chain.
@@ -516,6 +523,14 @@ impl IssuanceGate for ChainGate {
             .await;
         verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
     }
+
+    async fn account_has_code(&self, account: Address) -> Result<bool, String> {
+        self.chain
+            .get_code(account)
+            .await
+            .map(|code| !code.is_empty())
+            .map_err(|e| redact(&e.to_string()))
+    }
 }
 
 /// No endpoint to read the manager from: issuance stays refused.
@@ -573,6 +588,11 @@ impl IssuanceGate for FixedGate {
         _periphery: Address,
     ) -> Result<(), String> {
         self.0.clone()
+    }
+
+    /// Every account is a plain one under the tests' gate.
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        self.0.clone().map(|()| false)
     }
 }
 
@@ -680,6 +700,27 @@ pub fn remainder_credits(
 /// The kind of a log left for later: an earlier use of its credit is not
 /// settled yet, and the purchase must be the credit's first use.
 pub const DEFERRED: &str = "deferred";
+
+/// The kind of a credit spent through a NAME route that was not issued for
+/// it: the chain does not bind a route to one credit, so a wallet that sends
+/// `useCredits` itself may pay a route this node co-signed for its NAME
+/// authorization with another credit of its own. The credit's cents are
+/// debited as its purchase or remainder would be, but no item is reported
+/// bought: no feed line, no purchase event, and an alert instead.
+pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
+
+/// The NAME executor's execution the CreditUsed log at `(block, log)` of
+/// `tx` was spent in, if any: an indexed `Executed` before it in the same
+/// `useCredits` (after it, the call's closing `CreditsUsed`). With the hash
+/// of the call's data, whether the routes this node issued for that call
+/// (stamped on the execution when it was indexed) name `$5` (the log's salt)
+/// as their authorization, and their NAME.
+const EXECUTION_SQL: &str = "SELECT e.data_hash, $5::text = ANY (e.route_authorizations) AS own, \
+        e.route_name AS name \
+     FROM credits.name_route_executions e \
+     WHERE e.chain_id = $1 AND e.block_number = $2 AND e.manager = $3 AND e.tx_hash = $4 \
+       AND e.log_index < $6 AND $6 < e.credits_used_log_index \
+     ORDER BY e.log_index DESC LIMIT 1";
 
 /// One line of a settled credit, as its event reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -876,7 +917,7 @@ impl Credits {
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
-        let (kind, credits) = if settled == 0 {
+        let (paid_as, credits) = if settled == 0 {
             ("purchase", UsdCents::new(usd_cents).credits_ceil())
         } else {
             match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
@@ -888,10 +929,27 @@ impl Credits {
             }
         };
         let amount = credits.to_string();
-        let key = if kind == "purchase" {
+        let key = if paid_as == "purchase" {
             format!("credit-used:{}", c.salt)
         } else {
             format!("credit-used:{}:{}:{}", c.salt, c.block_number, c.log_index)
+        };
+        // Spent through a NAME route issued for another authorization, or by
+        // no route of this node's: debited as `paid_as`, recorded as what it is.
+        let route: Option<(String, bool, Option<String>)> = sqlx::query_as(EXECUTION_SQL)
+            .bind(chain_id)
+            .bind(c.block_number)
+            .bind(contract)
+            .bind(&c.tx_hash)
+            .bind(&c.salt)
+            .bind(c.log_index)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let other_credit = route.filter(|(_, own, _)| !own);
+        let kind = if other_credit.is_some() {
+            NAME_ROUTE_OTHER_CREDIT
+        } else {
+            paid_as
         };
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
@@ -942,8 +1000,8 @@ impl Credits {
             }
         };
         sqlx::query(
-            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9)",
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10)",
         )
         .bind(chain_id)
         .bind(c.block_number)
@@ -954,8 +1012,22 @@ impl Credits {
         .bind(&c.value_wei)
         .bind(&amount)
         .bind(&key)
+        .bind(other_credit.as_ref().and_then(|(_, _, name)| name.as_deref()))
         .execute(&mut *tx)
         .await?;
+        if let Some((data_hash, _, name)) = &other_credit {
+            tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, %data_hash, name = ?name, "credits-settlement: a credit was spent through a NAME route not issued for it; debited, not reported as bought");
+            alerts::record(
+                &mut tx,
+                alerts::NAME_ROUTE_OTHER_CREDIT,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": address, "txHash": c.tx_hash, "dataHash": data_hash,
+                    "name": name, "debitedCredits": amount, "valueWei": c.value_wei,
+                }),
+            )
+            .await?;
+        }
         if let Some(hash) = credit_hash {
             enqueue_revocation(&mut tx, &hash, &c.salt, chain_id, contract, "consumed").await?;
         }

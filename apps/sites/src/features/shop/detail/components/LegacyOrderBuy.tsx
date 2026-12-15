@@ -10,6 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { GeneralVerified } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -180,7 +181,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   if (typeof document === "undefined") return null;
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       balance={balance}
       testId="legacy-order-buy"
@@ -256,18 +258,19 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
+          lines={[{ key: "order", display: shown, quantity: 1 }]}
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
-                My items
-              </DialogButton>
-              <DialogButton variant="primary" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 Continue shopping
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
+                Go to my items
               </DialogButton>
             </DialogCtas>
           }
         >
-          <b>Your purchase was successful!</b> {name} is on its way to your wallet.
+          Your purchase was successful! {name} is on its way to your wallet.
         </CompleteBody>
       ) : null}
     </DialogShell>,

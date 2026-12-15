@@ -447,7 +447,10 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
-type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+type PaymentRow = Omit<
+  Extract<PaymentOptionProps, { name: string }>,
+  'name' | 'checked' | 'onSelect'
+>
 
 const paymentRows: PaymentRow[] = [
   {
