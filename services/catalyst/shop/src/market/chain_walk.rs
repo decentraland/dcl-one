@@ -37,6 +37,7 @@ pub(super) use crate::chain_index::runtime::ScanRange;
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
+use crate::chain_index::runtime::walker::{VerifiedWindow, read_window};
 
 /// One positional UNNEST parameter per field. Text and JSON borrow the
 /// event payload until SQLx encodes the column. Keep NULLs in their slots.
@@ -684,7 +685,7 @@ impl Spent {
     ) -> anyhow::Result<BlockHeader> {
         let after = source.header(block).await?;
         self.read(after.requests);
-        anyhow::ensure!(before == after.value, "chain changed {operation}");
+        anyhow::ensure!(before.same_block(&after.value), "chain changed {operation}");
         if !after.value.hash.eq_ignore_ascii_case(stored) {
             return Err(Diverged {
                 block,
@@ -1293,6 +1294,8 @@ pub async fn mark_folded(
         // statement's snapshot. Pending repairs and missing NFT order proof
         // need the publication triggers even at the same height. Recheck the
         // fence on the UPDATE itself after any concurrent row lock wait.
+        // A legacy order rebuild keeps legacy_order pending while applying,
+        // so NFT publication still renews every pass during that phase.
         let published: bool = sqlx::query_scalar(concat!(
             "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
             publication_eligible!(),
@@ -1599,7 +1602,6 @@ pub async fn ready_cursor(
 pub use crate::chain_index::logs::{
     LogGroup, LogSource, Read, RpcSource, Window, log_position, requests_for,
 };
-use crate::chain_index::runtime::walker::{VerifiedWindow, read_window};
 
 /// The newest block whose time is surely at or before `t`, from an exact
 /// anchor at or after it: `anchor.number - (anchor.timestamp - t) /
@@ -3196,6 +3198,8 @@ pub(crate) async fn close(
         .record(started.elapsed().as_secs_f64());
     let may_publish = folded.context("folding")?;
     if close.fold_since == Some(out.indexed_to) {
+        // fold_since must come from the cursor snapshot that seeded indexed_to.
+        // Rewinds and divergence exit the pass before reaching this point.
         // The fold may have repaired rows, but its progress is already
         // durable. Fence the pass before reading the heads as usual.
         let mut conn = pool.acquire().await?;

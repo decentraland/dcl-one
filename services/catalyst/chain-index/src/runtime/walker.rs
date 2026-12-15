@@ -106,7 +106,10 @@ pub async fn read_window(
     };
     let after = source.header(to).await?;
     requests += after.requests;
-    anyhow::ensure!(before == after.value, "chain changed while fetching window");
+    anyhow::ensure!(
+        before.same_block(&after.value),
+        "chain changed while fetching window"
+    );
     let header = reached.unwrap_or(after.value);
     anyhow::ensure!(
         header.number == window.reached,
@@ -205,6 +208,17 @@ mod tests {
         assert_eq!(read.requests, 4);
         assert_eq!(read.header, header(9, "tip"));
         assert!(!read.diverged);
+    }
+
+    #[test]
+    fn header_witness_ignores_only_hex_case() {
+        let a = header(1, "0xab");
+        let mut b = header(1, "0xAB");
+        assert!(a.same_block(&b));
+        b.timestamp += 1;
+        assert!(!a.same_block(&b));
+        assert!(!a.same_block(&header(2, "0xab")));
+        assert!(!a.same_block(&header(1, "0xac")));
     }
 
     #[tokio::test]
