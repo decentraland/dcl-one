@@ -123,9 +123,18 @@
 .filterWrap {
   position: relative;
 }
+/* The design's dropdown-trigger: its label as written, 16px semibold, between the filters glyph and a chevron. */
 .filterBtn {
-  width: 190px;
   gap: 8px;
+  text-transform: none;
+}
+.filterLabel {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chevronOpen {
+  transform: scaleY(-1);
 }
 .disabled {
   opacity: 0.5;
@@ -212,39 +221,25 @@
   height: 18px;
   background: var(--fill-5);
 }
-.historyBtn,
-.randomizeBtn {
+.historyBtn {
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 40px;
   height: 38px;
   border: 0;
   background: transparent;
   color: var(--text);
   cursor: pointer;
 }
-.historyBtn {
-  width: 40px;
-}
-.randomizeBtn {
-  gap: 8px;
-  padding: 0 14px;
-  border-radius: var(--r-md);
-  background: var(--scrim-40);
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-}
-.historyBtn:hover:not(:disabled),
-.randomizeBtn:hover:not(:disabled) {
+.historyBtn:hover:not(:disabled) {
   background-color: var(--fill-faint);
 }
 /* Locked: the content fades, the container stays. */
-.historyBtn:disabled,
-.randomizeBtn:disabled {
+.historyBtn:disabled {
   cursor: default;
 }
-.historyBtn:disabled > *,
-.randomizeBtn:disabled > * {
+.historyBtn:disabled > * {
   opacity: 0.2;
 }
 .card {
@@ -276,8 +271,6 @@
   position: absolute;
   right: 16px;
   top: 15px;
-  width: 136px;
-  gap: 8px;
 }
 
 .catalog {

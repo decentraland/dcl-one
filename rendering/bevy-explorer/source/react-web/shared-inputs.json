@@ -2063,10 +2063,6 @@
           "kind": "regular"
         },
         {
-          "name": "icon-check.webp",
-          "kind": "regular"
-        },
-        {
           "name": "icon-close.webp",
           "kind": "regular"
         },
@@ -13639,7 +13635,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "f5317d9fc99f4e475d729215e7e848cdddf2b78e3f525215ff37dd97272b3188"
+      "sha256": "4fcc950ecf0a42b413857234a52ecc10e470b0f06ba010f0c891516a9c9fd860"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -15412,20 +15408,12 @@
       "sha256": "7ab95d4534b03793c1f0bc8a2c9cf58219db55e175a8ddf5738b76541e9203a1"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "sha256": "dfad454c25e2a4bd1a8ecc37b49632f832b7208224ded8ca5fe6ca02e175614f"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-arrow-left.webp",
       "sha256": "846b70d3df81cfac3d51794b425057f54e32e3fbc6d1d10f8d68206a6f5b82e0"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-categories.webp",
       "sha256": "56a393b61fd561c6e49aaba4b243499b31c83bb1382dd17e5bb482d686f94b88"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "sha256": "49ab26438d6587643482fc71ea4ed673d0ce619b4122ffa279d1f23d59907a94"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-close.webp",
@@ -15440,10 +15428,6 @@
       "sha256": "dc8eaee0302430bf35856a11f56f8b25788f9a0aa7a3140e7f59ea869f5d0823"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "sha256": "4d5d6a288bdd1f20145369ba4c1589e84e8390f870afb8fd7d97deec8c185b4d"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
       "sha256": "9db3361f689b4791caf416de1ad07a1c3814688345c0ccf94891ac2fe491824b"
     },
@@ -15454,10 +15438,6 @@
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
       "sha256": "a2ea59f35cad4e7260e2fc4eea05f6226d2ea414f18d11f904fb43d0ec4a2ed1"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "sha256": "02bd46e7d7f76a708426907c5fdc315f0a5e53585ad752d3cab5356fda3bc437"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-outfits.webp",
@@ -17145,7 +17125,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "sha256": "6f089c71995ac51ca26907ba5d3e010e4e336699b7bc2332e0d80444d97c4a2f"
+      "sha256": "ea2d954e32fa9ac769a355e8c9f531e7b9bd19926f06f80081d5560c8eeb533c"
     },
     {
       "path": "library/ui/apps/hud/design/Pager.tsx",
@@ -17241,11 +17221,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "1728b9c09d6356f0596f2dab0652e6733412a7dba506e8668d9fd9ee80d30efd"
+      "sha256": "842657e98530c736a0b419dcd314eed43ede3ba6cd0b0cd30a58e86a414b0508"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "7c534c3af66eba74304b547981c4e7b9543b3d7f3a7c9e4ef340223dcb1e22d1"
+      "sha256": "eb2a8007f2f357fc7f5199a0c6690ff796030d1f89909ab08a04fbb3ba9db59b"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18909,7 +18889,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "cf6e60bce3a2808dec7a0dd5e4fef2a2627e298a3886097c03459cbef0e5cbde"
+      "sha256": "b5fdf6bbd6e0cd40c40d9c525555963abcd5f262520ed38ec03f6cf0178b8dc2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -18937,15 +18917,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitBusy.test.tsx",
-      "sha256": "5aef7f06407cfda95141b672b6243fd415054de509cfff970cc34a761bc739fa"
+      "sha256": "d924843b8d2590a6a473b53f08571ce5b01db8e2417d049cb6859af8d4051ed2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitErrors.test.tsx",
-      "sha256": "f716f87cfc2be768eb91b8e091ae975c75412a1cf9e77800c649e9408caddd12"
+      "sha256": "ee3f165350f5469513664e30d7a0a60b3e13a6ce92a4189fc0a68fc79dd808b2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitPicture.test.tsx",
-      "sha256": "c737a462c33ae9f169f691cd9ba2906ea8d87a8dc6d0fd1c424c7d45e0be3c63"
+      "sha256": "8020a806cd5a0629a6c2da91e0f0f82e25e2f2b683e7385e17341b910bf4ee86"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitSlots.test.tsx",
@@ -18965,15 +18945,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
-      "sha256": "31a827bbea8f2697475e6076e745f528f56f5c86d676dee6b29b84d23fb3874e"
+      "sha256": "1c5a1935827cda2c19500925fdd364041ae37716118ad6829538506d143bf35c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
-      "sha256": "82e615e37c596ab6ea59848e86b19031b1cf65543b7737c7cc7bd1d66171ce80"
+      "sha256": "ff7f85711fa105a7835ab9ffd585b6c74c31bd19116ffb1d62a09963eb1a95b7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "1ef39a3badd8e7bd8acfae8c803e7c9853327ff72fe68b00e018943aaf0ede0b"
+      "sha256": "bf44a33f2cb584e2e6f4a78544b2d1bdb2b8509363ab9edb4a5b5e78a07281ac"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
@@ -22425,11 +22405,11 @@
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.module.css",
-      "sha256": "912a1520933eaf2fd62ba09521b0092dcc832c029ade067327fdb530dd022c80"
+      "sha256": "4491d513f7cf26b3ace649d129cc6ebed3d480c866c08640d396b1345444037a"
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.tsx",
-      "sha256": "72511c90955ab032853d3942b815750e36cbfb03bf25cc66a3be425d7f6d24f0"
+      "sha256": "f8b2699c363a1b1a57bfa4e4f0f31916eb93916bd25f1d01cd9b213a5e0c6818"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
@@ -28440,21 +28420,6 @@
     },
     {
       "from": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/OptionMenu.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -30705,21 +30670,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-arrow-left.webp",
       "kind": "native:runtime"
     },
@@ -30780,21 +30730,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
       "kind": "native:runtime"
     },
@@ -30821,21 +30756,6 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
       "kind": "test:runtime"
     },
     {
@@ -87056,6 +86976,21 @@
     {
       "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
       "to": "library/ui/components/OptionMenu/OptionMenu.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98785,21 +98720,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-arrow-left.webp",
       "kind": "native:asset"
     },
@@ -98826,21 +98746,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-categories.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
       "kind": "test:asset"
     },
     {
@@ -98890,21 +98795,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
       "kind": "native:asset"
     },
@@ -98946,21 +98836,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
       "kind": "test:asset"
     },
     {

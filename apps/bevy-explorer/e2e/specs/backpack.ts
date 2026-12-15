@@ -415,7 +415,7 @@ export async function openBackpack(explorer: Explorer, view: BackpackView): Prom
     await waitForCards(explorer, emoteCards)
   } else {
     await hud.click({ name: 'Wearables', role: 'button' })
-    await hud.click({ name: 'Saved Outfits', role: 'tab' })
+    await hud.click({ name: 'Outfits', role: 'tab' })
     await waitForOutfitSlots(explorer)
   }
 }

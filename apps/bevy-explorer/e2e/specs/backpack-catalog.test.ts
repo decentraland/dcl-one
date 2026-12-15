@@ -1,11 +1,11 @@
 // The QA Automation Suite's WEARABLES cases beyond explorer-automation's BackpackWearablesTests
-// (backpack-wearables.test.ts: equip, search, pagination): the category tiles, FILTER & SORT, the
+// (backpack-wearables.test.ts: equip, search, pagination): the category tiles, Filter & Sort, the
 // empty search with its Marketplace link, and the cases the HUD or one client cannot show. Names are
 // the HUD's (BackpackPage.tsx): a category tile is a button named by its category, pressed while it
 // filters the grid, which then shows a `Clear <category>` chip in the breadcrumb; an empty grid keeps
-// the breadcrumb and shows a text with a `Marketplace` link (EmptyState) below it. FILTER & SORT opens a menu of
-// `menuitemradio` options, checked when chosen: Sort by (Newest, Oldest, Rarest, Less rare,
-// Name A-Z, Name Z-A) and View (All Items, Collectibles only, Smart Wearables only).
+// the breadcrumb and shows a text with a `Marketplace` link (EmptyState) below it. Filter & Sort opens a menu of
+// `menuitemradio` options, checked when chosen: Sort by (Newest, Rarest, Less Rare,
+// Name A-Z, Name Z-A, Oldest) and View (All Items, Collectibles Only, Smart Wearables Only).
 //
 // | Suite case                    | Here                                                                   | Class   |
 // | Category Selection            | each of the 18 tiles filters the grid: pressed, then its chip with cards or the empty state | Port    |
@@ -18,13 +18,13 @@
 // Partial, Filters: the suite applies "different filters" and reads the list. Here the sort is
 // checked through the first page's first card, which differs between Name A-Z and Name Z-A and comes
 // first alphabetically under A-Z; the View options are checked to load (the cards carry no
-// collectible or smart flag the console can read: Smart Wearables only may well be empty). The
+// collectible or smart flag the console can read: Smart Wearables Only may well be empty). The
 // sort and the view are put back to Newest and All Items, whatever the outcome.
 // Port, Wearable Details Panel: the panel beside the grid is the `Item details` aside
 // (BackpackPage DetailPanel), read as text: the item's name, its rarity, DESCRIPTION and the
 // description (or the HUD's line for an item without one). Two cards are selected in turn, and the
 // panel follows each.
-// Partial, Smart Wearables: the account's first card under View `Smart Wearables only` is equipped
+// Partial, Smart Wearables: the account's first card under View `Smart Wearables Only` is equipped
 // (when it is not already) and the Backpack closed, which deploys the look; `/smart_wearables` then
 // lists a running smart wearable, and the sidebar's `Portable experiences` popover offers `Stop` for
 // it. What the experience does in the world is the wearable's own and is not checked. The
@@ -56,7 +56,7 @@ import { PAGES, closePage } from './pages.ts'
 
 const scenario = spec(import.meta.url)
 
-const FILTER_BUTTON = { name: 'FILTER & SORT', role: 'button' } as const
+const FILTER_BUTTON = { name: 'Filter & Sort', role: 'button' } as const
 const MARKETPLACE = { name: 'Marketplace', role: 'link' } as const
 const CONTROL_TIMEOUT_MS = 10_000
 const NO_MATCH = 'zzqx automation nothing'
@@ -65,7 +65,7 @@ const DETAIL = { name: 'Item details', role: 'complementary' } as const
 /** Its text: the name, the rarity, then DESCRIPTION and the description (and HIDES, when it hides any). */
 const DETAIL_TEXT = /^(.+) (base|common|uncommon|rare|epic|legendary|mythic|unique|exotic) DESCRIPTION (.+)$/i
 const ALL_ITEMS = 'All Items'
-const SMART_ONLY = 'Smart Wearables only'
+const SMART_ONLY = 'Smart Wearables Only'
 const PORTABLES = { name: 'Portable experiences', role: 'button' } as const
 const PORTABLES_POPOVER = { name: 'Portable experiences', role: 'dialog' } as const
 /** How long an equipped smart wearable has to load and run once its look is deployed. */
@@ -86,7 +86,7 @@ async function releaseTile(explorer: Explorer, category: Category): Promise<void
   await catalogReady(explorer)
 }
 
-/** Choose an option of FILTER & SORT, opening the menu when it is closed and closing it after. */
+/** Choose an option of Filter & Sort, opening the menu when it is closed and closing it after. */
 async function choose(explorer: Explorer, name: string): Promise<void> {
   if (!(await explorer.hud.isVisible(option(name)))) await explorer.hud.click(FILTER_BUTTON)
   await explorer.hud.click(option(name))
@@ -181,7 +181,7 @@ scenario(
     }
 
     const views: string[] = []
-    for (const view of ['Collectibles only', 'Smart Wearables only', 'All Items']) {
+    for (const view of ['Collectibles Only', 'Smart Wearables Only', 'All Items']) {
       await choose(explorer, view)
       views.push(`${view}: ${(await wearableCards(explorer)).length} cards`)
     }
@@ -250,9 +250,9 @@ scenario(
     })
 
     await choose(explorer, SMART_ONLY)
-    const cards = await settledCards(explorer, 'the Smart Wearables only view to list cards or show its empty state')
+    const cards = await settledCards(explorer, 'the Smart Wearables Only view to list cards or show its empty state')
     if (cards.length === 0) {
-      t.skip('the account owns no smart wearable: the Smart Wearables only view is empty')
+      t.skip('the account owns no smart wearable: the Smart Wearables Only view is empty')
       return
     }
     const card = cards[0]!

@@ -114,7 +114,7 @@ describe('backpack outfits', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, outfitSlots, outfitsLoaded }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    fireEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
   }
 
   it('without a NAME, five slots and the NAME banner', () => {
@@ -157,7 +157,7 @@ describe('the saved outfits prompt to save', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, outfitSlots: 10, outfitsLoaded: true, outfits }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    fireEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
   }
 
   describe('when no slot holds an outfit', () => {
@@ -183,11 +183,11 @@ describe('the saved outfits prompt to save', () => {
 })
 
 describe('backpack section tabs', () => {
-  it('Categories and Saved Outfits switch back and forth', () => {
+  it('Categories and Outfits switch back and forth', () => {
     const s = fakeSession()
     render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    fireEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
-    expect(screen.getByRole('tab', { name: /saved outfits/i })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    expect(screen.getByRole('tab', { name: 'Outfits' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(screen.getByRole('tab', { name: /categories/i }))
     expect(screen.getByRole('tab', { name: /categories/i })).toHaveAttribute('aria-selected', 'true')
   })

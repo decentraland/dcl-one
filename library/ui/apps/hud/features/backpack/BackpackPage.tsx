@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -20,11 +20,8 @@ import nameBannerArt from '../../assets/backpack/outfits-name-banner.webp'
 import closeIcon from '../../assets/backpack/icon-close.webp'
 import wearablesIcon from '../../assets/backpack/icon-wearables.webp'
 import emotesIcon from '../../assets/backpack/icon-emotes.webp'
-import filterIcon from '../../assets/backpack/icon-filter.webp'
-import arrowDownIcon from '../../assets/backpack/icon-arrow-down.webp'
 import categoriesIcon from '../../assets/backpack/icon-categories.webp'
 import outfitsIcon from '../../assets/backpack/icon-outfits.webp'
-import marketplaceIcon from '../../assets/backpack/icon-marketplace.webp'
 import hiddenIcon from '../../assets/backpack/icon-hidden.webp'
 import visibleIcon from '../../assets/backpack/icon-visible.webp'
 import leftClickIcon from '../../assets/backpack/icon-left-click.webp'
@@ -69,17 +66,17 @@ const PAGE_SIZE = 16
 type SortKey = 'newest' | 'oldest' | 'rarest' | 'lessRare' | 'nameAZ' | 'nameZA'
 const SORTS: { id: SortKey; label: string; orderBy: 'date' | 'rarity' | 'name'; direction: 'asc' | 'desc' }[] = [
   { id: 'newest', label: 'Newest', orderBy: 'date', direction: 'desc' },
-  { id: 'oldest', label: 'Oldest', orderBy: 'date', direction: 'asc' },
   { id: 'rarest', label: 'Rarest', orderBy: 'rarity', direction: 'desc' },
-  { id: 'lessRare', label: 'Less rare', orderBy: 'rarity', direction: 'asc' },
+  { id: 'lessRare', label: 'Less Rare', orderBy: 'rarity', direction: 'asc' },
   { id: 'nameAZ', label: 'Name A-Z', orderBy: 'name', direction: 'asc' },
-  { id: 'nameZA', label: 'Name Z-A', orderBy: 'name', direction: 'desc' }
+  { id: 'nameZA', label: 'Name Z-A', orderBy: 'name', direction: 'desc' },
+  { id: 'oldest', label: 'Oldest', orderBy: 'date', direction: 'asc' }
 ]
 type ViewKey = 'all' | 'collectibles' | 'smart'
 const VIEWS: { id: ViewKey; label: string }[] = [
   { id: 'all', label: 'All Items' },
-  { id: 'collectibles', label: 'Collectibles only' },
-  { id: 'smart', label: 'Smart Wearables only' }
+  { id: 'collectibles', label: 'Collectibles Only' },
+  { id: 'smart', label: 'Smart Wearables Only' }
 ]
 const HINT_ROTATE = { icon: <MaskIcon src={leftClickIcon} size={20} />, text: 'Left-click and drag avatar to rotate.' }
 // Both share the mouse's icon, the only one the HUD has.
@@ -98,7 +95,7 @@ const MARKETPLACE_URL = siteUrl('/marketplace')
 type Section = 'categories' | 'outfits'
 const SECTION_TABS: TabItem<Section>[] = [
   { id: 'categories', label: 'Categories', icon: <MaskIcon src={categoriesIcon} /> },
-  { id: 'outfits', label: 'Saved Outfits', icon: <MaskIcon src={outfitsIcon} /> }
+  { id: 'outfits', label: 'Outfits', icon: <MaskIcon src={outfitsIcon} /> }
 ]
 function asRarity(r?: string): Rarity {
   const k = (r ?? '').toLowerCase()
@@ -300,10 +297,9 @@ function RandomizeBar({
           <MaskIcon src={redoIcon} size={20} />
         </button>
       </div>
-      <button type="button" className={styles.randomizeBtn} disabled={busy} onClick={onRandomize}>
-        <MaskIcon src={randomizeIcon} size={20} />
-        <span>RANDOMIZE</span>
-      </button>
+      <Button variant="secondaryDark" size="md" disabled={busy} leadingIcon={<MaskIcon src={randomizeIcon} size={20} />} onClick={onRandomize}>
+        RANDOMIZE
+      </Button>
     </div>
   )
 }
@@ -621,10 +617,10 @@ export function BackpackPage({
           controls={{
             filters: (
               <div className={styles.filterWrap}>
-                <Button appearance="hud" variant="light" className={styles.filterBtn} aria-expanded={showFilter} disabled={inOutfits} onClick={() => setShowFilter((s) => !s)}>
-                  <MaskIcon src={filterIcon} size={20} />
-                  FILTER &amp; SORT
-                  <MaskIcon src={arrowDownIcon} size={12} />
+                <Button appearance="hud" variant="light" className={styles.filterBtn} aria-haspopup="menu" aria-expanded={showFilter} disabled={inOutfits} onClick={() => setShowFilter((s) => !s)}>
+                  <GeneralFilters size={24} />
+                  <span className={styles.filterLabel}>Filter &amp; Sort</span>
+                  <GeneralDownArrow size={24} className={showFilter ? styles.chevronOpen : undefined} />
                 </Button>
                 {showFilter && (
                   <OptionMenu
@@ -668,8 +664,7 @@ export function BackpackPage({
             {tab === 'wearables' && (
               <div className={styles.contentHead}>
                 <Tabs variant="subtab" className={styles.sectionTabs} items={SECTION_TABS} value={section} onChange={setSection} aria-label="Wearables sections" />
-                <Button appearance="hud" variant="outline" className={styles.shop} onClick={() => window.open(withUtm(SHOP_URL), '_blank', 'noopener,noreferrer')}>
-                  <MaskIcon src={marketplaceIcon} />
+                <Button variant="tertiary" size="md" className={styles.shop} leadingIcon={<GeneralMarketplace />} onClick={() => window.open(withUtm(SHOP_URL), '_blank', 'noopener,noreferrer')}>
                   SHOP
                 </Button>
               </div>

@@ -39,11 +39,11 @@ describe('backpack reopening', () => {
   it('opens on the Categories, every category, the first page, no search, newest first and all items', () => {
     const { query, reopen } = renderBackpack()
     pick('Name A-Z')
-    pick('Collectibles only')
+    pick('Collectibles Only')
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
     fireEvent.change(search(), { target: { value: 'cap' } })
     fireEvent.click(screen.getByRole('button', { name: '2' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Saved Outfits' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
 
     reopen()
 
@@ -87,7 +87,7 @@ describe('backpack reopening', () => {
 
   it.each([
     ['the sort', () => pick('Name Z-A')],
-    ['the view', () => pick('Collectibles only')],
+    ['the view', () => pick('Collectibles Only')],
     ['the search', () => fireEvent.change(search(), { target: { value: 'Emote' } })]
   ])('the emotes go back to the first page when %s changes', (_what, change) => {
     renderBackpack('emotes')

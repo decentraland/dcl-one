@@ -151,7 +151,7 @@ describe('backpack page clicks', () => {
       equipped: [wearable({ urn: 'urn:hat', category: 'hat' }), wearable({ urn: 'urn:shirt', category: 'upper_body' })],
       outfits: [outfitSlot(0, ['urn:hat', 'urn:shirt']), outfitSlot(1, ['urn:other'])]
     })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     // Only slot 0 (Outfit 1) equals the equipped set → exactly one equipped slot.
     expect(document.querySelectorAll('[class*="outfitEquipped"]')).toHaveLength(1)
   })
@@ -162,7 +162,7 @@ describe('backpack page clicks', () => {
       equipped: [],
       outfits: [outfitSlot(0, ['urn:hat', 'urn:shirt', 'urn:pants'])]
     })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     await userEvent.click(screen.getByRole('button', { name: 'Outfit 1' }))
     expect(vi.mocked(backpack.previewOutfit)).toHaveBeenCalledWith(0)
     expect(vi.mocked(backpack.equipOutfit)).not.toHaveBeenCalled()
@@ -170,7 +170,7 @@ describe('backpack page clicks', () => {
 
   it('outfits: double-clicking an outfit does not equip it', async () => {
     const backpack = renderBackpack({ list: [], equipped: [], outfits: [outfitSlot(0, ['urn:hat'])] })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     await userEvent.dblClick(screen.getByRole('button', { name: 'Outfit 1' }))
     expect(vi.mocked(backpack.previewOutfit)).toHaveBeenCalledWith(0)
     expect(vi.mocked(backpack.equipOutfit)).not.toHaveBeenCalled()
@@ -178,7 +178,7 @@ describe('backpack page clicks', () => {
 
   it('outfits: EQUIP equips the outfit', async () => {
     const backpack = renderBackpack({ list: [], equipped: [], outfits: [outfitSlot(1, ['urn:hat'])] })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
     expect(vi.mocked(backpack.equipOutfit)).toHaveBeenCalledWith(1)
     expect(vi.mocked(backpack.previewOutfit)).not.toHaveBeenCalled()
@@ -187,7 +187,7 @@ describe('backpack page clicks', () => {
   it('outfits: leaving the Saved Outfits puts back the look from before a preview', async () => {
     const backpack = renderBackpack({ list: [], equipped: [], outfits: [outfitSlot(0, ['urn:hat'])] })
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).toHaveBeenCalledTimes(1)

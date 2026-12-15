@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { GeneralCheck } from '../../foundations/icons/general'
 import styles from './OptionMenu.module.css'
 
 export interface OptionSection<T extends string = string> {
@@ -12,7 +13,7 @@ export interface OptionMenuProps {
   sections: readonly OptionSection[]
   /** A press outside the list and the element that holds it (the button that toggles it sits there). */
   onClose: () => void
-  /** The mark of a chosen option, 14px; it takes the check's colour. A plain check without it. */
+  /** The mark of a chosen option; it takes the option's orange. The design system's 24px check without it. */
   check?: ReactNode
   /**
    * Called as the list mounts, with a function that closes it; what it returns runs as the list leaves. A host
@@ -60,7 +61,7 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
               {option.label}
               {option.id === section.value && (
                 <span className={styles.check} aria-hidden="true">
-                  {check ?? <CheckMark />}
+                  {check ?? <GeneralCheck size={24} />}
                 </span>
               )}
             </button>
@@ -68,22 +69,5 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
         </div>
       ))}
     </div>
-  )
-}
-
-function CheckMark() {
-  return (
-    <svg
-      viewBox="0 0 14 14"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M2.5 7.5l3 3 6-7" />
-    </svg>
   )
 }

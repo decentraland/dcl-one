@@ -214,7 +214,7 @@ describe('the Saved Outfits slots', () => {
         <PopupHost />
       </>
     )
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
   }
 
   beforeEach(() => {
