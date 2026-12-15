@@ -22062,7 +22062,7 @@
     },
     {
       "path": "library/ui/components/ColorPicker/ColorPicker.module.css",
-      "sha256": "b388db9af76e439d597c680783caccc70ac84bf9b32254d28808b2191d7846ce"
+      "sha256": "a32dde8d8992278d91e86f9ce0bd1dce73e44b2a93674a4c8d45263fcfd9fb79"
     },
     {
       "path": "library/ui/components/ColorPicker/ColorPicker.tsx",
