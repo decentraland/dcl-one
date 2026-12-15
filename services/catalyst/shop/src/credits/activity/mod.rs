@@ -313,7 +313,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     Ok(row.rows_affected() == 1)
 }
 
-async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize> {
+async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> Result<usize> {
     let at = Utc::now().timestamp();
     // The first pass of each mode starts at its own cutover, never
     // promoting shadow rows or rebuilding history after a restart.
@@ -325,6 +325,10 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize>
     let ledger = ledger::intake(pool, s, start, at).await;
     // Dispatch already due work before potentially slow receipt reconciliation.
     let sent = delivery::dispatch(pool, s, http).await?;
+    if !scan {
+        ledger?;
+        return Ok(sent);
+    }
     for (i, net) in [
         crate::market::chain_walk::ChainNet::Ethereum,
         crate::market::chain_walk::ChainNet::Matic,
@@ -349,15 +353,31 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize>
 }
 
 pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Settings>) {
-    jobs.spawn_periodic_leased(
+    let interval = Duration::from_secs(10);
+    let mut next_scan = tokio::time::Instant::now();
+    jobs.register_delivery_with_delay(
         settings.job_name(JOB),
-        PeriodicCfg::every(Duration::from_secs(10)).with_error_backoff(Duration::from_secs(30)),
+        PeriodicCfg::every(interval)
+            .with_wake(alerts::WAKE)
+            .with_error_backoff(Duration::from_secs(30)),
         move |ctx: JobContext| {
             let (pool, http, s) = (pool.clone(), http.clone(), settings.clone());
+            // A financial alert may advance intake and dispatch. Keep the
+            // remote chain scans on their own deadline even under a burst.
+            let now = tokio::time::Instant::now();
+            let scan = now >= next_scan;
+            if scan {
+                next_scan = now + interval;
+            }
+            let deadline = next_scan;
             async move {
-                let sent = run_pass(&pool, &s, &http).await?;
+                let sent = run_pass(&pool, &s, &http, scan).await?;
                 ctx.progress(format!("Shop activity batches {sent}, live {}", s.live));
-                Ok(())
+                Ok(if scan {
+                    interval
+                } else {
+                    deadline.saturating_duration_since(tokio::time::Instant::now())
+                })
             }
         },
     );

@@ -541,9 +541,6 @@ impl Cache {
     }
 
     async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
         let revision: i64 = tokio::time::timeout(
             Duration::from_secs(5),
             sqlx::query_scalar(
@@ -559,6 +556,9 @@ impl Cache {
 }
 
 pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
+    if !state.catalog_cache.enabled() {
+        return;
+    }
     let state = state.clone();
     jobs.spawn_periodic(
         "catalogue-picks-reload",

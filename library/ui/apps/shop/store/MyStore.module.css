@@ -228,62 +228,6 @@
   text-align: right;
 }
 
-.rangeWrap {
-  position: relative;
-  z-index: 1;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.rangeTrigger {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
-  min-height: 40px;
-  max-width: 100%;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-black-20);
-  color: var(--dcl-neutrals-snow);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.rangeTrigger > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rangeTrigger:hover {
-  background: rgba(0, 0, 0, 0.32);
-}
-
-.rangeTrigger[aria-expanded='true'] {
-  background: var(--dcl-neutrals-snow);
-  color: var(--dcl-neutrals-shadow);
-}
-
-.rangeTrigger:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
-}
-
-.chevron {
-  flex: none;
-  transition: transform 0.2s ease;
-}
-
-[aria-expanded='true'] > .chevron {
-  transform: rotate(180deg);
-}
-
 /* ---- Tiles ---- */
 
 .tiles {
@@ -1698,7 +1642,6 @@ a.saleItem:focus-visible .saleName {
 
 @media (prefers-reduced-motion: reduce) {
   .segment,
-  .chevron,
   .toggle > svg,
   .frame,
   .sortArrow {

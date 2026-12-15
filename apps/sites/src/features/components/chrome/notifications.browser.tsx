@@ -39,12 +39,11 @@ const figmaRows = [1, 2, 3].map((n) => ({
 
 // Every Credits notification dcl-one writes, with the metadata the backend stores (`#credits`), drawn the way
 // SitesTopBar maps a notification to a row.
-const CREDITS_ICON = "https://assets-cdn.decentraland.org/credits/notification-icon.png";
 const creditsRows = (
   [
-    ["credits_on_demand_granted", { creditsGranted: 10, image: CREDITS_ICON, title: "Credits added to your account", description: "You received 10 Credits. They never expire: spend them in the Shop." }],
-    ["credits_on_demand_granted", { creditsGranted: 100, studioName: "Pixel Forge", image: CREDITS_ICON, title: "A gift from Pixel Forge", description: "Pixel Forge gifted you 100 Credits. They never expire: spend them in the Shop." }],
-    ["credits_goal_completed", { goalId: "take-photo", creditsObtained: 40, image: CREDITS_ICON, title: "Weekly Goal Completed!", description: "Claim your Credits to unlock them" }],
+    ["credits_on_demand_granted", { creditsGranted: 10, title: "Credits added to your account", description: "You received 10 Credits. They never expire: spend them in the Shop." }],
+    ["credits_on_demand_granted", { creditsGranted: 100, studioName: "Pixel Forge", title: "A gift from Pixel Forge", description: "Pixel Forge gifted you 100 Credits. They never expire: spend them in the Shop." }],
+    ["credits_goal_completed", { goalId: "take-photo", creditsObtained: 40, title: "Weekly Goal Completed!", description: "Claim your Credits to unlock them" }],
     ["credits_reminder_do_not_miss_out", {}],
     ["credits_reminder_complete_goals", {}],
     ["credits_reminder_claim_credits", {}],
