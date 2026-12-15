@@ -992,7 +992,7 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title:
-          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, the field and the multi-line one at the Dropdown control's size, and a bare multi-line one, whose box is its host's",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -1040,6 +1040,15 @@ export const formEntries: GalleryEntry[] = [
               resize="none"
               label="About me"
               placeholder="Write about you"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              multiline
+              variant="bare"
+              resize="none"
+              rows={2}
+              label="New announcement"
+              placeholder="Any Announcement to share with your Community?"
             />
           </div>
         )
