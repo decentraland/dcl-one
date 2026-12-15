@@ -852,6 +852,10 @@ fn api_routes() -> Router<SharedState> {
         // A malformed granted path would otherwise fall to the content
         // router's 404, outside this router's private headers.
         .route(
+            "/v1/storage/preview/{grant}/",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
             "/v1/storage/preview/{grant}",
             get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
         )
@@ -875,11 +879,14 @@ fn finish(routes: Router<SharedState>, state: SharedState) -> Router {
             state.clone(),
             limits::per_source,
         ))
+        .with_state(state);
+    // Outermost, so the writes guard's and the CORS layer's own answers keep
+    // the granted route's private headers too.
+    writes::guard(router, writes_enabled)
+        .layer(cors)
         .layer(axum::middleware::from_fn(
             handlers::storage::granted_headers,
         ))
-        .with_state(state);
-    writes::guard(router, writes_enabled).layer(cors)
 }
 
 /// The whole builder surface, for the `/builder-api` nest: the API routes

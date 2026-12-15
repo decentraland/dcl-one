@@ -819,12 +819,18 @@ impl Op {
             ("GET", "/v1/storage/contents/{hash}/exists") => Op::StorageExists,
             ("GET", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedGet,
             ("HEAD", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedHead,
-            ("GET", "/v1/storage/preview/{grant}" | "/v1/storage/preview/{grant}/{*rest}") => {
-                Op::GrantedStrayGet
-            }
-            ("HEAD", "/v1/storage/preview/{grant}" | "/v1/storage/preview/{grant}/{*rest}") => {
-                Op::GrantedStrayHead
-            }
+            (
+                "GET",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayGet,
+            (
+                "HEAD",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayHead,
             ("POST", "/v1/newsletter") => Op::Newsletter,
             ("GET", "/v1/drafts/collections") => Op::DraftCollections,
             ("GET", "/v1/drafts/items") => Op::DraftItems,

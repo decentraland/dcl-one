@@ -2186,6 +2186,7 @@ async fn a_rejected_path_or_a_spent_source_budget_still_answers_privately() {
     for mount in MOUNTS {
         for path in [
             "v1.e30.AAAA/contents/abc/",
+            "v1.e30.AAAA/",
             "v1.e30.AAAA",
             "v1.e30.AAAA/other/abc",
         ] {

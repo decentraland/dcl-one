@@ -92,8 +92,9 @@ every asset read would spread identity handling across the asset pipeline.
 - **Answers.** A grant that doesn't verify answers 401 `Invalid grant`, and a
   verified one past its expiry 401 `Expired grant`, before anything about the
   hash is read. A delegation that has expired makes the grant invalid, not
-  expired, since a new grant from the same delegation would fail too. Every
-  other refusal is the file routes' one 404. Every answer on the granted route
+  expired, since a new grant from the same delegation would fail too. A grant
+  or hash segment that doesn't percent-decode answers 400, as on the file
+  routes; every other refusal is the file routes' one 404. Every answer on the granted route
   is `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`,
   and a served file keeps the file routes' type, `nosniff` and sandbox
   headers. Signature headers on that route are ignored: the grant alone names

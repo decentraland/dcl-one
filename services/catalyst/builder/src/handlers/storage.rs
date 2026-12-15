@@ -72,12 +72,13 @@ fn detect_content_type(first_bytes: &[u8]) -> &'static str {
 }
 
 /// The one refusal of both routes, for a private file as for an absent one.
-pub async fn granted_not_found() -> Response {
-    refused()
-}
-
 fn refused() -> Response {
     (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, NO_STORE)]).into_response()
+}
+
+/// A granted path no file route matches.
+pub async fn granted_not_found() -> Response {
+    refused()
 }
 
 /// `GET` and `HEAD /v1/storage/contents/:hash`: a file [`access::read_file`]
