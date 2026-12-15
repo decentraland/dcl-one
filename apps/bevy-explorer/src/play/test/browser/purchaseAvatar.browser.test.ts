@@ -499,13 +499,13 @@ describe("the purchase dialog's message steps", () => {
   /** Shows a step and waits for its title. */
   const step = async (view: object, title: string) => {
     await evaluate(`window.showStep(${JSON.stringify(view)})`);
-    await until(`document.querySelector('[role=dialog] h2')?.textContent === ${JSON.stringify(title)}`);
+    await until(`document.querySelector('[data-shell-dialog-layers] [role=group] h2')?.textContent === ${JSON.stringify(title)}`);
   };
 
   it("gives Confirm in your wallet's CANCEL and its loading button equal halves of the row, as any two buttons", async () => {
     await step({ step: "wallet", close: "Cancel" }, "Confirm in your wallet");
     const at = await evaluate<{ cancel: number; waiting: number; row: number }>(`(() => {
-      const actions = document.querySelector('[role=dialog] [data-dialog-actions]');
+      const actions = document.querySelector('[data-shell-dialog-layers] [role=group] [data-dialog-actions]');
       const w = (el) => el.getBoundingClientRect().width;
       return {
         cancel: w([...actions.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')),
@@ -521,7 +521,7 @@ describe("the purchase dialog's message steps", () => {
   it("draws Purchase in progress's and Sign in to buy's illustrations in the 60px slot above the title, where the design places them", async () => {
     const illustration = () =>
       evaluate<{ loaded: boolean; slot: [number, number]; at: [number, number, number, number] }>(`(() => {
-        const img = document.querySelector('[role=dialog] [aria-hidden=true] > img');
+        const img = document.querySelector('[data-shell-dialog-layers] [role=group] [aria-hidden=true] > img');
         const s = img.parentElement.getBoundingClientRect();
         const r = img.getBoundingClientRect();
         return { loaded: img.complete && img.naturalWidth > 0, slot: [s.width, s.height], at: [r.x - s.x, r.y - s.y, r.width, r.height] };
@@ -531,7 +531,7 @@ describe("the purchase dialog's message steps", () => {
       [{ step: "signIn" }, "Sign in to buy", [1, 0, 59, 61]],
     ] as const) {
       await step(view, title);
-      await until("document.querySelector('[role=dialog] [aria-hidden=true] > img')?.complete");
+      await until("document.querySelector('[data-shell-dialog-layers] [role=group] [aria-hidden=true] > img')?.complete");
       const drawn = await illustration();
       expect(drawn.loaded).toBe(true);
       expect(drawn.slot).toEqual([60, 60]);
