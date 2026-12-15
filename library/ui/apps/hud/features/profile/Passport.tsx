@@ -14,7 +14,7 @@ import { openNameEdit } from './NameEditModal'
 import { ProfilePassport, type PassportTab } from './ProfilePassport'
 import { PassportAvatar, playPassportEmote } from './PassportAvatar'
 import styles from './ProfilePassport.module.css'
-import type { Profile } from '@explorer-core/engine/protocol'
+import type { Friend, Profile } from '@explorer-core/engine/protocol'
 import { splitName, userColor } from '@explorer-core/lib/identity'
 import { hexToColor3 } from '@explorer-core/lib/color'
 import { confirmBlock, confirmUnblock, confirmUnfriend, reportUser } from '../friends/friendDialogs'
@@ -26,6 +26,15 @@ import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
 
 const AVATAR_WAIT_MS = 5000
+
+/** The dot before the passport's name. Your own passport is online: you are here. A friend's follows their status.
+ *  Nobody else's presence is known, so theirs has no dot. */
+export function passportPresence(friends: { list: readonly Friend[] }, address: string, isSelf: boolean): 'online' | 'away' | undefined {
+  if (isSelf) return 'online'
+  const a = address.toLowerCase()
+  const status = friends.list.find((f) => f.address.toLowerCase() === a)?.status
+  return status === 'online' || status === 'away' ? status : undefined
+}
 
 export function Passport({
   userId,
@@ -201,6 +210,7 @@ export function Passport({
           : undefined
       }
       relationship={relationshipOf(session.friends, userId)}
+      presence={passportPresence(session.friends, userId, isSelf)}
       blockedBy={session.friends.blockedBy.includes(a)}
       onAddFriend={() => openFriendRequest('send', friendUser)}
       onMessage={(a) => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { screen, act, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Passport, openPassport } from '../../features/profile/Passport'
+import { Passport, openPassport, passportPresence } from '../../features/profile/Passport'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeProfileState, fakeSession, renderSettled } from '../harness'
 import { receiveProfile, seedProfiles, setProfileRequester } from '../../features/session/profileStore'
@@ -56,7 +56,48 @@ describe('Passport container', () => {
       s.friends.mutuals = { '0xabc': [{ address: '0x1', name: 'Mojito' }, { address: '0x2', name: 'Sharknado' }] }
     })
     expect(s.friends.loadMutuals).toHaveBeenCalledWith('0xABC')
-    expect(screen.getByText('2 Mutual')).toBeTruthy()
+    expect(screen.getByText('2').parentElement).toHaveTextContent('2 Mutual')
+  })
+
+  it("shows a friend's presence, your own as online, and nobody else's", () => {
+    const friends = {
+      list: [
+        { address: '0xAAA', name: 'Ana', status: 'online' as const },
+        { address: '0xbbb', name: 'Bo', status: 'away' as const },
+        { address: '0xccc', name: 'Cy', status: 'offline' as const }
+      ]
+    }
+    expect(passportPresence(friends, '0xaaa', false)).toBe('online')
+    expect(passportPresence(friends, '0xBBB', false)).toBe('away')
+    expect(passportPresence(friends, '0xccc', false)).toBeUndefined()
+    expect(passportPresence(friends, '0xddd', false)).toBeUndefined()
+    expect(passportPresence(friends, '0xddd', true)).toBe('online')
+  })
+
+  it('draws the dot before the name of a friend whose presence the session knows', async () => {
+    receiveProfile('0xabc', RICH)
+    await renderWithSession(<Passport userId="0xABC" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.list = [{ address: '0xabc', name: 'Alice', status: 'away' }]
+    })
+    expect(screen.getByRole('img', { name: 'Away' })).toHaveAttribute('data-variant', 'name')
+  })
+
+  it('draws no dot for a player who is not a friend', async () => {
+    receiveProfile('0xabc', RICH)
+    await renderWithSession(<Passport userId="0xabc" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.list = [{ address: '0xother', name: 'Other', status: 'online' }]
+    })
+    expect(screen.queryByRole('img', { name: /^(Online|Away)$/ })).toBeNull()
+  })
+
+  it('draws the online dot on your own passport', async () => {
+    receiveProfile('0xme', { ...RICH, address: '0xme', name: 'Me' })
+    await renderWithSession(<Passport userId="0xme" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+    })
+    expect(screen.getByRole('img', { name: 'Online' })).toHaveAttribute('data-variant', 'name')
   })
 
   it('asks for no mutual friends on your own passport', async () => {
