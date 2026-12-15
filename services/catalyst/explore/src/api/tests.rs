@@ -1987,6 +1987,7 @@ async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
     let (status, empty) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
     assert_eq!((status, empty), (StatusCode::OK, json!({"data": []})));
 
+    // One control request verifies the origin spy before checking for no POI fetches.
     let control = node
         .state
         .http
@@ -2074,7 +2075,8 @@ async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
             .contains("empty list")
     );
 
-    let offline = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
+    let mut offline = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
+    offline.sources.lists.clear();
     let restarted = node_with_db(offline, db.pool.clone()).await;
     let (status, pois) = call_json(
         &router(restarted.state.clone()),

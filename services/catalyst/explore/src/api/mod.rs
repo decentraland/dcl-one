@@ -2,9 +2,9 @@
 //! the realm-provider about doc over this node's own sync status
 //! ([`realm_provider`]), the asset-bundle Registry gateway
 //! ([`registry`]), three mirrors with a local overlay and a persisted
-//! pass marker: dcl-lists ([`lists`]), the config denylist ([`denylist`])
-//! and the feature flags ([`feature_flags`]), and the tile grid behind the
-//! api.decentraland.org map routes, built from this node's own LAND and
+//! pass marker: banned names ([`lists`]), the config denylist ([`denylist`])
+//! and the feature flags ([`feature_flags`]), local POIs ([`lists`]), and the
+//! tile grid behind the api.decentraland.org map routes, built from this node's own LAND and
 //! marketplace indexes ([`map`]), plus the
 //! asset-bundle CDN as a bounded read-through cache of upstream's
 //! ([`ab_cdn`]), and the explorer statics the old gateway served beside

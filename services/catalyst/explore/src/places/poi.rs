@@ -269,7 +269,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        mirror(&pool, &["99,99"]).await;
+        mirror(&pool, &["11,11"]).await;
         for (id, pos) in [("visited", "11,11"), ("outside", "12,12")] {
             place(&pool, id, &[pos], json!({})).await;
         }
@@ -278,6 +278,16 @@ mod tests {
             .await
             .unwrap();
         let ids = vec!["visited".to_string()];
+        assert_eq!(
+            sync_after_derive(&pool, Some(&ids)).await.unwrap(),
+            SyncSummary::default()
+        );
+        assert_eq!(categories(&pool, "visited").await, ["poi"]);
+
+        // Hiding the only stored parcel leaves an empty effective list.
+        crate::api::lists::set_local(&pool, POIS, "11,11", false)
+            .await
+            .unwrap();
         assert_eq!(
             sync_after_derive(&pool, Some(&ids)).await.unwrap().removed,
             1
