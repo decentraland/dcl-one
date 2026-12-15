@@ -191,7 +191,7 @@ npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --j
 
 The `cpu.*` and `mem.*` metrics describe scene execution and JavaScript memory. Use `pod.*` for the whole scene server, including the engine and the process that runs it. None of these metrics reports the container memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
-Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. The `pod.*` gauges are sampled about every 30 seconds. Use `--step 60` or higher for `pod.*`. Calculation and collection run on separate schedules, so shorter buckets can skip or repeat a sample. The first CPU point needs two samples and may take a minute or more to appear. The rolling CPU average can include activity from before the selected time range. Short executions can end before any `pod.*` sample arrives. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can also cause gaps.
+Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. Use `--step 60` or higher for `pod.*`. The server calculates these gauges every 15 seconds and collects the latest result every 30 seconds. Shorter buckets can be empty when collection times vary. The first CPU point needs two samples and may take a minute or more to appear. The rolling CPU average can include activity from before the selected time range. Short executions can end before any `pod.*` sample arrives. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can also cause gaps.
 
 ## Retention and Limits
 
