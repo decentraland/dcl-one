@@ -35,6 +35,7 @@ struct Upstream {
     docs: Vec<Value>,
     chains: HashMap<String, Value>,
     blobs: HashMap<String, Vec<u8>>,
+    total_calls: usize,
     active_calls: usize,
     audit_calls: usize,
     content_calls: usize,
@@ -107,11 +108,21 @@ async fn start_fake() -> Fake {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = Router::new()
-        .route("/content/entities/active", post(fake_active))
-        .route("/content/audit/{type}/{id}", get(fake_audit))
-        .route("/content/contents/{hash}", get(fake_contents))
-        .with_state(state.clone());
+    let app =
+        Router::new()
+            .route("/content/entities/active", post(fake_active))
+            .route("/content/audit/{type}/{id}", get(fake_audit))
+            .route("/content/contents/{hash}", get(fake_contents))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                |State(f): State<FakeState>,
+                 request: Request<Body>,
+                 next: axum::middleware::Next| async move {
+                    f.upstream.lock().total_calls += 1;
+                    next.run(request).await
+                },
+            ))
+            .with_state(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Fake {
         state,
@@ -180,6 +191,10 @@ impl Fake {
 
     fn active_calls(&self) -> usize {
         self.state.upstream.lock().active_calls
+    }
+
+    fn total_calls(&self) -> usize {
+        self.state.upstream.lock().total_calls
     }
 
     fn audit_calls(&self) -> usize {
@@ -946,6 +961,7 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
         .build()
         .unwrap();
     for source in [&peer, &worlds] {
+        let before = source.total_calls();
         let response = http
             .get(format!(
                 "{}/contents/{}",
@@ -956,15 +972,15 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.bytes().await.unwrap().as_ref(), upstream_only.file);
+        let unrecognized = http
+            .get(format!("{}/probe", source.source))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unrecognized.status(), StatusCode::NOT_FOUND);
+        assert_eq!(source.total_calls(), before + 2);
     }
-    let calls = |source: &Fake| {
-        (
-            source.active_calls(),
-            source.audit_calls(),
-            source.content_calls(),
-        )
-    };
-    let observed = (calls(&peer), calls(&worlds));
+    let observed = (peer.total_calls(), worlds.total_calls());
     let config = crate::config::Config::parse_env_for_tests([
         ("DATABASE_URL", "postgres:///fixture"),
         ("READ_THROUGH_ENABLED", "false"),
@@ -1018,7 +1034,8 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
             HashSet::from([published.id.as_str(), selected.id.as_str()])
         );
 
-        for mount in ["/content", "/worlds-content-server"] {
+        let mounts = ["/content", "/worlds-content-server"];
+        for mount in mounts {
             for fixture in [&published, &selected, &upstream_only] {
                 let request = Request::get(format!("{mount}/contents/{}", fixture.file_hash))
                     .body(Body::empty())
@@ -1035,29 +1052,29 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
                 }
             }
         }
+        // This fixture's in-memory denial has to be reapplied after opening a new Storage.
         storage.denylist().add(&published.file_hash);
-        let denied = Request::get(format!("/content/contents/{}", published.file_hash))
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(
-            app.clone().oneshot(denied).await.unwrap().status(),
-            StatusCode::NOT_FOUND
-        );
-
+        let mut unavailable = vec![&published.file_hash];
         if restarted {
             // A broken seed still has an entity row. Its missing dependency is a failure
             // to prepare the node, even when the former peer could supply that file.
             storage.delete_strict(&selected.file_hash).await.unwrap();
-            let dependency = Request::get(format!("/content/contents/{}", selected.file_hash))
-                .body(Body::empty())
-                .unwrap();
-            assert_eq!(
-                app.oneshot(dependency).await.unwrap().status(),
-                StatusCode::NOT_FOUND
-            );
+            unavailable.push(&selected.file_hash);
+        }
+        for mount in mounts {
+            for hash in &unavailable {
+                let request = Request::get(format!("{mount}/contents/{hash}"))
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(
+                    app.clone().oneshot(request).await.unwrap().status(),
+                    StatusCode::NOT_FOUND,
+                    "{mount}/contents/{hash}"
+                );
+            }
         }
     }
-    assert_eq!((calls(&peer), calls(&worlds)), observed);
+    assert_eq!((peer.total_calls(), worlds.total_calls()), observed);
     assert_eq!(node.deployments(&upstream_only.id).await, 0);
 }
 
@@ -1188,6 +1205,18 @@ async fn read_through_is_off_by_default_and_needs_a_source() {
     };
 
     assert!(build(&[]).unwrap().is_none());
+    assert!(
+        build(&[
+            "--read-through-enabled",
+            "false",
+            "--sync-source",
+            "https://peer.example/content",
+            "--worlds-content-mirror-source",
+            "https://worlds.example",
+        ])
+        .unwrap()
+        .is_none()
+    );
     assert!(
         build(&["--read-through-enabled", "true", "--sync-source", ""]).is_err(),
         "on without a source is refused"
