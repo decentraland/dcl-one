@@ -105,6 +105,7 @@ fn frequency(distance_squared: f32) -> u8 {
 }
 
 impl PoseCadence {
+    #[cfg(any(feature = "explorer", test))]
     pub(super) fn new(bones: Vec<Entity>) -> Self {
         Self {
             bones,
