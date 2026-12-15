@@ -328,7 +328,7 @@ describe("the success screen's Try in world", () => {
       await open("labels=complete&n=1");
       const got = await page.evaluate<{ offset: number; inside: boolean; icon: number; gap: number }>(`(() => {
         const button = document.querySelector("[data-testid=long]");
-        const label = button.querySelector("[data-button-label]").getBoundingClientRect();
+        const label = button.querySelector("span").getBoundingClientRect();
         const icon = button.querySelector("svg").getBoundingClientRect();
         const box = button.getBoundingClientRect();
         const mid = (r) => r.top + r.height / 2;

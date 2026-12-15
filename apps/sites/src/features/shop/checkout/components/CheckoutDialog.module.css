@@ -94,6 +94,13 @@
   block-size: 100%;
   border-radius: var(--dcl-radius-lg);
 }
+/* The units past one: never cut, whatever the name's length. */
+.qty {
+  flex: none;
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
+  color: var(--dcl-text-secondary-on-brand);
+}
 .nameRow {
   display: flex;
   gap: 8px;
@@ -244,10 +251,6 @@
   flex-direction: column;
   align-items: center;
   gap: var(--dcl-space-24);
-}
-/* Figma `jump-in-button`: a 20px icon 8px after the label, where the button's own lg icon is 1.25em of its text. */
-.iconLink {
-  --button-icon-size: 20px;
 }
 /* Figma `purchased-items`: 148px item-cards 12px apart, centred and wrapping; on a narrow phone two to a row share the
    width. */

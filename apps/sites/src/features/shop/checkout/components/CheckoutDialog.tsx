@@ -149,6 +149,11 @@ export function DialogShell(props: {
   status?: string;
   children: ReactNode;
 }) {
+  // The status region mounts empty and takes its text after: a region inserted with its text already in it (the shell
+  // coming back from a wallet approval, the cart's dialog opening on a running purchase) is not read out.
+  const { status } = props;
+  const [said, setSaid] = useState("");
+  useEffect(() => setSaid(status ?? ""), [status]);
   // The dialog element, read from the content: `Modal` keeps its own ref. It is the first focus, and where a lost focus
   // comes back to.
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -205,7 +210,7 @@ export function DialogShell(props: {
       <div ref={setContent} className={styles.content} data-tall={props.tall || undefined} data-phase={props.phase} data-method={props.method || undefined}>
         {props.status !== undefined ? (
           <p className={styles.sr} role="status" aria-atomic="true" data-testid={`${props.testId}-status`}>
-            {props.status}
+            {said}
           </p>
         ) : null}
         {props.children}
@@ -558,13 +563,10 @@ export function DialogButton({ variant, full, children, ...rest }: { variant: Va
   );
 }
 
-/**
- * A link drawn as a dialog button (Try in world, Go to backpack, the transaction); `trailingIcon`, a decorative icon
- * after its label in the button's own icon slot, sized and aligned by the button.
- */
-export function DialogLinkButton({ variant, href, children, trailingIcon, ...rest }: { variant: Variant; href: string; children: Label; trailingIcon?: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
+/** A link drawn as a dialog button (Go to backpack, the transaction). */
+export function DialogLinkButton({ variant, href, children, ...rest }: { variant: Variant; href: string; children: Label } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
   return (
-    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]} trailingIcon={trailingIcon} className={trailingIcon ? styles.iconLink : undefined}>
+    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]}>
       {children}
     </Button>
   );

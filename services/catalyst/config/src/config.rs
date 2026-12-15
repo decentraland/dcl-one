@@ -18,6 +18,36 @@ pub use crate::{
     worlds::{WorldsConfig, WorldsContentConfig, WorldsFedConfig},
 };
 
+// Groups containing secret slots can be formatted independently of Config.
+// Keep their values out of both compact and pretty diagnostics.
+macro_rules! opaque_debug {
+    ($($group:ty),+ $(,)?) => {
+        $(
+            impl std::fmt::Debug for $group {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.debug_struct(stringify!($group)).finish_non_exhaustive()
+                }
+            }
+        )+
+    };
+}
+
+opaque_debug!(
+    AdminConfig,
+    ContentConfig,
+    CreateConfig,
+    EconomyConfig,
+    ExploreConfig,
+    MarketplaceConfig,
+    NodeConfig,
+    PriceConfig,
+    RoomAuthorityConfig,
+    RpcConfig,
+    ValidatorConfig,
+    WorldsConfig,
+    WritesConfig,
+);
+
 /// One 300 s poll, CoinGecko's ~90 s `source_updated_at` lag and one missed
 /// poll (`Config::price_staleness_warning`).
 pub const DEFAULT_MANA_PRICE_MAX_STALENESS_SECS: i64 = 900;
@@ -990,6 +1020,31 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn debug_omits_secret_values_from_config_and_its_groups() {
+        let secret = "diagnostic-canary";
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///diagnostic-canary"),
+            ("MAGIC_SECRET_KEY", secret),
+            ("CATALYRST_CONTENT_ADMIN_TOKEN", secret),
+            ("SCENE_HOST_ADMIN_TOKEN", secret),
+        ])
+        .unwrap();
+        assert_eq!(
+            config.worlds.scene_host_admin_token.as_deref(),
+            Some(secret)
+        );
+        for group in [
+            &config as &dyn std::fmt::Debug,
+            &config.node,
+            &config.writes,
+            &config.worlds,
+        ] {
+            assert!(!format!("{group:?}").contains(secret));
+            assert!(!format!("{group:#?}").contains(secret));
+        }
     }
 
     #[test]
