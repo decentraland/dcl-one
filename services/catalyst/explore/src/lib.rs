@@ -757,7 +757,7 @@ impl ExploreState {
                     };
                     if out.adopted {
                         ctx.progress(
-                            "adopted: the mirror writes nothing; unset EVENTS_MIRROR_UPSTREAM",
+                            "adopted: the mirror writes nothing; set EVENTS_MIRROR_UPSTREAM=false",
                         );
                         return Ok(interval);
                     }

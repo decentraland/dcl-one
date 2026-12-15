@@ -2396,6 +2396,17 @@ current rows alone do not establish their origin. The notification import needs
 a full restart from retained source history to repair older missing event keys.
 Missing source notice identities likewise require earlier export evidence.
 
+The Events subscription import stages the full browser endpoint set in one
+transaction (a few subscriptions per wallet, low thousands overall). Its
+`dcl_migration.event_subscription_loaded` receipt holds SHA-256 hashes of the
+endpoint and the imported target row, including its creation time. The endpoint
+hash is the primary key for membership checks. This keeps push credentials out
+of the receipt. The import refreshes or removes only rows matching both hashes.
+Missing target rows with a receipt stay deleted while the source lists them.
+A source removal retires the receipt in the same transaction as reconciliation.
+Keep subscription writes disabled during the import. The source has no version
+for ordering concurrent changes or identifying identical re-subscriptions.
+
 Event authoring distinguishes generated posters from explicit images and clears
 inside the existing event document. Generated images may follow location
 changes; an explicit clear must survive later edits. Missing profile or place
