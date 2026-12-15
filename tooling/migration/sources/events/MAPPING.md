@@ -17,7 +17,8 @@ for a local event. A local event this node has edited since (an
 
 With `EVENTS_MIRROR_UPSTREAM` still set after the import, the mirror keeps
 adding events created upstream later as `'upstream'` rows; the next
-`run events --since last` converts them. Unset it at cutover.
+`run events --since last` converts them. Set `EVENTS_MIRROR_UPSTREAM=false` at cutover. Omitting it under
+`NODE_POSTURE=mirror` restores the upstream.
 
 ## Steps
 
