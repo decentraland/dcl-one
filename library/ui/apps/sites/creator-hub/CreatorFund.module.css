@@ -161,6 +161,8 @@
   color: inherit;
 }
 .homeLogo {
+  width: 56px;
+  height: 56px;
   flex-shrink: 0;
 }
 .awarded {

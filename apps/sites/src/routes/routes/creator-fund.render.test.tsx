@@ -99,6 +99,13 @@ describe("/creator-fund", () => {
         .getByRole("link", { name: "creatorfund@decentraland.org" })
         .getAttribute("href"),
     ).toBe("mailto:creatorfund@decentraland.org");
+    for (const platform of ["Android", "iOS", "Windows", "Mac"]) {
+      expect(
+        within(main.getByRole("link", { name: platform })).getByRole("img", {
+          name: platform,
+        }),
+      ).toBeTruthy();
+    }
     const android = new URL(
       main.getByRole("link", { name: "Android" }).getAttribute("href")!,
     );

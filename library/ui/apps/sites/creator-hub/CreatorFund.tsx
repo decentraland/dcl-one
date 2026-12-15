@@ -1,5 +1,6 @@
 import { AnimatedBackground } from '../../../components/AnimatedBackground/AnimatedBackground'
 import { Button } from '../../../components/Button/Button'
+import { ButtonDownload } from '../../../components/ButtonDownload/ButtonDownload'
 import { DclLogo } from '../../../components/DclLogo/DclLogo'
 import { NavBar, type NavBarSection } from '../../../components/NavBar/NavBar'
 import { Tag } from '../../../components/Tag/Tag'
@@ -167,25 +168,27 @@ export function CreatorFund({
               <ul className={styles.platforms} aria-label="Download Decentraland">
                 {(
                   [
-                    ['Android', googlePlayHref],
+                    ['Android', googlePlayHref, 'google-play'],
                     [
                       'iOS',
-                      'https://apps.apple.com/app/apple-store/id6478403840?pt=126284288&ct=Decentraland%20Home%20iOS&mt=8'
+                      'https://apps.apple.com/app/apple-store/id6478403840?pt=126284288&ct=Decentraland%20Home%20iOS&mt=8',
+                      'apple'
                     ],
-                    ['Windows', '/download'],
-                    ['Mac', '/download']
+                    ['Windows', '/download', 'windows'],
+                    ['Mac', '/download', 'apple']
                   ] as const
-                ).map(([name, href]) => (
+                ).map(([name, href, platform]) => (
                   <li key={name}>
-                    <Button
+                    <ButtonDownload
                       href={href}
-                      variant="outline"
                       size="sm"
+                      platform={platform}
+                      label={name}
+                      platformLabel={name}
+                      aria-label={name}
                       target="_blank"
                       rel="noopener noreferrer"
-                    >
-                      {name}
-                    </Button>
+                    />
                   </li>
                 ))}
               </ul>
