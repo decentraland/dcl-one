@@ -39,9 +39,10 @@ export type BoundSign = (from: string, typedData: unknown, intent: ConfirmedInte
 
 /**
  * Sends `tx`, the purchase's `step`, against `intent` and answers its hash; the sender checks both again before it signs.
- * A hash answered means the transaction may be on its way: the wrapper never asks for the same step twice.
+ * `live` is the confirmation, which the sender reads again once the wallet has signed, before anything is broadcast. A
+ * hash answered means the transaction may be on its way: the wrapper never asks for the same step twice.
  */
-export type BoundSend = (tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep) => Promise<string>;
+export type BoundSend = (tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep, live: () => boolean) => Promise<string>;
 
 /** A refusal before the wallet: EIP-1193's 4100 (unauthorized), so the flows report it as a failure, not a decline. */
 export class IntentRefusedError extends Error {
@@ -225,5 +226,5 @@ async function sendStep(provider: object, intent: ConfirmedIntent<EthereumPurcha
   used.add(step);
   spentSteps.set(intent, used);
   if (used.size >= stepsOf(intent).length) spent.add(intent);
-  return bound.send(tx, intent, step);
+  return bound.send(tx, intent, step, live);
 }

@@ -31,9 +31,22 @@ export type SendRecord = {
   settledAt?: number;
 };
 
+/** An account's records. An unreadable history is never an empty one: what a send is decided on is read whole or not at all. */
 export interface RecordStore {
+  /** Every record, or a throw when the history, or anything in it, can't be read. */
   read(account: string): SendRecord[];
+  /** The records that can be read, for a screen to show. Never what a send is decided on. */
+  show(account: string): SendRecord[];
+  /** Keeps `records`, or throws. */
   write(account: string, records: readonly SendRecord[]): void;
+}
+
+/** What is kept can't be read: the storage is blocked or missing, or holds something that is no list of records. */
+export class RecordsUnreadableError extends Error {
+  override name = "RecordsUnreadableError";
+  constructor() {
+    super("This browser can't read what it kept of this account's purchases.");
+  }
 }
 
 /** Records older than this, counted from how they ended once known, are dropped: they no longer matter to any screen. */
@@ -44,6 +57,11 @@ const HASH = /^0x[0-9a-f]{64}$/;
 const DECIMAL = /^\d+$/;
 const OUTCOMES: ReadonlySet<string> = new Set<RecordOutcome>(["success", "reverted", "dropped", "refused"]);
 
+/**
+ * The v1 shape is frozen: an entry this can't read stops the account's sends in this browser, so a build that asked more
+ * of a record would lock out everyone who has an older one. A new field is optional, or goes under a new key whose
+ * reader still reads this one.
+ */
 function isRecord(value: unknown): value is SendRecord {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
@@ -66,30 +84,57 @@ function isRecord(value: unknown): value is SendRecord {
   );
 }
 
-/** Keeps what reads as a record and is younger than the TTL; anything else in the key is dropped, never trusted. */
+const young = (record: { sentAt: number; settledAt?: number }, now: number): boolean => now - (record.settledAt ?? record.sentAt) < RECORD_TTL_MS;
+
+/**
+ * The records younger than the TTL in what was kept. Something that doesn't read as one could be a step still on its
+ * way, so it makes the whole unreadable, unless it is old enough to be dropped anyway.
+ */
 export function liveRecords(raw: unknown, now: number): SendRecord[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((r): r is SendRecord => isRecord(r) && now - (r.settledAt ?? r.sentAt) < RECORD_TTL_MS);
+  if (!Array.isArray(raw)) throw new RecordsUnreadableError();
+  return raw.filter((r): r is SendRecord => {
+    if (isRecord(r)) return young(r, now);
+    const times = [(r as Partial<SendRecord> | null)?.sentAt, (r as Partial<SendRecord> | null)?.settledAt].filter((t) => t !== undefined);
+    if (times.length > 0 && times.every((t) => typeof t === "number" && now - t >= RECORD_TTL_MS)) return false;
+    throw new RecordsUnreadableError();
+  });
 }
 
-/** The browser's store. A storage that can't be read or written reads as empty and writes nothing. */
+/** The browser's store. Only a key that isn't there is an empty history. */
 export function localRecordStore(now: () => number = Date.now): RecordStore {
+  const storage = (): Storage => {
+    const found = globalThis.localStorage as Storage | undefined;
+    if (!found) throw new RecordsUnreadableError();
+    return found;
+  };
   return {
     read(account) {
+      const raw = storage().getItem(key(account));
+      if (raw === null) return [];
+      let kept: unknown;
       try {
-        const raw = globalThis.localStorage?.getItem(key(account));
-        return raw ? liveRecords(JSON.parse(raw), now()) : [];
+        kept = JSON.parse(raw);
+      } catch {
+        throw new RecordsUnreadableError();
+      }
+      return liveRecords(kept, now());
+    },
+    show(account) {
+      try {
+        const kept: unknown = JSON.parse(storage().getItem(key(account)) ?? "[]");
+        return Array.isArray(kept) ? kept.filter((r): r is SendRecord => isRecord(r) && young(r, now())) : [];
       } catch {
         return [];
       }
     },
     write(account, records) {
-      try {
-        globalThis.localStorage?.setItem(key(account), JSON.stringify(liveRecords(records, now())));
-      } catch {
-        // A full or blocked storage keeps nothing; the sender then refuses to sign, since a record must exist first.
-        throw new Error("This browser can't keep a record of the purchase, so nothing was sent.");
-      }
+      // One that wouldn't read back would lock the account out, so it is never written.
+      if (!records.every(isRecord)) throw new RecordsUnreadableError();
+      const text = JSON.stringify(records.filter((r) => young(r, now())));
+      const kept = storage();
+      kept.setItem(key(account), text);
+      // A storage that takes a write and keeps nothing is no record: the sender signs only over one that is there.
+      if (kept.getItem(key(account)) !== text) throw new Error("This browser can't keep a record of the purchase, so nothing was sent.");
     },
   };
 }

@@ -22,9 +22,9 @@ import SitesTopBar from "@/features/components/chrome/SitesTopBar";
 const noSubscription = () => () => {};
 
 // The web Shop's in-app wallet sends an email account's confirmed purchases on Ethereum; the code loads on the first send.
-const shopEthereumSend: EthereumSend = async (account, tx, intent, step) => {
+const shopEthereumSend: EthereumSend = async (account, tx, intent, step, live) => {
   const { defaultEthereumSend } = await import("@/features/shop/market/ethereum/defaultSender");
-  return defaultEthereumSend(account, tx, intent, step);
+  return defaultEthereumSend(account, tx, intent, step, live);
 };
 
 /** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */

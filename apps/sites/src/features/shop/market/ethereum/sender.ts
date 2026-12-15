@@ -1,7 +1,8 @@
 // The in-app wallet's bound sender (`@shop/market/lib/intentProvider`'s `registerBoundSender`): how one step of an email
 // account's Ethereum purchase, already checked against the confirmed intent, is sent. Holding the account's send lock
 // (`lock.ts`), with a deadline on everything it waits for, it:
-//  1. reads the capability again (the switch, and this browser's in-app session for the account);
+//  1. checks that the confirmation is still live (the account didn't sign out or change) and reads the capability again
+//     (the switch, and this browser's in-app session for the account): waiting for the lock can take a while;
 //  2. checks the step against the intent again, on this build's chain and clock;
 //  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
 //     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
@@ -11,16 +12,19 @@
 //     signs nothing), after checking, before the first step, that the venue would still sell; its gas must fit the step's;
 //  5. builds the whole type-2 transaction at the account's next nonce, never past a step of its own that the node doesn't
 //     know, signs it through the in-app wallet, and parses the signed bytes back: they must be exactly that transaction,
-//     from the account, or nothing is broadcast;
+//     from the account, or nothing is broadcast. Signing can take a while too: 1 and 2 are checked again after it, and the
+//     signature is dropped when one no longer holds;
 //  6. writes the record (hash, nonce, most fee, time), then broadcasts. Only a pool's definitive refusal means nothing
 //     was sent (the record is marked refused); "already known", or any answer it can't be sure of, counts as sent and
 //     is watched by hash and nonce.
-// Every refusal is a `SendRefusedError` with a typed reason, and a cause only on positive evidence.
+// Every refusal is a `SendRefusedError` with a typed reason, and a cause only on positive evidence; a confirmation that
+// ended is a `ReviewEndedError`. Records that can't be read or kept refuse the step: they are what keeps it sent once.
 import { keccak256, parseTransaction, recoverTransactionAddress, type Hex } from "viem";
 
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { approveCallData, checkSendIntent, resetCallData, stepsOf, venueCallData, venueContract, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
 import { broadcast, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, type BroadcastOutcome, type Sleep } from "./chain";
 import { withDeadline } from "./deadline";
@@ -109,25 +113,33 @@ export async function signedExactly(raw: Hex, tx: { chainId: number; nonce: numb
   }
 }
 
-/** Sends `step` of the confirmed `intent` for `account`; answers its hash once it may be on its way. */
+/**
+ * Sends `step` of the confirmed `intent` for `account`; answers its hash once it may be on its way. `live` is the
+ * confirmation: false once the account signed out or changed.
+ */
 export function createEthereumSender(deps: SenderDeps) {
-  return async function send(account: string, tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep): Promise<Hex> {
+  return async function send(account: string, tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep, live: () => boolean): Promise<Hex> {
     const self = account.toLowerCase();
     return deps.lock(self, async () => {
-      if (!deps.capable(self)) throw new SendRefusedError("capability");
       const chainId = deps.buildChainId();
-      const now = deps.now();
-      // The wrapper checked the step; checked again here, by the sender, against its own chain and clock, as the step after
-      // the ones before it, whose mined receipts are required below.
       const order = stepsOf(intent);
       const before = order.slice(0, order.indexOf(step));
-      try {
-        if (!order.includes(step)) throw new Error("not a step of this intent");
-        checkSendIntent(intent, tx, new Set<SendStep>(before), chainId, now);
-      } catch {
-        throw new SendRefusedError("intent");
-      }
-      if (tx.from !== self || intent.account !== self) throw new SendRefusedError("intent");
+      // Asked before anything is read, and again once the wallet has signed: the lock and the signature both take a while.
+      const stillAllowed = () => {
+        if (!live()) throw new ReviewEndedError();
+        if (!deps.capable(self)) throw new SendRefusedError("capability");
+        // The wrapper checked the step; checked here, by the sender, against its own chain and clock, as the step after
+        // the ones before it, whose mined receipts are required below.
+        const now = deps.now();
+        try {
+          if (!order.includes(step) || tx.from !== self || intent.account !== self) throw new Error("not a step of this intent");
+          checkSendIntent(intent, tx, new Set<SendStep>(before), chainId, now);
+        } catch {
+          throw new SendRefusedError("intent", expired(intent, now) ? "listing-ended" : null);
+        }
+      };
+      stillAllowed();
+      const now = deps.now();
 
       const purchase = intentPurchaseKey(intent);
       const attempt = attemptOf(intent);
@@ -174,6 +186,8 @@ export function createEthereumSender(deps: SenderDeps) {
         throw new SendRefusedError("signer");
       }
       if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");
+      // From here to the broadcast nothing is waited for.
+      stillAllowed();
 
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
@@ -202,6 +216,9 @@ export function createEthereumSender(deps: SenderDeps) {
     });
   };
 }
+
+/** Whether the intent's signed trade has run out by `now`: the one part of an intent that stops holding on its own. */
+const expired = ({ venue }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && venue.trade.checks.expiration <= BigInt(Math.floor(now / 1000));
 
 /** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
 async function readable<T>(read: () => Promise<T>): Promise<T> {
@@ -238,10 +255,20 @@ async function nextNonce(account: string, chainId: EthereumChainId, all: readonl
   return nonce;
 }
 
-/** The account's records with every unresolved one read again; what changed is written back. */
+/** The account's records with every unresolved one read again; what changed is written back. Kept nowhere, none is sent. */
 async function refreshed(account: string, chainId: EthereumChainId, deps: Pick<SenderDeps, "now" | "records">): Promise<readonly SendRecord[]> {
-  const records = deps.records.read(account);
+  let records: SendRecord[];
+  try {
+    records = deps.records.read(account);
+  } catch {
+    throw new SendRefusedError("storage");
+  }
   const next = await resolveRecords(chainId, account, records, deps.now());
-  if (next !== records) deps.records.write(account, next);
+  if (next === records) return next;
+  try {
+    deps.records.write(account, next);
+  } catch {
+    throw new SendRefusedError("storage");
+  }
   return next;
 }

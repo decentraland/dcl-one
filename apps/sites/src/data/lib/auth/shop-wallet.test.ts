@@ -132,8 +132,9 @@ describe("the in-app wallet's Ethereum purchases", () => {
     const send = vi.fn(async () => `0x${"ab".repeat(32)}`);
     const provider = managedShopProvider(ACCOUNT, vi.fn(), vi.fn(), send);
     const intent = intentFor(ACCOUNT);
-    await expect(intentProvider(provider, confirmIntent(intent), () => true).request(approveRequest(intent))).resolves.toBe(`0x${"ab".repeat(32)}`);
-    expect(send).toHaveBeenCalledWith(ACCOUNT, expect.objectContaining({ to: mana }), expect.objectContaining({ kind: "ethereumPurchase" }), "approve");
+    const live = () => true;
+    await expect(intentProvider(provider, confirmIntent(intent), live).request(approveRequest(intent))).resolves.toBe(`0x${"ab".repeat(32)}`);
+    expect(send).toHaveBeenCalledWith(ACCOUNT, expect.objectContaining({ to: mana }), expect.objectContaining({ kind: "ethereumPurchase" }), "approve", live);
   });
 
   it("should send nothing when its host handed it no sender (the in-world Shop, /play, the creators' pages)", async () => {

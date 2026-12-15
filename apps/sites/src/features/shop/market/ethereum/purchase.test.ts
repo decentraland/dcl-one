@@ -33,7 +33,7 @@ describe("an email account's Ethereum purchase", () => {
   function store(purchase: EthereumPurchase = NAME, wait?: (ms: number) => Promise<void>) {
     const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
     const provider = { request: async () => Promise.reject(new Error("plain request")) };
-    registerBoundSender(provider, (tx, intent, step) => send(signer.address, tx, intent, step), () => TEST_CHAIN);
+    registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
     return new EthereumPurchaseStore(purchase, {
       chainId: TEST_CHAIN,
       account: signer.address,

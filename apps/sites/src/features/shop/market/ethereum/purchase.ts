@@ -239,7 +239,7 @@ export class EthereumPurchaseStore {
   /** The head, no older than this purchase's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
-    return headAtLeast(chainId, minedFloor(records.read(account), this.key), sleep);
+    return headAtLeast(chainId, minedFloor(records.show(account), this.key), sleep);
   }
 
   private async makePlan(): Promise<{ kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "unknown"; funds: ShopEthereumFunds }> {
@@ -443,7 +443,7 @@ export class EthereumPurchaseStore {
     let looked = started;
     for (;;) {
       if (!mine()) return { kind: "stale" };
-      const all = records.read(account);
+      const all = records.show(account);
       const own = all.find((r) => r.hash === hash);
       // No longer kept, or settled meanwhile: another tab's send reads the account's records again too.
       if (!own) return { kind: "records" };
@@ -497,7 +497,7 @@ export class EthereumPurchaseStore {
    */
   private async fromRecords(mine: () => boolean): Promise<boolean> {
     const { account, chainId } = this.deps;
-    const kept = this.deps.records.read(account);
+    const kept = this.deps.records.show(account);
     if (!recordsOf(kept, this.key).some((r) => r.outcome !== "refused")) return false;
     const all = await resolveRecords(chainId, account, kept, this.deps.now()).catch(() => kept);
     if (all !== kept) await this.keep(all.filter((r, i) => r !== kept[i]));

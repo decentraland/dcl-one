@@ -121,6 +121,6 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
  * after a reload, before the hook has read any receipt. Null when there are none.
  */
 export function persistedEthereumSend(account: string, purchase: EthereumPurchase, chainId: EthereumChainId = landChainId() as EthereumChainId, records: RecordStore = localRecordStore()): SendRecord[] | null {
-  const mine = recordsOf(records.read(account), purchaseKey(purchase, chainId)).filter((r) => r.outcome !== "refused");
+  const mine = recordsOf(records.show(account), purchaseKey(purchase, chainId)).filter((r) => r.outcome !== "refused");
   return mine.length > 0 ? mine : null;
 }

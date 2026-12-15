@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RpcError } from "../lib/rpc";
 import { broadcastOutcome } from "./chain";
-import { liveRecords, localRecordStore, RECORD_TTL_MS, type SendRecord } from "./records";
+import { liveRecords, localRecordStore, RECORD_TTL_MS, RecordsUnreadableError, settleRecords, type SendRecord } from "./records";
 import { LOST_AFTER_MS, resolveRecords, standingOf } from "./resolve";
 import { fakeChain, installChain, TEST_CHAIN, type FakeChain } from "./testing";
 
@@ -150,26 +150,98 @@ describe("broadcastOutcome", () => {
 });
 
 describe("the send records", () => {
-  it("should keep only well-formed records younger than the TTL", () => {
-    const now = 10 * RECORD_TTL_MS;
-    const fresh = { ...record, sentAt: now - 1 };
-    const { attempt: _, ...unattempted } = fresh;
-    const bad = [{ ...record, sentAt: now - RECORD_TTL_MS }, { ...fresh, hash: "0x12" }, { ...fresh, outcome: "maybe" }, unattempted, { ...fresh, attempt: "" }, { ...fresh, outcome: "success", settledAt: now - 1 }, { ...fresh, outcome: "dropped" }, { ...fresh, block: "0x1" }, null];
+  const now = 10 * RECORD_TTL_MS;
+  const fresh: SendRecord = { ...record, sentAt: now - 1 };
+  const KEY = `dcl:shop:eth-sends:v1:${ACCOUNT}`;
+  const original = globalThis.localStorage;
+  const useStorage = (value: unknown) => Object.defineProperty(globalThis, "localStorage", { configurable: true, value });
+  /** A storage that works, over `data`. */
+  const working = (data: Map<string, string>) => ({ getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) });
+
+  afterEach(() => void useStorage(original));
+
+  it("should keep the records younger than the TTL, counted from how they ended once known", () => {
     // One sent before that and settled since is kept: how it ended is news to this browser.
     const settled = { ...record, sentAt: now - RECORD_TTL_MS, outcome: "success" as const, block: "1", settledAt: now - 1 };
-    expect(liveRecords([fresh, settled, ...bad], now)).toEqual([fresh, settled]);
+    expect(liveRecords([fresh, settled, { ...record, sentAt: now - RECORD_TTL_MS }], now)).toEqual([fresh, settled]);
   });
 
-  it("should refuse to go on when the browser can't keep a record", () => {
-    const original = globalThis.localStorage;
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: { getItem: () => null, setItem: () => { throw new Error("quota"); } },
-    });
-    try {
-      expect(() => localRecordStore(() => 2000).write(ACCOUNT, [record])).toThrow();
-    } finally {
-      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
+  const { attempt: _, ...unattempted } = fresh;
+  it.each([
+    ["a hash that is none", { ...fresh, hash: "0x12" }],
+    ["an unknown outcome", { ...fresh, outcome: "maybe" }],
+    ["no attempt", unattempted],
+    ["an empty attempt", { ...fresh, attempt: "" }],
+    ["a success without its block", { ...fresh, outcome: "success", settledAt: now - 1 }],
+    ["an outcome without when it was learned", { ...fresh, outcome: "dropped" }],
+    ["a block that is no number", { ...fresh, block: "0x1" }],
+    ["nothing", null],
+  ])("should not read past an entry with %s: it could be a step on its way", (_name, bad) => {
+    expect(() => liveRecords([fresh, bad], now)).toThrow(RecordsUnreadableError);
+  });
+
+  it("should leave out an entry it can't read once it is too old to matter", () => {
+    expect(liveRecords([fresh, { ...fresh, hash: "0x12", sentAt: now - RECORD_TTL_MS }], now)).toEqual([fresh]);
+  });
+
+  it("should read only a missing key as an empty history", () => {
+    const data = new Map<string, string>();
+    useStorage(working(data));
+    const store = localRecordStore(() => now);
+    expect(store.read(ACCOUNT)).toEqual([]);
+    store.write(ACCOUNT, [fresh]);
+    expect(store.read(ACCOUNT)).toEqual([fresh]);
+    for (const bad of ["{", "", "null", "{}", `"[]"`]) {
+      data.set(KEY, bad);
+      expect(() => store.read(ACCOUNT), bad).toThrow(RecordsUnreadableError);
+      expect(store.show(ACCOUNT)).toEqual([]);
+      expect(data.get(KEY)).toBe(bad);
+    }
+  });
+
+  it("should show the records it can read beside one it can't, and settle none of them", () => {
+    const held = JSON.stringify([fresh, { ...fresh, hash: "0x12" }]);
+    const data = new Map([[KEY, held]]);
+    useStorage(working(data));
+    const store = localRecordStore(() => now);
+    expect(store.show(ACCOUNT)).toEqual([fresh]);
+    expect(() => store.read(ACCOUNT)).toThrow(RecordsUnreadableError);
+    expect(() => settleRecords(store, ACCOUNT, [{ ...fresh, outcome: "dropped", settledAt: now }])).toThrow(RecordsUnreadableError);
+    expect(data.get(KEY)).toBe(held);
+  });
+
+  it("should never write a record it wouldn't read back", () => {
+    const data = new Map<string, string>();
+    useStorage(working(data));
+    expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, attempt: "" }])).toThrow(RecordsUnreadableError);
+    expect(data.size).toBe(0);
+  });
+
+  // As builds have written them, letter for letter. One that stops reading locks its account out of sending.
+  it.each([
+    ["on its way", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"8400000000000000","sentAt":1800000000000}`],
+    ["a success", `{"purchase":"1:legacy:0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:7","step":"approve","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"success","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
+    ["a revert", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"reverted","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
+    ["a dropped step", `{"purchase":"1:name:juanito","step":"reset","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"dropped","settledAt":1800000012000}`],
+    ["a refused step", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"refused"}`],
+  ])("should still read a v1 record of %s", (_name, kept) => {
+    useStorage(working(new Map([[KEY, `[${kept}]`]])));
+    expect(localRecordStore(() => 1_800_000_060_000).read(ACCOUNT)).toEqual([JSON.parse(kept)]);
+  });
+
+  it.each<[string, unknown]>([
+    ["there is no storage", undefined],
+    ["a write throws", { getItem: () => null, setItem: () => { throw new Error("quota"); } }],
+    ["a write keeps nothing", { getItem: () => null, setItem: () => {} }],
+  ])("should not take a record for kept when %s", (_name, storage) => {
+    useStorage(storage);
+    expect(() => localRecordStore(() => now).write(ACCOUNT, [fresh])).toThrow();
+  });
+
+  it("should not read a storage that can't be read as empty", () => {
+    for (const storage of [undefined, { getItem: () => { throw new Error("blocked"); }, setItem: () => {} }]) {
+      useStorage(storage);
+      expect(() => localRecordStore(() => now).read(ACCOUNT)).toThrow();
     }
   });
 });

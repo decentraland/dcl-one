@@ -58,7 +58,8 @@ describe("the web Shop's wallet host for an email account", () => {
       fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
     };
     const params = [sendRequestParams({ chainId: 1, from: ACCOUNT, to: mana, data: approveCallData(intent)!, value: 0n, gas: 60_000n, maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n })];
-    await expect(intentProvider(provider!, confirmIntent(intent), () => true).request({ method: "eth_sendTransaction", params })).resolves.toBe(`0x${"ab".repeat(32)}`);
-    expect(sent.calls).toEqual([[ACCOUNT, expect.objectContaining({ to: mana }), expect.objectContaining({ kind: "ethereumPurchase" }), "approve"]]);
+    const live = () => true;
+    await expect(intentProvider(provider!, confirmIntent(intent), live).request({ method: "eth_sendTransaction", params })).resolves.toBe(`0x${"ab".repeat(32)}`);
+    expect(sent.calls).toEqual([[ACCOUNT, expect.objectContaining({ to: mana }), expect.objectContaining({ kind: "ethereumPurchase" }), "approve", live]]);
   });
 });

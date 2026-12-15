@@ -7,9 +7,10 @@ import { confirmIntent } from "@shop/market/lib/intentProvider";
 import { registrarAbi } from "@shop/names/name";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import { approveCallData, resetCallData, venueCallData, venueContract, type EthereumPurchaseIntent, type EthereumVenue, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { ReviewEndedError } from "@shop/model/review";
 import { RpcError } from "../lib/rpc";
 import { RPC_DEADLINE_MS } from "./chain";
-import type { SendRecord } from "./records";
+import { localRecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
 import { fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
@@ -56,6 +57,10 @@ function requestOf(intent: EthereumPurchaseIntent, step: SendStep, overrides: Pa
     ...overrides,
   };
 }
+
+const LIVE = () => true;
+/** A record as this browser keeps it. */
+const V1 = { sent: { purchase: "1:name:other", step: "buy", attempt: "a1", hash: `0x${"ee".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: NOW - 1000 } };
 
 describe("the Ethereum purchase sender", () => {
   let chain: FakeChain;
@@ -109,7 +114,7 @@ describe("the Ethereum purchase sender", () => {
         recordedFirst = records.read(signer.address).some((r) => r.hash === keccak256(raw) && r.outcome === undefined);
         return keccak256(raw);
       };
-      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       expect(recordedFirst).toBe(true);
       expect(hash).toBe(keccak256(chain.sent[0]!));
       expect(records.read(signer.address)).toEqual([expect.objectContaining({ step: "approve", hash, nonce: 4, maxFee: (60_000n * 30_000_000_000n).toString() })]);
@@ -119,9 +124,9 @@ describe("the Ethereum purchase sender", () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const confirmed = confirmIntent(intent);
       const send = sender();
-      mine(await send(signer.address, requestOf(intent, "approve"), confirmed, "approve"));
-      mine(await send(signer.address, requestOf(intent, "buy"), confirmed, "buy"));
-      mine(await send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve"));
+      mine(await send(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE));
+      mine(await send(signer.address, requestOf(intent, "buy"), confirmed, "buy", LIVE));
+      mine(await send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE));
       const [first, second, third] = records.read(signer.address);
       expect(first!.attempt).toBe(second!.attempt);
       expect(third!.attempt).not.toBe(first!.attempt);
@@ -132,7 +137,7 @@ describe("the Ethereum purchase sender", () => {
     const other = (intent: EthereumPurchaseIntent, over: Partial<SendRecord>) => record(intent, { purchase: "1:name:other", hash: `0x${"ee".repeat(32)}`, ...over });
     const approve = () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      return { intent, send: () => sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve") };
+      return { intent, send: () => sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE) };
     };
 
     it("should send past one the node knows but doesn't count yet", async () => {
@@ -191,7 +196,7 @@ describe("the Ethereum purchase sender", () => {
     it("should refuse without signing", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [record(intent, { nonce: 4 })]);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pending" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pending" });
       expect(signer.signed).toEqual([]);
     });
 
@@ -200,15 +205,15 @@ describe("the Ethereum purchase sender", () => {
       const unconfirmed = record(intent, { nonce: 4, sentAt: NOW - 60 * 60 * 1000 });
       records.write(signer.address, [unconfirmed]);
       chain.known.add(unconfirmed.hash);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pending" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pending" });
     });
 
     it("should let only one of two tabs sign", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const send = sender(queueLock());
       const results = await Promise.allSettled([
-        send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve"),
-        send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve"),
+        send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE),
+        send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE),
       ]);
       expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
       expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ reason: "pending" });
@@ -222,7 +227,7 @@ describe("the Ethereum purchase sender", () => {
     it("should send the new one at its nonce, and keep it unresolved", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [lost(intent)]);
-      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       expect(signer.signed[0]!.nonce).toBe(4);
       const kept = records.read(signer.address);
       expect(kept.map((r) => [r.hash, r.nonce, r.outcome])).toEqual([[lost(intent).hash, 4, undefined], [hash, 4, undefined]]);
@@ -231,14 +236,14 @@ describe("the Ethereum purchase sender", () => {
     it("should refuse at any other nonce, where both could be mined", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [lost(intent, { nonce: 5 })]);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pending" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pending" });
       expect(signer.signed).toEqual([]);
     });
 
     it("should refuse within its first minutes", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [lost(intent, { sentAt: NOW - LOST_AFTER_MS + 1 })]);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pending" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pending" });
     });
 
     it("should say it is still on its way when the pool refuses the replacement: the first may have been mined", async () => {
@@ -247,7 +252,7 @@ describe("the Ethereum purchase sender", () => {
       chain.broadcast = () => {
         throw new RpcError("nonce too low", -32000);
       };
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pending" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pending" });
       expect(records.read(signer.address).map((r) => r.outcome)).toEqual([undefined, "refused"]);
     });
 
@@ -256,10 +261,10 @@ describe("the Ethereum purchase sender", () => {
       chain.broadcast = () => {
         throw new TypeError("fetch failed");
       };
-      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       const [first] = records.read(signer.address);
       clock += LOST_AFTER_MS;
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).resolves.toBe(hash);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toBe(hash);
       const again = records.read(signer.address);
       expect(again).toEqual([{ ...first, attempt: expect.any(String), sentAt: clock }]);
       expect(again[0]!.attempt).not.toBe(first!.attempt);
@@ -267,7 +272,7 @@ describe("the Ethereum purchase sender", () => {
       chain.broadcast = () => {
         throw new RpcError("nonce too low", -32000);
       };
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pending" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pending" });
       expect(records.read(signer.address).map((r) => r.outcome)).toEqual([undefined]);
     });
   });
@@ -279,28 +284,28 @@ describe("the Ethereum purchase sender", () => {
       records.write(signer.address, [record(intent, { outcome: "success" })]);
       const confirmed = confirmIntent(intent);
       const reset = { ...requestOf(intent, "approve"), data: resetCallData(intent)! };
-      mine(await sender()(signer.address, reset, confirmed, "reset"));
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve")).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      mine(await sender()(signer.address, reset, confirmed, "reset", LIVE));
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
     });
 
     it("should not take an earlier approve for this confirmation's", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [record(intent, { outcome: "success" })]);
-      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy")).rejects.toMatchObject({ reason: "intent" });
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "intent" });
     });
 
     it("should simulate at a block no older than its last mined step", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [record(intent, { step: "buy", outcome: "success", block: "101" })]);
       chain.headAnswers = [100n, 100n, 101n];
-      await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       expect(slept).toBe(2);
     });
 
     it("should refuse when no node gets to that block", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [record(intent, { step: "buy", outcome: "success", block: "101" })]);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "unreadable" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable" });
       expect(signer.signed).toEqual([]);
     });
   });
@@ -309,7 +314,7 @@ describe("the Ethereum purchase sender", () => {
     it("should refuse", async () => {
       capable = false;
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "capability" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "capability" });
     });
   });
 
@@ -317,7 +322,7 @@ describe("the Ethereum purchase sender", () => {
     it("should name a taken NAME", async () => {
       scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
       expect(chain.sent).toEqual([]);
     });
 
@@ -333,7 +338,7 @@ describe("the Ethereum purchase sender", () => {
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 1n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
       scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
       const intent = intentFor(signer.address, venue, 5n);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
     });
 
     it.each([0, 1, 2])("should read a trade's uses and cancellation under each generation's key (key %i)", async (index) => {
@@ -357,17 +362,17 @@ describe("the Ethereum purchase sender", () => {
       const intent = intentFor(signer.address, venue, 5n);
       keyed("signatureUses", 1n, 0n);
       keyed("cancelledSignatures", false, false);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
       keyed("signatureUses", 0n, 0n);
       keyed("cancelledSignatures", true, false);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
     });
 
     it("should name a gone legacy order as ended, never sold", async () => {
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
       const intent = intentFor(signer.address, venue, 5n);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
     });
 
     it("should name an Estate whose composition changed since the review as ended", async () => {
@@ -377,13 +382,13 @@ describe("the Ethereum purchase sender", () => {
       scriptCall(chain, estate, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", false);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: estate, tokenId: 3n, price: 5n, fingerprint: `0x${"f0".repeat(32)}` };
       const intent = intentFor(signer.address, venue, 5n);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
     });
 
     it("should give no cause when the read fails", async () => {
       chain.calls.clear();
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      const refusal = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve").catch((e: SendRefusedError) => e);
+      const refusal = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: SendRefusedError) => e);
       expect(refusal).toMatchObject({ reason: "unreadable", cause: null });
     });
   });
@@ -394,7 +399,7 @@ describe("the Ethereum purchase sender", () => {
         throw new RpcError("execution reverted", 3);
       };
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "simulation", cause: null });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: null });
       expect(signer.signed).toEqual([]);
     });
 
@@ -405,46 +410,46 @@ describe("the Ethereum purchase sender", () => {
         return 50_000n;
       };
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
       expect(asks).toBe(2);
     });
 
     it("should name what the chain shows when the purchase step reverts", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const confirmed = confirmIntent(intent);
-      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve"));
+      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE));
       scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
       chain.estimate = () => {
         throw new RpcError("execution reverted", 3);
       };
-      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmed, "buy")).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmed, "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
     });
 
     it("should refuse a step whose estimate no longer fits its gas", async () => {
       chain.estimate = () => 60_001n;
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "fee" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "fee" });
     });
   });
 
   describe("when the purchase step comes before its approve was mined", () => {
     it("should refuse it", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy")).rejects.toMatchObject({ reason: "intent" });
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "intent" });
     });
 
     it("should send it once the approve's record is mined", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const confirmed = confirmIntent(intent);
-      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve"));
-      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmed, "buy")).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE));
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmed, "buy", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
     });
 
     it("should send each of its steps once", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const confirmed = confirmIntent(intent);
-      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve"));
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve")).rejects.toMatchObject({ reason: "intent" });
+      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE));
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE)).rejects.toMatchObject({ reason: "intent" });
     });
   });
 
@@ -453,9 +458,9 @@ describe("the Ethereum purchase sender", () => {
       const base = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const intent = { ...base, approve: { ...base.approve!, reset: true } };
       const confirmed = confirmIntent(intent);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve")).rejects.toMatchObject({ reason: "intent" });
-      mine(await sender()(signer.address, { ...requestOf(intent, "approve"), data: resetCallData(intent)! }, confirmed, "reset"));
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve")).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE)).rejects.toMatchObject({ reason: "intent" });
+      mine(await sender()(signer.address, { ...requestOf(intent, "approve"), data: resetCallData(intent)! }, confirmed, "reset", LIVE));
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
     });
 
     it("should check that the venue still sells before the reset", async () => {
@@ -463,7 +468,7 @@ describe("the Ethereum purchase sender", () => {
       const base = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       const intent = { ...base, approve: { ...base.approve!, reset: true } };
       const reset = { ...requestOf(intent, "approve"), data: resetCallData(intent)! };
-      await expect(sender()(signer.address, reset, confirmIntent(intent), "reset")).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
+      await expect(sender()(signer.address, reset, confirmIntent(intent), "reset", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
     });
   });
 
@@ -471,9 +476,115 @@ describe("the Ethereum purchase sender", () => {
     it("should broadcast nothing and keep no record", async () => {
       signer = testSigner((tx) => ({ ...tx, gas: tx.gas + 1n }));
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "signer" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
       expect(chain.sent).toEqual([]);
       expect(records.read(signer.address)).toEqual([]);
+    });
+  });
+
+  describe("when something changes while the wallet signs", () => {
+    /** A wallet that signs once `then` has happened. */
+    const sendWhile = (then: () => void, intent: EthereumPurchaseIntent, live: () => boolean = LIVE) => {
+      const slow = { ...signer, signTransaction: async (tx: Parameters<typeof signer.signTransaction>[0]) => (then(), signer.signTransaction(tx)) };
+      const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock: queueLock(), records, signer: async () => slow, capable: () => capable });
+      return send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", live);
+    };
+    const nothingLeft = () => {
+      expect(signer.signed).toHaveLength(1);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    };
+
+    it("should drop the signature of a trade that expired", async () => {
+      const t = {
+        signer: SELLER,
+        signature: `0x${"11".repeat(65)}` as Hex,
+        checks: { uses: 1n, expiration: BigInt(NOW / 1000 + 30), effective: 0n, salt: `0x${"00".repeat(32)}` as Hex, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: `0x${"00".repeat(32)}` as Hex, allowedProof: [], externalChecks: [] },
+        sent: [{ assetType: 3n, contractAddress: net.land.toLowerCase() as Hex, value: 7n, beneficiary: signer.address as Hex, extra: "0x" as Hex }],
+        received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
+      };
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      const intent = intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n);
+      await expect(sendWhile(() => (clock += 31_000), intent)).rejects.toMatchObject({ reason: "intent", cause: "listing-ended" });
+      nothingLeft();
+    });
+
+    it("should drop it when the in-app session or the switch is gone", async () => {
+      await expect(sendWhile(() => (capable = false), intentFor(signer.address, nameVenue, NAME_PRICE_WEI))).rejects.toMatchObject({ reason: "capability" });
+      nothingLeft();
+    });
+
+    it("should drop it when the account changed, the in-app session still here", async () => {
+      let account = true;
+      await expect(sendWhile(() => (account = false), intentFor(signer.address, nameVenue, NAME_PRICE_WEI), () => account)).rejects.toBeInstanceOf(ReviewEndedError);
+      nothingLeft();
+    });
+  });
+
+  describe("when the account changes while the send waits for the lock", () => {
+    it("should read nothing and never ask the wallet", async () => {
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      const lock = queueLock();
+      let release = () => {};
+      void lock(signer.address, () => new Promise<void>((resolve) => (release = resolve)));
+      let account = true;
+      const waiting = expect(sender(lock)(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", () => account)).rejects.toBeInstanceOf(ReviewEndedError);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      account = false;
+      release();
+      await waiting;
+      expect(chain.asked).toEqual([]);
+      expect(signer.signed).toEqual([]);
+    });
+  });
+
+  describe("when this browser can't read or keep the account's records", () => {
+    it.each([
+      ["read", { read: () => { throw new Error("blocked"); } }],
+      ["keep", { write: () => { throw new Error("quota"); } }],
+    ] as const)("should send nothing when it can't %s them", async (_, broken) => {
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock: queueLock(), records: { ...records, ...broken }, signer: async () => signer, capable: () => true });
+      await expect(send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "storage" });
+      expect(chain.sent).toEqual([]);
+      expect(records.writes).toEqual([]);
+    });
+
+    it("should send nothing when it can't keep how an earlier step ended", async () => {
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      const earlier = record(intent, { purchase: "1:name:other" });
+      records.write(signer.address, [earlier]);
+      mine(earlier.hash);
+      const broken = { ...records, write: () => { throw new Error("quota"); } };
+      const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock: queueLock(), records: broken, signer: async () => signer, capable: () => true });
+      await expect(send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "storage" });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it.each([
+      ["reading throws", "[]", true],
+      ["it holds something else", "{not a list", false],
+      ["one entry can't be read, beside one that can", `[${JSON.stringify(V1.sent)},{"hash":"0x12"}]`, false],
+    ])("should leave what the browser holds as it was when %s", async (_, held, blocked) => {
+      const key = `dcl:shop:eth-sends:v1:${signer.address}`;
+      const data = new Map([[key, held]]);
+      const original = globalThis.localStorage;
+      const getItem = (k: string) => {
+        if (blocked) throw new Error("blocked");
+        return data.get(k) ?? null;
+      };
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem, setItem: (k: string, v: string) => void data.set(k, v) } });
+      try {
+        const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+        const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock: queueLock(), records: localRecordStore(() => clock), signer: async () => signer, capable: () => true });
+        await expect(send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "storage" });
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
+      }
+      expect(data.get(key)).toBe(held);
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
     });
   });
 
@@ -486,9 +597,9 @@ describe("the Ethereum purchase sender", () => {
       let answer = (_: typeof signer) => {};
       const lock = queueLock();
       const deps = { buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, capable: () => true };
-      const hung = createEthereumSender({ ...deps, signer: () => new Promise<typeof signer>((resolve) => (answer = resolve)) })(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const hung = createEthereumSender({ ...deps, signer: () => new Promise<typeof signer>((resolve) => (answer = resolve)) })(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       const refused = expect(hung).rejects.toMatchObject({ reason: "signer" });
-      const next = createEthereumSender({ ...deps, signer: async () => signer })(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const next = createEthereumSender({ ...deps, signer: async () => signer })(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       await vi.advanceTimersByTimeAsync(SIGNER_DEADLINE_MS);
       await refused;
       answer(signer);
@@ -499,7 +610,7 @@ describe("the Ethereum purchase sender", () => {
     it("should count a broadcast that times out as sent, and watch it", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       chain.broadcast = () => new Promise(() => {}) as never;
-      const sent = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const sent = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       const settled = expect(sent).resolves.toMatch(/^0x[0-9a-f]{64}$/);
       await vi.advanceTimersByTimeAsync(RPC_DEADLINE_MS);
       await settled;
@@ -513,7 +624,7 @@ describe("the Ethereum purchase sender", () => {
         throw new RpcError("insufficient funds for gas * price + value", -32000);
       };
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve")).rejects.toMatchObject({ reason: "pool" });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "pool" });
       expect(records.read(signer.address)).toEqual([expect.objectContaining({ outcome: "refused" })]);
     });
 
@@ -526,7 +637,7 @@ describe("the Ethereum purchase sender", () => {
         throw error;
       };
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
-      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve");
+      const hash = await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       const kept = records.read(signer.address);
       expect(kept).toEqual([expect.objectContaining({ hash })]);
       expect(kept[0]).not.toHaveProperty("outcome");

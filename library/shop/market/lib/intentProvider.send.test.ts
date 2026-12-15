@@ -60,10 +60,13 @@ describe("intentProvider with an Ethereum purchase", () => {
   describe("when the steps come in order", () => {
     it("should send each through the bound sender, never the plain request, and answer its hash", async () => {
       const intent = confirmIntent(purchase());
-      const bound = intentProvider(wallet, intent, () => true);
+      const live = () => true;
+      const bound = intentProvider(wallet, intent, live);
       await expect(bound.request(step(intent, "approve"))).resolves.toBe(HASH);
       await expect(bound.request(step(intent, "buy"))).resolves.toBe(HASH);
       expect(send.mock.calls.map(([, , which]) => which)).toEqual(["approve", "buy"]);
+      // The sender reads the confirmation again once the wallet has signed.
+      expect(send.mock.calls.map((call) => call[3])).toEqual([live, live]);
       expect(wallet.request).not.toHaveBeenCalled();
     });
   });

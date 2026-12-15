@@ -131,6 +131,7 @@ export function memoryRecords(initial: Record<string, SendRecord[]> = {}): Recor
     data,
     writes,
     read: (account) => [...(data.get(account.toLowerCase()) ?? [])],
+    show: (account) => [...(data.get(account.toLowerCase()) ?? [])],
     write(account, records) {
       writes.push([...records]);
       data.set(account.toLowerCase(), [...records]);

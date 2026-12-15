@@ -54,7 +54,7 @@ describe("useEthereumPurchase", () => {
       const clock = { now: () => 1_800_000_000_000, sleep: async () => {} };
       const provider = { request: async () => Promise.reject(new Error("plain request")) };
       const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, capable: () => true });
-      registerBoundSender(provider, (tx, intent, step) => send(signer.address, tx, intent, step), () => TEST_CHAIN);
+      registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
       capability.on = true;
       wallet.account = signer.address;
       wallet.host = { provider: () => provider };

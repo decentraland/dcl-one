@@ -71,7 +71,7 @@ export function browserProvider(): Eip1193Provider | null {
 type TypedData = Parameters<typeof signTypedData>[0];
 
 /** Sends one step of a confirmed Ethereum purchase for `account` (`features/shop/market/ethereum/sender.ts`). */
-export type EthereumSend = (account: string, tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep) => Promise<string>;
+export type EthereumSend = (account: string, tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep, live: () => boolean) => Promise<string>;
 
 // Unless the host hands it a sender, the in-app wallet sends nothing: only the web Shop's host does
 // (routes/shop/host.tsx), so the in-world Shop, /play and the creators' pages never send a purchase on Ethereum.
@@ -143,9 +143,9 @@ export function managedShopProvider(
   });
   registerBoundSender(
     provider,
-    async (tx, intent, step) => {
+    async (tx, intent, step, live) => {
       if (intent.account.toLowerCase() !== self || tx.from.toLowerCase() !== self) throw new WalletError("The in-app wallet sends only for its own account.", 4100);
-      return send(self, tx, intent, step);
+      return send(self, tx, intent, step, live);
     },
     () => landChainId() as EthereumChainId,
   );
