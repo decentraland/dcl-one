@@ -12,18 +12,17 @@ import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type AnchorHTMLAttributes,
   type ButtonHTMLAttributes,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
 
-import loaderLogo from "../../credits/assets/loader-logo.svg?url";
 import { useBalance, useCreditPacks } from "../../credits/hooks";
 import { CARD_CLOSED, cardPurchasesOf, cardRefusal } from "@shop/credits/credits";
 import { useCardSwitch } from "../../credits/cardSwitch";
@@ -31,16 +30,13 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { Alert, Button, CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopGlyph, ShopManaMark, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, type RarityTagRarity } from "@dcl/one-ui";
+import { slotIcon } from "../../discovery/lib/itemIcons";
+import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
-import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
-import { SHOP_BASE } from "@shop/route-aliases";
-import buyErrorArt from "../assets/buy-error.png?url";
-import packCoin from "../assets/pack-coin.webp?url";
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import styles from "./CheckoutDialog.module.css";
@@ -53,11 +49,12 @@ const TEXT = {
   needToBuy: "You will need to buy",
   toPurchaseOne: "to purchase this item.",
   toPurchaseMany: "to purchase these items.",
-  learnMore: "Learn More",
+  packs: "Choose a Credits pack",
   cancel: "Cancel",
   buy: "Buy",
+  buyCredits: "Buy Credits",
   errorHeadline: "We couldn't complete your purchase this time.",
-  errorBody: "Don't worry, your Credits are safe. Please try again in a moment.",
+  errorBody: "Please try again.",
   tryAgain: "Try again",
   itemFallback: "Item",
   packsFailed: "Couldn't start the Credits checkout — please try again.",
@@ -129,6 +126,8 @@ function trapTab(dialog: HTMLElement, e: KeyboardEvent<HTMLElement>) {
 export function DialogShell(props: {
   /** The title the design draws: "Buy Item", "Purchase complete!". */
   title: string;
+  /** The 32px icon before the title (the verified mark of "Purchase complete!"), decorative. */
+  titleIcon?: ReactNode;
   /** What is bought, read after the title in the dialog's name ("Buy Item — Nacho Hat") and not drawn. */
   subject?: string;
   /** The balance line under the title. Without it the header holds the title alone. */
@@ -150,6 +149,11 @@ export function DialogShell(props: {
   status?: string;
   children: ReactNode;
 }) {
+  // The status region mounts empty and takes its text after: a region inserted with its text already in it (the shell
+  // coming back from a wallet approval, the cart's dialog opening on a running purchase) is not read out.
+  const { status } = props;
+  const [said, setSaid] = useState("");
+  useEffect(() => setSaid(status ?? ""), [status]);
   // The dialog element, read from the content: `Modal` keeps its own ref. It is the first focus, and where a lost focus
   // comes back to.
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -191,6 +195,7 @@ export function DialogShell(props: {
           ) : null}
         </>
       }
+      titleIcon={props.titleIcon}
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
       className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
@@ -205,7 +210,7 @@ export function DialogShell(props: {
       <div ref={setContent} className={styles.content} data-tall={props.tall || undefined} data-phase={props.phase} data-method={props.method || undefined}>
         {props.status !== undefined ? (
           <p className={styles.sr} role="status" aria-atomic="true" data-testid={`${props.testId}-status`}>
-            {props.status}
+            {said}
           </p>
         ) : null}
         {props.children}
@@ -272,16 +277,30 @@ export function DialogTextButton({ onClick, children }: { onClick(): void; child
   );
 }
 
-/** Whether an item's tile carries the rarity flap: a wearable's or an emote's. */
+/** Whether an item's thumbnail carries the category flap: a wearable's or an emote's, never a LAND's or a NAME's. */
 function flapped(category: string | undefined): boolean {
   return category === undefined || category === "wearable" || category === "emote";
 }
 
-/**
- * An item: its artwork on its rarity's tile with the category flap, its name (and units), its creator and its price, in
- * Credits, or in MANA on its network (`priceMana`) for a purchase paid only in MANA.
- */
+/** The category flap's 16px glyph for an item that carries one (a wearable's slot, an emote's), else none. */
+function flapGlyph(display: Pick<CartLineDisplay, "category" | "wearableCategory">): ReactNode {
+  if (!flapped(display.category)) return undefined;
+  const glyph = slotIcon({ category: (display.category ?? "wearable") as CatalogItem["category"], wearableCategory: display.wearableCategory });
+  return glyph ? <ShopGlyph name={glyph} size={16} /> : undefined;
+}
 
+/** The rarities the item-card draws a glow for; any other is the base gray. */
+const CARD_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
+const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
+  const key = rarity?.toLowerCase();
+  return key && CARD_RARITIES.has(key) ? (key as RarityTagRarity) : undefined;
+};
+
+/**
+ * An item (Figma `cart-item` in the purchase modals): its item-card on its rarity's glow with the category flap, its name
+ * (and units), its creator and its price, in Credits, or in MANA on its network (`priceMana`) for a purchase paid only in
+ * MANA.
+ */
 export function DialogAsset({
   display,
   priceCredits,
@@ -289,7 +308,6 @@ export function DialogAsset({
   quantity = 1,
   testId,
   priceTestId,
-  flapTestId = "dialog-flap",
 }: {
   display: CartLineDisplay;
   priceCredits: number;
@@ -298,37 +316,30 @@ export function DialogAsset({
   /** The price's test id, where a dialog reads it: on the MANA or the Credits amount, whichever the row draws. */
   priceTestId?: string;
   testId?: string;
-  /** The category flap's test id: each dialog names its own. */
-  flapTestId?: string;
 }) {
   const creator = useCreatorName(display.creator);
-  const tile = { "--buy-tile": rarityCardPalette(display.rarity).background } as CSSProperties;
   return (
-    <div className={styles.asset} data-testid={testId}>
-      <div className={styles.thumb} style={tile}>
-        {/* The rarity flap is a wearable's or an emote's: a LAND or a NAME has no rarity to show. */}
-        {flapped(display.category) ? <CategoryFlap item={{ category: display.category ?? "wearable", wearableCategory: display.wearableCategory, rarity: display.rarity ?? "" }} size="sm" testId={flapTestId} /> : null}
-        {display.thumbnail ? <img src={display.thumbnail} alt="" /> : null}
-      </div>
-      <div className={styles.info}>
-        <div>
-          <div className={styles.name} title={display.name}>
+    <CartItem
+      data-testid={testId}
+      art={<ItemThumb image={display.thumbnail ?? undefined} rarity={cardRarity(display.rarity)} categoryIcon={flapGlyph(display)} className={styles.thumb} />}
+      title={
+        // The name gives way to the units, never the other way round.
+        <span className={styles.nameRow}>
+          <span className={styles.name} title={display.name}>
             {display.name || TEXT.itemFallback}
-            {quantity > 1 ? <span className={styles.qty}>{`× ${quantity}`}</span> : null}
-          </div>
-          {display.creator ? <div className={styles.creator}>{creator ? `By ${creator}` : " "}</div> : null}
-        </div>
-        {priceMana ? (
-          <div className={styles.price}>
-            <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" testId={priceTestId} />
-          </div>
+          </span>
+          {quantity > 1 ? <span className={styles.qty}>{`× ${quantity}`}</span> : null}
+        </span>
+      }
+      creator={display.creator ? { name: creator || "\u00a0" } : undefined}
+      price={
+        priceMana ? (
+          <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" wrap testId={priceTestId} />
         ) : (
-          <div className={styles.price}>
-            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} testId={priceTestId} />
-          </div>
-        )}
-      </div>
-    </div>
+          <ShopCatalogueCreditsAmount credits={priceCredits * quantity} size="lg" colour full testId={priceTestId} />
+        )
+      }
+    />
   );
 }
 
@@ -354,8 +365,6 @@ export function NoFundsBody(props: {
   units: number;
   /** The items, as `DialogAsset`s (several in a `DialogAssetList`). */
   items: ReactNode;
-  /** The cart's banner puts Learn More on a line of its own, as upstream's. */
-  learnMoreBelow?: boolean;
   /**
    * The price is still being checked: the shortfall is the shown offer's, which the check may change (a lower price, an
    * item gone), so no pack can be bought until the check confirms the Credits still fall short.
@@ -380,6 +389,8 @@ export function NoFundsBody(props: {
   const offer = useMemo(() => offerablePacks(packs.slice(0, MAX_OFFER_PACKS), props.shortfall), [packs, props.shortfall]);
   const cover = offer.packs.find((p) => p.credits >= props.shortfall) ?? offer.packs[offer.packs.length - 1];
   const [picked, setPicked] = useState<string | null>(null);
+  // One radio group per dialog.
+  const packGroup = useId();
   const selectedId = picked ?? cover?.id ?? null;
   // Only a pack the offer still holds can be bought: when a new shortfall drops the buyer's pick, nothing is selected
   // until they pick again, rather than another pack they did not choose.
@@ -445,54 +456,50 @@ export function NoFundsBody(props: {
 
   return (
     <DialogBody>
+      {/* Figma `shop-purchase-modal` no-funds: the warning, the items, the packs sharing one row and the total. */}
       <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
-          <b>{TEXT.insufficient}</b> {TEXT.needToBuy} <b>{`${props.shortfall.toLocaleString("en-US")} Credits`}</b> {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
-          {iap ? (
-            // Credits are sold in the app there: the way forward, since this dialog offers no packs.
-            <>
-              {props.learnMoreBelow ? <br /> : " "}
-              {TEXT.inApp}
-            </>
-          ) : closed ? (
-            <>
-              {props.learnMoreBelow ? <br /> : " "}
-              <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
-                {CARD_CLOSED[closed]}
-              </span>
-            </>
-          ) : (
-            <>
-              {props.learnMoreBelow ? <br /> : " "}
-              <a className={styles.warningLink} href={`${SHOP_BASE}/credits`} target="_blank" rel="noopener noreferrer">
-                {TEXT.learnMore}
-              </a>
-            </>
-          )}
+        {TEXT.insufficient} {TEXT.needToBuy} {`${props.shortfall.toLocaleString("en-US")} Credits`} {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
+        {iap ? (
+          // Credits are sold in the app there: the way forward, since this dialog offers no packs.
+          <> {TEXT.inApp}</>
+        ) : closed ? (
+          <>
+            {" "}
+            <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
+              {CARD_CLOSED[closed]}
+            </span>
+          </>
+        ) : null}
       </Alert>
       {props.items}
       {noPacks ? null : (
         <>
-          <div className={styles.packs} data-testid="credit-packs">
+          {/* A press on a pack is the buyer's pick, the one already ticked included (a radio's change event skips it):
+              a new shortfall that drops it then leaves nothing ticked, rather than another pack they did not choose. */}
+          <fieldset
+            className={styles.packs}
+            data-testid="credit-packs"
+            onClick={(e) => {
+              const pressed = e.target;
+              if (pressed instanceof HTMLInputElement && pressed.type === "radio" && pressed.name === packGroup) setPicked(pressed.value);
+            }}
+          >
+            <legend className={styles.sr}>{TEXT.packs}</legend>
             {offer.packs.map((p) => (
-              <button
+              <CreditsPack
                 key={p.id}
-                type="button"
-                className={styles.pack}
-                data-testid="credit-pack"
-                data-on={p.id === selectedId || undefined}
-                aria-pressed={p.id === selectedId}
-                aria-label={`${p.credits.toLocaleString("en-US")} Credits for $${p.usd.toFixed(2)}`}
-                onClick={() => setPicked(p.id)}
-              >
-                <img className={styles.packIco} src={packCoin} alt="" />
-                <span className={styles.packAmount}>{p.credits.toLocaleString("en-US")}</span>
-                <span className={styles.packUsd}>(${p.usd.toFixed(2)})</span>
-              </button>
+                name={packGroup}
+                value={p.id}
+                checked={p.id === selectedId}
+                onSelect={setPicked}
+                credits={p.credits.toLocaleString("en-US")}
+                usd={`($${p.usd.toFixed(2)})`}
+              />
             ))}
-          </div>
-          <div className={styles.total}>
-            <ShopCatalogueCreditsAmount credits={selected?.credits ?? 0} colour full className={styles.totalCredits} coinClassName={styles.totalIco} testId="topup-total-credits" />
-            <span className={styles.totalUsd}>${(selected?.usd ?? 0).toFixed(2)}</span>
+          </fieldset>
+          <div className={styles.total} data-testid="topup-total">
+            <ShopCatalogueCreditsAmount credits={selected?.credits ?? 0} size="lg" colour full testId="topup-total-credits" />
+            <span className={styles.totalUsd}>${(selected?.usd ?? 0).toFixed(2)} USD</span>
           </div>
         </>
       )}
@@ -504,7 +511,7 @@ export function NoFundsBody(props: {
         </DialogButton>
         {noPacks ? null : (
           <DialogButton variant="primary" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
-            {TEXT.buy}
+            {TEXT.buyCredits}
           </DialogButton>
         )}
       </DialogCtas>
@@ -556,7 +563,7 @@ export function DialogButton({ variant, full, children, ...rest }: { variant: Va
   );
 }
 
-/** A link drawn as a dialog button (Try in world, Go to backpack, the transaction). */
+/** A link drawn as a dialog button (Go to backpack, the transaction). */
 export function DialogLinkButton({ variant, href, children, ...rest }: { variant: Variant; href: string; children: Label } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
   return (
     <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]}>
@@ -574,61 +581,86 @@ export function LoadingBody() {
   );
 }
 
-/** A purchase sent and not confirmed yet: the loader, what to expect, and the screen's buttons. */
+/** A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. */
 export function PendingBody({ text, testId, children }: { text: string; testId?: string; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
-      <div className={styles.success}>
-        <img className={styles.logo} src={loaderLogo} alt="" width={61} height={61} />
-        <p className={styles.processing}>{text}</p>
+      <div className={styles.outcome}>
+        <DclLogo size={48} />
+        <p className={styles.outcomeText}>{text}</p>
       </div>
       {children}
     </DialogBody>
   );
 }
 
-/** A purchase on its way: the loader, what is happening, and a sliding bar that claims no progress it has not made. */
+/**
+ * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text.
+ */
 export function ProcessingBody({ text }: { text: string }) {
+  const textId = useId();
   return (
     <DialogBody processing>
-      <img className={styles.logo} src={loaderLogo} alt="" width={61} height={61} />
-      <div className={styles.processing}>{text}</div>
-      <div className={styles.progress} aria-hidden="true">
-        <span className={styles.progressFill} />
+      <DclLogo size={48} />
+      <div className={styles.progressGroup}>
+        <div className={styles.processing} id={textId}>
+          {text}
+        </div>
+        <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
       </div>
     </DialogBody>
   );
 }
 
+/** A confirmed purchase on the success screen: what it is and how many were bought. */
+export type CompletedLine = {
+  key: string;
+  display: Pick<CartLineDisplay, "name" | "thumbnail" | "rarity" | "category" | "wearableCategory">;
+  quantity: number;
+};
+
 /**
- * "Purchase complete!": the celebration over the whole viewport, the check, what was bought (`children`, the line in bold
- * first) and the screen's buttons (`ctas`).
+ * Figma `shop-purchase-modal` success: the celebration over the whole viewport, the confirmed lines as Figma
+ * `purchased-items` (each item-card with its NEW label, and its units past one), the line saying where they are, and the
+ * screen's buttons (`ctas`). The cards are decorative; each line is read as its name and units.
  */
-export function CompleteBody({ testId, children, ctas }: { testId?: string; children: ReactNode; ctas: ReactNode }) {
+export function CompleteBody({ testId, lines, children, ctas }: { testId?: string; lines: CompletedLine[]; children: ReactNode; ctas: ReactNode }) {
   return (
     <DialogBody>
       <ShopConfetti className={styles.confetti} />
       <div className={styles.complete} data-testid={testId}>
-        <svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
-          <circle cx="32" cy="32" r="32" className={styles.completeMark} />
-          <path d="M20 33l8 8 16-18" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <p className={styles.completeText}>{children}</p>
+        <ul className={styles.purchased} data-testid={testId ? `${testId}-lines` : undefined}>
+          {lines.map((line) => (
+            <li key={line.key} className={styles.purchasedLine}>
+              <ItemThumb image={line.display.thumbnail ?? undefined} rarity={cardRarity(line.display.rarity)} categoryIcon={flapGlyph(line.display)} size={148} className={styles.purchasedThumb} />
+              <ItemLabel variant="new" className={styles.newLabel} aria-hidden="true" />
+              {line.quantity > 1 ? (
+                <ItemLabel variant="amount" className={styles.amountLabel} aria-hidden="true">{`× ${line.quantity}`}</ItemLabel>
+              ) : null}
+              <span className={styles.sr}>{line.quantity > 1 ? `${line.display.name || TEXT.itemFallback}, × ${line.quantity}` : line.display.name || TEXT.itemFallback}</span>
+            </li>
+          ))}
+        </ul>
+        <p className={styles.outcomeText}>{children}</p>
       </div>
       {ctas}
     </DialogBody>
   );
 }
 
-/** The failure panel: the reason (or that the Credits are safe), and a retry when there is one to make. */
-/** The failure panel; `link`, a page that can clear it (another item whose purchase holds this one, say). */
+/**
+ * Figma `shop-purchase-modal` error: the modal illustration, what failed and why (the generic line only when the cause is
+ * unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
+ * this one, say).
+ */
 export function ErrorBody({ message, onClose, onRetry, link }: { message: string | null; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
-      <div className={styles.error} data-testid="buy-error">
-        <img className={styles.errorArt} src={buyErrorArt} alt="" width={64} height={80} />
-        <p className={styles.errorText} role="alert">
-          <b>{TEXT.errorHeadline}</b> {message ?? TEXT.errorBody}
+      <div className={styles.outcome} data-testid="buy-error">
+        <img className={styles.illustration} src={shopModalIllustrationErrorUrl} alt="" width={60} height={60} />
+        <p className={styles.outcomeText} role="alert">
+          <span>{TEXT.errorHeadline}</span> {message ?? TEXT.errorBody}
         </p>
         {link ? (
           <Link className={styles.errorLink} to={link.href} data-testid="buy-error-link">

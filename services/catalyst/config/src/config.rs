@@ -39,10 +39,13 @@ opaque_debug!(
     EconomyConfig,
     ExploreConfig,
     MarketplaceConfig,
+    MarketUpstreamsConfig,
     NodeConfig,
     PriceConfig,
     RoomAuthorityConfig,
     RpcConfig,
+    ShopConfig,
+    SocialConfig,
     ValidatorConfig,
     WorldsConfig,
     WritesConfig,
@@ -1025,19 +1028,20 @@ mod tests {
     #[test]
     fn debug_omits_secret_values_from_config_and_its_groups() {
         let secret = "diagnostic-canary";
-        let config = Config::parse_env_for_tests([
-            ("DATABASE_URL", "postgres:///diagnostic-canary"),
-            ("MAGIC_SECRET_KEY", secret),
-            ("CATALYRST_CONTENT_ADMIN_TOKEN", secret),
-            ("SCENE_HOST_ADMIN_TOKEN", secret),
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (
+                "ETH_COLLECTIONS_SUBGRAPH_URL",
+                "https://example.org/api/diagnostic-canary/graph",
+            ),
         ])
         .unwrap();
-        assert_eq!(
-            config.worlds.scene_host_admin_token.as_deref(),
-            Some(secret)
-        );
+        for (_, slot) in config.secret_slots() {
+            *slot = Some(secret.to_owned());
+        }
         for group in [
             &config as &dyn std::fmt::Debug,
+            &config.market_upstreams,
             &config.node,
             &config.writes,
             &config.worlds,
