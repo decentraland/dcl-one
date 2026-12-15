@@ -430,8 +430,6 @@ pub(super) async fn job_ctx(jobs: &crate::jobs::Jobs) -> crate::jobs::JobContext
     rx.await.unwrap()
 }
 
-/// The matic fake carries the rows; the ethereum reader is configured and
-/// empty, since a route without a network filter needs both.
 #[tokio::test]
 async fn picks_reload_runs_only_with_a_catalogue_cache() {
     for ttl in [Duration::ZERO, Duration::from_secs(30)] {
@@ -451,6 +449,8 @@ async fn picks_reload_runs_only_with_a_catalogue_cache() {
     }
 }
 
+/// The matic fake carries the rows; the ethereum reader is configured and
+/// empty, since a route without a network filter needs both.
 fn market_settings(url: &str, eth_url: &str, writes: bool) -> Settings {
     Settings {
         matic_collections_subgraph_url: Some(url.to_string()),
