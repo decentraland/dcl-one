@@ -31,6 +31,7 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     updateInfo,
     releaseNotes,
     installingUpdate,
+    lastDownloadedVersion,
   } = useSelector(state => state.settings);
 
   const checkForUpdatesStatus = useSelector(state => state.settings.checkForUpdates.status);
@@ -111,6 +112,14 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
       };
     }
 
+    if (lastDownloadedVersion) {
+      return {
+        action: handleInstallUpdate,
+        text: t('modal.app_settings.update.install'),
+        look: 'primary',
+      };
+    }
+
     if (!hasCheckedForUpdates || checkForUpdatesStatus === 'idle') {
       return {
         action: handleCheckForUpdates,
@@ -120,13 +129,9 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     }
 
     if (updateInfo.available) {
-      const buttonText = updateInfo.isDownloaded
-        ? t('modal.app_settings.update.install')
-        : t('modal.app_settings.update.update');
-
       return {
-        action: updateInfo.isDownloaded ? handleInstallUpdate : handleDownloadUpdate,
-        text: buttonText,
+        action: handleDownloadUpdate,
+        text: t('modal.app_settings.update.update'),
         look: 'primary',
       };
     }
@@ -144,15 +149,13 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     finished,
     hasCheckedForUpdates,
     isDownloading,
+    lastDownloadedVersion,
     handleCheckForUpdates,
     handleDownloadUpdate,
     handleInstallUpdate,
   ]);
 
-  const canInstallNewVersion = useMemo(
-    () => updateInfo.available && updateInfo.isDownloaded && hasCheckedForUpdates,
-    [updateInfo.available, updateInfo.isDownloaded, hasCheckedForUpdates],
-  );
+  const canInstallNewVersion = !!lastDownloadedVersion;
 
   const buttonProps = getButtonProps();
 

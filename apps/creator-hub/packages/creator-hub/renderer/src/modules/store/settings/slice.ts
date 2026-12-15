@@ -21,6 +21,8 @@ export class UpdateError extends ErrorBase<UpdateErrorName> {
 
 export const INSTALL_FALLBACK_MS = SKIP_CLEANUP_REARM_MS + 1000;
 
+export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+
 export const isUpdateError = (
   error: unknown,
   type: UpdateErrorName | UpdateErrorName[] | '*',
@@ -45,6 +47,8 @@ export type UpdateStatus = {
     available: boolean;
     version: string | null;
     isDownloaded: boolean;
+    /** The release asks every older app to update, so the prompt can't be dismissed. */
+    required: boolean;
   };
   checkForUpdates: {
     status: Status;
@@ -68,11 +72,20 @@ const initialState: UpdateStatus = {
     available: false,
     version: null,
     isDownloaded: false,
+    required: false,
   },
   checkForUpdates: {
     status: 'idle',
   },
   releaseNotes: null,
+};
+
+const forgetUpdate = (state: UpdateStatus) => {
+  state.updateInfo = {
+    ...initialState.updateInfo,
+    version: state.updateInfo.version,
+    required: state.updateInfo.required,
+  };
 };
 
 const stopDownloading = (state: UpdateStatus) => {
@@ -109,17 +122,20 @@ const slice = createSlice({
   },
   extraReducers: builder => {
     builder
-      .addCase(checkForUpdates.pending, state => {
+      .addCase(checkForUpdates.pending, (state, action) => {
+        if (action.meta.arg.silent) return;
         state.checkForUpdates.status = 'loading';
-        state.updateInfo = initialState.updateInfo;
+        forgetUpdate(state);
         state.releaseNotes = initialState.releaseNotes;
       })
-      .addCase(checkForUpdates.fulfilled, (state, _action) => {
+      .addCase(checkForUpdates.fulfilled, (state, action) => {
+        if (action.meta.arg.silent) return;
         state.checkForUpdates.status = 'succeeded';
       })
-      .addCase(checkForUpdates.rejected, state => {
+      .addCase(checkForUpdates.rejected, (state, action) => {
+        if (action.meta.arg.silent) return;
         state.checkForUpdates.status = 'failed';
-        state.updateInfo = initialState.updateInfo;
+        forgetUpdate(state);
       })
       .addCase(downloadUpdate.pending, state => {
         state.downloadingUpdate.isDownloading = true;
@@ -161,14 +177,18 @@ export const notifyUpdate = createAsyncThunk(
   },
 );
 
+/** `silent` is a background check: it tells the user nothing and leaves the Settings status alone. */
+export type CheckForUpdatesArg = { autoDownload?: boolean; silent?: boolean };
+
 export const checkForUpdates = createAsyncThunk(
   'settings/checkForUpdates',
-  async ({ autoDownload = false }: { autoDownload?: boolean }, { dispatch, getState }) => {
+  async ({ autoDownload = false, silent = false }: CheckForUpdatesArg, { dispatch, getState }) => {
+    const downloadedVersion = getState().settings.lastDownloadedVersion;
+    const busy = getState().settings.downloadingUpdate.isDownloading || !!downloadedVersion;
     try {
-      // add timeout to prevent hanging
-      const checkPromise = settingsPreload.checkForUpdates({ autoDownload });
+      const checkPromise = settingsPreload.checkForUpdates({ autoDownload: autoDownload && !busy });
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new UpdateError('CHECK_TIMEOUT')), 5000); // 5 second timeout
+        setTimeout(() => reject(new UpdateError('CHECK_TIMEOUT')), 5000);
       });
 
       const result = await Promise.race([checkPromise, timeoutPromise]);
@@ -178,24 +198,28 @@ export const checkForUpdates = createAsyncThunk(
         throw new UpdateError('CHECK_FAILED');
       }
 
-      const { updateAvailable, version } = result;
-      const lastDownloadedVersion = getState().settings.downloadingUpdate.version;
+      const { updateAvailable, version, required } = result;
+      const fetchedVersion = getState().settings.downloadingUpdate.version;
       dispatch(
         actions.setUpdateInfo({
           available: !!updateAvailable,
           version: version ?? null,
-          isDownloaded: !!lastDownloadedVersion && lastDownloadedVersion === version,
+          isDownloaded: !!fetchedVersion && fetchedVersion === version,
+          required: !!required,
         }),
       );
 
       if (updateAvailable) {
+        if (required && downloadedVersion && version !== downloadedVersion) {
+          void dispatch(downloadUpdate());
+        }
         if (version) {
           const releaseNotes = await settingsPreload.getReleaseNotes(version);
           if (releaseNotes) {
             dispatch(actions.setReleaseNotes(releaseNotes));
           }
         }
-      } else {
+      } else if (!silent) {
         dispatch(
           snackbarActions.pushSnackbar({
             id: 'check-updates-success',
@@ -206,6 +230,8 @@ export const checkForUpdates = createAsyncThunk(
         );
       }
     } catch (error: any) {
+      if (silent) throw error;
+
       const errorMessage = isUpdateError(error, 'CHECK_TIMEOUT')
         ? t('modal.app_settings.update.timeout')
         : t('modal.app_settings.update.error');
@@ -220,6 +246,19 @@ export const checkForUpdates = createAsyncThunk(
       );
       throw error;
     }
+  },
+);
+
+let updateCheckInterval: ReturnType<typeof setInterval> | undefined;
+
+/** Checks for updates every `UPDATE_CHECK_INTERVAL_MS` for as long as the app is open. */
+export const startUpdateChecks = createAsyncThunk(
+  'settings/startUpdateChecks',
+  async (_, { dispatch }) => {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = setInterval(() => {
+      void dispatch(checkForUpdates({ autoDownload: true, silent: true }));
+    }, UPDATE_CHECK_INTERVAL_MS);
   },
 );
 
@@ -251,8 +290,10 @@ export const subscribeToDownloadingStatus = createAsyncThunk(
         }
 
         if (progress.finished && progress.percent === 100) {
-          !getState().settings.openAppSettingsModal &&
+          const { openAppSettingsModal, updateInfo } = getState().settings;
+          if (!openAppSettingsModal || updateInfo.required) {
             dispatch(actions.setOpenNewUpdateModal(true));
+          }
           dispatch(actions.setlastDownloadedVersion(progress.version));
         }
 
@@ -322,6 +363,7 @@ export const installUpdate = createAsyncThunk(
 export const actions = {
   ...slice.actions,
   checkForUpdates,
+  startUpdateChecks,
   installUpdate,
   subscribeToDownloadingStatus,
   setupUpdaterEvents,

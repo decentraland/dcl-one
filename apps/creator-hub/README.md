@@ -553,6 +553,16 @@ The project uses a specific release strategy to ensure electron-updater works co
 - **Other packages (Asset Packs, Inspector)** are ALWAYS marked as pre-releases to prevent electron-updater from accidentally downloading the wrong package type
 - This separation ensures that users only get Creator Hub app updates through the auto-update mechanism
 
+### Forcing an update
+
+An ordinary update is an offer: the app downloads it in the background and the prompt on the Home page can be dismissed. A release can instead require it. `creator-hub-promote.yml` takes an optional `minimum-version` input; on `promote` it writes that value as a top-level `minimumVersion` into the release's update feeds (`latest.yml`, `latest-mac.yml`, `latest-linux.yml`) before marking the release Latest. Every installed app below that version then shows a prompt with no close button, no Escape and no backdrop dismissal: Install is the way out, and an install that fails leaves a link to download the installer by hand.
+
+Two limits are worth knowing. The prompt is mounted on the Home page only, so a creator who is in the editor sees it when they come back to Home. And the force lives in the feeds of the Latest release, so it lasts only while that release is Latest: a rollback, or a later release promoted without a `minimum-version`, ends it.
+
+Set `minimum-version` to the version being promoted to force the update on everyone, or to an older version to force it only on apps below that one. It must be a version like `0.54.0` and no higher than the version being promoted. Every promote rewrites the key: a new value replaces the one the feeds carry, and an empty value clears it, which turns a forced update back into an ordinary one. The run keeps the feeds as they were as a workflow artifact, and uploads the patched ones only after every feed is patched.
+
+The app checks for updates at startup and once an hour after that. The hourly check is silent: it tells the user nothing and leaves the Settings status alone. It downloads what it finds unless an update is already downloading or downloaded, and when it finds a required release that is not the one already downloaded it downloads that one and reopens the prompt.
+
 ### Versioning
 
 A release run picks the next Creator Hub version from the commits since the last `creator-hub@X.Y.Z` tag that touch the app's paths: `apps/creator-hub` and the `library/ui`, `library/shop` and `library/web-core` paths that the renderer bundles (`change_path` in `creator-hub-desktop.yml`):

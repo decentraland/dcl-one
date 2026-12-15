@@ -105,8 +105,8 @@ async function start() {
       store.dispatch(settings.actions.subscribeToDownloadingStatus()),
       // subscribe to updater events
       store.dispatch(settings.actions.setupUpdaterEvents()),
-      // check for updates
       store.dispatch(settings.actions.checkForUpdates({ autoDownload: true })),
+      store.dispatch(settings.actions.startUpdateChecks()),
       //notify new update installed
       store.dispatch(settings.actions.notifyUpdate()),
     ]);

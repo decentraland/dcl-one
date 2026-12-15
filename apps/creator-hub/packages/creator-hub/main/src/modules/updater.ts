@@ -1,4 +1,5 @@
 import path from 'path';
+import semver from 'semver';
 import updater from 'electron-updater';
 import log from 'electron-log/main';
 import { captureException } from '@sentry/electron/main';
@@ -83,13 +84,25 @@ function configureUpdater(config: UpdaterConfig) {
   }
 }
 
+/** The update feed's top-level `minimumVersion`, which electron-updater passes through untyped. */
+function feedMinimumVersion(updateInfo: unknown): string | null {
+  const value = (updateInfo as { minimumVersion?: unknown } | null | undefined)?.minimumVersion;
+  return typeof value === 'string' ? semver.valid(value) : null;
+}
+
 export async function checkForUpdates(config: UpdaterConfig = {}) {
   try {
     configureUpdater(config);
     const result = await updater.autoUpdater.checkForUpdates();
     const version = result?.updateInfo?.version ?? null;
-    // electron-updater also checks that this OS can run the update (latest-mac.yml `minimumSystemVersion`).
-    return { updateAvailable: result?.isUpdateAvailable === true, version };
+    const updateAvailable = result?.isUpdateAvailable === true;
+    const minimum = feedMinimumVersion(result?.updateInfo);
+    const current = updater.autoUpdater.currentVersion?.version;
+    return {
+      updateAvailable,
+      version,
+      required: updateAvailable && !!minimum && !!current && semver.lt(current, minimum),
+    };
   } catch (error: any) {
     captureException(error, {
       tags: { source: 'auto-updater', event: 'check-for-updates' },

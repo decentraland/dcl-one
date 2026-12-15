@@ -119,10 +119,6 @@ export async function checkForUpdates(config?: { autoDownload?: boolean }) {
   return await invoke('updater.checkForUpdates', config);
 }
 
-export async function getDownloadedVersion() {
-  return await invoke('updater.getDownloadedVersion');
-}
-
 export async function quitAndInstall(version: string) {
   return await invoke('updater.quitAndInstall', version);
 }

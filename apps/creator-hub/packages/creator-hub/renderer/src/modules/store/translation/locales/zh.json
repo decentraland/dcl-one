@@ -829,6 +829,8 @@
         "applying": "正在應用更新。",
         "dont_close": "請勿關閉應用程序。",
         "auto_restart": "更新後 Creator Hub 將自動重啟。",
+        "required_notice": "此更新包含重要修復，為必要更新。更新後 Creator Hub 將重新啟動。",
+        "install_failed": "安裝失敗。請手動下載最新版本。",
         "downloading": "正在下載... {progress}%",
         "install": "立即安裝",
         "installing": "正在安裝…",

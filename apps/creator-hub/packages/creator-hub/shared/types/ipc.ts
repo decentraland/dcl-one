@@ -209,12 +209,13 @@ export interface Ipc {
   'electron.getUserDataPath': () => string;
   'electron.getDefaultScenesPath': () => string;
   'electron.getAppVersion': () => Promise<string>;
-  'updater.getDownloadedVersion': () => string | null;
   'updater.setupUpdaterEvents': () => void;
   'updater.checkForUpdates': (config?: { autoDownload?: boolean }) => Promise<{
     updateAvailable: boolean;
     error?: any;
     version: string | null;
+    /** The release's feed asks every older app to update. */
+    required: boolean;
   }>;
   'updater.downloadProgress': (progress: number) => void;
   'updater.quitAndInstall': (version: string) => Promise<void>;

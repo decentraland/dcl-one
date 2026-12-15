@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, it, test, vi } from 'vitest';
 import { autoUpdater } from 'electron-updater';
 import type { UpdateInfo, UpdateCheckResult } from 'electron-updater';
 import {
@@ -108,6 +108,7 @@ describe('Updater Module', () => {
       expect(response).toEqual({
         updateAvailable: true,
         version: '5.0.0',
+        required: false,
       });
     });
 
@@ -131,6 +132,7 @@ describe('Updater Module', () => {
       expect(response).toEqual({
         updateAvailable: false,
         version: '3.4.0',
+        required: false,
       });
     });
 
@@ -156,6 +158,7 @@ describe('Updater Module', () => {
       expect(response).toEqual({
         updateAvailable: false,
         version: '2.0.0',
+        required: false,
       });
     });
 
@@ -181,6 +184,7 @@ describe('Updater Module', () => {
       expect(response).toEqual({
         updateAvailable: false,
         version: '5.0.0',
+        required: false,
       });
     });
 
@@ -227,6 +231,67 @@ describe('Updater Module', () => {
       expectedEvents.forEach(event =>
         expect(autoUpdater.on).toHaveBeenCalledWith(event, expect.any(Function)),
       );
+    });
+  });
+
+  describe("when the feed carries the release's minimumVersion", () => {
+    const check = async (minimumVersion: unknown, isUpdateAvailable = true) => {
+      const updateInfo = {
+        version: '5.0.0',
+        files: [],
+        path: '',
+        sha512: '',
+        releaseDate: new Date().toISOString(),
+        minimumVersion,
+      } as unknown as UpdateInfo;
+      vi.mocked(autoUpdater.checkForUpdates).mockResolvedValueOnce({
+        updateInfo,
+        versionInfo: updateInfo,
+        isUpdateAvailable,
+      } as UpdateCheckResult);
+      return checkForUpdates({ autoDownload: false });
+    };
+
+    describe('and the installed version is below it', () => {
+      it('should mark the update as required', async () => {
+        await expect(check('4.0.0')).resolves.toMatchObject({ required: true });
+      });
+    });
+
+    describe('and the installed version is exactly it', () => {
+      it('should not mark the update as required', async () => {
+        await expect(check('3.4.0')).resolves.toMatchObject({ required: false });
+      });
+    });
+
+    describe('and the installed version is above it', () => {
+      it('should not mark the update as required', async () => {
+        await expect(check('2.0.0')).resolves.toMatchObject({ required: false });
+      });
+    });
+
+    describe('and no update is available', () => {
+      it('should not mark the update as required', async () => {
+        await expect(check('4.0.0', false)).resolves.toMatchObject({ required: false });
+      });
+    });
+
+    describe('and the value is not a version', () => {
+      it('should not mark the update as required', async () => {
+        await expect(check('latest')).resolves.toMatchObject({ required: false });
+      });
+    });
+
+    describe('and the value is not a string', () => {
+      it('should not mark the update as required', async () => {
+        await expect(check(4)).resolves.toMatchObject({ required: false });
+      });
+    });
+
+    describe('and the feed carries none', () => {
+      it('should not mark the update as required', async () => {
+        await expect(check(undefined)).resolves.toMatchObject({ required: false });
+      });
     });
   });
 });
