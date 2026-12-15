@@ -34,7 +34,7 @@ export type ShopEthereumReviewProps = {
   /** MANA wei. */
   price: bigint
   /**
-   * MANA wei the approve step lets `spender` take, when it differs from `price`: the most a price set in USD may come to.
+   * MANA wei the approve step lets `spender` spend, when it differs from `price`: the most a price set in USD may come to.
    * Missing or null, the approve step authorizes the price.
    */
   approve?: bigint | null
@@ -59,7 +59,8 @@ function stepText(
   // "LAND" and "NAME" keep their capitals in a sentence; "Wearable" doesn't.
   const kind = shown === shown.toUpperCase() ? shown : shown.toLowerCase()
   if (step === 'approve')
-    return cap === null ? `Authorize MANA: lets ${spender} take the ${price} MANA (once).` : `Authorize MANA: lets ${spender} take up to ${cap} MANA (once).`
+    // What the authorization allows, never that it is used once: a cap above the price can leave MANA authorized.
+    return cap === null ? `Authorize MANA: lets ${spender} spend the ${price} MANA.` : `Authorize MANA: lets ${spender} spend up to ${cap} MANA.`
   if (step === 'register') return `Register: the ${kind} comes to your account.`
   return `Buy: the ${kind} comes to your account.`
 }

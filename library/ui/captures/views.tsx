@@ -112,10 +112,7 @@ const SHOP_ETHEREUM: CaptureView[] = [
   {
     id: 'shop/ethereum/review',
     title: 'Review: authorize the MANA, then buy',
-    shows: [
-      'Authorize MANA: lets the Marketplace take the 13,500 MANA (once).',
-      'Authorize and buy'
-    ],
+    shows: ['Authorize MANA: lets the Marketplace spend the 13,500 MANA.', 'Authorize and buy'],
     render: () => (
       <ShopEthereumReview
         item={ITEM}
@@ -149,7 +146,7 @@ const SHOP_ETHEREUM: CaptureView[] = [
   {
     id: 'shop/ethereum/review-usd-cap',
     title: 'Review: a price set in USD, authorized up to its cap',
-    shows: ['Authorize MANA: lets the Marketplace take up to 14,000 MANA (once).'],
+    shows: ['Authorize MANA: lets the Marketplace spend up to 14,000 MANA.'],
     render: () => (
       <ShopEthereumReview
         item={ITEM}

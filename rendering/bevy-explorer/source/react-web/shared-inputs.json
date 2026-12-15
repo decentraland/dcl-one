@@ -19757,11 +19757,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "526993e01d36f9010c0f26c24c1e14f495e9e06931b903b37bcf7ee9ef3b045d"
+      "sha256": "fbbca35d42a2b47148af9d6feb7d283c2719f05cc600177d06375527ffa92b64"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "24cbad4a5de98e046463b78e78649ba263fbac9d28d80363730342767592586c"
+      "sha256": "fdc0afb0bcbafc7154653970edf5faeae249d2c4bee37a8081d7cfcfdfb704f4"
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.module.css",
@@ -20217,7 +20217,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "8c297e07d17e1328918262d42e591b2f157f0fd93900d6b45695c5eef89fbb10"
+      "sha256": "c57a207b4f08dc7dbf70219530c09247d1defec24aaee7c8f6e6f65ef386e204"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",

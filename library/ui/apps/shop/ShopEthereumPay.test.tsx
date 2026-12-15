@@ -252,7 +252,7 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('Network feeabout 0.0012 ETHup to 0.0038 · Authorize MANA + Buy')
     // The balances after it read as one more sum to check, so the confirmation leaves them out.
     expect(box).not.toHaveTextContent('After this purchase')
-    expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace take the 120 MANA (once).')
+    expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace spend the 120 MANA.')
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
     expect(box).toHaveTextContent('confirming here sends both from your email account.')
     expect(box).not.toHaveTextContent('≈')
@@ -293,21 +293,25 @@ describe('ShopEthereumReview', () => {
     render(review({ price: 120_005n * 10n ** 15n }))
     const box = screen.getByTestId('ethereum-review')
     expect(screen.getByText('Price').nextElementSibling).toHaveTextContent('120.005 MANA')
-    expect(box).toHaveTextContent('take the 120.005 MANA')
+    expect(box).toHaveTextContent('spend the 120.005 MANA')
     expect(box).not.toHaveTextContent('120.01')
   })
 
-  it('should name the most the approve step lets the spender take when it authorizes more than the price', () => {
+  it('should name the most the approve step lets the spender spend when it authorizes more than the price', () => {
     // A price set in USD: the approve step authorizes its cap, and the line says so beside the spender.
     render(review({ approve: 125n * MANA }))
     const box = screen.getByTestId('ethereum-review')
-    expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace take up to 125 MANA (once).')
+    expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace spend up to 125 MANA.')
     expect(box).toHaveTextContent('Price120 MANA')
+    // An authorization is not used up once: spending 120 of 125 leaves 5 authorized, so it never says "once".
+    expect(box.textContent).not.toMatch(/\bonce\b/i)
   })
 
   it('should name the price in the approve step when it authorizes exactly the price', () => {
     render(review({ approve: 120n * MANA }))
-    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Authorize MANA: lets the Marketplace take the 120 MANA (once).')
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace spend the 120 MANA.')
+    expect(box.textContent).not.toMatch(/\bonce\b/i)
   })
 
   it('should list the figures as terms and name their MANA for a screen reader', () => {
