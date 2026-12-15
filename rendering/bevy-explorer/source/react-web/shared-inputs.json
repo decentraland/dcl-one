@@ -13743,7 +13743,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
-      "sha256": "e4c0cf2808521329cc12dbe1a43532b6d4e160ec0e7b488d014fe5d03a38e0e1"
+      "sha256": "54fc1097fc3c0842b907c7f4f661daf50c5fdad7f9184cb25df7fa955e9585a8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
@@ -14079,7 +14079,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
-      "sha256": "248649e2f3fec4824353befaa8b4b2b4dae15fd7cfde78075f1a0a85b7959177"
+      "sha256": "96fc6375af3a3f47e02b190cf27b6635a04393a9095dfea3430f44afb88ce77b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
@@ -14517,7 +14517,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "7ba6e62262d571bd2cc7c060c220f616ed74787cae88704c473539d80d81ae38"
+      "sha256": "052cfc0f53b7e427a8f6f141c008f8a1e72342f4fce027474bf1b986f16edb9c"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14557,7 +14557,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "5035535dcc5bc65065740b611bf894774b74057da65242c0f7da04b4e2037650"
+      "sha256": "6554e7d9ebfd40ddc85707d506a788a5fd0230c50c55221c87c4aa6735669a79"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -18173,7 +18173,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.tsx",
-      "sha256": "de46cae31e58a4b7c634bd9625d9f18ce22f8ba141b5cfe27150e71cd8764ad7"
+      "sha256": "acaffa268fca375144beef7765128ed4a8917314813c33242459b294d1ef7c2c"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
@@ -19317,7 +19317,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",
-      "sha256": "799e6cd71901d75b0561dbc7637527a056386440878ffddb4be8485b17b6a805"
+      "sha256": "93bf8d33261c380eacf02744e0add8e477086b247f4de0c95617a5904d091dd8"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",

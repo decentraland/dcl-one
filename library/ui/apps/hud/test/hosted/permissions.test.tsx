@@ -16,6 +16,7 @@ const REQ: PermissionRequestMessage = {
   sceneName: 'Genesis Plaza',
   scene: 'bafkscenehash',
   realm: 'https://realm-provider.decentraland.org/main',
+  isPortable: false,
   additional: 'Jump to DCL Kickoff Challenge?'
 }
 
@@ -248,6 +249,11 @@ describe('PermissionDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
     expect(onResolve).toHaveBeenCalledWith(false, 'realm')
   })
+
+  it("a portable's prompt leaves out the realm scope, which the engine reads no rule at", async () => {
+    await renderSettled(<PermissionDialog kind="request" request={{ ...REQ, isPortable: true }} onResolve={vi.fn()} />)
+    expect(screen.getAllByRole('radio').map((r) => r.parentElement?.textContent)).toEqual(['This visit', 'Always for Scene', 'Always for Global'])
+  })
 })
 
 // DOMAIN: permissions review — what the current scene used, and rewriting its stored rules.
@@ -469,6 +475,14 @@ describe('PermissionDialog review', () => {
     expect(screen.getByRole('radio', { name: 'Always for Global' })).toBeChecked()
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }))
     expect(onRule).toHaveBeenCalledWith(true, 'global')
+  })
+
+  it('a type only portables are asked for is reviewed at the global scope alone', async () => {
+    const onRule = vi.fn()
+    await renderSettled(<PermissionDialog kind="review" subject={{ ...SUBJECT, ty: 'SendLocalFilePaths', scope: 'realm' }} initial="realm" onRule={onRule} />)
+    expect(screen.getAllByRole('radio').map((r) => r.parentElement?.textContent)).toEqual(['Always for Global'])
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(onRule).toHaveBeenCalledWith(false, 'global')
   })
 })
 

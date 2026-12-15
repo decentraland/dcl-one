@@ -333,7 +333,8 @@ pub fn handle_scene_permissions(
 
 #[cfg(test)]
 mod tests {
-    use common::structs::PermissionType;
+    use common::{rpc::RpcResultSender, structs::PermissionType};
+    use scene_runner::permissions::PermissionRequest;
 
     use super::*;
 
@@ -362,6 +363,73 @@ mod tests {
         assert_eq!(
             told,
             [("scene".to_owned(), PermissionType::ForceCamera, Some(true))]
+        );
+    }
+
+    /// Why the HUD offers no "Always for Realm" on a portable's prompt: the rule would leave the
+    /// request open.
+    #[test]
+    fn a_realm_rule_settles_a_scenes_request_and_not_a_portables() {
+        let mut app = App::new();
+        app.init_resource::<PermissionManager>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PermissionsInForce>()
+            .add_event::<SystemApi>()
+            .add_event::<PermissionUsed>()
+            .add_systems(Update, handle_scene_permissions);
+        let realm = app.world().resource::<CurrentRealm>().about_url.clone();
+
+        let mut answers = [false, true].map(|is_portable| {
+            let scene = app
+                .world_mut()
+                .spawn(RendererSceneContext::new(
+                    dcl_types::SceneId::DUMMY,
+                    format!("portable: {is_portable}"),
+                    String::new(),
+                    is_portable,
+                    0,
+                    String::new(),
+                    IVec2::ZERO,
+                    default(),
+                    Vec::new(),
+                    default(),
+                    Vec::new(),
+                    Entity::PLACEHOLDER,
+                    0.0,
+                    false,
+                    "",
+                    false,
+                    false,
+                ))
+                .id();
+            let (sender, receiver) = RpcResultSender::channel();
+            app.world_mut()
+                .resource_mut::<PermissionManager>()
+                .pending
+                .push_back(PermissionRequest {
+                    realm: realm.clone(),
+                    scene,
+                    is_portable,
+                    additional: None,
+                    ty: PermissionType::OpenUrl,
+                    sender,
+                });
+            receiver
+        });
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .realm_permissions
+            .insert(
+                realm,
+                [(PermissionType::OpenUrl, PermissionValue::Allow)].into(),
+            );
+        app.update();
+        assert_eq!(
+            answers.each_mut().map(|answer| answer.try_recv().ok()),
+            [Some(true), None]
         );
     }
 }

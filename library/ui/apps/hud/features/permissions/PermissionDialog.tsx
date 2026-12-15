@@ -4,12 +4,12 @@
 // back as a permissionResolve. Violet design-system treatment, matching the Create-a-Community
 // modal; wording + Scene/Realm/Global scopes mirror unity-explorer / the native dialog, with
 // "This visit" (the page remembers the answer for the scene) in place of their "Once".
-// The same card, with the same scopes, reviews a permission the scene already used (the rail's
-// permissions list): there is no request to answer, so the choice only rewrites the rule
+// The same card reviews a permission the scene already used (the rail's permissions list): there is no request to answer, so the choice only rewrites the rule
 // (permissionRule) for next time.
 
 import { useState } from 'react'
 import { openPopup } from '../../design'
+import type { PermissionType } from '@explorer-core/engine/generated'
 import type { PermissionLevelChoice, PermissionRequestMessage, PermissionRuleLevel } from '@explorer-core/engine/protocol'
 import type { PermissionSubject } from '../session/useEngineSession'
 import styles from './PermissionDialog.module.css'
@@ -49,6 +49,10 @@ const LEVELS: { value: PermissionRuleLevel; label: string }[] = [
   { value: 'global', label: 'Always for Global' }
 ]
 
+// The type only a portable is asked for. The review is about the scene the player stands in, which
+// is no portable: of its scopes, only a Global rule reaches what asks for this.
+const PORTABLE_ONLY: PermissionType = 'SendLocalFilePaths'
+
 export function LockIcon(): React.JSX.Element {
   return (
     <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" fill="none">
@@ -67,14 +71,14 @@ function Card({
   prompt,
   additional,
   initial,
-  storedOnly = false,
+  offers = () => true,
   onChoose
 }: {
   label: string
   prompt: React.ReactNode
   additional?: string
-  /** Leave "This visit" out: the choice is about a stored rule. */
-  storedOnly?: boolean
+  /** Whether the choice can be made at `level`. */
+  offers?: (level: PermissionRuleLevel) => boolean
   initial: PermissionRuleLevel
   onChoose: (allow: boolean, level: PermissionRuleLevel) => void
 }): React.JSX.Element {
@@ -91,7 +95,7 @@ function Card({
       {additional ? <div className={styles.additional}>{additional}</div> : null}
 
       <div className={styles.options} role="radiogroup" aria-label="Apply this decision">
-        {LEVELS.filter((opt) => !storedOnly || opt.value !== 'visit').map((opt) => (
+        {LEVELS.filter((opt) => offers(opt.value)).map((opt) => (
           <label key={opt.value} className={styles.option}>
             <input
               className={styles.input}
@@ -133,12 +137,22 @@ export function PermissionDialog(mode: Mode): React.JSX.Element {
         }
         additional={request.additional}
         initial="visit"
+        offers={(level) => level !== 'realm' || !request.isPortable}
         onChoose={onResolve}
       />
     )
   }
   const { subject, initial, storedOnly, onRule } = mode
-  return <Card label="Scene permission review" prompt={describeSubject(subject)} initial={initial} storedOnly={storedOnly} onChoose={onRule} />
+  const portableOnly = subject.ty === PORTABLE_ONLY
+  return (
+    <Card
+      label="Scene permission review"
+      prompt={describeSubject(subject)}
+      initial={portableOnly ? 'global' : initial}
+      offers={(level) => (portableOnly ? level === 'global' : level !== 'visit' || !storedOnly)}
+      onChoose={onRule}
+    />
+  )
 }
 
 /** A visit answer or a scene rule: "The scene X may / may not / asks before it can …" (a visit
@@ -189,7 +203,7 @@ export function openPermissionDialog(
   )
 }
 
-/** Review a visit answer or a stored rule: the same card and scopes, applied to next time, opening
+/** Review a visit answer or a stored rule: the same card, applied to next time, opening
  *  on `initial` (a stored rule's own level). Dismissing it changes nothing. `storedOnly` leaves
  *  "This visit" out, whose answer forgets the rules of every level. */
 export function openPermissionReview(
