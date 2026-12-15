@@ -640,7 +640,8 @@ mod tests {
         assert_eq!(attachment["type"], "attachment");
         assert_eq!(attachment["filename"], "explorer.log");
         assert_eq!(attachment["length"], log.len());
-        assert_eq!(&lines[4..], ["INFO a", "WARN b"]);
+        // the log as it is, then the newline that ends every item
+        assert!(body.ends_with(format!("{log}\n").as_bytes()));
 
         let lines = self::lines(&envelope(&report, &common, None, "e2", now));
         assert_eq!(lines.len(), 3);

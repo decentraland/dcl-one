@@ -206,7 +206,8 @@ mod tests {
             info!(target: "t", "b");
             info!(target: "t", "{}", "x".repeat(200));
         });
-        let mut tail = Tail::new(64);
+        // room for `a` and `b`, not for the third
+        let mut tail = Tail::new(events[0].held_bytes() + events[1].held_bytes());
         tail.push(events[0].clone(), 0);
         tail.push(events[1].clone(), 2);
         let text = tail.snapshot().text();
