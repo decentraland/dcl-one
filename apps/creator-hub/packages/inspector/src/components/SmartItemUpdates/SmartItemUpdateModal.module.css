@@ -1,24 +1,24 @@
-.SmartItemUpdateModal {
+.modal {
   min-width: 460px;
   max-width: 560px;
   padding: 32px;
 }
 
-.SmartItemUpdateModalHeader {
+.header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 24px;
 }
 
-.SmartItemUpdateModalHeader h2 {
+.title {
   margin: 0;
   font-size: 24px;
   font-weight: 600;
   color: var(--text);
 }
 
-.SmartItemUpdateModalHeader .CloseButton {
+.close {
   background: none;
   border: none;
   cursor: pointer;
@@ -27,7 +27,7 @@
   height: 32px;
 }
 
-.SmartItemUpdateModalBody {
+.body {
   max-height: 50vh;
   overflow-y: auto;
   font-size: 14px;
@@ -35,27 +35,28 @@
   color: var(--base-08);
 }
 
-.SmartItemUpdateModalBody p {
+.body p {
   margin: 0 0 16px;
 }
 
-.SmartItemUpdateModalBody strong {
+.body strong {
   color: var(--text);
 }
 
-.SmartItemUpdateModalBody ul {
+.body ul {
   margin: 0;
   padding-left: 20px;
 }
 
-.SmartItemUpdateModalFooter {
+.footer {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
   margin-top: 24px;
 }
 
-.SmartItemUpdateModalFooter button {
+/* Doubled to win over the Button's own size rules. */
+.action.action {
   padding: 8px 22px;
   height: 40px;
   font-weight: 600;

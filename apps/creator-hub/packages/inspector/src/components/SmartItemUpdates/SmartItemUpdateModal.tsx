@@ -4,7 +4,7 @@ import { IoClose } from 'react-icons/io5';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 
-import './SmartItemUpdateModal.css';
+import styles from './SmartItemUpdateModal.module.css';
 
 export type Warnings = {
   adminTools: boolean;
@@ -24,21 +24,21 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ warnings, onClose, onCon
     <Modal
       isOpen
       onRequestClose={onClose}
-      className="SmartItemUpdateModal"
+      className={styles.modal}
       contentLabel="Before you update"
     >
-      <header className="SmartItemUpdateModalHeader">
-        <h2>Before you update</h2>
+      <header className={styles.header}>
+        <h2 className={styles.title}>Before you update</h2>
         <button
           type="button"
-          className="CloseButton"
+          className={styles.close}
           aria-label="Close"
           onClick={onClose}
         >
           <IoClose size={24} />
         </button>
       </header>
-      <div className="SmartItemUpdateModalBody">
+      <div className={styles.body}>
         {adminTools && (
           <p>
             <strong>Admin Tools</strong> works differently in its new version. Your settings are
@@ -58,9 +58,10 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ warnings, onClose, onCon
           </>
         )}
       </div>
-      <div className="SmartItemUpdateModalFooter">
+      <div className={styles.footer}>
         <Button
           variant="secondary"
+          className={styles.action}
           size="sm"
           onClick={onClose}
         >
@@ -68,7 +69,7 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ warnings, onClose, onCon
         </Button>
         <Button
           variant="primary"
-          className="info"
+          className={`info ${styles.action}`}
           size="sm"
           onClick={onConfirm}
         >
