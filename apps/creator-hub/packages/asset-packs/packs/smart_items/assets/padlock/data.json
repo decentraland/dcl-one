@@ -5,5 +5,5 @@
   "tags": ["padlock", "lock", "puzzle", "interactive", "genesis"],
   "description": "An interactive 4-digit combination lock that can be solved by clicking the wheels. It calls the Open action on the unlocked entity when the combination is correct.",
   "author": "Decentraland Foundation",
-  "version": 1
+  "version": 2
 }
