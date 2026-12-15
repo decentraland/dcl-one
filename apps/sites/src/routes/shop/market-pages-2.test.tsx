@@ -318,6 +318,74 @@ describe("One list: a private list is never rendered to another account", () => 
     expect(page.writes()).toHaveLength(2);
   });
 
+  /**
+   * The owner's list page with Items 7, 8 and 9; each unpick waits for `answer(item, reply)`, and a successful one removes
+   * it. Item 9 stays, so the list never empties: an empty list shows its empty state, not the alerts.
+   */
+  const removableThree = () => {
+    const wallet = fakeWallet();
+    const ids = ["7", "8", "9"].map((n) => `${BOOK.collection}-${n}`);
+    const removed = new Set<string>();
+    const pending = new Map<string, (reply: FakeReply) => void>();
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }) },
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/[^/]+\/picks$/,
+          reply: () => {
+            const left = ids.filter((id) => !removed.has(id));
+            return { body: { ok: true, data: { results: left.map((itemId) => ({ itemId, createdAt: 1 })), total: left.length } } };
+          },
+        },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: ({ url }) => new Promise<FakeReply>((resolve) => pending.set(url.pathname.split("/").pop()!, resolve)) },
+      ],
+    });
+    const item = (n: string) => ids.find((id) => id.endsWith(`-${n}`))!;
+    /** Answers item `n`'s held unpick: a success removes it from the list, a failure keeps it. */
+    const answer = async (n: string, ok: boolean) => {
+      await waitFor(() => expect(pending.has(item(n))).toBe(true));
+      const resolve = pending.get(item(n))!;
+      pending.delete(item(n));
+      if (ok) removed.add(item(n));
+      await act(async () => resolve(ok ? { body: { ok: true, data: { pickedByUser: false } } } : { status: 503, body: { ok: false, error: "The service is unavailable." } }));
+    };
+    const card = (name: string) => screen.getAllByTestId("shop-item-card").find((c) => c.textContent?.includes(name));
+    const press = (name: string) => fireEvent.click(within(card(name)!).getByRole("button", { name: "Remove from list" }));
+    const alerts = () => screen.queryAllByTestId("shop-list-remove-failed").map((a) => a.textContent ?? "");
+    return { m, answer, card, press, alerts };
+  };
+
+  it.each([
+    ["the first removal fails while the second runs", "7", "8"],
+    ["the second removal fails while the first runs", "8", "7"],
+  ])("%s: its alert names it, outlives the other's success and clears on its retry", async (_, failing, other) => {
+    const page = removableThree();
+    await screen.findAllByTestId("shop-item-card");
+    page.press("Item 7");
+    page.press("Item 8");
+    await page.answer(failing, false);
+    // The other removal is still running: the alert names only the item whose reply failed.
+    expect(page.alerts()).toHaveLength(1);
+    expect(page.alerts()[0]).toContain(`Couldn't remove Item ${failing} from this list`);
+    expect(within(page.card(`Item ${other}`)!).getByRole("button", { name: "Remove from list" })).toHaveAttribute("aria-busy", "true");
+    await page.answer(other, true);
+    await waitFor(() => expect(page.card(`Item ${other}`)).toBeUndefined());
+    // The other item's success and its disappearance leave the failed one's alert in place.
+    expect(page.alerts()).toHaveLength(1);
+    expect(page.alerts()[0]).toContain(`Couldn't remove Item ${failing} from this list`);
+    page.press(`Item ${failing}`);
+    await page.answer(failing, true);
+    await waitFor(() => expect(page.card(`Item ${failing}`)).toBeUndefined());
+    // Item 9 is still listed, so the alerts still render: the retried item's is gone.
+    expect(page.card("Item 9")).toBeDefined();
+    expect(page.alerts()).toEqual([]);
+  });
+
   it("a second press while the removal runs sends nothing: one unpick, its button busy until it settles", async () => {
     let answer!: (reply: FakeReply) => void;
     const page = removable(() => new Promise<FakeReply>((resolve) => (answer = resolve)));
