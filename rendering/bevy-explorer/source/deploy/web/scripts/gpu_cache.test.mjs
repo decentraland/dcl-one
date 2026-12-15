@@ -134,11 +134,11 @@ test('each pipeline can render when its own compilation finishes', async t => {
   const fast = start('fast');
   const failed = start('failed');
   const fourth = start('fourth');
-  assert.equal(globalThis.pipelineBacklog(), true);
+  assert.equal(globalThis.pipelineBacklog(), 4);
   const pipeline = {};
   pending.get('fast').resolve(pipeline);
   await fast;
-  assert.equal(globalThis.pipelineBacklog(), false);
+  assert.equal(globalThis.pipelineBacklog(), 3);
   assert.equal(slowReady, false);
   assert.equal(device.createRenderPipeline({ label: 'fast' }), pipeline);
 
@@ -149,4 +149,12 @@ test('each pipeline can render when its own compilation finishes', async t => {
   pending.get('fourth').resolve({});
   await Promise.all([slow, fourth]);
   assert.equal(globalThis.pendingAsyncPipelineCount, 0);
+
+  // A rejected descriptor must not turn into a cache hit.
+  const retry = start('failed');
+  assert.equal(globalThis.lastPipelineWasValid(), false);
+  assert.equal(globalThis.pipelineBacklog(), 1);
+  pending.get('failed').resolve(pipeline);
+  await retry;
+  assert.equal(device.createRenderPipeline({ label: 'failed' }), pipeline);
 });

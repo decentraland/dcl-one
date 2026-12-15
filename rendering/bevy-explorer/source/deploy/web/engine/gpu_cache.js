@@ -488,7 +488,7 @@ globalThis.lastPipelineWasValid = function() {
     return globalThis.lastPipelineWasValidFlag;
 }
 
-globalThis.pipelineBacklog = () => globalThis.pendingAsyncPipelineCount >= 4;
+globalThis.pipelineBacklog = () => globalThis.pendingAsyncPipelineCount;
 
 let lastPipeline;
 globalThis.waitForPipelines = function() {

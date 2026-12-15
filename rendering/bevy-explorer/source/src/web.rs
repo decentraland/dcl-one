@@ -5,7 +5,10 @@ use bevy::{
         BoxedLayer,
     },
     prelude::*,
-    render::{render_resource::PipelineCompilationHandler, renderer::RenderDevice},
+    render::{
+        render_resource::{PipelineCacheError, PipelineCompilationHandler},
+        renderer::RenderDevice,
+    },
     tasks::BoxedFuture,
     web_worker::{WebWorkerConfig, WorkerSpec},
     winit::{UpdateMode, WinitSettings},
@@ -302,7 +305,7 @@ extern "C" {
     fn wait_for_async_pipelines() -> js_sys::Promise;
 
     #[wasm_bindgen(js_name = "pipelineBacklog")]
-    fn pipeline_backlog() -> bool;
+    fn pipeline_backlog() -> usize;
 }
 
 /// Page side: forwards the browser's pointer-lock state to the engine (see platform/wasm.rs).
@@ -643,15 +646,7 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     let mut app = decentraland_app.build(decentraland_app_config);
 
     if app.world().contains_resource::<WorldHold>() {
-        app.sub_app_mut(bevy::render::RenderApp)
-            .init_resource::<pipelines::Lobby>()
-            .add_systems(bevy::render::ExtractSchedule, pipelines::enter)
-            .add_systems(
-                bevy::render::Render,
-                pipelines::warm
-                    .before(bevy::render::RenderSet::Render)
-                    .run_if(resource_exists::<pipelines::Lobby>),
-            );
+        app.add_plugins(pipelines::PipelinePacingPlugin);
     }
 
     // on wasm we need to explicitly specify key binds for the platform
@@ -1009,7 +1004,7 @@ fn decentraland_app_arguments(options: &EngineRunOptions) -> DecentralandArgumen
 pub struct PipelineHandler;
 
 impl PipelineCompilationHandler for PipelineHandler {
-    fn is_backlogged(&self) -> bool {
+    fn pending_count(&self) -> usize {
         pipeline_backlog()
     }
 
@@ -1017,13 +1012,16 @@ impl PipelineCompilationHandler for PipelineHandler {
         &self,
         device: &'a RenderDevice,
         desc: &'a wgpu::RenderPipelineDescriptor,
-    ) -> BoxedFuture<'a, ()> {
+    ) -> BoxedFuture<'a, Result<(), PipelineCacheError>> {
         Box::pin(async {
             allow_a_dummy_pipeline();
             let _ = device.create_render_pipeline(desc);
             if !last_pipeline_was_valid() {
-                let _ = wasm_bindgen_futures::JsFuture::from(wait_for_async_pipelines()).await;
+                wasm_bindgen_futures::JsFuture::from(wait_for_async_pipelines())
+                    .await
+                    .map_err(|_| PipelineCacheError::RenderPipelineRejected)?;
             }
+            Ok(())
         })
     }
 }
