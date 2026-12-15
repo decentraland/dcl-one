@@ -88,3 +88,43 @@ class Versions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "newer --baseline-ref"):
             MODULE["build_pair"]("base", self.old.parent / "missing", True)
         self.assertEqual(git.call_args.args[0][1:3], ["worktree", "remove"])
+
+    @patch("subprocess.run")
+    def test_build_selects_exactly_one_shop_binary(self, run):
+        record = '{"target":{"name":"catalyst_shop"},"executable":"baseline"}'
+        dest = self.old.parent / "built"
+        for output in ["", record + "\n" + record]:
+            run.return_value.stdout = output
+            with self.assertRaisesRegex(ValueError, "one Shop"):
+                MODULE["build"](self.old.parent, dest, False)
+        run.return_value.stdout = record.replace("baseline", str(self.old))
+        MODULE["build"](self.old.parent, dest, True)
+        self.assertTrue(dest.exists())
+
+    @patch("subprocess.check_output")
+    def test_nonempty_output_is_rejected(self, git):
+        git.side_effect = ["", "new", "old", ""]
+        with self.assertRaisesRegex(ValueError, "empty build"):
+            MODULE["build_pair"]("base", self.old.parent, True)
+
+    def test_successful_overlay_is_removed_before_candidate_build(self):
+        calls = []
+        def git(*args):
+            calls.append(args[:2])
+            if args[:2] == ("worktree", "add"):
+                replay = Path(args[-2]) / MODULE["SHOP"] / "replay.rs"
+                replay.parent.mkdir(parents=True)
+                replay.touch()
+            return args[-1] if args[0] == "rev-parse" else ""
+
+        def build(tree, dest, debug):
+            if dest.name == "baseline":
+                self.assertTrue((tree / MODULE["FIXTURE"]).is_file())
+                self.assertIn("mod versions;", (tree / MODULE["SHOP"] / "replay.rs").read_text())
+            else:
+                self.assertEqual(calls[-1], ("worktree", "remove"))
+            calls.append(dest.name)
+
+        with patch.dict(MODULE["build_pair"].__globals__, git=git, build=build):
+            MODULE["build_pair"]("base", self.old.parent / "pair", True)
+        self.assertEqual(calls[-3:], ["baseline", ("worktree", "remove"), "candidate"])

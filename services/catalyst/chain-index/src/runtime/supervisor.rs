@@ -20,6 +20,8 @@ pub trait Lease {
 }
 
 /// The driver binds a fixed, ordered list of projections to one network.
+/// Drivers use the shared schedule::Slot model. Checkpoint and Budget
+/// describe the grouping proof and remaining fallback allowance in each slot.
 /// A task may own several slots. The driver records their IDs at dispatch
 /// so it can recover them even if the task panics.
 pub trait NetworkDriver: Sized + Send {
@@ -139,8 +141,7 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// Wake on the first lost lease. A network without held leases waits
-/// for its next due time, a completion or shutdown instead.
+/// Return when any supplied token is cancelled. An empty set waits forever.
 pub async fn any_cancelled(tokens: Vec<CancellationToken>) {
     if tokens.is_empty() {
         return std::future::pending().await;
@@ -212,7 +213,12 @@ mod tests {
                     }
                 }
                 2 => {
-                    slots[i].acquisition = Some(self.idle.clone());
+                    if slots[i].acquisition.is_none() {
+                        // Synchronous acquisition with zero first delay must
+                        // dispatch the newly owned slot without advancing time.
+                        slots[i].acquisition = Some(self.idle.clone());
+                        return;
+                    }
                     slots[i].due = now + Duration::from_secs(3600);
                     self.events.send("ready").unwrap();
                 }

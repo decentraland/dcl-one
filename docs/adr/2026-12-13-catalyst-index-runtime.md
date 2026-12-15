@@ -457,7 +457,8 @@ During shutdown, collect any late acquisition and release it without
 starting another pass. Test lease loss during a write and a restart after
 a committed prefix before handing over a live writer.
 
-Shop shares the window reader between solo and grouped passes. Before a
+Shop shares a reader for solo and grouped passes. Historical bid repair
+still uses a separate header bracket for its checkpoint and predecessor. Before a
 second domain adopts it, replay its history through its current reader and
 the shared reader. Compare checkpoints, persisted rows and consumer answers. LAND keeps
 its periodic job and authorization evidence. It uses `Budget` and

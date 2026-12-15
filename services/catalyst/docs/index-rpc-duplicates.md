@@ -74,6 +74,10 @@ are linkable and small known filter sets may be guessed. Restrict log access.
   window may combine many RPC calls or use an admitted Portal source.
   LAND has its own validation path. Never add windows to attempt counts.
 
+The settings also capture LAND requests with RPC cost labels. The analyzer
+keeps LAND's `ethereum-mainnet` and Shop's `ethereum` separate, so it does
+not count their shared L1 reads as duplicates.
+
 Empty windows without filter groups are outside the capture. The producer
 keys filters inline and skips unsupported or oversized inputs. The 1,024
 strings per request include addresses and topic alternatives together.

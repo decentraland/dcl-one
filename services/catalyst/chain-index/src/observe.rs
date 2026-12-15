@@ -68,12 +68,37 @@ pub fn observe_log_reads(scope: &str, replica: &str) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("RPC observations already installed"))
 }
 
-fn send(event: Event) {
-    if let Some(tx) = SINK.get()
-        // Reserve a number before enqueue so dropped events leave a gap.
-        && tx.try_send((NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed), event)).is_err()
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_SINK: mpsc::Sender<(u64, Event)>;
+}
+
+#[cfg(test)]
+pub(crate) async fn capture(work: impl Future<Output = ()>) -> Vec<Value> {
+    let (tx, mut rx) = mpsc::channel(8);
+    TEST_SINK.scope(tx, work).await;
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|(seq, event)| event.record("test", "a", 0, seq))
+        .collect()
+}
+
+fn enqueue(tx: &mpsc::Sender<(u64, Event)>, seq: &AtomicU64, event: Event) {
+    // Reserve a number before enqueue so dropped events leave a gap.
+    if tx
+        .try_send((seq.fetch_add(1, Ordering::Relaxed), event))
+        .is_err()
     {
         DROPS.handle(["queue"]).increment(1);
+    }
+}
+
+fn send(event: Event) {
+    #[cfg(test)]
+    if let Ok(tx) = TEST_SINK.try_with(Clone::clone) {
+        return enqueue(&tx, &NEXT_SEQUENCE, event);
+    }
+    if let Some(tx) = SINK.get() {
+        enqueue(tx, &NEXT_SEQUENCE, event);
     }
 }
 
@@ -246,7 +271,13 @@ pub(crate) struct Read {
 }
 
 pub(crate) fn begin(rpc: &Rpc<'_>, address: &Value, topics: &Value) -> Option<Read> {
-    SINK.get()?;
+    #[cfg(test)]
+    let enabled = TEST_SINK.try_with(|_| ()).is_ok() || SINK.get().is_some();
+    #[cfg(not(test))]
+    let enabled = SINK.get().is_some();
+    if !enabled {
+        return None;
+    }
     let labels = rpc.observation_labels()?;
     let filter = request_key(address, topics).map_err(Omission::count).ok()?;
     Some(Read { labels, filter })
@@ -414,6 +445,22 @@ mod tests {
         assert_eq!(key(json!([[]])), key(json!([null])));
         assert_ne!(key(json!([])), key(json!([null])));
         assert_ne!(key(json!(["T"])), key(json!(["T", null])));
+    }
+
+    #[test]
+    fn a_full_queue_leaves_a_gap_on_the_next_successful_send() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let sequence = AtomicU64::new(0);
+        let read = Read {
+            labels: ["shared", "matic", "group"],
+            filter: [0; 32],
+        };
+        let attempt = read.attempt(1, 2, 1);
+        enqueue(&tx, &sequence, attempt.event());
+        enqueue(&tx, &sequence, attempt.event());
+        assert_eq!(rx.try_recv().unwrap().0, 0);
+        enqueue(&tx, &sequence, attempt.event());
+        assert_eq!(rx.try_recv().unwrap().0, 2);
     }
 
     #[test]
