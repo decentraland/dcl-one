@@ -22693,7 +22693,7 @@
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
-      "sha256": "77b8b3af92e51979b80d9fed62bc34f9e818f01391635f4c63045fe92e32847d"
+      "sha256": "699bb2040cd480cf1368c6f27dc1b284e0269ffb9dc9a04f4efe3a838b9bc404"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
