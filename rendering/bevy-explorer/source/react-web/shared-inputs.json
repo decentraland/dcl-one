@@ -14657,7 +14657,7 @@
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.ts",
-      "sha256": "597776b2243fef8d7c542d3c4b522dcb9f870cb37cb88816179c968e68a1890d"
+      "sha256": "99b677abe4f1274ca21f36d0b260957601edd66f37252fc63d277a658b619865"
     },
     {
       "path": "library/explorer-core/features/chat/chatParse.ts",
@@ -14765,7 +14765,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/goto.ts",
-      "sha256": "e4490a34b1576d09fbfeb5adaf9a6f0e7a1ec0db3125db08073aab9c377b1ad7"
+      "sha256": "36b5327f5dd42c3d7fb45038ef1450bcf4bf296c4dc715cf37612ddd40da48d7"
     },
     {
       "path": "library/explorer-core/features/lobby/layout.ts",
@@ -15241,7 +15241,7 @@
     },
     {
       "path": "library/explorer-core/test/lobbyGoto.test.ts",
-      "sha256": "305b34c26a1b552e8f41535ca005771cd5b7c60003e52ab2bf45fdc229db5904"
+      "sha256": "833f5579083d34a6b2b11c35d0414eeea008b5a3de9ef0329e1aa4578a534c14"
     },
     {
       "path": "library/explorer-core/test/lobbyLayout.test.ts",

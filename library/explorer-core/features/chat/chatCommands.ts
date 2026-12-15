@@ -158,7 +158,8 @@ function parseWorld(rest: string): ChatCommand {
 /** Where the player is, for `resolveGoto`. */
 export interface GotoHere {
   /** The realm's kind: Genesis City, a world, or any other (a scene preview, a realm of its own,
-   *  or not known yet), which has no Genesis City to go back to and no known bounds. */
+   *  or not known yet), which has no Genesis City to go back to and whose bounds only the engine
+   *  knows. */
   kind: 'genesis' | 'world' | 'other'
   /** The world's name (`name.dcl.eth`, lowercase) in a world; null anywhere else. */
   realm: string | null
@@ -189,7 +190,7 @@ const GENESIS_PLAZA = { x: 0, y: 0 }
 
 /** The parcel a travel to a realm of this kind names, refused when it is off that realm's bounds:
  *  Genesis City's terrain, where the engine would hold a teleport inside the city, or the parcels a
- *  world may have. A realm of any other kind has no known bounds. */
+ *  world may have. The HUD knows no bounds of a realm of any other kind. */
 function travelOutside(kind: GotoHere['kind'], p: { x: number; y: number } | null): GotoPlan | null {
   if (p == null) return null
   const inside = kind === 'genesis' ? isGenesisTerrainParcel(p.x, p.y) : kind === 'world' ? isWorldParcel(p.x, p.y) : true

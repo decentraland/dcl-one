@@ -21,8 +21,8 @@ use common::{
     structs::{
         server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
         IVec2Arg, NearbyVoiceDisabled, PlayerParcelChanged, PreviewMode, PrimaryCamera,
-        ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, StartupScenes,
-        WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
+        ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, ServerConfiguration,
+        StartupScenes, WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
     },
     terrain::{Occupancy, TerrainChange, TerrainTargets, BORDER_PADDING},
     util::{TaskExt, TryPushChildrenEx},
@@ -1048,6 +1048,10 @@ pub struct ScenePointers {
     bake_clip: Option<(IVec2, IVec2)>,
     crcs: Vec<Vec<Option<u32>>>,
     terrain: TerrainTargets,
+    // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
+    // definition it is read from is dropped when the scene unloads. None until then, and again
+    // from the next realm's terrain reset.
+    landscape: Option<bool>,
     // The realm's scenes are all placed (a World's listed scenes, or its content server
     // listing every active scene), so a parcel none of them covers is empty rather than unknown;
     // there is no pointer request to answer for it.
@@ -1068,6 +1072,7 @@ impl Default for ScenePointers {
             bake_clip: None,
             crcs: Default::default(),
             terrain: Default::default(),
+            landscape: None,
             all_scenes_known: false,
             bases: Default::default(),
             generation: 0,
@@ -1181,18 +1186,85 @@ impl ScenePointers {
     /// Start terrain afresh for a new realm. Worlds get Unity's extra border padding.
     pub fn reset_terrain(&mut self, world: bool) {
         self.terrain.reset(world);
+        self.landscape = None;
     }
 
     pub fn terrain(&self) -> &TerrainTargets {
         &self.terrain
     }
 
+    /// Whether the realm has a landscape, once [`Self::set_landscape`] has kept it.
+    pub fn landscape(&self) -> Option<bool> {
+        self.landscape
+    }
+
+    pub fn set_landscape(&mut self, enabled: bool) {
+        self.landscape = Some(enabled);
+    }
+
+    /// Whether the realm has a landscape: a realm of one scene has none when that scene sets
+    /// `landscapeTerrain: false`. The realm's scenes are the ones its `about` lists and the ones
+    /// on the parcels it lists. None until those parcels have resolved and that scene's
+    /// definition has loaded.
+    pub fn find_landscape(
+        &self,
+        realm: &CurrentRealm,
+        definitions: &Assets<EntityDefinition>,
+    ) -> Option<bool> {
+        let mut scenes = HashSet::new();
+        for urn in realm.config.scenes_urn.iter().flatten() {
+            let Some(hash) = IpfsPath::new_from_urn::<EntityDefinition>(&urn.replace('?', "?=&"))
+                .ok()
+                .and_then(|path| path.context_free_hash().ok().flatten())
+            else {
+                return Some(true);
+            };
+            scenes.insert(hash);
+        }
+        for parcel in realm.config.local_parcels() {
+            if let PointerResult::Exists { hash, .. } = self.get(parcel)? {
+                scenes.insert(hash.clone());
+            }
+        }
+        let mut scenes = scenes.into_iter();
+        let (Some(hash), None) = (scenes.next(), scenes.next()) else {
+            return Some(true);
+        };
+        let (_, definition) = definitions
+            .iter()
+            .find(|(_, definition)| definition.id == hash)?;
+        Some(
+            definition
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("landscapeTerrain"))
+                .and_then(|value| value.as_bool())
+                != Some(false),
+        )
+    }
+
+    /// Inclusive parcel bounds a teleport inside the realm lands within: its terrain. A World's
+    /// is known up front from its scenes ([`Self::coast_bounds`]); a city's is the parcels its
+    /// `about` names (its map, a project's parcels) with the terrain padding, not the scenes
+    /// resolved so far. None, so any parcel, while the realm has no landscape or it is not known
+    /// yet, and in a city whose `about` names no parcels.
+    pub fn teleport_bounds(&self, config: &ServerConfiguration) -> Option<(IVec2, IVec2)> {
+        if self.landscape != Some(true) {
+            return None;
+        }
+        if self.terrain.is_world() {
+            return self.terrain.bounds();
+        }
+        let (min, max) = listed_bounds(config);
+        min.cmple(max)
+            .all()
+            .then(|| (min - BORDER_PADDING, max + BORDER_PADDING))
+    }
+
     /// Inclusive parcel bounds of the coast. A World's terrain bounds are known up front from its
     /// scenes; a city only resolves pointers around the player, so use its map bounds with the
     /// terrain padding instead (Genesis is occupied out to its map edges, so this matches
     /// unity-explorer's manifest bounds).
-    ///
-    /// A teleport inside the realm lands within them.
     pub fn coast_bounds(&self) -> Option<(IVec2, IVec2)> {
         if self.terrain.is_world() {
             return self.terrain.bounds();
@@ -1412,6 +1484,23 @@ impl PointerResult {
     }
 }
 
+/// Inclusive parcel bounds of the parcels a realm's `about` names: its map's regions and a
+/// project's parcels. Empty (min above max) when it names none.
+fn listed_bounds(config: &ServerConfiguration) -> (IVec2, IVec2) {
+    let map = config.map.iter().flat_map(|map| map.sizes.iter());
+    let (min, max) = map.fold((IVec2::MAX, IVec2::MIN), |(min, max), region| {
+        (
+            min.min(IVec2::new(region.left, region.bottom)),
+            max.max(IVec2::new(region.right, region.top)),
+        )
+    });
+    config
+        .local_parcels()
+        .fold((min, max), |(min, max), parcel| {
+            (min.min(parcel), max.max(parcel))
+        })
+}
+
 pub fn parcels_in_range(
     focus: &GlobalTransform,
     range: f32,
@@ -1627,22 +1716,7 @@ fn load_active_entities(
         *stored_parcels = ListedParcels::none();
 
         // set current realm and clear
-        // take map bounds
-        let map_data = current_realm.config.map.as_ref();
-        let (mut bounds_min, mut bounds_max) = map_data
-            .map(|data| data.sizes.iter())
-            .unwrap_or_default()
-            .fold((IVec2::MAX, IVec2::MIN), |(min, max), region| {
-                (
-                    min.min(IVec2::new(region.left, region.bottom)),
-                    max.max(IVec2::new(region.right, region.top)),
-                )
-            });
-        // take local parcel bounds
-        for parcel in current_realm.config.local_parcels() {
-            bounds_min = bounds_min.min(parcel);
-            bounds_max = bounds_max.max(parcel);
-        }
+        let (bounds_min, bounds_max) = listed_bounds(&current_realm.config);
         pointers.set_realm(bounds_min, bounds_max);
         pointers.reset_terrain(current_realm.config.lists_scenes());
         for mut context in global_crdt.iter_mut() {
