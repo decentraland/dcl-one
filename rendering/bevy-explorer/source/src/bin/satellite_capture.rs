@@ -285,7 +285,6 @@ fn run(args: Args) -> Result<AppExit> {
         livestream_manager::plugin::LivestreamManagerPlugin,
         media::plugin::MediaPlugin,
         av::plugin::AVPlayerPlugin,
-        image_processing::ImageCleanupPlugin,
         collectibles::CollectiblesPlugin,
         avatar::AvatarPlugin,
         tween::TweenPlugin,

@@ -55,7 +55,7 @@ fn screenshot_reference(path: &AssetPath<'_>) -> bool {
     // These images are compared on the CPU long after loading. Dropping MAIN_WORLD
     // leaves metadata in Assets<Image>, but the renderer takes their pixel buffers.
     matches!(path.source(), AssetSourceId::Name(source) if source.as_ref() == "embedded")
-        && path.path().starts_with("images/screenshots")
+        && path.path().starts_with(common::SCREENSHOT_REFERENCE_DIR)
 }
 
 #[cfg(test)]
@@ -148,22 +148,18 @@ mod tests {
             .world()
             .resource::<AssetServer>()
             .load("embedded://images/screenshots/reference.png");
-        let mut cursor = app
-            .world()
-            .resource::<Events<AssetEvent<Image>>>()
-            .get_cursor();
         pipeline_test::update_until(&mut app, |app| {
-            let loaded = cursor
-                .read(app.world().resource::<Events<AssetEvent<Image>>>())
-                .any(|event| event.is_loaded_with_dependencies(&handle));
-            if loaded {
+            if app
+                .world()
+                .resource::<AssetServer>()
+                .is_loaded_with_dependencies(&handle)
+            {
                 vec![]
             } else {
                 vec![handle.id()]
             }
         });
-        // Allow cleanup to observe the load and process any next-frame retry.
-        app.update();
+        // The next frame must preserve the reference's CPU copy too.
         app.update();
         let images = app.world().resource::<Assets<Image>>();
         assert_eq!(

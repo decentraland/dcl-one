@@ -114,7 +114,7 @@ fn automatic_testing(
     if screenshots.is_weak() {
         *screenshots = ipfas
             .asset_server()
-            .load_folder("embedded://images/screenshots");
+            .load_folder(format!("embedded://{}", common::SCREENSHOT_REFERENCE_DIR));
     }
 
     match ipfas.asset_server().load_state(screenshots.id()) {
