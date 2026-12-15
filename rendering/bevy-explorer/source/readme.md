@@ -380,7 +380,7 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
 - Self preview: `/self_preview_state`, for a session launched with `--self-preview-wearables`,
   `--self-preview-emotes`, `--self-preview-builder-collections` or `--force-open-backpack`, and
-  `/self_preview renew`, which asks for new builder read grants
+  `/self_preview renew`, which signs the held builder read grants again
   ([Test commands](../docs/guidelines/running.md#test-commands)).
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`

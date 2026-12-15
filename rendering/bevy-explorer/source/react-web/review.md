@@ -547,9 +547,10 @@ with the failures once the builder collections have loaded (`bridge-scene/src/do
   collectibles-only drops base items. With an emotes list or builder collections the Emotes tab
   lists the base emotes, the drafts and those URNs; no owned emote fetch runs. The randomizer keeps
   the owned and base catalogs.
-- **Builder reads**: the listing and grant requests are signed and never logged with their grant;
-  a grant is renewed before it expires, and the shown grid page, emotes and equipped set are sent
-  again with the new thumbnail URLs.
+- **Builder reads**: the bridge signs only the listing and passes the engine the collection id and
+  items; the engine holds the read grant, and no grant or `/v1/storage/` URL reaches the page.
+  Draft pictures come from `getPreviewThumbnail` as data URLs, and one that arrives late sends the
+  shown grid page, emotes and equipped set again.
 - **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
   named `Preview session` under the Backpack card while it is open. A builder collection that could
   not be loaded adds a second line (`failureNotice`).

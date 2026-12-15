@@ -355,11 +355,14 @@ same file checks realm entry: entered when not banned or when the check fails, a
 stub, a `/changerealm` refused while banned, including for a new sign-in before it asks to enter.
 `specs/builder-preview.test.ts` starts its own standalones with `--builder-api` pointed at
 `driver/builder-stub.ts` (a loopback builder that serves preview grants: a collection's item
-listing, its read grant (`GET /v1/collections/{id}/preview-grant`) and the files under the grant,
-`DCL_E2E_BUILDER_PORT`, 18746 by default, closed with the file) and `selfPreviewBuilderCollections`: the drafts lead the wearables grid and the emotes list,
-the listing and grant requests are signed, a collection answering 403 adds a line to the
-`Preview session` notice, and an equipped draft renders after a file read refused as expired led to
-a new grant; `/self_preview_state` holds no grant. On the web those scenarios are todos, as above.
+listing, its access check (`GET /v1/collections/{id}/preview-access`) and the files under a grant,
+whose layout and times it checks but not its signatures; `DCL_E2E_BUILDER_PORT`, 18746 by default,
+closed with the file) and `selfPreviewBuilderCollections`: the drafts lead the wearables grid and
+the emotes list, the listing and the access check are signed, a collection answering 403 adds a
+line to the `Preview session` notice, an equipped draft renders after a file read refused as
+expired led to a new token, and a read refused as invalid fails the collection with the clock line
+and no new token; `/self_preview_state` holds no token. On the web those scenarios are todos, as
+above.
 `specs/scene-ban.test.ts` reads the scene room's admission and moderation lists at Genesis Plaza and
 their absence on an empty parcel, and, on the standalone against the same stub, a refused scene
 adapter unloading its scene, a visit to a neighbouring parcel and return while still refused,

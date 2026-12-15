@@ -1,5 +1,7 @@
-// A builder service on loopback for self-preview sessions: a collection's item listing, its read
-// grant and the files under that grant, as scripted. Every other path is 404.
+// A builder service on loopback for self-preview sessions: a collection's item listing, its
+// signed preview-access check and the files read under a preview grant, as scripted. A token's
+// layout is checked and its times read; its signatures are not (the engine's grant vectors and the
+// node's own tests cover them). Every other path is 404.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { listen, type StaticServer } from './serve.ts'
@@ -22,20 +24,29 @@ export interface StubRequest {
   signed: boolean
 }
 
+export type GrantRefusal = 'expired' | 'invalid'
+
 export interface BuilderStub extends StaticServer {
   /** The items `GET /v1/collections/<id>/items` lists, or a status to answer instead. */
   collection(id: string, items: StubItem[] | number): void
-  /** Answer the next `n` file reads with 401, as an expired grant is. */
-  denyNextFileReads(n: number): void
-  /** How many grants each collection was given. */
-  readonly mints: Map<string, number>
+  /** `expired`: every token seen so far and the next new one read as expired from now on.
+   *  `invalid`: every token reads as invalid, as a device clock far off makes them. */
+  refuseGrants(how: GrantRefusal): void
+  /** The distinct tokens each collection's files were read with. */
+  readonly tokens: Map<string, Set<string>>
   /** The hashes of every file served, for checking the engine's cache afterwards. */
   readonly servedHashes: Set<string>
   readonly requests: StubRequest[]
 }
 
+export interface StubOptions {
+  /** How far the stub's clock, sent as `Date`, is ahead of this machine's. */
+  dateSkewSeconds?: number
+}
+
 const BODY_SHAPES = ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale']
-const GRANT_SECONDS = 600
+const MAX_TOKEN = 576
+const HEADER = 174
 
 function hashOf(itemId: string, file: string): string {
   return `bafystub${Buffer.from(`${itemId}/${file}`).toString('hex').slice(0, 48)}`
@@ -55,10 +66,24 @@ function listed(item: StubItem): unknown {
   }
 }
 
-function json(response: ServerResponse, status: number, body: unknown): void {
+function json(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const text = JSON.stringify(body)
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) })
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), ...headers })
   response.end(text)
+}
+
+function refused(response: ServerResponse, message: string): void {
+  json(response, 401, { ok: false, error: 'Unauthenticated', data: { message } })
+}
+
+/** The collection id and expiry (Unix seconds) a token names, or null for one of no known layout. */
+export function readToken(token: string): { collection: string; expires: number } | null {
+  if (token.length > MAX_TOKEN || !/^[A-Za-z0-9_-]+$/.test(token)) return null
+  const bytes = Buffer.from(token, 'base64url')
+  if (bytes.length <= HEADER || (bytes[0] !== 1 && bytes[0] !== 2)) return null
+  const hex = bytes.subarray(2, 18).toString('hex')
+  const collection = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  return { collection, expires: bytes.readUInt32BE(18) + bytes.readUInt16BE(22) }
 }
 
 /** A draft wearable whose model is `glb`, a file of this suite. */
@@ -72,37 +97,45 @@ export function stubEmote(id: string, name: string, glb: string): StubItem {
 }
 
 /** Serve the stub on `port` (0 picks a free one). A collection not scripted answers 404. */
-export async function serveBuilderStub(port: number): Promise<BuilderStub> {
+export async function serveBuilderStub(port: number, options: StubOptions = {}): Promise<BuilderStub> {
+  const skew = options.dateSkewSeconds ?? 0
   const collections = new Map<string, StubItem[] | number>()
   const files = new Map<string, Buffer>()
-  const mints = new Map<string, number>()
+  const tokens = new Map<string, Set<string>>()
+  const expired = new Set<string>()
   const servedHashes = new Set<string>()
   const requests: StubRequest[] = []
-  let denied = 0
+  let invalid = false
+  let expireNext = false
+  const now = (): number => Math.floor(Date.now() / 1000) + skew
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
     const signed = request.headers['x-identity-auth-chain-0'] !== undefined
     requests.push({ method: request.method ?? '', path, signed })
     request.resume()
     request.on('end', () => {
-      const route = /^\/v1\/collections\/([0-9a-f-]{36})\/(items|preview-grant)$/.exec(path)
+      const route = /^\/v1\/collections\/([0-9a-f-]{36})\/(items|preview-access)$/.exec(path)
       if (request.method === 'GET' && route) {
         const [, id = '', what] = route
         const scripted = collections.get(id) ?? 404
         if (typeof scripted === 'number') return json(response, scripted, { ok: false, error: 'scripted' })
         if (what === 'items') return json(response, 200, { ok: true, data: scripted.map(listed) })
-        const count = (mints.get(id) ?? 0) + 1
-        mints.set(id, count)
-        const expiresAt = new Date(Date.now() + GRANT_SECONDS * 1000).toISOString()
-        return json(response, 200, { ok: true, data: { grant: `e2e.${id}.${count}`, collectionId: id, expiresAt } })
+        const date: Record<string, string> = skew === 0 ? {} : { date: new Date(now() * 1000).toUTCString() }
+        return json(response, 200, { ok: true, data: { collectionId: id } }, date)
       }
-      const file = /^\/v1\/storage\/preview\/[A-Za-z0-9._-]+\/contents\/([A-Za-z0-9]+)$/.exec(path)
+      const file = /^\/v1\/storage\/preview\/([^/]+)\/contents\/([A-Za-z0-9]+)$/.exec(path)
       if (request.method === 'GET' && file) {
-        if (denied > 0) {
-          denied -= 1
-          return json(response, 401, { ok: false, error: 'grant expired' })
+        const [, token = '', hash = ''] = file
+        const grant = readToken(token)
+        if (grant == null || !collections.has(grant.collection)) return refused(response, 'Invalid grant')
+        const seen = tokens.get(grant.collection) ?? new Set()
+        if (expireNext && !seen.has(token)) {
+          expired.add(token)
+          expireNext = false
         }
-        const hash = file[1] ?? ''
+        tokens.set(grant.collection, seen.add(token))
+        if (invalid) return refused(response, 'Invalid grant')
+        if (expired.has(token) || now() >= grant.expires) return refused(response, 'Expired grant')
         const bytes = files.get(hash)
         if (bytes === undefined) return json(response, 404, { ok: false, error: 'not found' })
         servedHashes.add(hash)
@@ -116,7 +149,7 @@ export async function serveBuilderStub(port: number): Promise<BuilderStub> {
   return {
     ...bound,
     url: bound.url.replace(/\/$/, ''),
-    mints,
+    tokens,
     servedHashes,
     requests,
     collection: (id, items) => {
@@ -124,6 +157,13 @@ export async function serveBuilderStub(port: number): Promise<BuilderStub> {
       if (typeof items === 'number') return
       for (const item of items) for (const [name, bytes] of Object.entries(item.files)) files.set(hashOf(item.id, name), bytes)
     },
-    denyNextFileReads: (n) => (denied = n)
+    refuseGrants: (how) => {
+      if (how === 'invalid') {
+        invalid = true
+        return
+      }
+      expireNext = true
+      for (const seen of tokens.values()) for (const token of seen) expired.add(token)
+    }
   }
 }
