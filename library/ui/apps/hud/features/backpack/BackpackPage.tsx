@@ -8,8 +8,9 @@ import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/on
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
-import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
+import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirmation, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
+import deleteImage from '../../assets/confirmation/delete.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
 import emptySearchArt from '../../assets/backpack/empty-search.webp'
 import emptyCategoryArt from '../../assets/backpack/empty-category.webp'
@@ -592,7 +593,7 @@ export function BackpackPage({
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
-    void showConfirm({ title: 'Are you sure you want to delete this Outfit?', cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
+    void showConfirmation({ text: 'Are you sure you want to delete this Outfit?', image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
       if (yes) backpack.deleteOutfit(slot)
     })
   }
