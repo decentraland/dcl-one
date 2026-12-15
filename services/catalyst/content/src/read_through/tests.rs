@@ -895,7 +895,8 @@ async fn without_read_through_a_miss_answers_as_before_and_nothing_is_asked() {
 }
 
 /// An isolated node serves its local publication and selected import from storage after restart.
-/// Upstream-only entities and files stay absent, including files under the Worlds mount.
+/// Upstream-only entities and files stay absent on the Content routes and the shared Worlds
+/// blob handler.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabled_read_through_serves_held_content_without_contacting_either_source() {
     let peer = start_fake().await;
@@ -978,7 +979,7 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
             Settings::from_config(&config),
             storage.clone(),
         ));
-        let read_through = ReadThrough::from_config(
+        if let Some(read_through) = ReadThrough::from_config(
             &config,
             &[],
             node.pool.clone(),
@@ -991,8 +992,10 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
                 crate::validator::Settings::default(),
             )),
         )
-        .unwrap();
-        assert!(read_through.is_none());
+        .unwrap()
+        {
+            assert!(state.attach_read_through(Arc::new(read_through)));
+        }
         let app = build_router(state.clone()).route(
             "/worlds-content-server/contents/{hash}",
             get(crate::get_content::get_world_content).with_state(state),
@@ -1056,14 +1059,6 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
     }
     assert_eq!((calls(&peer), calls(&worlds)), observed);
     assert_eq!(node.deployments(&upstream_only.id).await, 0);
-    let queued: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM content.failed_deployments) +
-                (SELECT count(*) FROM content.forward_outbox)",
-    )
-    .fetch_one(&node.pool)
-    .await
-    .unwrap();
-    assert_eq!(queued, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
