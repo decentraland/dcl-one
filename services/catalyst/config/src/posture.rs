@@ -366,11 +366,6 @@ const ROWS: &[Row] = &[
     ),
     upstream(
         "mirrors",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-        "https://assets-cdn.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
         "EXPLORER_LISTS_SOURCE_URL",
         "https://dcl-lists.decentraland.org",
     ),
@@ -576,6 +571,13 @@ const ROWS: &[Row] = &[
     ),
     mirrored("polls", "PRICE_POLL_ENABLED"),
     upstream("polls", "COINGECKO_URL", "https://api.coingecko.com/api/v3"),
+    // The bridge quote a NAME paid with credits needs; without it no NAME route
+    // is issued.
+    upstream(
+        "upstreams",
+        "CREDITS_NAME_ROUTE_ACROSS_API_URL",
+        "https://app.across.to/api",
+    ),
     upstream(
         "polls",
         "PRICE_FALLBACK_SOURCES",
@@ -1599,6 +1601,7 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         "SendGrid's mail API",
     ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
+    ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),
     ("MAGIC_SECRET_KEY", None, "Magic account deletion API"),
     (
         "ANALYTICS_API_TOKEN",

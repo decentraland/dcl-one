@@ -59,10 +59,10 @@ pub use queries::{
     entities_for_worlds, get_world, insert_access_log, is_world_disabled, list_scenes,
     list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
 };
-pub(crate) use settings::scene_settings_from_entity;
 pub use settings::{
     get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
 };
+pub(crate) use settings::{registry_manifest, scene_settings_from_entity};
 
 #[cfg(test)]
 use queries::collect_content_hashes;

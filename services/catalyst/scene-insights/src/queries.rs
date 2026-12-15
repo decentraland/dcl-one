@@ -20,6 +20,7 @@ pub const METRIC_NAME_PATTERN: &str = r"^dcl\.scene\.[a-z0-9_]+\.[a-z0-9_]+$";
 /// One statement and its parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
+    pub(crate) name: &'static str,
     pub sql: String,
     pub params: Vec<(&'static str, String)>,
     /// Run often (tail polls, the readiness probe): the store logs only its failures.
@@ -50,12 +51,13 @@ impl<'a> Scope<'a> {
 }
 
 impl Query {
-    fn new(scope: Scope<'_>) -> Self {
+    fn new(name: &'static str, scope: Scope<'_>) -> Self {
         let mut params = vec![("scene_key", scope.key.to_owned())];
         if let Some(entity) = scope.entity {
             params.push(("entity_id", entity.to_owned()));
         }
         Self {
+            name,
             sql: String::new(),
             params,
             quiet: false,
@@ -184,7 +186,7 @@ pub fn search_logs(
     limit: u32,
     max_chars: u32,
 ) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("search_logs", scope);
     let mut sql = format!(
         "SELECT {} FROM scene_logs WHERE SceneKey = {{scene_key:String}}{} \
 AND TimestampTime >= toDateTime({{from_s:Int64}}) AND TimestampTime <= toDateTime({{to_s:Int64}}) \
@@ -249,7 +251,7 @@ pub fn array_literal(values: &[String]) -> String {
 
 /// The store's clock, minus the commit lag: where a new tail starts.
 pub fn tail_start(scope: Scope<'_>, commit_lag_ms: u32) -> Query {
-    let mut q = Query::new(Scope::all(scope.key));
+    let mut q = Query::new("server_time", Scope::all(scope.key));
     // Bound to the scene like every other statement, though it reads no table.
     q.sql = "SELECT toUnixTimestamp64Milli(now64(3)) - {lag_ms:UInt32} AS start_ms \
 WHERE {scene_key:String} != ''"
@@ -273,7 +275,7 @@ pub fn tail_replay(
     lines: u32,
     max_chars: u32,
 ) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("replay_logs", scope);
     let mut sql = format!(
         "SELECT {} FROM scene_logs WHERE SceneKey = {{scene_key:String}}{} \
 AND TimestampTime >= toDateTime({{retention_s:Int64}}) \
@@ -305,7 +307,7 @@ pub fn tail_poll(
     batch: u32,
     max_chars: u32,
 ) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("tail_logs", scope);
     let mut sql = format!(
         "SELECT {}, toUnixTimestamp64Milli(InsertedAt) AS inserted_ms FROM scene_logs \
 WHERE SceneKey = {{scene_key:String}}{} AND TimestampTime >= toDateTime({{retention_s:Int64}}) \
@@ -356,7 +358,7 @@ AND TimeUnix <= fromUnixTimestamp64Nano({to_ns:Int64})";
 
 /// The executions with logs or metrics in the range, newest first.
 pub fn executions(scope: Scope<'_>, range: Range, service: Option<&str>, limit: u32) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("list_executions", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
     let metric = |table: &str| {
@@ -398,7 +400,7 @@ pub struct ExecutionRow {
 
 /// The `dcl.scene.*` metrics with data in the range, by name.
 pub fn metric_names(scope: Scope<'_>, range: Range, service: Option<&str>, limit: u32) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("list_metric_names", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
     let branch = |table: &str, kind: &str| {
@@ -458,7 +460,7 @@ pub fn metric_series(scope: Scope<'_>, series: &Series<'_>) -> Query {
         service,
         max_buckets,
     } = *series;
-    let mut q = Query::new(scope);
+    let mut q = Query::new("metric_series", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
     let (table, values) = match kind {
@@ -495,6 +497,7 @@ pub struct BucketRow {
 /// The readiness probe: the store answers the reader.
 pub fn ping() -> Query {
     Query {
+        name: "ping",
         sql: "SELECT 1 AS ok".into(),
         params: Vec::new(),
         quiet: true,
