@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
-use bevy::diagnostic::{Diagnostic, Diagnostics, DiagnosticsStore, RegisterDiagnostic};
+use bevy::diagnostic::DiagnosticsStore;
+use bevy::render::texture::BC7_UPLOADS_AVOIDED;
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
 use bevy_console::ConsoleCommand;
-use common::{perf::BC7_HITS, structs::PrimaryUser};
+use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use scene_material::SceneMaterial;
 use serde_json::{json, Value};
@@ -42,23 +43,9 @@ const WEBSOCKET_FIELDS: &[(&str, &str)] = &[
 
 pub(super) struct SceneDebugPanelPlugin;
 
-fn record_bc7_hits(
-    stats: Res<bevy::render::texture::Bc7UploadStats>,
-    mut diagnostics: Diagnostics,
-    mut previous: Local<Option<usize>>,
-) {
-    let hits = stats.hits();
-    if *previous != Some(hits) {
-        diagnostics.add_measurement(&BC7_HITS, || hits as f64);
-        *previous = Some(hits);
-    }
-}
-
 impl Plugin for SceneDebugPanelPlugin {
     fn build(&self, app: &mut App) {
-        app.register_diagnostic(Diagnostic::new(BC7_HITS))
-            .add_systems(Update, record_bc7_hits)
-            .init_resource::<ShowBounds>()
+        app.init_resource::<ShowBounds>()
             .add_console_command::<BoundsCommand, _>(set_bounds)
             .add_systems(Update, draw_bounds.run_if(|show: Res<ShowBounds>| show.0))
             .add_console_command::<SceneState, _>(scene_state)
@@ -247,7 +234,7 @@ impl Plugin for SceneDebugPanelPlugin {
                 fields: &[
                     ("Resident image assets", "count"),
                     ("Retained image bytes (CPU)", "bytes"),
-                    ("BC7 uploads avoided since startup", "bc7Hits"),
+                    ("BC7 uploads avoided since startup", "bc7UploadsAvoided"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -834,10 +821,12 @@ fn texture_state(
             .map(Vec::len)
             .sum();
         let hits = diagnostics
-            .get(&BC7_HITS)
+            .get(&BC7_UPLOADS_AVOIDED)
             .and_then(|d| d.value())
             .unwrap_or_default() as usize;
-        input.reply_ok(json!({"count":images.len(),"bytes":bytes,"bc7Hits":hits}).to_string());
+        input.reply_ok(
+            json!({"count":images.len(),"bytes":bytes,"bc7UploadsAvoided":hits}).to_string(),
+        );
     }
 }
 

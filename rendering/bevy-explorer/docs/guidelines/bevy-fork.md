@@ -206,7 +206,7 @@ across workers:
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
   Run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib`
-  for the renderer suite including BC7 reuse.
+  for the renderer suite including BC7 reuse. This suite requires a GPU adapter.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so

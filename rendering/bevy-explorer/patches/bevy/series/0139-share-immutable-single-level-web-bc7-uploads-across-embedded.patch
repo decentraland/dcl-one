@@ -132,7 +132,7 @@ index f975fc18f31e6b2b4524ba23f8f49d72198380d4..c76e3f470c8fc0e9cc0dd8a8ea866055
      }
  }
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706825dceea 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..98f649a8cab044e5d1082f565532f0b8a627988e 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
 @@ -25,12 +25,65 @@ pub struct GpuImage {
@@ -145,7 +145,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706
 +
 +impl Bc7UploadStats {
 +    /// Number of texture uploads avoided since startup.
-+    pub fn hits(&self) -> usize {
++    pub fn uploads_avoided(&self) -> usize {
 +        self.0.load(std::sync::atomic::Ordering::Relaxed)
 +    }
 +}
@@ -293,6 +293,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706
 +    };
 +    let desc = &image.texture_descriptor;
 +    let size = desc.size;
++    let (width, height) = desc.format.block_dimensions();
 +    matches!(
 +        desc.format,
 +        TextureFormat::Bc7RgbaUnorm | TextureFormat::Bc7RgbaUnormSrgb
@@ -302,8 +303,8 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706
 +        && size.depth_or_array_layers == 1
 +        && desc.view_formats.is_empty()
 +        && bytes >= MIN_BC7_BYTES
-+        && size.width % 4 == 0
-+        && size.height % 4 == 0
++        && size.width % width == 0
++        && size.height % height == 0
 +        && u64::from(size.width) * u64::from(size.height) == bytes as u64
 +}
 +
@@ -319,9 +320,8 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706
 +            depth_or_array_layers: 1,
 +        };
 +        image.texture_descriptor.format = TextureFormat::Bc7RgbaUnormSrgb;
-+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING;
++        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
 +        image.data = Some(vec![0; 65536]);
-+        image.texture_descriptor.usage |= TextureUsages::COPY_DST;
 +        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
 +        image
 +    }
@@ -405,10 +405,10 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706
 +            index.upload(&image, &stats, || unreachable!()).id(),
 +            first.id()
 +        );
-+        assert_eq!(stats.hits(), 1);
++        assert_eq!(stats.uploads_avoided(), 1);
 +        drop(first);
 +        let live = index.upload(&image, &stats, create);
-+        assert_eq!(stats.hits(), 1);
++        assert_eq!(stats.uploads_avoided(), 1);
 +        let key = upload_key(&image).unwrap();
 +        index.entries.clear();
 +        for i in 0..MAX_BC7_INDEX_ENTRIES {
@@ -428,15 +428,38 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..9f3502e1279733978fd38acbc6d47706
 +    }
 +}
 diff --git a/crates/bevy_render/src/texture/mod.rs b/crates/bevy_render/src/texture/mod.rs
-index 1cd5c96754d8f2e968c08fd04e0748f82104fc17..f2171cd6ab9992cbfeb94ef021471ae7dc6a5c49 100644
+index 1cd5c96754d8f2e968c08fd04e0748f82104fc17..16a814c33e2aff8664040978e26ccb2af6e34e7b 100644
 --- a/crates/bevy_render/src/texture/mod.rs
 +++ b/crates/bevy_render/src/texture/mod.rs
-@@ -99,7 +99,10 @@ impl Plugin for ImagePlugin {
+@@ -19,10 +19,19 @@ use crate::{
+     renderer::{RenderCapabilities, RenderDevice},
+     Render, RenderApp, RenderSet,
+ };
+-use bevy_app::{App, Plugin};
++use bevy_app::{App, Plugin, Update};
++use bevy_diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic};
+ use bevy_asset::{weak_handle, AssetApp, Assets, Handle};
+ use bevy_ecs::prelude::*;
+ 
++/// Cumulative number of BC7 uploads avoided by reusing a live texture.
++pub const BC7_UPLOADS_AVOIDED: DiagnosticPath =
++    DiagnosticPath::const_new("render/bc7_uploads_avoided");
++
++fn record_bc7_uploads_avoided(stats: Res<Bc7UploadStats>, mut diagnostics: Diagnostics) {
++    diagnostics.add_measurement(&BC7_UPLOADS_AVOIDED, || stats.uploads_avoided() as f64);
++}
++
+ /// A handle to a 1 x 1 transparent white image.
+ ///
+ /// Like [`Handle<Image>::default`], this is a handle to a fallback image asset.
+@@ -99,7 +108,12 @@ impl Plugin for ImagePlugin {
              >>("png");
          }
  
 +        let stats = Bc7UploadStats::default();
-+        app.insert_resource(stats.clone());
++        app.insert_resource(stats.clone())
++            .register_diagnostic(Diagnostic::new(BC7_UPLOADS_AVOIDED))
++            .add_systems(Update, record_bc7_uploads_avoided);
          if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
 +            render_app.insert_resource(stats);
              render_app.init_resource::<TextureCache>().add_systems(
