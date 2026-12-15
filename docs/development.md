@@ -90,10 +90,11 @@ again with a fresh generation, without limit. A stack started before this policy
 - Keep `settings.json` with the database; without it startup refuses to create credentials.
 - Use Linux for exact `en_US.utf8` collation comparisons.
 
-### Worlds isolation and manual imports
+## Worlds isolation and manual imports
 
-These explicit settings stop the Worlds mirror and read-through. Apply them
-even if some Worlds or their files and grants are still awaiting import.
+Set these values in the `catalyst serve` deployment environment to stop the
+Worlds mirror and read-through. Apply them even if some Worlds or their files
+and grants are still awaiting import.
 Publish and manage Worlds on this node after the handoff.
 
 ```dotenv
@@ -102,8 +103,8 @@ WORLDS_CONTENT_MIRROR_SOURCE=
 WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS=false
 ```
 
-Under `mirror`, omitting the source restores the default Worlds host. With the
-source empty and the schedule off, a world the node does not hold gives 404 on
+With `NODE_POSTURE=mirror`, omitting the source restores the default Worlds
+host. With an empty source and the schedule off, an absent world gives 404 on
 `/about` and an empty unfiltered `/scenes` list. The node also stops using the
 Worlds source for blob misses. `READ_THROUGH_ENABLED` and `SYNC_SOURCE` still
 control direct CID reads from configured Content peers on both mounts. With

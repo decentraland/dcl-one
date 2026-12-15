@@ -1119,6 +1119,7 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             let [main, model] = &selected_files;
             // The missing blob may reach the peer only after the denial is lifted.
             storage.delete_strict(main).await.unwrap();
+            // The fixture uses the in-memory denylist in place of SQL moderation.
             blobs.denylist.add(main);
             assert_eq!(
                 get(format!("/contents/{main}")).await.unwrap().status(),
