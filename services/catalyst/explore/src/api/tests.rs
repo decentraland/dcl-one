@@ -1964,7 +1964,7 @@ async fn registry_upstream_failure_is_a_502_not_a_short_answer() {
 }
 
 #[tokio::test]
-async fn pois_database_failure_returns_an_error_without_falling_back() {
+async fn pois_database_read_error_returns_500() {
     let mock = mock();
     let addr = serve_mock(mock.clone()).await;
     let node = node_without_db(Settings::for_tests(sources_at(addr))).await;

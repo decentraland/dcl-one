@@ -191,9 +191,10 @@ in-app purchases cannot be clawed back by a later Apple refund
 
 ### Curated points of interest
 
-Use an existing POI export or make a one-time `POST /pois` read from the source
-list. The response is a JSON object with a `data` array of parcel strings such
-as `"0,0"`. Select the parcels the destination should publish.
+An upgraded node keeps the POIs from its last successful mirror pass as stored
+rows. For additional parcels, use a POI export or make a one-time `POST /pois`
+read from the source list. The response is a JSON object with a `data` array of
+parcel strings such as `"0,0"`. Select the parcels the destination should publish.
 
 Sign into the destination's operator console. With `OPS_WRITES_ENABLED` active,
 open **Explorer overlays** and use **Add POI** for each selected parcel. Use
@@ -204,9 +205,9 @@ each with a JSON `position` field.
 Verify the effective set with `POST /dcl-lists/pois` against the destination.
 An empty destination serves `{"data":[]}`. The next full Places derive pass or
 daily POI reconciliation removes stale `poi` tags from enabled, locally derived
-Genesis City places, including when the Lists mirror is disabled. Use the POI
-route to verify membership. The `lists` entry on `/mirrors` tracks banned-name
-refreshes. Scene deployments and files have their own migration steps.
+Genesis City places, including when the Lists mirror is disabled. The `lists`
+entry on `/mirrors` tracks banned-name refreshes. Scene deployments and files
+have their own migration steps.
 
 ## Usage
 
