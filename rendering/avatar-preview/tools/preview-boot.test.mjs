@@ -121,7 +121,8 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const rejection = (reason) => listeners.unhandledrejection({ reason });
   // any other window error, as the browser reports it
   const windowError = (event) => listeners.error(event);
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
+  const park = (source = window, origin = location.origin) => listeners.message({ source, origin, data: { type: 'park' } });
+  return { park, boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
 }
 
 test('timings stay in the preview and retain only the last mark of each kind', async () => {
@@ -1239,6 +1240,19 @@ test("disableDefaultWearables leaves a profile's wearables off, keeping its body
 
 // the host messages that tell a start from a failure, in order
 const lifecycle = (page) => page.messages.map((message) => message.type).filter((type) => ['ready', 'started', 'load', 'error'].includes(type));
+
+test('a completed preview advertises suspension and only accepts it from its same-origin parent', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'load' });
+  assert.equal(page.messages.find(message => message.type === 'load').payload.canPark, true);
+  await page.park({});
+  await page.park(undefined, 'https://other.invalid');
+  assert.equal(page.commands.filter(command => command.op === 'park').length, 0);
+  await page.park();
+  assert.equal(page.commands.at(-1).op, 'park');
+  await page.update({ urns: [] });
+  assert.ok(page.commands.slice(page.commands.findIndex(c => c.op === 'park')).some(c => c.op === 'outfit'));
+});
 
 test('started comes once, after ready and before the first load, and never on an update', async () => {
   const page = await hatPage('&type=wearable');

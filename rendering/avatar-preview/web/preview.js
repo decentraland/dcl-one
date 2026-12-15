@@ -237,7 +237,7 @@ function onEngineEvent(json) {
     case 'load':
       mark('load');
       ui.loading(false);
-      send('load', { renderer: RENDERER });
+      send('load', { renderer: RENDERER, canPark: true });
       state.loadSent = true;
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
@@ -1129,6 +1129,10 @@ const ui = (() => {
 window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
+  if (data.type === 'park' && event.source === parent && event.origin === location.origin && state.started) {
+    command({ op: 'park' });
+    return;
+  }
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
     mark('update');
     // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
