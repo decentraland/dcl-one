@@ -10,6 +10,8 @@ import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharC
 import { useId, useState, useSyncExternalStore } from 'react'
 import { getHudScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import {
+  ConfirmationDialog,
+  showConfirmation,
   AnchoredMenu,
   ARM_MS,
   ArmedButton,
@@ -54,6 +56,11 @@ import {
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
 import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
+import confirmDeleteImage from '../assets/confirmation/delete.png'
+import confirmWarningImage from '../assets/confirmation/warning.png'
+import confirmBanIcon from '../assets/confirmation/ban-icon.png'
+import confirmTransferIcon from '../assets/confirmation/transfer-icon.png'
+import confirmCommunityImage from '../assets/communities/discover-communities.png'
 import reelShareIcon from '../assets/camera-reel/share-x.png'
 import reelLinkIcon from '../assets/camera-reel/copy-link.png'
 import reelDownloadIcon from '../assets/camera-reel/download.png'
@@ -258,6 +265,14 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
+          void showConfirmation({ text: 'Are you sure you want to delete this Outfit?', cancelLabel: 'CANCEL', confirmLabel: 'YES', image: confirmDeleteImage })
+        }}
+      >
+        Confirmation with a picture
+      </Button>
+      <Button appearance="hud"
+        variant="secondary"
+        onClick={() => {
           void showDialog({
             title: 'Report submitted',
             body: 'Thanks — our moderators will review this report.',
@@ -286,6 +301,65 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       </Button>
     </div>
   ),
+
+  ConfirmationDialog: () => {
+    const nothing = (): void => undefined
+    return (
+      <div style={{ ...row, alignItems: 'flex-start', gap: 24 }}>
+        <ConfirmationDialog text="Are you sure you want to leave 'All Hail The Cube'?" cancelLabel="NO" confirmLabel="YES" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to delete [Genesis Plaza] from [All Hail The Cube]'s Places?"
+          subText="Photos and events associated with this Place won't appear on the Community's profile anymore."
+          cancelLabel="CANCEL"
+          confirmLabel="DELETE"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [Pablo] from the [All Hail The Cube] Community?"
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmBanIcon}
+          user={{ name: 'Pablo', color: '#ffd140' }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Transferring Community Ownership to Pablo"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="TRANSFER"
+          image={confirmTransferIcon}
+          fromUser={{ name: 'Eve', color: '#ff40fe' }}
+          user={{ name: 'Pablo', color: '#73d3d3' }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Something went wrong"
+          subText="Your gift wasn't delivered. Please try again or contact Support."
+          cancelLabel="CLOSE"
+          confirmLabel="TRY AGAIN"
+          image={confirmWarningImage}
+          imageFit="contain"
+          link={{ label: 'Contact Support', onClick: nothing }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextBlock cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [SomePlayerName15] from the [Decentraland Community Thirty] Community?"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+      </div>
+    )
+  },
 
   Modal: () => (
     // The cards the popup layer centres, drawn in place (not modal here).
