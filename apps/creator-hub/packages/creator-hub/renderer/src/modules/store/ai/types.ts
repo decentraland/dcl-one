@@ -51,8 +51,8 @@ export interface AiSessionMeta {
 }
 
 /**
- * How a seeded draft meets what the composer already holds. `quick_action` puts a quick action's
- * prompt before it, as the quick action buttons do.
+ * How a seeded draft meets what the composer already holds. `quick_action` replaces it with a
+ * quick action's prompt and puts the caret on its first blank, as the quick action buttons do.
  */
 export type DraftPromptMode = 'append' | 'replace' | 'quick_action';
 

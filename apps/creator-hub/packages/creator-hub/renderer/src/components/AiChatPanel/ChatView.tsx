@@ -521,10 +521,10 @@ export function ChatView(props: ChatViewProps) {
     [],
   );
 
-  // Text already typed stays, after the prompt. The caret goes to the first blank: the end of
-  // the line after the request.
+  // The prompt replaces the text already typed; attached entities, assets, files and recordings
+  // stay. The caret goes to the first blank: the end of the line after the request.
   const applyQuickAction = useCallback((prompt: string) => {
-    setInput(current => (current.trim() === '' ? prompt : `${prompt}\n${current}`));
+    setInput(prompt);
     requestAnimationFrame(() => {
       const el = composerRef.current;
       if (el === null) return;
@@ -532,6 +532,8 @@ export function ChatView(props: ChatViewProps) {
       const caret = firstBlank === -1 ? prompt.length : firstBlank;
       el.focus();
       el.setSelectionRange(caret, caret);
+      // The blank is near the top of the prompt; a field left scrolled down would hide the caret.
+      el.scrollTop = 0;
     });
   }, []);
 

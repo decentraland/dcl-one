@@ -737,20 +737,47 @@ describe('ChatView quick actions', () => {
   });
 
   describe('when the creator had already typed something', () => {
-    it('should keep it after the prompt', () => {
+    it('should replace it with the prompt', () => {
       renderChat({});
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a heist on a train' } });
 
       fireEvent.click(screen.getByRole('button', { name: quickActions.social_posts.label }));
 
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
-        `${quickActions.social_posts.prompt}\na heist on a train`,
+        quickActions.social_posts.prompt,
       );
     });
   });
 
+  describe('when the creator presses a second quick action', () => {
+    it('should leave only the second prompt', () => {
+      renderChat({});
+      fireEvent.click(screen.getByRole('button', { name: quickActions.plan_game.label }));
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.social_posts.label }));
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        quickActions.social_posts.prompt,
+      );
+    });
+  });
+
+  describe('when entities and assets are attached', () => {
+    it('should keep them', () => {
+      renderChat({
+        selection: [{ id: 512, name: 'Train' }],
+        assetMentions: [{ path: 'assets/models/Throw.glb' }],
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.plan_game.label }));
+
+      expect(screen.getByText('Selection: Train')).toBeTruthy();
+      expect(screen.getByText('Asset: Throw.glb')).toBeTruthy();
+    });
+  });
+
   describe('when the Local Assets panel asks for a quick action', () => {
-    it('should write its prompt as the button does, keeping what was typed', () => {
+    it('should write its prompt as the button does, replacing what was typed', () => {
       const onDraftConsumed = vi.fn();
       const { update } = renderChat({ onDraftConsumed });
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a heist on a train' } });
@@ -761,7 +788,7 @@ describe('ChatView quick actions', () => {
       });
 
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
-        `${quickActions.plan_game.prompt}\na heist on a train`,
+        quickActions.plan_game.prompt,
       );
       expect(onDraftConsumed).toHaveBeenCalledTimes(1);
     });
