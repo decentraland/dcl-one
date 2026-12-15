@@ -97,6 +97,11 @@ export type CustomAssetComponent = {
   assetId: string;
 };
 
+export type SmartItemComponent = {
+  assetId: string;
+  version: number;
+};
+
 export type EditorComponentsTypes = {
   Selection: { gizmo: GizmoType };
   Scene: SceneComponent;
@@ -114,6 +119,7 @@ export type EditorComponentsTypes = {
   Ground: GroundComponent;
   Tile: TileComponent;
   CustomAsset: CustomAssetComponent;
+  SmartItem: SmartItemComponent;
   AdminTools: AdminTools;
   VideoScreen: VideoScreen;
   Rewards: Rewards;
@@ -141,6 +147,7 @@ export type EditorComponents = {
   Ground: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Ground']>;
   Tile: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Tile']>;
   CustomAsset: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['CustomAsset']>;
+  SmartItem: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['SmartItem']>;
   AdminTools: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['AdminTools']>;
   VideoScreen: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['VideoScreen']>;
   Rewards: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Rewards']>;
@@ -299,6 +306,7 @@ export function createEditorComponents(engine: IEngine): EditorComponents {
     Ground: inspectorComponents['inspector::Ground'],
     Tile: inspectorComponents['inspector::Tile'],
     CustomAsset: inspectorComponents['inspector::CustomAsset'],
+    SmartItem: inspectorComponents['inspector::SmartItem'],
     ActionTypes: ActionTypes as unknown as LastWriteWinElementSetComponentDefinition<
       EditorComponentsTypes['ActionTypes']
     >,

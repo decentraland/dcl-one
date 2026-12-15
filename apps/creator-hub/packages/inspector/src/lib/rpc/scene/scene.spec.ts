@@ -9,6 +9,7 @@ import { EditorComponentNames, type SceneSpawnPoint } from '../../sdk/components
 import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata-version';
 import { BevySceneContext } from '../../renderer/bevy/BevySceneContext';
 import { onSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
+import { onSmartItemUpdateRequest } from '../../logic/smart-item-update-requests';
 import { onRiggedModelsForgotten } from '../../logic/rigged-model-cache';
 import { SceneClient } from './client';
 import { MAX_ENTITY_NAME_LENGTH } from './entity-args';
@@ -330,6 +331,15 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
 
       expect(received).toEqual([]);
     });
+  });
+
+  it('should ask for the smart item update without waiting for it', async () => {
+    const listener = vi.fn();
+    const off = onSmartItemUpdateRequest(listener);
+    await host.request('update_smart_items', {});
+    off();
+
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('should still handle other agnostic controls (e.g. toggle_ground_grid)', async () => {

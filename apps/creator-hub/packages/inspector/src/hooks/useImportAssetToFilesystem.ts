@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 
 import type { Asset, CustomAsset } from '../lib/logic/catalog';
-import { ANIMATED_PREVIEW_PATH } from '../lib/logic/catalog';
+import { ANIMATED_PREVIEW_PATH, getAssetFolderName } from '../lib/logic/catalog';
 import { getConfig } from '../lib/logic/config';
 import { DIRECTORY, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { getRelativeResourcePath, getResourcesBasePath } from '../lib/utils/path-utils';
@@ -40,7 +40,7 @@ export function useImportAssetToFilesystem() {
     async (asset: Asset, { skipContent }: ImportCatalogAssetOptions = {}) => {
       const fileContent: Record<string, Uint8Array> = {};
       const destFolder = DIRECTORY.ASSET_PACKS;
-      const assetPackageName = asset.name.trim().replaceAll(' ', '_').toLowerCase();
+      const assetPackageName = getAssetFolderName(asset);
       const assetPath = Object.keys(asset.contents).find(isAssetFile);
       let thumbnail: Uint8Array | undefined;
       let animatedThumbnail: Uint8Array | undefined;

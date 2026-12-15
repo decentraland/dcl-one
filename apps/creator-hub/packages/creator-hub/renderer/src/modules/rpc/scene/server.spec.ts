@@ -359,3 +359,19 @@ describe('SceneRpcServer save_publish_rules', () => {
     expect(fs.writeFile).not.toHaveBeenCalled();
   });
 });
+
+describe('SceneRpcServer notify_smart_items', () => {
+  it('should show how many smart items of the scene are outdated', async () => {
+    const host = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    host.connect(iframe);
+    iframe.connect(host);
+    new SceneRpcServer(host, PROJECT);
+    const inspector = new RPC<string, any, any>('SceneRpcOutbound', iframe);
+    await inspector.request('notify_smart_items', { status: 'outdated', count: 2 });
+
+    expect(store.getState().snackbar.notifications).toContainEqual(
+      expect.objectContaining({ type: 'outdated-smart-items', count: 2 }),
+    );
+  });
+});

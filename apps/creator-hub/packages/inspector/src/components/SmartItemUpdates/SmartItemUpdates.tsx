@@ -1,0 +1,133 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { Entity } from '@dcl/ecs';
+
+import { withSdk } from '../../hoc/withSdk';
+import { useHasComponent } from '../../hooks/sdk/useHasComponent';
+import { fetchLatestCatalog } from '../../lib/logic/catalog';
+import { onSmartItemUpdateRequest } from '../../lib/logic/smart-item-update-requests';
+import { getSceneClient } from '../../lib/rpc/scene';
+import type { SmartItemsNotice } from '../../lib/rpc/scene/client';
+import type { SdkContextValue } from '../../lib/sdk/context';
+import {
+  countItems,
+  findUpdatableItems,
+  planUpdate,
+  updateItems,
+  type PlacedItem,
+  type UpdateNotice,
+} from '../../lib/sdk/smart-item-updates';
+import { ROOT } from '../../lib/sdk/tree';
+import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
+import { useAppDispatch } from '../../redux/hooks';
+import { SmartItemUpdateModal, type Warnings } from './SmartItemUpdateModal';
+
+type Pending = { items: PlacedItem[]; warnings: Warnings };
+
+/** Reports where an update stands. The host shows it: the editor has no notices of its own. */
+function notify(notice: SmartItemsNotice): void {
+  getSceneClient()
+    ?.notifySmartItems(notice)
+    .catch(error => console.error('Failed to notify about the smart items:', error));
+}
+
+async function findItems(sdk: SdkContextValue): Promise<PlacedItem[]> {
+  const dataLayer = getDataLayerInterface();
+  if (!dataLayer) return [];
+  return findUpdatableItems(sdk, dataLayer, await fetchLatestCatalog());
+}
+
+function toWarnings(sdk: SdkContextValue, notices: UpdateNotice[]): Warnings {
+  const nameOf = (entity: Entity) => sdk.components.Name.getOrNull(entity)?.value ?? `${entity}`;
+  return {
+    adminTools: notices.some(({ kind }) => kind === 'admin-tools'),
+    lostActions: notices.flatMap(notice =>
+      notice.kind === 'lost-action'
+        ? [{ from: nameOf(notice.from), to: nameOf(notice.to), action: notice.action }]
+        : [],
+    ),
+  };
+}
+
+/**
+ * Tells the host when the scene that just opened has smart items with a newer version in the
+ * catalog, and updates them when the creator asks for it there.
+ */
+const SmartItemUpdates = withSdk(({ sdk }) => {
+  // The scene arrives whole some time after the editor is ready, and always with this component.
+  const isSceneLoaded = useHasComponent(ROOT, sdk.components.Scene);
+  const dispatch = useAppDispatch();
+  const [pending, setPending] = useState<Pending | null>(null);
+  const isBusy = useRef(false);
+
+  useEffect(() => {
+    if (!isSceneLoaded || !getSceneClient()) return;
+    let cancelled = false;
+    findItems(sdk)
+      .then(items => {
+        // Also when there are none: an editor that reloads itself may have left a notice up.
+        if (!cancelled) notify({ status: 'outdated', count: countItems(items) });
+      })
+      .catch(error => console.error('Failed to look for outdated smart items:', error));
+    return () => {
+      cancelled = true;
+    };
+  }, [sdk, isSceneLoaded]);
+
+  const update = useCallback(
+    async (sdk: SdkContextValue, items: PlacedItem[]) => {
+      const count = countItems(items);
+      notify({ status: 'updating', count });
+      const dataLayer = getDataLayerInterface();
+      const updated = dataLayer ? countItems(await updateItems(sdk, dataLayer, items)) : 0;
+      if (!updated) return notify({ status: 'failed', count });
+      dispatch(getAssetCatalog());
+      notify({ status: 'updated', count: updated, failed: count - updated });
+    },
+    [dispatch],
+  );
+
+  const run = useCallback(async (task: () => Promise<void>) => {
+    if (isBusy.current) return;
+    isBusy.current = true;
+    try {
+      await task();
+    } catch (error) {
+      console.error('Failed to update the smart items:', error);
+      notify({ status: 'failed', count: 0 });
+    } finally {
+      isBusy.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    return onSmartItemUpdateRequest(() =>
+      run(async () => {
+        // Looked for again: the scene may have changed since the notice came up.
+        const items = await findItems(sdk);
+        if (!items.length) return;
+        const notices = planUpdate(sdk.engine, items).flatMap(plan => plan.notices);
+        if (notices.length) setPending({ items, warnings: toWarnings(sdk, notices) });
+        else await update(sdk, items);
+      }),
+    );
+  }, [sdk, run, update]);
+
+  const handleClose = useCallback(() => setPending(null), []);
+
+  const handleConfirm = useCallback(() => {
+    if (!pending) return;
+    setPending(null);
+    void run(() => update(sdk, pending.items));
+  }, [sdk, pending, run, update]);
+
+  if (!pending) return null;
+  return (
+    <SmartItemUpdateModal
+      warnings={pending.warnings}
+      onClose={handleClose}
+      onConfirm={handleConfirm}
+    />
+  );
+});
+
+export default React.memo(SmartItemUpdates);

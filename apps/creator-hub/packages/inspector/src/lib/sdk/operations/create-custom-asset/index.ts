@@ -33,6 +33,7 @@ const excludeComponents: string[] = [
   EditorComponentNames.Ground,
   EditorComponentNames.Tile,
   EditorComponentNames.CustomAsset,
+  EditorComponentNames.SmartItem,
   // Core components that must be excluded from the asset
   CoreComponents.NETWORK_ENTITY,
 ];
