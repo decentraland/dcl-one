@@ -32,7 +32,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { Alert, Button, CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
@@ -65,8 +65,9 @@ const TEXT = {
 } as const;
 
 /**
- * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Called by
- * the dialog itself, not its shell, so it holds through an approval step drawn in the shell's place.
+ * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Each dialog
+ * calls it, not its shell: Buy now keeps it through the approval step drawn in the shell's place, while the cart's page
+ * stops drawing its dialog during an approval, so the cart holds only while it processes.
  */
 export function useLeaveHold(busy: boolean) {
   useEffect(() => {
@@ -93,7 +94,10 @@ function focusLost(dialog: HTMLElement): boolean {
  * for the browser's own controls past its last one, where a reader in the middle of a purchase would lose it.
  */
 function trapTab(dialog: HTMLElement, e: KeyboardEvent<HTMLElement>) {
-  if (e.key !== "Tab") return;
+  if (e.key !== "Tab" || e.defaultPrevented) return;
+  // A dialog of its own opened inside (a wallet's, rendered as a child of the checkout, in a portal or not): React
+  // brings its key presses here too, and its Tab is its own.
+  if (!(e.target instanceof Element) || e.target.closest("dialog") !== dialog) return;
   const focusable = [...dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
   if (focusable.length === 0) {
     e.preventDefault();
@@ -188,7 +192,7 @@ export function DialogShell(props: {
         </>
       }
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
-      className={props.wide ? styles.wide : undefined}
+      className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
@@ -244,31 +248,27 @@ export function DialogBalanceLine({ balance, testId }: { balance: DialogBalance;
   );
 }
 
-const WarningIcon = () => (
-  <svg viewBox="0 0 20 20" width="24" height="24" aria-hidden="true">
-    <path
-      className={styles.warningMark}
-      d="M10 0a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 11a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm0-8a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1Z"
-    />
-  </svg>
-);
-
-/** The warm banner with the warning glyph: a `status`, or an `alert` for what the buyer must act on (a price that moved). */
-export function DialogWarning({ testId, status, alert, children }: { testId?: string; status?: boolean; alert?: boolean; children: ReactNode }) {
+/**
+ * A warning (Figma `alert`, tone warning): a `status` that waits its turn, or an `alert` for what the buyer must act on
+ * (a price that moved).
+ */
+export function DialogWarning({ testId, alert, children }: { testId?: string; status?: boolean; alert?: boolean; children: ReactNode }) {
   return (
-    <div className={styles.warning} role={alert ? "alert" : status ? "status" : undefined} data-testid={testId}>
-      <WarningIcon />
-      <p className={styles.warningText}>{children}</p>
-    </div>
+    <Alert tone="warning" role={alert ? "alert" : "status"} data-testid={testId}>
+      {children}
+    </Alert>
   );
 }
 
-/** A link-styled button inside a banner (the way back for a wallet). */
-export function DialogTextButton({ onClick, children }: { onClick(): void; children: ReactNode }) {
+/** What a button says: something drawn, as the design system's Button requires. */
+type Label = Exclude<ReactNode, null | undefined | boolean>;
+
+/** A button set in a warning's text (the way back for a wallet), read as a link. */
+export function DialogTextButton({ onClick, children }: { onClick(): void; children: Label }) {
   return (
-    <button type="button" className={styles.warningLink} onClick={onClick}>
+    <Button variant="inline" type="button" onClick={onClick}>
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -445,9 +445,7 @@ export function NoFundsBody(props: {
 
   return (
     <DialogBody>
-      <div className={styles.warning} data-testid={`${props.testId}-insufficient`}>
-        <WarningIcon />
-        <p className={styles.warningText}>
+      <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
           <b>{TEXT.insufficient}</b> {TEXT.needToBuy} <b>{`${props.shortfall.toLocaleString("en-US")} Credits`}</b> {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
           {iap ? (
             // Credits are sold in the app there: the way forward, since this dialog offers no packs.
@@ -470,8 +468,7 @@ export function NoFundsBody(props: {
               </a>
             </>
           )}
-        </p>
-      </div>
+      </Alert>
       {props.items}
       {noPacks ? null : (
         <>
@@ -499,18 +496,14 @@ export function NoFundsBody(props: {
           </div>
         </>
       )}
-      {error ? (
-        <p className={styles.warningText} role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <Alert tone="error">{error}</Alert> : null}
       {props.notice}
       <DialogCtas>
-        <DialogButton variant="outline" onClick={props.onCancel}>
+        <DialogButton variant="secondary" onClick={props.onCancel}>
           {TEXT.cancel}
         </DialogButton>
         {noPacks ? null : (
-          <DialogButton variant="gradient" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
+          <DialogButton variant="primary" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
             {TEXT.buy}
           </DialogButton>
         )}
@@ -537,7 +530,11 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
   );
 }
 
-/** The screen's buttons, side by side, or stacked (`stack`). */
+/**
+ * The screen's buttons (Figma `shop-purchase-modal`'s Buttons): side by side at the same width, 12px apart, 32px under
+ * the body and 16px over the card's edge; or, with `stack`, one over the other on a phone, the main one first, for a
+ * label too long to share a phone's row ("Switch to Ethereum", "View transaction").
+ */
 export function DialogCtas({ stack, children }: { stack?: boolean; children: ReactNode }) {
   return (
     <div className={styles.ctas} data-stack={stack || undefined}>
@@ -546,16 +543,26 @@ export function DialogCtas({ stack, children }: { stack?: boolean; children: Rea
   );
 }
 
-type Variant = "gradient" | "outline" | "ruby";
+/** A dialog button's look: the main action (`primary`) or the other one beside it (Figma `secondary-light`). */
+type Variant = "primary" | "secondary";
+const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
-/** A dialog button: the gradient Buy, the outline Cancel, the ruby retry. `full` takes the row's width. */
-export function DialogButton({ variant, full, ...rest }: { variant: Variant; full?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button type="button" {...rest} className={styles.btn} data-variant={variant} data-full={full || undefined} />;
+/** A dialog button: the design system's lg Button, larger on a phone. `full` is the screen's only button. */
+export function DialogButton({ variant, full, children, ...rest }: { variant: Variant; full?: boolean; children: Label } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+  return (
+    <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]} data-full={full || undefined}>
+      {children}
+    </Button>
+  );
 }
 
-/** A link drawn as a dialog button (Try in world, Go to backpack). */
-export function DialogLinkButton({ variant, ...rest }: { variant: Variant } & AnchorHTMLAttributes<HTMLAnchorElement>) {
-  return <a {...rest} className={styles.btn} data-variant={variant} />;
+/** A link drawn as a dialog button (Try in world, Go to backpack, the transaction). */
+export function DialogLinkButton({ variant, href, children, ...rest }: { variant: Variant; href: string; children: Label } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
+  return (
+    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]}>
+      {children}
+    </Button>
+  );
 }
 
 /** The first price check: a spinner in the card's full height. */
@@ -630,11 +637,11 @@ export function ErrorBody({ message, onClose, onRetry, link }: { message: string
         ) : null}
       </div>
       <DialogCtas>
-        <DialogButton variant="outline" full={!onRetry} onClick={onClose}>
+        <DialogButton variant="secondary" full={!onRetry} onClick={onClose}>
           {TEXT.cancel}
         </DialogButton>
         {onRetry ? (
-          <DialogButton variant="ruby" onClick={onRetry}>
+          <DialogButton variant="primary" onClick={onRetry}>
             {TEXT.tryAgain}
           </DialogButton>
         ) : null}

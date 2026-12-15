@@ -40,7 +40,7 @@ sessions in `apps/creator-hub/`.
 | [`divergence-analyst`][div] | Compatibility | Compare pinned source per client version; report findings and proposed conformance checks |
 | [`comms-security-reviewer`][roles] | Exploitable comms behavior | Review identity, tokens, admission, bans, rate limits |
 | [`service-reliability-reviewer`][reliability] | Availability and recovery across replicas | Trace each issue to service code, compare external guidance and related implementations, and check failover evidence |
-| [`upstream-removal-specialist`][upstream] | Retire an upstream dependency safely | Trace client and service calls, implement a local replacement or independently verify it with the origin disabled |
+| [`upstream-removal-specialist`][upstream] | Isolate `dcl-one` from upstream content | Implement or independently review removals, list what becomes unavailable, separate manual migration from blockers and preserve independent services |
 | [`worker-service-implementer`][worker] | Worker services that meet the worker service rules | Build or change a `catalyst` process that claims jobs from PostgreSQL to the worker service rules; prove it with tests and an end-to-end check of its image; self-check its diff against the worker service review |
 | [`dcl-ch-feature-architect`][ch-arch] | Coherent cross-layer Creator Hub changes | Plan a change across asset packs, inspector, app and SDK; dispatch the specialists; verify the layers together |
 | [`dcl-asset-packs-specialist`][ch-ap] | `@dcl/asset-packs` changes | Smart items, schemas, packs and catalog; a packed tarball for the next layer |

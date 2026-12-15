@@ -261,11 +261,6 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_UPSTREAM_URL", default_value = "")]
     pub communities_upstream_url: String,
 
-    /// The base the upstream serves community thumbnails under (the mirror
-    /// posture's).
-    #[arg(long, env = "COMMUNITIES_MIRROR_THUMBNAIL_URL", default_value = "")]
-    pub communities_mirror_thumbnail_url: String,
-
     #[arg(long, env = "COMMUNITIES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub communities_mirror_interval_secs: u64,
 
