@@ -51,6 +51,49 @@ class TargetPlanTests(unittest.TestCase):
                 )
                 self.assertEqual(resolved.strip(), next(path for src, _, path in artifacts if src == "tests/ordinary.rs"))
 
+    def test_skips_only_unassigned_harnesses_and_preserves_dependency_features(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tooling = root / "tooling"
+            tooling.mkdir()
+            for name in ("catalyst-test.sh", "catalyst-test-targets.py"):
+                shutil.copy2(ROOT / "tooling" / name, tooling / name)
+            (tooling / "catalyst-test-durations.tsv").touch()
+            workspace = root / "services/catalyst"
+            (workspace / "src").mkdir(parents=True)
+            (workspace / "Cargo.toml").write_text(
+                '[package]\nname="sample"\nversion="0.1.0"\nedition="2024"\n'
+                '[workspace]\nmembers=["a","b"]\n'
+                '[dependencies]\ncatalyst-a={path="a"}\n'
+            )
+            (workspace / "src/lib.rs").touch()
+            (workspace / "src/main.rs").write_text("fn main() {}")
+            for name in ("a", "b"):
+                (workspace / name / "src").mkdir(parents=True)
+                (workspace / name / "Cargo.toml").write_text(
+                    f'[package]\nname="catalyst-{name}"\nversion="0.1.0"\nedition="2024"\n'
+                )
+                (workspace / name / "src/lib.rs").touch()
+            inventory = root / "inventory"
+
+            def build(index):
+                subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace, check=True)
+                subprocess.run([tooling / "catalyst-test.sh", "--write-inventory", inventory, "--", "--workspace"],
+                               env={**os.environ, "CATALYST_TEST_SHARD": f"{index}/2", "CATALYST_TEST_DOC_SHARD": "1",
+                                    "CARGO_TARGET_DIR": str(workspace / "target")}, check=True)
+                return {(unit["target"]["name"], unit["target"]["kind"][0])
+                        for unit in map(json.loads, inventory.read_text().splitlines())
+                        if unit.get("executable") and unit["profile"]["test"]}
+
+            self.assertEqual(build(1), {("catalyst_a", "lib"), ("sample", "lib")})
+            self.assertEqual(build(2), {("catalyst_b", "lib"), ("sample", "lib"), ("sample", "bin")})
+            # Removing b would now disable a feature in the assigned library.
+            with (workspace / "a/Cargo.toml").open("a") as manifest:
+                manifest.write('[features]\nextra=[]\n')
+            with (workspace / "b/Cargo.toml").open("a") as manifest:
+                manifest.write('[dev-dependencies]\ncatalyst-a={path="../a",features=["extra"]}\n')
+            self.assertIn(("catalyst_b", "lib"), build(1))
+
     def test_inventory_build_includes_mandatory_targets_from_other_shards(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
