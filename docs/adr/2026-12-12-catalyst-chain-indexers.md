@@ -139,12 +139,22 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
+Collections normally commits up to 200 factory hints together. If the
+provider forces smaller batches or individual reads, the first such
+response after 30 seconds of reading ends the group early. This leaves
+time to save validated addresses before a gate timeout. A pending call
+keeps its position across these writes. Each write checks for a rewind
+under the reads lock. A retry skips saved finalized positions and reads
+provisional ones again. Missing or invalid answers still fail admission.
+The 30 seconds are a checkpoint target. A pending RPC or database wait
+can still consume the remaining gate time.
+
 Before rollout, measure gaps between completed steps and total gate time
 on `collections-index-matic`. Check the last completed step in timeout
 logs, publication age and the number of finalized factory hints saved
-across retries. Each completed chunk saves up to 200 entries. Repeated
-timeouts without new hints or cursor progress warrant pausing rollout
-and checking RPC latency, batch support and database timing.
+across retries. Repeated timeouts without new hints or cursor progress
+warrant pausing rollout and checking RPC latency, batch support and
+database timing.
 
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
