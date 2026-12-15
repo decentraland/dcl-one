@@ -764,6 +764,34 @@ mod tests {
         assert!(windows.windows(2).all(|w| w[1] <= w[0]), "{m:?}");
     }
 
+    /// an observer that plays the source exactly at its playhead, whose lag eases, shows a late
+    /// clip change on time against the body; the one shift over the run calls it early
+    #[test]
+    fn a_lag_that_eases_plays_its_clips_on_time() {
+        // the jog, back to `Idle` at 4 s, when the eased lag is near its 100 ms floor
+        let jog_then_idle = |t: f64| Sample {
+            selection: Some((if t < 4.0 { Clip::Run } else { Clip::Idle }, 0.0)),
+            ..jog_at(t)
+        };
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.5, jog_then_idle),
+            observer: samples(60.0, 0.3, 5.5, |t| {
+                let played = t - easing_lag(t);
+                Sample {
+                    t,
+                    t_play: Some(played),
+                    ..jog_then_idle(played)
+                }
+            }),
+            path_delay: 0.02,
+        };
+        let m = measure(&recording);
+        assert!(m.anim_offset_ms.abs() <= 20.0, "{m:?}");
+        assert!(m.anim_offset_at_latency_ms <= -80.0, "{m:?}");
+        assert_eq!(m.missed_changes, 0, "{m:?}");
+        assert_eq!(m.extra_changes, 0, "{m:?}");
+    }
+
     /// The playhead's time off rate 1 is counted where the source moves, and its jumps by kind:
     /// on its first frame, forward past the pace's jump-ahead, or neither.
     #[test]
