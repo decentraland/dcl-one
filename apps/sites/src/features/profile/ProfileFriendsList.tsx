@@ -112,7 +112,19 @@ export function ProfileFriendsAction({
   );
 }
 
-const PREVIEW_NAMES = ["Kiara", "Moonwalker", "pixelpunk", "Nova", "Bit_Bard", "Lumen", "Zed", "Aria", "ghostfox", "Ondine"];
+// The names of Figma's web-modal friends frame (19850:952), so the preview reads as the design does.
+const PREVIEW_NAMES = [
+  "PlayerName",
+  "Alice Johnson",
+  "Michael Smith",
+  "Sarah Brown",
+  "David Lee",
+  "Emma Garcia",
+  "James Wilson",
+  "Olivia Martin",
+  "Lucas Clark",
+  "Mia Lewis",
+];
 
 /**
  * `?mock=friends` on a development build: the friends dialog over invented friends, open on load, for looking at it
@@ -133,7 +145,7 @@ export function ProfileFriendsPreview() {
   const friends = Array.from({ length: shown }, (_, i) => {
     const address = `0x${(i + 1).toString(16).padStart(4, "0")}${"a1b2c3d4".repeat(4)}${"0".repeat(4)}`;
     const name = `${PREVIEW_NAMES[i % PREVIEW_NAMES.length]}${i < PREVIEW_NAMES.length ? "" : i}`;
-    const verified = i % 3 === 0;
+    const verified = i % 5 !== 4;
     return {
       key: address,
       href: profileHref(address),
