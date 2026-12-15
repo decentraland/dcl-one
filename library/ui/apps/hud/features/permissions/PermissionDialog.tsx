@@ -68,7 +68,7 @@ function Card({
   additional,
   initial,
   storedOnly = false,
-  isPortable = false,
+  isPortable,
   onChoose
 }: {
   label: string
@@ -77,7 +77,7 @@ function Card({
   /** Leave "This visit" out: the choice is about a stored rule. */
   storedOnly?: boolean
   /** Leave "Always for Realm" out: the engine applies no realm rule to a portable. */
-  isPortable?: boolean
+  isPortable: boolean
   initial: PermissionRuleLevel
   onChoose: (allow: boolean, level: PermissionRuleLevel) => void
 }): React.JSX.Element {
@@ -142,7 +142,16 @@ export function PermissionDialog(mode: Mode): React.JSX.Element {
     )
   }
   const { subject, initial, storedOnly, onRule } = mode
-  return <Card label="Scene permission review" prompt={describeSubject(subject)} initial={initial} storedOnly={storedOnly} onChoose={onRule} />
+  return (
+    <Card
+      label="Scene permission review"
+      prompt={describeSubject(subject)}
+      initial={initial}
+      storedOnly={storedOnly}
+      isPortable={subject.realm == null}
+      onChoose={onRule}
+    />
+  )
 }
 
 /** A visit answer or a scene rule: "The scene X may / may not / asks before it can …" (a visit

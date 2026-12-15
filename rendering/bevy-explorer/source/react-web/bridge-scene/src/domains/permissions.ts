@@ -18,19 +18,24 @@ import type { PermissionUsedMessage } from '@explorer-core/engine/protocol'
 const USED_REPEAT_MS = 2000
 
 export function registerPermissions(ctx: Ctx): void {
-  // scene hash → title, filled from liveSceneInfo on first sight so a busy scene costs one lookup
-  const titles = new Map<string, string>()
-  const sceneTitle = async (hash: string): Promise<string> => {
-    const known = titles.get(hash)
-    if (known != null) return known
-    let title = 'A scene'
+  // realm + scene hash → what liveSceneInfo says of it, filled on first sight so a busy scene costs
+  // one lookup. By realm, as a world's own scene can be another realm's portable.
+  const known = new Map<string, { sceneName: string; isPortable: boolean }>()
+  const sceneFacts = async (hash: string, realm: string): Promise<{ sceneName: string; isPortable: boolean }> => {
+    const key = `${realm}|${hash}`
+    const held = known.get(key)
+    if (held != null) return held
     try {
-      title = (await BevyApi.liveSceneInfo()).find((s) => s.hash === hash)?.title ?? title
+      const info = (await BevyApi.liveSceneInfo()).find((s) => s.hash === hash)
+      if (info != null) {
+        const facts = { sceneName: info.title, isPortable: info.isPortable }
+        known.set(key, facts)
+        return facts
+      }
     } catch (e) {
       console.error('[permissions] liveSceneInfo failed', e)
     }
-    titles.set(hash, title)
-    return title
+    return { sceneName: 'A scene', isPortable: false }
   }
 
   relay('permissions', async () => await BevyApi.getPermissionRequestStream(), async (req) => {
@@ -97,12 +102,13 @@ export function registerPermissions(ctx: Ctx): void {
     if (use.inForce != null) {
       // a start or an end, not a use: each one counts, so the repeat window does not apply
       const key = `${use.scene}|${use.ty}`
+      const realm = await realmProvider()
       const msg: PermissionUsedMessage = {
         kind: 'permissionUsed',
         ty: use.ty,
-        sceneName: await sceneTitle(use.scene),
+        ...(await sceneFacts(use.scene, realm)),
         scene: use.scene,
-        realm: await realmProvider(),
+        realm,
         allowed: true,
         inForce: use.inForce
       }
@@ -118,12 +124,13 @@ export function registerPermissions(ctx: Ctx): void {
       if (last != null && now - last < USED_REPEAT_MS) return
       lastSent.set(key, now)
     }
+    const realm = await realmProvider()
     ctx.send({
       kind: 'permissionUsed',
       ty: use.ty,
-      sceneName: await sceneTitle(use.scene),
+      ...(await sceneFacts(use.scene, realm)),
       scene: use.scene,
-      realm: await realmProvider(),
+      realm,
       allowed: use.wasAllowed
     })
   })
@@ -132,6 +139,7 @@ export function registerPermissions(ctx: Ctx): void {
   // forgets the type at every level (the page answers from then on), so an accidental "Always deny
   // for Global" is one click to undo. Below Global sits only the built-in default, Allow for some
   // types, so a cleared Global rule is stored as Ask: the scene asks, rather than silently acting.
+  // A portable's rule carries no realm: the realm's rules are the ordinary scenes' alone.
   ctx.on('getPermissionRules', async (msg) => {
     const realm = await realmProvider()
     const at = async (level: 'Scene' | 'Realm' | 'Global', value?: string): Promise<Array<{ ty: string; allow: 'Allow' | 'Deny' | 'Ask' }>> =>
@@ -139,8 +147,23 @@ export function registerPermissions(ctx: Ctx): void {
         console.error('[permissions] getPermanentPermissions failed', e)
         return []
       })).map((item) => ({ ty: item.ty, allow: item.allow }))
-    const [scene, realmRules, global] = await Promise.all([at('Scene', msg.scene), at('Realm', realm), at('Global')])
-    ctx.send({ kind: 'permissionRules', scene: msg.scene, realm, rules: { scene, realm: realmRules, global } })
+    // From the live scenes, not getPortablesStream, which leaves startup portables out. The
+    // super-user scenes run on rights of their own, which are not the player's answers.
+    const live = await BevyApi.liveSceneInfo().catch((e) => {
+      console.error('[permissions] liveSceneInfo failed', e)
+      return []
+    })
+    const [scene, realmRules, global, portables] = await Promise.all([
+      msg.scene == null ? [] : at('Scene', msg.scene),
+      at('Realm', realm),
+      at('Global'),
+      Promise.all(
+        live
+          .filter((s) => s.isPortable && !s.isSuper)
+          .map(async (s) => ({ scene: s.hash, sceneName: s.title, rules: await at('Scene', s.hash) }))
+      )
+    ])
+    ctx.send({ kind: 'permissionRules', scene: msg.scene, realm, rules: { scene, realm: realmRules, global }, portables })
   })
 
   ctx.on('resetPermissions', async () => {
@@ -151,7 +174,7 @@ export function registerPermissions(ctx: Ctx): void {
   ctx.on('permissionRule', (msg) => {
     if (msg.level === 'visit') {
       BevyApi.setPermanentPermission({ level: 'Scene', value: msg.scene, ty: msg.ty, allow: null })
-      BevyApi.setPermanentPermission({ level: 'Realm', value: msg.realm, ty: msg.ty, allow: null })
+      if (msg.realm != null) BevyApi.setPermanentPermission({ level: 'Realm', value: msg.realm, ty: msg.ty, allow: null })
       BevyApi.setPermanentPermission({ level: 'Global', ty: msg.ty, allow: 'Ask' })
       return
     }

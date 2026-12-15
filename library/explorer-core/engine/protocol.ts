@@ -1266,15 +1266,17 @@ export interface PermissionWithdrawnMessage {
 }
 
 /** A scene used a permission, allowed or refused (scene → page, from the engine's permission-used
- *  stream). The HUD keeps the latest outcome per type for the scene the player stands in, so the
- *  rail can highlight the answer or rule that decided it and count the refusals the player did
- *  not click themselves. */
+ *  stream). The HUD keeps the latest outcome per type for the scene the player stands in and for
+ *  each portable, so the rail can highlight the answer or rule that decided it and count the
+ *  refusals the player did not click themselves. */
 export interface PermissionUsedMessage {
   kind: 'permissionUsed'
   ty: string
   sceneName: string
   scene: string
   realm: string
+  /** The scene is a portable experience (its live scene info): it counts wherever the player stands. */
+  isPortable: boolean
   allowed: boolean
   /** Absent for a use. Present when what the permission allows starts (true) or stops (false)
    *  acting on the player, such as a camera the scene holds; `allowed` is then true. */
@@ -1416,7 +1418,8 @@ export interface PermissionRuleRequest {
    *  (at 'global', stores Ask: the built-in default allows some types outright). */
   allow: boolean | null
   scene: string
-  realm: string
+  /** Absent for a portable, to which no realm rule applies: 'visit' then leaves the realm's alone. */
+  realm?: string
 }
 
 /** Forget every stored permission answer, at every level, back to the built-in defaults
@@ -1433,18 +1436,29 @@ export interface PermissionRuleItem {
   allow: PermissionRuleValue
 }
 
-/** Fetch the stored rules for a scene, the current realm and global (page → scene →
- *  getPermanentPermissions ×3); answered with `permissionRules`. */
+/** Fetch the stored rules for a scene, the current realm, global and each running portable (page →
+ *  scene → getPermanentPermissions); answered with `permissionRules`. */
 export interface GetPermissionRulesRequest {
   kind: 'getPermissionRules'
+  /** Absent where the player stands in no scene. */
+  scene?: string
+}
+
+/** The scene-level rules stored for one running portable. */
+export interface PortableRules {
   scene: string
+  sceneName: string
+  rules: PermissionRuleItem[]
 }
 
 export interface PermissionRulesMessage {
   kind: 'permissionRules'
-  scene: string
+  scene?: string
   realm: string
   rules: { scene: PermissionRuleItem[]; realm: PermissionRuleItem[]; global: PermissionRuleItem[] }
+  /** Every loaded portable but the super-user scenes (the HUD's own, the scene editor's), startup
+   *  ones included, which `PortablesMessage` leaves out. */
+  portables: PortableRules[]
 }
 
 /** The user's decision on a permission prompt (page → scene → SystemApi). */
