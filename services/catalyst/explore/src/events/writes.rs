@@ -3360,7 +3360,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{default}");
         assert_eq!(
             default["data"]["image"],
-            super::super::posters::default_image_url(&settings)
+            "https://native.example.org/assets/event-default.webp"
         );
         let default = app
             .clone()

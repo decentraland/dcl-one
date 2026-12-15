@@ -59,8 +59,10 @@ fn absolute_default_image(image: &str, events_asset_base: &str) -> String {
 }
 
 /// A notice's image as the read projection serves it, without its
-/// `asset_rewrite_base` mapping of upstream asset URLs to this node. The
-/// bundled image requires a configured public base for notice recipients.
+/// `asset_rewrite_base` mapping of upstream asset URLs to this node. Poster
+/// keys use the mounted route under `PUBLIC_URL` when configured. Other
+/// accepted absolute images keep their URLs. The bundled image is omitted
+/// when there is no configured public base for notice recipients.
 pub fn notice_image_url(
     image: &str,
     configured_public_base: Option<&str>,

@@ -177,7 +177,7 @@ This list comes from the infrastructure configuration. Before the legacy service
 
 ## Conditional repair for an early staging default
 
-No automatic historical rewrite is performed. This repair applies only to a deployment whose rows store the website's absolute default. Check the affected deployment and take a database backup before any authorized maintenance.
+This early staging build stored the node asset path on the Events website origin. It requires a one-time repair of confirmed generated rows. The two retired production `/images/event-default.jpg` URLs are projected to the bundle at read time. Check the affected deployment and take a database backup before any authorized maintenance.
 
 First inspect up to 100 matching local, generated images:
 
