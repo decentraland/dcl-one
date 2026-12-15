@@ -9,16 +9,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
 
-import { Alert, Button, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type RarityTagRarity, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
 import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
 import { centsFromCredits, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
-import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
+import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
 import type { WalletGuidance } from "@shop/model/settlement";
-import { RARITIES } from "@shop/discovery/lib/rarity";
 import { shopPath } from "@shop/route-pages";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { fetchBidsByAsset } from "@shop/market/lib/api";
@@ -66,7 +65,7 @@ export type OfferPrice = { kind: "credits"; credits: number } | { kind: "mana"; 
  * An item's price in Credits while it is on sale, or none. Never its `price`: that is MANA for some items and dollars for
  * those priced in Credits, and the row doesn't say which.
  */
-export function itemPrice(item: Pick<CatalogItem, "isOnSale"> & { priceCredits?: number }): OfferPrice | null {
+export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pick<CreditCatalogItem, "priceCredits">>): OfferPrice | null {
   return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
 }
 
@@ -80,12 +79,6 @@ function creditsInUsd(credits: number): string | undefined {
 function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): string | undefined {
   const cents = wei !== null && rate ? manaUsdCentsCeil(wei, rate) : null;
   return cents === null ? undefined : `≈ ${formatUsd(cents)}`;
-}
-
-/** The rarity the card has a colour for, or none. */
-function cardRarity(rarity: string | null | undefined): RarityTagRarity | undefined {
-  const key = rarity?.toLowerCase();
-  return key && RARITIES.includes(key) ? (key as RarityTagRarity) : undefined;
 }
 
 export function BidGuidance({ subject, amount }: { subject: BidSubject; amount: ManaWei | null }) {

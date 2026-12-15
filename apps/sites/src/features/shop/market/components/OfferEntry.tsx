@@ -11,7 +11,7 @@ import { useEffect, type ReactNode } from "react";
 import { ShopSendOffer } from "@dcl/one-ui";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
+import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
@@ -75,7 +75,7 @@ function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { con
 function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: string; itemId: string; onClose: () => void }) {
   const query = useQuery({
     queryKey: ["catalog-item", contractAddress, itemId],
-    queryFn: async () => (await shopClient().catalog.items<{ data?: CatalogItem[] }>({ contractAddress, itemId, first: 1 })).data?.[0] ?? null,
+    queryFn: async () => (await shopClient().catalog.items<{ data?: CreditCatalogItem[] }>({ contractAddress, itemId, first: 1 })).data?.[0] ?? null,
   });
   if (query.isPending) return <Reading onClose={onClose} />;
   if (query.isError) return <Unavailable message={<LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} />} onClose={onClose} />;
