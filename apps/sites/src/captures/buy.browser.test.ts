@@ -3,8 +3,8 @@
 // each step shows its texts and each flow does what it says it does, or the run fails naming the flow and step. One
 // Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order. A flow that
 // sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects, or at the step whose
-// picked row it lost.
-import { mkdtemp, rm } from "node:fs/promises";
+// picked row it lost. The page states the shared cascade layer order before the first stylesheet its build links.
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -51,6 +51,28 @@ const run = (out: string, views?: readonly string[], { viewports = "desktop,mobi
   );
 
 describe("the Shop's buy flows", () => {
+  it(
+    "should state the shared layer order before the first stylesheet the page links",
+    async () => {
+      // The browser orders cascade layers by their first mention. A page whose first linked stylesheet opens
+      // dcl.components alone puts the components under the foundations' text styles: a tag loses its capitals.
+      const out = path.join(scratch, "page");
+      await sitesTarget.build(out);
+      const html = await readFile(path.join(out, "index.html"), "utf8");
+      const sheets = [...html.matchAll(/<style>([^<]*)<\/style>|<link rel="stylesheet"[^>]*href="\/([^"]+)"/g)];
+      expect(sheets.some(([, , href]) => href)).toBe(true);
+      const layers: string[] = [];
+      for (const [, inline, href] of sheets) {
+        const css = href ? await readFile(path.join(out, href), "utf8") : (inline ?? "");
+        for (const [, names] of css.matchAll(/@layer\s+([^{;]+)[{;]/g)) {
+          for (const name of names.split(",").map((part) => part.trim())) if (!layers.includes(name)) layers.push(name);
+        }
+      }
+      expect(layers.filter((name) => name.startsWith("dcl."))).toEqual(["dcl.reset", "dcl.foundations", "dcl.components"]);
+    },
+    RUN_TIMEOUT,
+  );
+
   it(
     "should walk every flow at each viewport, each step showing its texts and each flow doing what it says",
     async () => {

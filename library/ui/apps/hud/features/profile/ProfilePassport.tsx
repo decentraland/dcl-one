@@ -1,17 +1,18 @@
 // Passport — the full-screen profile view opened from the chat profile menu's
-// "View Profile". Header (name, wallet, copy, mutual friends, then the friendship button, Chat,
-// Call, Jump to Location and the options menu),
+// "View Profile". Header (name, wallet, copy, mutual friends, then the friendship button, Call,
+// Chat, Jump to Location and the options menu),
 // OVERVIEW / BADGES / PHOTOS / CREATIONS tabs, the avatar down the left (the engine's live one
 // when its host gives the `avatar` slot, see PassportAvatar; else the catalyst full-body snapshot,
 // falling back to the face), then badges + about-me + fields + links.
 
 import {
   Button,
+  CloseButton,
+  ConnectionStatus,
   CopyFeedback,
   DclLogo,
   EmptyState,
   FriendCTA,
-  GeneralCloseThick,
   GeneralExternalLink,
   GeneralLink,
   MaskIcon,
@@ -109,7 +110,7 @@ function CopyButton({ value, label, copied }: { value: string; label: 'name' | '
       {(copy, state) => (
         <>
           <button type="button" className={label === 'address' ? `${styles.copy} ${styles.copyAddress}` : styles.copy} title={`Copy ${label}`} onClick={copy}>
-            <MaskIcon src={copyIcon} size={17} />
+            <MaskIcon src={copyIcon} size={16} />
           </button>
           {state === 'copied' && (
             <span className={styles.copied} aria-hidden="true">
@@ -317,21 +318,21 @@ function defaultTier(badge: Badge): string | undefined {
 }
 
 // Read-only item tiles, 6 per row, drawn with the Shop's card in its tile look (ShopCard). No equip
-// affordance (this is someone else's passport, or a view-only summary of your own). A card whose item has
-// a listing lifts on hover or focus and shows, under it, BUY with its Credits price and a link to its page
-// while it is on primary sale (the card then wears the ON SALE ribbon), else VIEW. Where this host has an
-// in-world Shop that lists the item, picking the card and VIEW open the item there (in Wearables or Emotes),
-// and BUY opens its purchase right over the passport where the host can buy there, else opens it in the Shop
-// too; elsewhere BUY and VIEW are its page. The page link is resolved by the bridge (it needs the item's
-// on-chain contract + item id); items with no listing, base wearables and emotes, have no action and do not
-// lift, and an equipped one of them still plays on the avatar when picked.
+// affordance (this is someone else's passport, or a view-only summary of your own). A card whose item is on
+// primary sale shows its Credits price under the rarity tag. Hover or focus on a card whose item has a listing
+// swaps the tag and the price for its actions: BUY and a link to its page while it is on sale, else VIEW. Where
+// this host has an in-world Shop that lists the item, picking the card and VIEW open the item there (in
+// Wearables or Emotes), and BUY opens its purchase right over the passport where the host can buy there, else
+// opens it in the Shop too; elsewhere BUY and VIEW are its page. The page link is resolved by the bridge (it
+// needs the item's on-chain contract + item id); items with no listing, base wearables and emotes, have no
+// action, and an equipped one of them still plays on the avatar when picked.
 type EquippedTile = {
   key: string
   name?: string
   thumbnail?: string
   rarity?: string
   categoryIcon: React.ReactNode
-  /** On primary sale: BUY and the ribbon. */
+  /** On primary sale: BUY and the price. */
   onSale?: boolean
   /** Its Credits price while on sale. */
   credits?: number
@@ -410,7 +411,7 @@ const wearableTile = (w: Wearable, actions: ShopActions, sale?: ItemSale): Equip
   shop: shopAction(w.urn, 'wearable', w.shopUrl, actions),
   onSale: sale != null,
   credits: sale?.credits,
-  categoryIcon: <CategoryIcon category={w.category} size={15} />
+  categoryIcon: <CategoryIcon category={w.category} size={20} />
 })
 
 const emoteTile = (e: Emote, onPlay: ((urn: string) => void) | undefined, actions: ShopActions, sale?: ItemSale): EquippedTile => {
@@ -424,38 +425,37 @@ const emoteTile = (e: Emote, onPlay: ((urn: string) => void) | undefined, action
     shop: shopAction(e.urn, 'emote', e.shopUrl, actions),
     onSale: sale != null,
     credits: sale?.credits,
-    categoryIcon: <Icon name="emotes" size={15} />
+    categoryIcon: <Icon name="emotes" size={20} />
   }
   return onPlay != null ? { ...tile, pick: { run: () => onPlay(e.urn), label: `Play ${e.name}` } } : tile
 }
 
-/** A tile's actions: BUY and the link to its page while it is on sale, else VIEW. BUY buys over the passport where
- *  the host can, else opens the item in the Shop like VIEW. Where the host has no in-world Shop for the item, BUY is a
- *  link to that page too: the pair stays, so a card on sale reads the same on every host. */
+/** A tile's actions, the design's `sm` buttons: BUY and the link to its page while it is on sale, else VIEW. BUY buys
+ *  over the passport where the host can, else opens the item in the Shop like VIEW. Where the host has no in-world Shop
+ *  for the item, BUY is a link to that page too: the pair stays, so a card on sale reads the same on every host. */
 function TileActions({ tile, shop }: { tile: EquippedTile; shop: NonNullable<EquippedTile['shop']> }): React.JSX.Element {
   const onSale = tile.onSale === true
   const label = onSale ? 'Buy' : 'View'
-  const variant = onSale ? 'primary' : 'secondary'
+  const variant = onSale ? 'primary' : 'secondaryLight'
   const { buy, open } = shop
   return (
     <>
       {onSale && buy != null ? (
-        <Button appearance="hud" variant={variant} size="card" onClick={(e) => buy(pressedWith(e))}>
+        <Button variant={variant} size="sm" onClick={(e) => buy(pressedWith(e))}>
           {label}
         </Button>
       ) : open != null ? (
-        <Button appearance="hud" variant={variant} size="card" onClick={open}>
+        <Button variant={variant} size="sm" onClick={open}>
           {label}
         </Button>
       ) : (
-        <Button appearance="hud" variant={variant} size="card" href={shop.url} target="_blank" rel="noopener">
+        <Button variant={variant} size="sm" href={shop.url} target="_blank" rel="noopener" endIcon={onSale ? undefined : <GeneralExternalLink aria-hidden="true" />}>
           {label}
-          {!onSale && <GeneralExternalLink size={20} aria-hidden="true" />}
         </Button>
       )}
       {onSale && (
-        <Button appearance="hud" variant="secondary" size="cardIcon" href={shop.url} target="_blank" rel="noopener" aria-label={`Open ${tile.name ?? 'the item'} on the web`}>
-          <GeneralExternalLink size={20} aria-hidden="true" />
+        <Button variant="secondaryLight" size="sm" href={shop.url} target="_blank" rel="noopener" aria-label={`Open ${tile.name ?? 'the item'} on the web`}>
+          <GeneralExternalLink size={16} aria-hidden="true" />
         </Button>
       )}
     </>
@@ -473,7 +473,6 @@ function EquippedRow({ tiles }: { tiles: EquippedTile[] }): React.JSX.Element {
           image={t.thumbnail}
           rarity={t.rarity ?? 'base'}
           categoryIcon={t.categoryIcon}
-          ribbon={t.shop != null && t.onSale === true ? 'On sale' : undefined}
           price={t.shop != null && t.onSale === true && t.credits != null ? <ShopCardPrice kind="credits" coin amount={String(t.credits)} /> : undefined}
           onSelect={t.shop?.open ?? t.pick?.run}
           selectLabel={t.shop?.open != null ? `Open ${t.name ?? 'the item'} in the Shop` : t.pick?.label}
@@ -497,7 +496,7 @@ const creationTile = (item: CreationItem, emote: boolean, actions: ShopActions):
     shop: shopAction(item.urn, emote ? 'emote' : 'wearable', item.url ? marketplaceUrl(item) : undefined, actions),
     onSale: sale != null,
     credits: sale?.credits,
-    categoryIcon: emote ? <Icon name="emotes" size={15} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={15} />
+    categoryIcon: emote ? <Icon name="emotes" size={20} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={20} />
   }
 }
 
@@ -552,7 +551,7 @@ function CreationsSection({ address, actions }: { address: string; actions: Shop
     )
   }
   return (
-    <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow} ${styles.creationsCard}`}>
+    <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow}`}>
       {wearables.length > 0 && (
         <>
           <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables</h2>
@@ -586,6 +585,7 @@ export interface PassportEditing {
 export function ProfilePassport({
   profile,
   relationship = 'none',
+  presence,
   blockedBy = false,
   isSelf = false,
   editing,
@@ -615,6 +615,9 @@ export function ProfilePassport({
   profile: Profile
   /** Relationship of the local user to this profile — drives the header friendship button. */
   relationship?: Relationship
+  /** The player is connected: the dot before the name. Absent when they are not, or it is not known (a player who
+   *  is not a friend). */
+  presence?: 'online' | 'away'
   /** This user has blocked you. The passport then offers no Chat, Call or friendship button;
    *  Block and Report stay in the options menu. */
   blockedBy?: boolean
@@ -903,14 +906,18 @@ export function ProfilePassport({
         <header className={styles.head}>
           <div>
             <div className={styles.nameRow}>
-              <span className={styles.name} style={{ '--name-color': nameColor } as React.CSSProperties}>{base}</span>
-              {!claimed && tag && <span className={styles.tag}>{tag}</span>}
-              {claimed && <VerifiedBadge size={16} />}
-              {profile.official === true && (
-                <span className={styles.official} role="img" aria-label="DCL Foundation" title="DCL Foundation">
-                  <DclLogo size={16} />
-                </span>
-              )}
+              {presence != null && <ConnectionStatus status={presence} variant="name" />}
+              {/* The name with its marks: the tag or the verified mark follows it with no gap of the row's. */}
+              <span className={styles.nameMarks}>
+                <span className={styles.name} style={{ '--name-color': nameColor } as React.CSSProperties}>{base}</span>
+                {!claimed && tag && <span className={styles.tag}>{tag}</span>}
+                {claimed && <VerifiedBadge size={18} />}
+                {profile.official === true && (
+                  <span className={styles.official} role="img" aria-label="DCL Foundation" title="DCL Foundation">
+                    <DclLogo size={18} />
+                  </span>
+                )}
+              </span>
               <CopyButton value={claimed ? base : profile.name} label="name" copied="Name copied!" />
               {canEdit && (
                 <ControlButton className={styles.squareBtn} aria-label="Edit name" aria-pressed={undefined} onClick={editing.editName}>
@@ -948,7 +955,7 @@ export function ProfilePassport({
               <span className={styles.addr}>{shortWallet(profile.address)}</span>
               <CopyButton value={profile.address} label="address" copied="User ID copied!" />
             </div>
-            {!isSelf && <MutualFriends list={mutuals} size={20} countFirst className={styles.mutual} />}
+            {!isSelf && <MutualFriends list={mutuals} size={28} emphasis className={styles.mutual} />}
           </div>
           <div className={styles.headActions}>
             {/* Tips open below: the panel clips at its top edge, which a tip above these buttons would cross. */}
@@ -960,17 +967,17 @@ export function ProfilePassport({
                 onClick={() => friendAction?.(profile.address)}
               />
             )}
-            {canTalk && onMessage != null && (
-              <Tooltip appearance="hud" label="Chat" side="bottom">
-                <ControlButton className={styles.headIconBtn} aria-label="Chat" aria-pressed={undefined} onClick={() => onMessage(profile.address)}>
-                  <MaskIcon src={chatIcon} size={24} />
-                </ControlButton>
-              </Tooltip>
-            )}
             {canTalk && onCall != null && (
               <Tooltip appearance="hud" label="Call" side="bottom">
                 <ControlButton className={styles.headIconBtn} aria-label="Call" aria-pressed={undefined} onClick={() => onCall(profile.address)}>
                   <MaskIcon src={callIcon} size={24} />
+                </ControlButton>
+              </Tooltip>
+            )}
+            {canTalk && onMessage != null && (
+              <Tooltip appearance="hud" label="Chat" side="bottom">
+                <ControlButton className={styles.headIconBtn} aria-label="Chat" aria-pressed={undefined} onClick={() => onMessage(profile.address)}>
+                  <MaskIcon src={chatIcon} size={24} />
                 </ControlButton>
               </Tooltip>
             )}
@@ -995,9 +1002,7 @@ export function ProfilePassport({
                 )}
               </div>
             )}
-            <ControlButton className={`${styles.headIconBtn} ${styles.close}`} aria-label="Close" aria-pressed={undefined} onClick={onClose}>
-              <GeneralCloseThick size={30} className={styles.closeIcon} aria-hidden="true" />
-            </ControlButton>
+            <CloseButton variant="filled" appearance="cover" className={styles.close} onClick={onClose} />
           </div>
         </header>
 
@@ -1016,7 +1021,7 @@ export function ProfilePassport({
                 {(hasAbout || canEdit) && (
                 <section className={styles.card}>
                   <div className={styles.cardHead}>
-                    <h2 className={styles.cardTitle}>About Me</h2>
+                    <h2 className={styles.cardTitle}>About</h2>
                     {canEdit && !editOpen.info && (
                       <ControlButton className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit profile" aria-pressed={undefined} ref={(el: HTMLButtonElement | null) => { pencils.current.info = el }} onClick={() => setEditOpen((o) => ({ ...o, info: true }))}>
                         <Pencil size={22} />
@@ -1079,10 +1084,9 @@ export function ProfilePassport({
                       ) : profile.links != null && profile.links.length > 0 ? (
                         <div className={styles.links}>
                           {profile.links.map((l) => (
-                            <a key={l.url} className={styles.link} href={l.url} target="_blank" rel="noreferrer">
-                              <GeneralLink size={22} className={styles.linkIcon} aria-hidden="true" />
+                            <Button key={l.url} variant="tertiary" size="md" labelStyle="plain" className={styles.link} href={l.url} target="_blank" rel="noreferrer" startIcon={<GeneralLink />} endIcon={<GeneralExternalLink />}>
                               {l.title}
-                            </a>
+                            </Button>
                           ))}
                         </div>
                       ) : (
@@ -1105,7 +1109,7 @@ export function ProfilePassport({
                   </section>
                 )}
                 {hasBadges && (
-                  <section className={`${styles.card} ${styles.cardLight}`}>
+                  <section className={styles.card}>
                     <h2 className={styles.cardTitle}>Badges</h2>
                     <div className={styles.badgeRow}>
                       {latestBadges.map((b) => <BadgeTile key={b.id} badge={b} />)}
@@ -1176,7 +1180,7 @@ export function ProfilePassport({
                 switches to the stored profile's lowercase one, which is the same creator. */}
             {tab === 'creations' && <CreationsSection key={profile.address.toLowerCase()} address={profile.address.toLowerCase()} actions={shopActions} />}
           </div>
-          <ScrollThumb target={scroller} className={styles.thumb} />
+          <ScrollThumb target={scroller} tone="dark" size="md" className={styles.thumb} />
           </div>
           </div>
       </div>
