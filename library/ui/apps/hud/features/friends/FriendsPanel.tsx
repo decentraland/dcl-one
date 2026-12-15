@@ -316,7 +316,7 @@ export function FriendsPanel({
     ? undefined
     : (address: string): void => {
         void onJump(address).then((to) => {
-          if (to?.kind === 'parcel' && openRef.current) friends.toggle()
+          if (to?.kind === 'parcel' && openRef.current) friends.close()
         })
       }
 
@@ -377,7 +377,7 @@ export function FriendsPanel({
     <div ref={setRoot} className={styles.root}>
       <header className={styles.head}>
         <Tabs variant="underline" fill className={styles.tabs} items={TABS} value={tab} onChange={setTab} aria-label="Friends sections" />
-        <ControlButton variant="solid" size="lg" className={styles.closeGlyph} aria-label="Close friends" onClick={friends.toggle}>
+        <ControlButton variant="solid" size="lg" className={styles.closeGlyph} aria-label="Close friends" onClick={close}>
           <MaskIcon src={closeIcon} size={12} />
         </ControlButton>
       </header>

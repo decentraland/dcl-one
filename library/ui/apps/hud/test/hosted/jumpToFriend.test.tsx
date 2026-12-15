@@ -119,7 +119,7 @@ describe('profile card', () => {
 describe('friends panel row', () => {
   type OnJump = (address: string) => Promise<FriendLocation | null>
   function renderPanel(list: Friend[], onJump = vi.fn<OnJump>(async () => ({ kind: 'parcel', x: 0, y: 0 }))): { friends: FriendsState; onJump: typeof onJump } {
-    const friends: FriendsState = { ...fakeSession().friends, open: true, available: true, list, toggle: vi.fn() }
+    const friends: FriendsState = { ...fakeSession().friends, open: true, available: true, list, toggle: vi.fn(), close: vi.fn() }
     render(<FriendsPanel friends={friends} onMessage={vi.fn()} onJump={onJump} />)
     return { friends, onJump }
   }
@@ -130,7 +130,8 @@ describe('friends panel row', () => {
     expect(buttons).toHaveLength(1)
     await userEvent.click(buttons[0])
     expect(onJump).toHaveBeenCalledWith('0xf')
-    await vi.waitFor(() => expect(friends.toggle).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(friends.close).toHaveBeenCalledTimes(1))
+    expect(friends.toggle).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -143,6 +144,7 @@ describe('friends panel row', () => {
     expect(onJump).toHaveBeenCalledWith('0xf')
     // let the jump's answer reach the panel before checking it did not close
     await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(friends.close).not.toHaveBeenCalled()
     expect(friends.toggle).not.toHaveBeenCalled()
   })
 })

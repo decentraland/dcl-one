@@ -150,10 +150,12 @@ describe('friends panel beside the bar', () => {
     expect(friendsPanel()).toBeNull()
   })
 
-  it('its close button closes it', async () => {
+  it.each([true, false])('closing Friends preserves chat open=%s', async (open) => {
     const h = await barWithFriends()
     await press('Friends')
+    h.driver.emit({ kind: 'chatVisibility', open })
     await userEvent.click(screen.getByRole('button', { name: 'Close friends' }))
     expect(h.session().friends.open).toBe(false)
+    expect(h.session().chat.open).toBe(open)
   })
 })
