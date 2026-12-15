@@ -603,7 +603,8 @@ mod tests {
     // its bytes. Without consent neither the wallet nor the session's whereabouts go.
     #[test]
     fn the_envelope_carries_the_session_only_with_consent() {
-        let mut common = SegmentEventCommonExplorerFields::new("s-1".into(), "1.2.3".into(), None);
+        let mut common =
+            SegmentEventCommonExplorerFields::new("s-1".into(), "1.2.3".into(), None, "dev");
         common.dcl_eth_address = "0xabc".into();
         common.realm = "main".into();
         let session = SessionContext {
