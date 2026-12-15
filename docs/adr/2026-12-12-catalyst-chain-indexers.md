@@ -139,12 +139,22 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
+Collections normally commits up to 200 factory hints together. If the
+provider forces smaller batches or individual reads, the first such
+response after 30 seconds of reading ends the group early. This leaves
+time to save validated addresses before a gate timeout. A pending call
+keeps its position across these writes. Each write checks for a rewind
+under the reads lock. A retry skips saved finalized positions and reads
+provisional ones again. Missing or invalid answers still fail admission.
+The 30 seconds are a checkpoint target. A pending RPC or database wait
+can still consume the remaining gate time.
+
 Before rollout, measure gaps between completed steps and total gate time
 on `collections-index-matic`. Check the last completed step in timeout
 logs, publication age and the number of finalized factory hints saved
-across retries. Each completed chunk saves up to 200 entries. Repeated
-timeouts without new hints or cursor progress warrant pausing rollout
-and checking RPC latency, batch support and database timing.
+across retries. Repeated timeouts without new hints or cursor progress
+warrant pausing rollout and checking RPC latency, batch support and
+database timing.
 
 For example, a cold Polygon gate with one populated factory can need
 four setup requests and two batches of 100 addresses before its first
@@ -153,6 +163,12 @@ A shared timeout can therefore leave no rows even when every request
 succeeds. Check the subsequent solo attempt for new finalized rows in
 `shop.collection_hint`. A completed RPC can extend the idle timer, but
 only committed rows survive cancellation.
+
+On a provider that refuses batches, 200 individual reads at 1.6 seconds
+each need at least 320 seconds. The early commits let the next attempt
+resume from the saved finalized positions. Check for new rows even if
+the gate reaches its five-minute limit. Repeatedly seeing the same
+positions can indicate invalid replies or a rewind.
 
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
