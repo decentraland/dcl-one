@@ -20,10 +20,10 @@
   min-block-size: 0;
 }
 
-/* The fade over the last rows while more of the list is below them. */
+/* The fade over the card's last 80px while more of the list is below them, down to the card's bottom edge. */
 .listArea[data-more-below]::after {
   position: absolute;
-  inset: auto calc(-1 * var(--dcl-space-24)) 0;
+  inset: auto calc(-1 * var(--dcl-space-24)) calc(-1 * var(--dcl-space-24));
   block-size: 80px;
   background: linear-gradient(180deg, transparent, var(--dcl-transparencies-overlay-80));
   content: '';
@@ -35,7 +35,10 @@
   gap: 10px;
   width: 100%;
   min-block-size: 0;
-  max-block-size: min(58dvh, 410px);
+  /* The titled card does not shrink its body, so the rows leave the viewport room for the rest of the card: its 16px
+     margins, the 64px title bar, the gaps, the search, the bottom padding and a Try again under the rows (about
+     300px together). */
+  max-block-size: min(410px, calc(100dvh - 300px));
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -106,10 +109,4 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-@media (max-width: 599.95px) {
-  .friends {
-    max-block-size: min(64dvh, 410px);
-  }
 }

@@ -4,7 +4,7 @@ import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/profile-friends-dialog.tsx')
 
-describe('when loading more Profile friends fails', () => {
+describe('when loading more Profile friends on scroll fails', () => {
   it.each([
     { width: 1440, height: 631, mutual: true },
     { width: 390, height: 604, mutual: false }
@@ -33,10 +33,12 @@ describe('when loading more Profile friends fails', () => {
       await settle();
       const dialog = document.querySelector('dialog[open]');
       const button = (text) => [...dialog.querySelectorAll('button')].find(button => button.textContent.trim() === text);
-      button('Load more').click();
-      await settle();
-      button('Load more').click();
-      await settle();
+      // The next page loads as the list's end scrolls into view; the third one fails.
+      for (let i = 0; i < 120 && !button('Try again'); i++) {
+        const list = dialog.querySelector('ul');
+        if (list) list.scrollTop = list.scrollHeight;
+        await settle();
+      }
 
       const title = dialog.querySelector('h2');
       const close = dialog.querySelector('button[aria-label="Close"]');
