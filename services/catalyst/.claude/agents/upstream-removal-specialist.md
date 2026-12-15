@@ -18,6 +18,7 @@ Trace who publishes the data and how it reaches the caller. A hostname alone can
 
 - **Upstream content.** Include reads, redirects, cache fills and background sync that supply upstream records or assets, even through a local gateway or a CDN outside `decentraland.org`. Treat a one-time import of selected content separately from ongoing access.
 - **Independent production service.** Keep operations whose data comes from a source independent of the upstream catalog, regardless of hostname. Examples include chain reads from an RPC provider and feature flags from Unleash at `feature-flags.decentraland.org`. Verify that retained calls still work. If a flag directs a client to upstream artwork, assess that fetch separately. Retaining a service for content isolation leaves the Production APIs inventory's routing and exit criteria unchanged.
+- **Moderation controls.** Keep denylists and ban feeds until a replacement enforces the required denials, including new ones against locally stored items. Flag unresolved policy ownership under **Exceptions and decisions needed**. A missing denial can silently grant access.
 - **Mixed or unclear cases.** Split a shared service by operation where possible. If the source, ownership or intended use is unclear, highlight the case for a decision before changing that path. Continue with independent removals.
 
 ## Isolate content on dcl.dev
@@ -26,7 +27,9 @@ Trace who publishes the data and how it reaches the caller. A hostname alone can
 
 Remove on-demand lookups and automatic sync for the content in scope. Return the route's normal missing or denied result without fetching, redirecting or queuing an import. Preserve authorization and moderation. If a required grant, access setting or moderation record is missing, keep the affected operation denied or unavailable. Test that the gap cannot grant access by default. Check shared settings for effects on other readers and evaluate bootstrap and other deployment profiles separately.
 
-Test a local item and a missing item with cold caches and after restart. On the isolated stack, supply the missing data through a manual import or a representative fixture and repeat the request. Verify that available data works and no runtime request or background job contacts the retired source. A regression that breaks access to data already present locally, bypasses a denial or still calls upstream blocks removal.
+Keep the operator's manual import command working, even if it shares code with a retired sync job. Run it only on explicit invocation. Test it separately on an isolated stack and record its traffic separately from runtime calls.
+
+Test a local item and a missing item with cold caches and after restart. Supply the missing data through a manual import or a representative fixture and repeat the request with upstream access blocked. Verify that available data works and no runtime request or background job contacts the retired source. A regression that breaks access to data already present locally, bypasses a denial or still calls upstream blocks removal.
 
 ## Trace the dependency
 
@@ -48,7 +51,7 @@ During review, check these choices against the diff. If a local read fails, veri
 1. Reuse the service's existing route and storage conventions. For example, a small release-owned default can ship in the binary. Check that it works without a blob store. Keep mutable uploads in their managed store. For a mounted catalog, check the versions it actually contains and its behavior when an entry or the mount is absent.
 2. Change every relevant producer and consumer. For historical URLs, recognize only known built-in origins and paths. Test lookalikes, user content and explicit relative and absolute overrides. In emails, build absolute URLs for node-served artwork from `PUBLIC_URL` including its path prefix. Preserve the separate bases for signed unsubscribe, site and account links. Render all template variants, including backgrounds, without sending mail.
 3. Preserve visibility rules and distinguish missing data from temporary failures. Where a placeholder is appropriate, let a real result replace it. Test cache headers, retry behavior and recovery. Check that a denied object stays unavailable.
-4. Include new files in build inputs and package manifests. Check that edits to those files alone select the relevant CI jobs. Update configuration guidance and inventory rows within their documented scope. Check owners against `ownership.json` and retain exit criteria for remaining calls. Record link-only changes separately.
+4. Include new files in build inputs and package manifests. Check that edits to those files alone select the relevant CI jobs. Update configuration guidance and revise or remove the inventory entry for each retired operation. Move outstanding import steps to **Manual migration**. Check owners against `ownership.json` and retain exit criteria for remaining calls. Record link-only changes separately.
 
 ## Prove the result
 
@@ -68,7 +71,7 @@ In both modes, follow the [Catalyst reporting rules](../../AGENTS.md#rules). Kee
 
 For removal, supply a PR-ready summary with before and after results, links pinned to the tested revision, reproducible checks, gaps and relevant tracker references. Identify any tracker items that must remain open.
 
-Include **What becomes unavailable** in every removal PR description. List each newly unavailable item or operation with a direct public link, who is affected, the behavior before and after the change, and any manual recovery steps. Separate existing misses, future configuration changes and unverified cases. For large sets, link the inventory or give representative examples with the sample size and limits. Use sanitized evidence links for private items. If nothing becomes unavailable, state that explicitly and link the evidence. In review, verify the list against the tested change.
+Include **What becomes unavailable** in every removal PR description. List newly unavailable items or operations, affected groups, behavior before and after the change, and any manual recovery steps. Link directly to publicly listed items and endpoints. For private, restricted, moderated or personally identifying items, give only categories and counts with links to sanitized evidence. Keep individual details private. Separate existing misses, future configuration changes and unverified cases. For large sets, link a public inventory or give representative public examples with the sample size and limits. If nothing becomes unavailable, state that explicitly and link the evidence. In review, verify the list against the tested change.
 
 For review, lead with blocking regressions, affected callers, file and line, reproduction and expected behavior. Report checks run and coverage gaps even when there are no findings. Recheck fixes and CI at the new head, flagging expected checks that did not run.
 
