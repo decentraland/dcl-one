@@ -53,9 +53,10 @@ failed the listings of wallets that hold standard collections only.
   standard rows. `GET /v1/{address}/collections` and `GET /v1/curations` add
   `third_parties_unavailable: true` beside `data`, and no field otherwise.
   Reads and writes of a linked collection by id still answer 503.
-- **`/create` shows the outage under the Linked filter alone.** The Linked and
-  All chips drop their counts and the Linked filter says that linked
-  collections can't be loaded. Each outage is reported once.
+- **`/create` shows the outage under the Linked filter.** The Linked and All
+  chips drop their counts and the Linked filter says that linked collections
+  can't be loaded. The main view says it only when it has no collection to
+  list, instead of claiming there are none. Each outage is reported once.
 
 ## Consequences
 
@@ -67,8 +68,8 @@ failed the listings of wallets that hold standard collections only.
   committee reads at most 5 seconds old. No standing is cached.
 - A client that ignores `third_parties_unavailable` shows a wallet's linked
   collections as missing during an outage.
-- A wallet that holds only linked collections sees the main view's empty state
-  during an outage, since only the Linked filter tells of it.
+- A wallet with no collection at all sees the outage instead of the main
+  view's empty state, since the node can't tell it holds no linked ones.
 
 ## Feasibility
 

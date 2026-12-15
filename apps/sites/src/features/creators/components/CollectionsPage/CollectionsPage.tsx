@@ -218,7 +218,8 @@ const CollectionsPage = () => {
   // Counts ignore the status filter but follow the search, so only an unsearched list proves there are no collections.
   const isEmpty = !!counts && !search && allCount === 0
   const isLinkedEmpty = !!counts && !search && isLinkedSection && linkedTotal === 0
-  const isLinkedUnavailable = isLinkedSection && !!data?.isLinkedUnavailable
+  // Without the linked ones an empty list doesn't prove there are no collections.
+  const isLinkedUnavailable = !!data?.isLinkedUnavailable && (isLinkedSection || isEmpty)
   const noResults = !!data && total === 0 && hasActiveFilters && !isEmpty && !isLinkedEmpty
   const isLoading =
     !restored || contractLink.isResolving || (!!address && (collections.isLoading || (collections.isFetching && !data)))

@@ -85,4 +85,14 @@ describe('linked collections', () => {
     expect(await page.$(byTestId('linked-collections-empty'))).toBeNull()
     expect(await chips()).toEqual(['All', 'Draft (1)', 'Published (0)', 'Linked'])
   })
+
+  it('never tells a creator whose only collections are linked that there are none', async () => {
+    app = await launchApp({
+      path: '/collections',
+      builder: { collections: [linkedCollection()], isRegistryDown: true }
+    })
+    const { page } = app
+    await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('collections-empty'))).toBeNull()
+  })
 })

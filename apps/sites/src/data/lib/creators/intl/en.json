@@ -61,7 +61,7 @@
     "new_linked_collection": "New linked collection",
     "linked_unavailable": {
       "title": "Linked collections can't be loaded right now",
-      "description": "Your other collections are still listed under All. Please try again in a few minutes."
+      "description": "Please try again in a few minutes."
     },
     "linked_empty": {
       "title": "Link your first NFT collection",
