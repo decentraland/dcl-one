@@ -18,7 +18,7 @@ index fe3303dd810595e14483d1a11a3f65df116f16c3..5393e63f78c78aa94d81883bad4b5b15
  }
  
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index 74447cf1e7952725f29e5ab02475cce0dba7537c..829a8438e40839f9bb8b59aa9e604846612d5330 100644
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..bc17716db996c2c32ba0a926214670dd084bc01b 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
 @@ -262,8 +262,11 @@ pub struct GltfLoaderSettings {
@@ -113,7 +113,7 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..829a8438e40839f9bb8b59aa9e604846
                  } else {
                      return Err(GltfError::MissingBlob);
                  }
-@@ -2433,6 +2454,95 @@ mod test {
+@@ -2433,6 +2454,108 @@ mod test {
          app
      }
  
@@ -128,24 +128,37 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..829a8438e40839f9bb8b59aa9e604846
 +            .flatten()
 +            .flat_map(f32::to_le_bytes)
 +            .collect();
-+        for (document, full, repeated) in [
-+            (false, false, false),
-+            (true, false, false),
-+            (false, true, false),
-+            (true, true, false),
-+            (true, false, true),
-+            (false, true, true),
++        use Layout::*;
++        enum Layout {
++            Single,
++            Repeated,
++            UriFirst,
++        }
++        for (document, full, layout) in [
++            (false, false, Single),
++            (true, false, Single),
++            (false, true, Single),
++            (true, true, Single),
++            (true, false, Repeated),
++            (false, true, Repeated),
++            (true, false, UriFirst),
++            (false, true, UriFirst),
 +        ] {
 +            let mut json = serde_json::json!({
 +                "asset": {"version": "2.0"},
 +                "buffers": [{"byteLength": 36}],
-+                "bufferViews": [{"buffer": usize::from(repeated), "byteLength": 36}],
++                "bufferViews": [{"buffer": usize::from(!matches!(layout, Single)), "byteLength": 36}],
 +                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
 +                    "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
 +                "meshes": [{"name": "Triangle", "primitives": [{"attributes": {"POSITION": 0}}]}]
 +            });
-+            if repeated {
++            if matches!(layout, Repeated) {
 +                json["buffers"] = serde_json::json!([{"byteLength": 36}, {"byteLength": 36}]);
++            } else if matches!(layout, UriFirst) {
++                json["buffers"] = serde_json::json!([
++                    {"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4},
++                    {"byteLength":36}
++                ]);
 +            }
 +            let bytes = Glb {
 +                header: Header {
