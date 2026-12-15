@@ -11,7 +11,7 @@ import { resetArchivedBidsForTests } from "@/features/shop/market/store/archived
 import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
-import { mountShop } from "./market-test-harness";
+import { mountShop, testIdentity } from "./market-test-harness";
 import { createBidTrade } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { reviewAttempt } from "@shop/model/review";
@@ -683,7 +683,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
   const catalogued = { id: "c7", itemId: "7", contractAddress: BOOK.collection, name: "Glow Visor", thumbnail: "", category: "wearable", rarity: "rare", network: "MATIC", chainId: 137, isOnSale: false, price: "0", available: 0, creator: BOOK.creator };
 
   /** A web2 account, whose in-app signer asks nothing: what the dialog lets through is what is signed. */
-  function mount(opts: { path?: string; tokens?: FakeRoute; items?: FakeRoute; balance?: bigint | (() => bigint | typeof STALL); marketplace?: null } = {}) {
+  function mount(opts: { path?: string; tokens?: FakeRoute; items?: FakeRoute; balance?: bigint | (() => bigint | typeof STALL); marketplace?: null; bids?: FakeRoute } = {}) {
     const wallet = fakeWallet();
     chain({ balance: opts.balance });
     const posted: Array<{ sent: Array<{ amount: string }> }> = [];
@@ -697,7 +697,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       routes: [
         opts.tokens ?? tokenOf(listed),
         opts.items ?? { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [catalogued], total: 1 } }) },
-        { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) },
+        opts.bids ?? { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) },
         { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { posted.push(body as never); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-9", contract: MARKET } } }; } },
       ],
     });
@@ -873,6 +873,95 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       expect(screen.queryByRole("dialog", { name: "Offer sent!" })).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Make an offer" })).toBeNull();
       m.untouched();
+    });
+  });
+
+  it("stops an offer when the wallet moves to another account during the balance check, and starts over for that one", async () => {
+    const m = mount();
+    const other = fakeWallet({ key: `0x${"2".repeat(64)}` });
+    await type("2.5");
+    await waitFor(() => expect(send()).toBeEnabled());
+    let answer!: (wei: bigint) => void;
+    const check = vi.spyOn(m.client, "fetchQuery").mockImplementationOnce(() => new Promise((resolve) => { answer = resolve as never; }));
+    onTestFinished(() => check.mockRestore());
+    fireEvent.click(send());
+    await waitFor(() => expect(check).toHaveBeenCalledOnce());
+    act(() => m.setHost({ identity: testIdentity(other.address), provider: () => other }));
+    await waitFor(() => expect(screen.getByLabelText("Price")).toHaveValue(""));
+    await act(async () => {
+      answer(10n ** 20n);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(screen.queryByRole("dialog", { name: "Offer sent!" })).toBeNull();
+    expect(screen.getByLabelText("Price")).toHaveValue("");
+    m.untouched();
+    expect([...m.wallet.signed, ...other.signed]).toHaveLength(0);
+  });
+
+  it("keeps a cleared date empty, asks for one, and takes the first day that is still ahead", async () => {
+    const m = mount();
+    const date = () => screen.getByLabelText("Expiration Date");
+    const local = (days: number) => {
+      const day = new Date(FIXTURE_NOW);
+      day.setDate(day.getDate() + days);
+      return [day.getFullYear(), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")].join("-");
+    };
+    await type("2.5");
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.change(date(), { target: { value: "" } });
+    expect(date()).toHaveValue("");
+    expect(screen.getByText("Choose an expiration date.")).toBeInTheDocument();
+    expect(send()).toBeDisabled();
+    fireEvent.submit(form());
+    fireEvent.change(date(), { target: { value: local(0) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(send()).toBeDisabled();
+    m.untouched();
+    expect(date()).toHaveAttribute("min", local(1));
+    fireEvent.change(date(), { target: { value: local(1) } });
+    expect(send()).toBeEnabled();
+  });
+
+  describe("and the offers already there", () => {
+    const bids = (reply: (url: URL) => unknown): FakeRoute => ({ method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => reply(url) as never });
+    const page = (results: unknown[], total = results.length) => ({ body: { ok: true, data: { results, total, page: 0, pages: 1, limit: 100 } } });
+    const bidOf = (bidder: string, id: string) => ({ ...MADE_BIDS[0]!, id, bidder, contractAddress: BOOK.collection, tokenId: "77", price: MANA("2.5") });
+
+    it("warns of an open offer that the first hundred don't reach, asking only for this account's", async () => {
+      const m = mount({
+        bids: bids((url) => (url.searchParams.get("bidder") ? page([bidOf(url.searchParams.get("bidder")!, "mine")]) : page(Array.from({ length: 100 }, (_, i) => bidOf(BOOK.buyer, `other-${i}`)), 101))),
+      });
+      expect(await screen.findByText(/You already have a bid on this item/)).toBeInTheDocument();
+      const asked = m.shop.requests.filter((request) => request.url.pathname.endsWith("/v1/bids") && request.url.searchParams.get("bidder"));
+      expect(asked.map((request) => request.url.searchParams.get("bidder"))).toEqual([m.wallet.address.toLowerCase()]);
+    });
+
+    it("doesn't take an offer on token 0 for one on item 0 of the same collection", async () => {
+      const zero = nftRow({ tokenId: "0", itemId: "0", name: "Glow Visor", owner: BOOK.reseller });
+      const m = mount({
+        path: `/shop/token/${BOOK.collection}/0/bid`,
+        tokens: tokenOf(zero),
+        items: { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [{ ...catalogued, itemId: "0", name: "Item Zero" }], total: 1 } }) },
+        bids: bids((url) => (url.searchParams.get("tokenId") ? page([bidOf(m.wallet.address, "on-token")]) : PENDING())),
+      });
+      expect(await screen.findByText(/You already have a bid on this item/)).toBeInTheDocument();
+      await act(() => m.router.navigate(`/shop/item/${BOOK.collection}/0/bid`));
+      await screen.findByRole("form", { name: "Offer on Item Zero" });
+      expect(screen.queryByText(/You already have/)).toBeNull();
+    });
+
+    it("shows the new offer in the open Offers tab once it is sent", async () => {
+      let sent = false;
+      const m = mount({ path: TOKEN, bids: bids(() => (sent ? page([bidOf(m.wallet.address, "new")]) : page([]))) });
+      await openFromPage();
+      await type("2.5");
+      await waitFor(() => expect(send()).toBeEnabled());
+      expect(screen.queryAllByTestId("activity-offer")).toHaveLength(0);
+      sent = true;
+      fireEvent.click(send());
+      fireEvent.click(await screen.findByRole("button", { name: "Continue shopping" }));
+      await waitFor(() => expect(screen.getAllByTestId("activity-offer")).toHaveLength(1));
+      expect(screen.getByRole("tab", { name: /Offers/ })).toHaveAttribute("aria-selected", "true");
     });
   });
 

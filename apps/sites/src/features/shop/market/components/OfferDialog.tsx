@@ -20,6 +20,7 @@ import { ReviewEndedError } from "@shop/model/review";
 import type { WalletGuidance } from "@shop/model/settlement";
 import { RARITIES } from "@shop/discovery/lib/rarity";
 import { shopPath } from "@shop/route-pages";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { fetchBidsByAsset } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import ManaGuidance from "../../wallet/ManaGuidance";
@@ -50,6 +51,12 @@ export type BidSubject = {
   /** What the item or token sells for now in MANA, when it is on sale: the card's price, beside the offer. */
   price?: ManaWei | null;
 };
+
+/** The next local day: an offer lasts until its date starts, so today's has already begun. */
+function tomorrow(ms: number): number {
+  const day = new Date(ms);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
+}
 
 /** An item's MANA price while it is on sale, or none. */
 export function itemManaPrice(item: Pick<CatalogItem, "isOnSale" | "price">): ManaWei | null {
@@ -103,11 +110,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const signs = !!provider && (session.kind === "web3" || (relayed && session.kind === "web2"));
   const block = useWalletBlock("Placing a bid", { managed: relayed });
   const existing = useQuery({
-    queryKey: ["bids-by-asset", subject.target.contractAddress, "tokenId" in subject.target ? subject.target.tokenId : subject.target.itemId],
-    queryFn: () => fetchBidsByAsset(shopClient(), subject.target),
-    enabled: signs && !isOwner,
+    // Token 0 and item 0 of a collection are two assets, and each account has its own offers on them.
+    queryKey: ["bids-by-asset", subject.target.contractAddress, "tokenId" in subject.target ? "token" : "item", "tokenId" in subject.target ? subject.target.tokenId : subject.target.itemId, account],
+    queryFn: () => fetchBidsByAsset(shopClient(), subject.target, { bidder: account!, first: 1 }),
+    enabled: signs && !isOwner && !!account,
   });
-  const mine = existing.data?.results.filter((b) => !!account && b.bidder.toLowerCase() === account.toLowerCase()) ?? [];
+  const mine = existing.data?.total ?? 0;
   const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
     queryFn: () => readManaBalance(chainId as ChainId, account!),
@@ -155,6 +163,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, onPhase: (phase) => progress(PHASE_TEXT[phase]) });
       await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
+      // The page under the dialog lists the offers from its own cache.
+      invalidateShopQueries('["activity-offers"');
+      invalidateShopQueries('["land-bids"');
       return trade.id;
     });
     void sent.finally(() => {
@@ -186,9 +197,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 onPrice: setPrice,
                 priceError: short ? "You don't have enough MANA." : invalidPrice ? "Enter a MANA amount, with a point for decimals, such as 2.5." : undefined,
                 expiresAt,
-                minExpiresAt: dateInputValue(now()),
-                onExpiresAt: (value) => setExpiresAt(value || dateInputValue(now() + DEFAULT_BID_DAYS * DAY)),
-                expiresAtError: invalidDate ? "This date has already passed." : undefined,
+                minExpiresAt: dateInputValue(tomorrow(now())),
+                onExpiresAt: setExpiresAt,
+                expiresAtError: expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined,
                 status: (
                   <>
                     <WriteStatus state={write.state} />
@@ -218,9 +229,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       <>
         {!relayed ? <NetworkNotice chainId={chainId} /> : null}
         {existing.isError ? <LoadFailure error={existing.error} what="Your existing bids" onRetry={() => void existing.refetch()} /> : null}
-        {mine.length > 0 ? (
+        {mine > 0 ? (
           <p role="status">
-            You already have {mine.length === 1 ? "a bid" : `${mine.length} bids`} on this item. A new bid does not replace it; cancel the old one from My items if you like.
+            You already have {mine === 1 ? "a bid" : `${mine} bids`} on this item. A new bid does not replace it; cancel the old one from My items if you like.
           </p>
         ) : null}
       </>
