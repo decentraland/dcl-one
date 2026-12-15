@@ -265,8 +265,12 @@ fn main_world_mesh(meshes: &Assets<Mesh>, mesh: AssetId<Mesh>) -> Option<&Mesh> 
 
 fn start_build(input: ColliderShapeInput) -> ShapeBuild {
     let shape = Arc::new(OnceLock::new());
-    let built = shape.clone();
+    let built = Arc::downgrade(&shape);
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+        // Web workers detach queued tasks. Skip builds abandoned before the worker starts.
+        let Some(built) = built.upgrade() else {
+            return;
+        };
         // a build that panicked would leave its model hidden for good. Native only: the web build
         // aborts on panic, and the page's crash watchdog reports it
         let shape =

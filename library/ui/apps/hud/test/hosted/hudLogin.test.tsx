@@ -671,9 +671,11 @@ describe('/hud_login through the session', () => {
       const ended = expect(startLogin(ENCODED)).rejects.toThrow('boom')
       await waitFor(() => expect(driver.identityLogins).toHaveLength(1))
       expect(h.session().login.account).toBe(ADDRESS)
+      act(() => (window as EngineCrashHost).__onEngineCrash?.('boom', 'panic'))
+      expect(h.session().fatalError?.source).toBe('runtime')
       driver.panic = 'boom'
       await answered(ended)
-      expect(h.session().fatalError).toMatchObject({ source: 'launch' })
+      await waitFor(() => expect(h.session().fatalError).toMatchObject({ source: 'launch' }))
       await waitFor(() => expect(h.session().login.account).toBe(previous))
       await act(async () => driver.release())
     } finally {

@@ -4642,7 +4642,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         if (bootPollStop.current) return
         const panic = driverRef.current?.enginePanic?.()?.message
         if (panic != null) {
-          setFatalError((prev) => prev ?? { message: panic, source: 'launch' })
+          setFatalError((prev) => prev?.source === 'launch' ? prev : { message: panic, source: 'launch' })
           driverRef.current?.clearEnginePanic?.()
           return
         }

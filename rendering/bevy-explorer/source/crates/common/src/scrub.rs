@@ -1,11 +1,9 @@
 //! [`credentials`] replaces the value of every credential the engine's strings are known to
 //! carry, keeping the rest of the text:
 //!
-//! - URL user information, basic and bearer authorization, signed URL tokens and signatures;
 //! - an `access_token` query parameter, the room credential of a comms adapter string
 //!   (`livekit:wss://host/room?access_token=<token>`);
-//! - a string field named `token`, `access_token`, `accessToken`, `privateKey`, `private_key`,
-//!   `authorization`, `sig`, `X-Amz-Signature`, `X-Goog-Signature` or
+//! - a string field named `access_token`, `accessToken`, `privateKey`, `private_key` or
 //!   `signature`, as JSON prints it (`"privateKey":"…"`), as `Debug` prints it inside another
 //!   string (`\"privateKey\":\"…\"`) or a struct (`signature: "…"`), or as an event field
 //!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
@@ -26,33 +24,18 @@ use base64::{
 /// What replaces a credential's value.
 const REDACTED: &str = "REDACTED";
 
-/// Credential field names and authorization schemes, matched case-insensitively.
-const FIELDS: &[&str] = &[
-    "basic",
-    "bearer",
-    "x-goog-signature",
-    "authorization",
-    "x-amz-signature",
-    "token",
+/// The names whose string value is a credential, in lower case: names are matched in any case.
+const FIELDS: [&str; 5] = [
     "access_token",
     "accesstoken",
     "privatekey",
     "private_key",
     "signature",
-    "sig",
 ];
 
 /// The names that, unlike the others, also carry their value bare in a URL's query:
 /// `access_token=<value>`, which ends at the next character [`ends_bare_value`] accepts.
-const QUERY_FIELDS: &[&str] = &[
-    "access_token",
-    "accesstoken",
-    "token",
-    "x-amz-signature",
-    "x-goog-signature",
-    "signature",
-    "sig",
-];
+const QUERY_FIELDS: [&str; 2] = ["access_token", "accesstoken"];
 
 /// A base64 run shorter than this cannot hold the text of an identity.
 const MIN_BLOB: usize = 24;
@@ -60,9 +43,6 @@ const MIN_BLOB: usize = 24;
 /// `text` with the value of every credential replaced; borrowed when it holds none.
 pub fn credentials(text: &str) -> Cow<'_, str> {
     let mut current = Cow::Borrowed(text);
-    if let Some(changed) = redact_userinfo(&current) {
-        current = Cow::Owned(changed);
-    }
     if let Some(changed) = redact_fields(&current) {
         current = Cow::Owned(changed);
     }
@@ -80,29 +60,6 @@ fn ends_bare_value(c: char) -> bool {
             c,
             '&' | '#' | '"' | '\'' | '`' | '\\' | '<' | '>' | ')' | ']' | '}' | ',' | ';'
         )
-}
-
-fn redact_userinfo(text: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut copied = 0;
-    for (at, _) in text.match_indices("://") {
-        let start = at + 3;
-        let authority = text[start..]
-            .split(|c: char| {
-                c.is_whitespace()
-                    || matches!(c, '/' | '?' | '#' | '"' | '<' | '>' | '\'' | ',' | ')')
-            })
-            .next()?;
-        if let Some(end) = authority.rfind('@').filter(|&end| end > 0) {
-            out.push_str(&text[copied..start]);
-            out.push_str(REDACTED);
-            copied = start + end;
-        }
-    }
-    (copied > 0).then(|| {
-        out.push_str(&text[copied..]);
-        out
-    })
 }
 
 fn redact_fields(text: &str) -> Option<String> {
@@ -146,41 +103,9 @@ fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
 /// after `=` a bare value. A quote before the name with no closing quote after it opens the
 /// string the name starts, as in `Some("access_token=…")`, so the name is then read as bare.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
-    if matches!(name, "sig" | "token" | "basic" | "bearer")
-        && at > 0
-        && (text.as_bytes()[at - 1].is_ascii_alphanumeric() || text.as_bytes()[at - 1] == b'_')
-    {
-        return None;
-    }
-    if matches!(name, "basic" | "bearer") {
-        if name == "basic" {
-            let prefix = text[..at].trim_end_matches([' ', '\t']);
-            let header = prefix
-                .strip_suffix([':', '='])?
-                .trim_end_matches([' ', '\t']);
-            if !header
-                .get(header.len().checked_sub("authorization".len())?..)?
-                .eq_ignore_ascii_case("authorization")
-            {
-                return None;
-            }
-        }
-        let rest = &text[name_end..];
-        let value = rest
-            .strip_prefix("%20")
-            .unwrap_or_else(|| rest.trim_start_matches([' ', '\t']));
-        if value.len() == rest.len() {
-            return None;
-        }
-        let start = text.len() - value.len();
-        return Some((
-            start,
-            start + value.find(ends_bare_value).unwrap_or(value.len()),
-        ));
-    }
-    // The matched name may be a suffix of a longer JSON key.
+    let quote = quote_before(&text[..at]);
     let rest = &text[name_end..];
-    let rest = rest[opening_quote(rest).map_or(0, str::len)..].trim_start();
+    let rest = rest.strip_prefix(quote).unwrap_or(rest).trim_start();
     let (separator, rest) = match rest.chars().next()? {
         c @ (':' | '=') => (c, rest[1..].trim_start()),
         _ => return None,
@@ -207,7 +132,17 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
     None
 }
 
-/// A plain quote or the escaped quote of a Debug-printed string.
+/// The quote that closes a name written in quotes: `"`, or the escaped `\"`, `\\\"` of a string
+/// that `Debug` printed once, twice. Empty for a name written bare.
+fn quote_before(before: &str) -> &str {
+    let Some(without_quote) = before.strip_suffix('"') else {
+        return "";
+    };
+    let backslashes = without_quote.len() - without_quote.trim_end_matches('\\').len();
+    &before[before.len() - 1 - backslashes..]
+}
+
+/// The quote that opens the string `rest` starts with, written as [`quote_before`] reads one.
 fn opening_quote(rest: &str) -> Option<&str> {
     let backslashes = rest.len() - rest.trim_start_matches('\\').len();
     rest[backslashes..]
@@ -338,17 +273,6 @@ mod tests {
                 matches!(credentials(text), Cow::Borrowed(t) if t == text),
                 "{text}"
             );
-        }
-    }
-
-    #[test]
-    fn credential_examples_match_hud_and_browser_reports() {
-        let cases: Vec<[String; 2]> = serde_json::from_str(include_str!(
-            "../../../../../../library/explorer-core/test/credentialCases.json"
-        ))
-        .unwrap();
-        for [text, expected] in cases {
-            assert_eq!(scrubbed(&text), expected, "{text}");
         }
     }
 

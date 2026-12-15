@@ -702,10 +702,6 @@
           "kind": "regular"
         },
         {
-          "name": "credentialFields.mts",
-          "kind": "regular"
-        },
-        {
           "name": "debugPanelLauncher.ts",
           "kind": "regular"
         },
@@ -901,10 +897,6 @@
         },
         {
           "name": "console.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "credentialCases.json",
           "kind": "regular"
         },
         {
@@ -14992,10 +14984,6 @@
       "sha256": "abfe73e801efb8283049e19718522b71dbcc0fe92eafa71326c62f02dc4c6f61"
     },
     {
-      "path": "library/explorer-core/lib/credentialFields.mts",
-      "sha256": "09f38fd40d8e90057fa96ed7a8f6f558e902457c22185d31647490e509ed3792"
-    },
-    {
       "path": "library/explorer-core/lib/debugPanelLauncher.ts",
       "sha256": "ee0e0a9c62e867993505d3390bc49b1fdaf4a03bdb2c7942036ba89dfaf37f95"
     },
@@ -15021,7 +15009,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
-      "sha256": "23e57eef52efe646be0c845106cc6cb08a4a525a81dace9951eb6d9cc796cbda"
+      "sha256": "e073897793b5282e5ce86edaff49dafb8b3d51b609c2971067c11b945f13f70d"
     },
     {
       "path": "library/explorer-core/lib/hudScale.ts",
@@ -15184,10 +15172,6 @@
       "sha256": "1fde69a9041ff8bb7c2557b73cd60879a3f6e248da2886bf74dc74e343163f25"
     },
     {
-      "path": "library/explorer-core/test/credentialCases.json",
-      "sha256": "eac75369306908b39321036706de570a14ea17ddaa7b101031a9192195443540"
-    },
-    {
       "path": "library/explorer-core/test/donatePlace.test.ts",
       "sha256": "6a026ce8b4625eb614ebf10f4be5f728ba93575e28b18019d389b61134b26a21"
     },
@@ -15261,7 +15245,7 @@
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
-      "sha256": "b569d93b6a350db6452ef54ffd520c27d4215b82ffc536596238540e0b9c3d87"
+      "sha256": "39083e9351097b4860654b555cffd8508f458affc8c86bd28a575b6d968809df"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -18425,7 +18409,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "cf723cc8e6f8b5c888a89cf6772b0bda393ae70ee069a5724469c4e1ed70c966"
+      "sha256": "ff1a2d93c55596fa185130d25f1dc59b9c81242e46edc6d6820ce895ec6ccfaf"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19225,7 +19209,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
-      "sha256": "0c393b165fcff530d9b7511cc1ee0048cecc578c144a8ad57e51c545a0d2aa59"
+      "sha256": "e8396531d3de75bb31176c790c6665043013ae0e15432b101b70b8b13ade3b7a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/inWorldConversion.test.tsx",
@@ -24844,21 +24828,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/explorer-core/lib/hudLogRing.ts",
-      "to": "library/explorer-core/lib/credentialFields.mts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/explorer-core/lib/hudLogRing.ts",
-      "to": "library/explorer-core/lib/credentialFields.mts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/explorer-core/lib/hudLogRing.ts",
-      "to": "library/explorer-core/lib/credentialFields.mts",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/explorer-core/lib/identity.ts",
       "to": "library/explorer-core/engine/mention.ts",
       "kind": "native:runtime"
@@ -25891,21 +25860,6 @@
     {
       "from": "library/explorer-core/test/hudLogRing.test.ts",
       "to": "library/explorer-core/lib/hudLogRing.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/explorer-core/test/hudLogRing.test.ts",
-      "to": "library/explorer-core/test/credentialCases.json",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/explorer-core/test/hudLogRing.test.ts",
-      "to": "library/explorer-core/test/credentialCases.json",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/explorer-core/test/hudLogRing.test.ts",
-      "to": "library/explorer-core/test/credentialCases.json",
       "kind": "test:runtime"
     },
     {
@@ -93575,11 +93529,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/explorer-core/lib/credentialFields.mts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/debugPanelLauncher.ts",
       "kind": "type"
     },
@@ -93811,11 +93760,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/console.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/explorer-core/test/credentialCases.json",
       "kind": "type"
     },
     {

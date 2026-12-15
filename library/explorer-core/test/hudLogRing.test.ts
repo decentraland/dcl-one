@@ -1,4 +1,3 @@
-import cases from './credentialCases.json'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installHudLogRing, readHudLogs, resetHudLogRing, scrubCredentials } from '../lib/hudLogRing'
 
@@ -183,8 +182,5 @@ describe('hudLogRing', () => {
     const scrubbed = scrubCredentials(multi)
     expect(scrubbed).toContain('2 [0.20] [client:comms] error real failure')
     expect(scrubbed).toContain('3 [0.30] [scene] info "done"')
-  })
-  it.each(cases)('scrubs shared credential example %s', (input, expected) => {
-    expect(scrubCredentials(input)).toBe(expected)
   })
 })

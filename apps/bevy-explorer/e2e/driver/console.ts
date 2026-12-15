@@ -1,4 +1,3 @@
-import { scrubCredentialFields } from '../../../../library/explorer-core/lib/credentialFields.mts'
 // The console is the one interface tests have to the client: a line in, the command's reply out.
 // A transport carries it (the web driver in a browser, the Bevy Remote Protocol on the standalone)
 // and reports a failed command through its own channel, since the reply text carries no marker.
@@ -142,7 +141,7 @@ const MIN_BLOB = 24
  *  adapter's room credential); a `Bearer` token; and base64 that decodes to text naming a private
  *  key (an AuthIdentity as `/login_identity` takes it), wherever it starts. The rest stays. */
 export function scrubCredentials(text: string): string {
-  return scrubIdentities(scrubCredentialFields(scrubFields(text)))
+  return scrubIdentities(scrubFields(text)).replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, `$1${SCRUBBED}`)
 }
 
 const endsBareValue = (c: string): boolean => /\s/.test(c) || '&#"\'`\\<>)]},;'.includes(c)
