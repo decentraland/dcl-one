@@ -1779,7 +1779,13 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone, size }: { tone: NonNullable<ScrollThumbProps['tone']>; size?: ScrollThumbProps['size'] }) {
+function ScrollThumbExample({
+  tone,
+  size
+}: {
+  tone: NonNullable<ScrollThumbProps['tone']>
+  size?: ScrollThumbProps['size']
+}) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>
@@ -1796,7 +1802,13 @@ function ScrollThumbExample({ tone, size }: { tone: NonNullable<ScrollThumbProps
           </p>
         ))}
       </div>
-      <ScrollThumb target={scroller} tone={tone} size={size} length={40} className={layout.thumbRight} />
+      <ScrollThumb
+        target={scroller}
+        tone={tone}
+        size={size}
+        length={40}
+        className={layout.thumbRight}
+      />
     </div>
   )
 }

@@ -1212,7 +1212,10 @@ describe('when a Button keeps its label as written', () => {
         </Button>
       </>
     )
-    expect(screen.getByRole('link', { name: 'My portfolio' })).toHaveAttribute('data-label-style', 'plain')
+    expect(screen.getByRole('link', { name: 'My portfolio' })).toHaveAttribute(
+      'data-label-style',
+      'plain'
+    )
     expect(screen.getByRole('button', { name: 'Follow' })).not.toHaveAttribute('data-label-style')
   })
 })
