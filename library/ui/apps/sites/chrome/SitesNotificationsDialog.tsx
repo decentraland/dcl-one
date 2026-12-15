@@ -1,12 +1,4 @@
 import { useEffect, useId, useRef, type ComponentType } from 'react'
-import {
-  NotificationsFriend,
-  NotificationsDefault,
-  NotificationsCommunity,
-  NotificationsGift,
-  NotificationsReward,
-  NotificationsItemAirdropped
-} from '../../../foundations/icons/notifications'
 import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/EventEntry'
 import { NotificationsPanel } from '../../../components/NotificationsPanel/NotificationsPanel'
 import { useMobileDialogMotion } from '../../../components/Modal/useMobileDialogMotion'
@@ -16,18 +8,11 @@ import styles from './SitesNotificationsDialog.module.css'
 
 import emptyBell from '../../../assets/notifications-empty.webp'
 import defaultThumbnail from '../assets/dcl-logo.svg'
+import { notificationIcon } from './notification-media'
 
 export { notificationMedia } from './notification-media'
 
-const badges: Record<string, typeof NotificationsDefault> = {
-  friends: NotificationsFriend,
-  community: NotificationsCommunity,
-  gift: NotificationsGift,
-  badge: NotificationsReward,
-  marketplace: NotificationsItemAirdropped
-}
 type Row = {
-  category?: string
   type?: string
   eventImage?: string | undefined
   id: string
@@ -35,7 +20,6 @@ type Row = {
   description: string
   href?: string | undefined
   image?: string | undefined
-  badge?: string | undefined
   standalone?: boolean
   time: string
   unread: boolean
@@ -131,7 +115,8 @@ export default function SitesNotificationsDialog({
         titleId={titleId}
         actions={
           <CloseButton
-            variant="plain"
+            variant="filled"
+            size="sm"
             className={styles.close}
             aria-label="Close"
             onClick={() => {
@@ -156,8 +141,8 @@ export default function SitesNotificationsDialog({
         {state === 'ready' && rows.length === 0 ? (
           <div className={styles.empty}>
             <img src={emptyBell} width={120} height={120} alt="" />
-            <h3>No Notifications Yet</h3>
-            <p>
+            <h3 className={styles.emptyTitle}>No Notifications Yet</h3>
+            <p className={styles.emptyMessage}>
               Say hi 👋, join the{' '}
               <Link
                 href="/social/communities/e99471aa-31c4-4952-abf6-99905445f43b"
@@ -198,31 +183,35 @@ export default function SitesNotificationsDialog({
                   </li>
                 )
               }
-              const Badge = badges[row.category ?? ''] ?? NotificationsDefault
+              const Icon = notificationIcon(row.type)
               const body = (
                 <>
                   <span className={styles.media} aria-hidden="true">
-                    <img
-                      className={styles.thumbnail}
-                      src={row.image || defaultThumbnail}
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
-                      alt=""
-                      onError={(event) => {
-                        if (event.currentTarget.getAttribute('src') !== defaultThumbnail)
-                          event.currentTarget.src = defaultThumbnail
-                      }}
-                    />
-                    {row.badge ? (
-                      <img className={styles.badge} src={row.badge} alt="" />
-                    ) : row.standalone ? null : (
-                      <Badge size={22} />
+                    {row.standalone || !row.image ? (
+                      <Icon className={styles.typeIcon} size={48} />
+                    ) : (
+                      <>
+                        <img
+                          className={styles.thumbnail}
+                          src={row.image}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          alt=""
+                          onError={(event) => {
+                            if (event.currentTarget.getAttribute('src') !== defaultThumbnail)
+                              event.currentTarget.src = defaultThumbnail
+                          }}
+                        />
+                        <Icon className={styles.badge} size={22} />
+                      </>
                     )}
                   </span>
                   <span className={styles.copy}>
-                    <strong>{row.title}</strong>
-                    {row.description ? <span>{row.description}</span> : null}
-                    <small>{row.time}</small>
+                    <strong className={styles.title}>{row.title}</strong>
+                    {row.description ? (
+                      <span className={styles.description}>{row.description}</span>
+                    ) : null}
+                    <small className={styles.time}>{row.time}</small>
                   </span>
                 </>
               )
