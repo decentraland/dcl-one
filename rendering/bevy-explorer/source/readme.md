@@ -146,7 +146,7 @@ cargo build --release --bin headless --no-default-features --features headless,l
 ./target/release/headless --realm <url> --location 0,0 --server-mode
 ```
 
-`--orchestrated` runs it as a multi-scene worker driven over stdin/stdout instead. See [`deploy/headless/launcher/README.md`](deploy/headless/launcher/README.md) for the CLI contract and [`docs/headless-sdk-preview.md`](docs/headless-sdk-preview.md) for how it replaces hammurabi in the SDK preview.
+`--orchestrated` runs it as a multi-scene worker driven over stdin/stdout. This mode skips the asset disk cache, so a reload can fetch assets again. See [`deploy/headless/launcher/README.md`](deploy/headless/launcher/README.md) for the CLI contract and [`docs/headless-sdk-preview.md`](docs/headless-sdk-preview.md) for the SDK preview.
 
 ## Arguments
 
