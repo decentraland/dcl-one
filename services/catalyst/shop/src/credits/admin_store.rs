@@ -97,8 +97,6 @@ fn with_fields(detail: &JsonValue, fields: &[(&str, JsonValue)]) -> JsonValue {
 
 const CREDITS_GRANT_NS: uuid::Uuid =
     uuid::Uuid::from_u128(0x8d2f_41c7_5a90_4e3b_b7d6_0c1e_9a4f_62d8);
-/// The old processor's `${CDN_URL}credits/notification-icon.png`.
-pub(crate) const CREDITS_NOTIFICATION_ICON_PATH: &str = "credits/notification-icon.png";
 
 /// The credits-server USD `ON_DEMAND_CREDITS_GRANTED` event as the old
 /// parser stored it, keyed on the grant's audit row.
@@ -109,7 +107,6 @@ struct GrantNotice<'a> {
     pub usd_cents: Option<i64>,
     pub studio_name: Option<&'a str>,
     pub shop_base_url: &'a str,
-    pub cdn_url: &'a str,
 }
 
 fn credits_granted_notification(
@@ -122,7 +119,6 @@ fn credits_granted_notification(
         usd_cents,
         studio_name,
         shop_base_url,
-        cdn_url,
     } = notice;
     let credits = amount
         .parse::<serde_json::Number>()
@@ -135,8 +131,6 @@ fn credits_granted_notification(
     if let Some(studio) = studio {
         metadata["studioName"] = studio.into();
     }
-    metadata["image"] =
-        crate::shared::notifications::cdn_asset(cdn_url, CREDITS_NOTIFICATION_ICON_PATH).into();
     let amount = format!("{} Credits", en_us_amount(amount));
     let (title, description) = match studio {
         Some(studio) => (
@@ -363,7 +357,6 @@ impl Credits {
                 usd_cents,
                 studio_name,
                 shop_base_url: &self.shop_base_url,
-                cdn_url: &self.notifications_cdn_url,
             });
             crate::shared::notifications::insert_notifications(&mut **tx, &[notification]).await?;
         }

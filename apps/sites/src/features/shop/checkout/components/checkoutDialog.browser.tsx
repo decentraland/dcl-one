@@ -12,7 +12,8 @@
 //   - `labels=switch`, `labels=switching` or `labels=tx`: the resale dialogs' rows whose label is too long to share a
 //     phone's row (LegacyOrderBuy.tsx, LandTradeBuy.tsx): Cancel with Switch to Ethereum, Cancel with the switch's
 //     disabled "Confirm in your wallet…", and Close with the View transaction link; `labels=credits`, the no-funds
-//     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card;
+//     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card (`labels=body-packs`, inside the
+//     scrolling body with its warning and buttons);
 //     `labels=asset`, an item row whose name is too long for one line, bought three times (`&mana=<wei>`: priced in
 //     MANA on Ethereum, that exact amount); `labels=complete&n=<count>`, the success screen with that many purchased
 //     items (the first bought three times); `labels=processing`, the processing screen.
@@ -25,7 +26,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CreditsPack, JumpInCTA, Modal } from "@dcl/one-ui";
-import { CompleteBody, DialogAsset, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "./CheckoutDialog";
+import { CompleteBody, DialogAsset, DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "./CheckoutDialog";
 import styles from "./CheckoutDialog.module.css";
 import { manaWei } from "@shop/model/money";
 
@@ -83,7 +84,7 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
     const mana = options.get("mana");
     return (
       <DialogAsset
-        display={{ name: "A very long wearable name that never fits on one line of the dialog", category: "wearable", wearableCategory: "hat", rarity: "epic" }}
+        display={{ name: "A very long wearable name that never fits on one line of the dialog", category: "wearable", wearableCategory: "hat", rarity: "epic", creator: options.get("creator") ?? undefined }}
         priceCredits={12}
         priceMana={mana ? { network: "ethereum", wei: manaWei(BigInt(mana)) } : undefined}
         quantity={3}
@@ -92,8 +93,8 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
       />
     );
   }
-  if (labels === "packs")
-    return (
+  if (labels === "packs" || labels === "body-packs") {
+    const packs = (
       <fieldset className={styles.packs} data-testid="packs">
         {[
           [40, "5.99"],
@@ -105,6 +106,24 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
         ))}
       </fieldset>
     );
+    // As the no-funds screen draws them: in the scrolling body, between the warning and the buttons.
+    return labels === "packs" ? (
+      packs
+    ) : (
+      <DialogBody>
+        <p style={{ margin: 0 }}>Insufficient Funds.</p>
+        {packs}
+        <DialogCtas>
+          <DialogButton variant="secondary" onClick={onClose} data-testid="cancel">
+            Cancel
+          </DialogButton>
+          <DialogButton variant="primary" data-testid="long">
+            Buy Credits
+          </DialogButton>
+        </DialogCtas>
+      </DialogBody>
+    );
+  }
   if (labels === "credits")
     return (
       <DialogCtas>
@@ -237,7 +256,7 @@ function Page() {
       {wallet === "before" ? walletNode : null}
       {open && approving ? <Authorize onApproved={() => setApproving(false)} /> : null}
       {open && !approving ? (
-        <DialogShell title="Buy Item" subject="Nacho Hat" balance={{ credits: 1250 }} testId="checkout" busy={busy} onClose={close} wide={labels === "packs"}>
+        <DialogShell title="Buy Item" subject="Nacho Hat" balance={{ credits: 1250 }} testId="checkout" busy={busy} onClose={close} wide={labels === "packs" || labels === "body-packs"}>
           <Purchase onClose={close} switched={approved} />
           {nested ? <NestedWallet /> : null}
           {replace ? (

@@ -43,19 +43,13 @@ fn the_goal_notice_names_whichever_goal_completed() {
             week: 3,
             amount: "40000000000000000000",
         };
-        goal_completed_notification(
-            owner,
-            &completed,
-            "https://cdn.example.org/",
-            NaiveDateTime::default(),
-        )
-        .unwrap()
+        goal_completed_notification(owner, &completed, NaiveDateTime::default()).unwrap()
     };
     let (key, photo) = notice(GOAL);
     assert_eq!(key, format!("{owner}-take-photo-7-3"));
     assert_eq!(
         photo.metadata,
-        json!({"goalId":"take-photo","creditsObtained":40.0,"image":"https://cdn.example.org/credits/notification-icon.png","title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"})
+        json!({"goalId":"take-photo","creditsObtained":40.0,"title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"})
     );
     let (other_key, other) = notice("visit-scene");
     assert_eq!(other_key, format!("{owner}-visit-scene-7-3"));

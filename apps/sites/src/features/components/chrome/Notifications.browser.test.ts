@@ -157,6 +157,24 @@ describe("the notifications panel and the keyboard on a 1440px desktop", () => {
     expect(await focus()).toBe("bell");
   }, 60_000);
 
+  it("gives the bell the focus when that press ends outside it, as a text selection dragged out does", async () => {
+    await openFromBell(1440);
+    await page.evaluate(`document.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      document.activeElement.blur();
+    }, { capture: true, once: true })`);
+    const title = await page.center(`${PANEL} h2`);
+    const outside = { x: 200, y: 600 };
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...title });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", ...outside });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...outside });
+    await page.until(`document.activeElement === document.querySelector(${JSON.stringify(BELL)})`);
+    expect(await isOpen()).toBe(true);
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
   it("closes on a press outside it", async () => {
     await openFromBell(1440);
     await page.press({ x: 200, y: 600 });

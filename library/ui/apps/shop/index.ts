@@ -129,6 +129,7 @@ export {
   type ShopManaGuidanceProps,
   type GuidanceRevalidation
 } from './ShopManaGuidance'
+export { cardRarity } from './cardRarity'
 export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
