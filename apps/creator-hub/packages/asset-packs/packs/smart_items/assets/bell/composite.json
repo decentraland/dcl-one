@@ -50,16 +50,6 @@
       }
     },
     {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": ["core::Animator", "core::AudioSource"]
-          }
-        }
-      }
-    },
-    {
       "name": "asset-packs::Actions",
       "data": {
         "0": {

@@ -3,6 +3,6 @@
   "name": "Open/Closed Sign",
   "category": "Text",
   "tags": ["sign", "open", "closed"],
-  "description": "A sign that can swap between displaying 'Open' or 'Closed' when clicked.",
+  "description": "A sign that displays either 'Open' or 'Closed'. Make one of its two sides visible and hide the other to choose.",
   "author": "Decentraland Foundation"
 }

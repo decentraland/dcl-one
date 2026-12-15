@@ -43,16 +43,6 @@
       }
     },
     {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "513": {
-          "json": {
-            "componentIds": ["core::TextShape"]
-          }
-        }
-      }
-    },
-    {
       "name": "core::TextShape",
       "data": {
         "513": {

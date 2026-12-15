@@ -12,16 +12,6 @@
       }
     },
     {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "value": ["core::NftShape", "core::VisibilityComponent"]
-          }
-        }
-      }
-    },
-    {
       "name": "inspector::Config",
       "data": {
         "0": {

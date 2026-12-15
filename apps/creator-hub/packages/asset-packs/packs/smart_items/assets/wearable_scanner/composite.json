@@ -261,16 +261,6 @@
       }
     },
     {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": [1042, 1020]
-          }
-        }
-      }
-    },
-    {
       "name": "asset-packs::Script",
       "data": {
         "0": {

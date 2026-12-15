@@ -35,7 +35,6 @@ export class SocialLink {
 
   /**
    * Opens the link in the player's browser
-   * @action
    */
   public openLink() {
     if (this.url) {

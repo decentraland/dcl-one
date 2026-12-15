@@ -173,21 +173,6 @@
       }
     },
     {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "513": {
-          "json": {
-            "componentIds": [1030, 3981387903]
-          }
-        },
-        "516": {
-          "json": {
-            "componentIds": [1030, 3981387903]
-          }
-        }
-      }
-    },
-    {
       "name": "core::TextShape",
       "data": {
         "513": {
