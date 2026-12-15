@@ -231,6 +231,8 @@ struct Lane {
     pool: PgPool,
     app: Router,
     buyer: Wallet,
+    /// Who signs the credits.
+    signer: Address,
     co_signer: Address,
     across: Arc<Recorded>,
     held: Arc<Held>,
@@ -249,7 +251,7 @@ struct Without {
 async fn lane(without: Without) -> Option<Lane> {
     let db = OwnDatabase::create("name_route").await?;
     let pool = db.pool.clone();
-    let (signer_key, _) = key();
+    let (signer_key, signer) = key();
     let (co_signer_key, co_signer) = key();
     sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block, folded_at) VALUES (137, $1, 100, 100, timezone('UTC', now()))")
         .bind(manager())
@@ -288,6 +290,7 @@ async fn lane(without: Without) -> Option<Lane> {
         pool,
         app,
         buyer,
+        signer,
         co_signer,
         across,
         held,
@@ -1699,9 +1702,18 @@ async fn a_name_credit_is_signed_only_beside_its_stored_route() {
         );
     }
     let signature = carried["signature"].as_str().unwrap();
-    assert!(
-        signature.len() == 132 && signature.starts_with("0x"),
-        "signed beside the route: {signature}"
+    let identity = crate::credits::digest::CreditIdentity {
+        sender: lane.buyer.address.parse().unwrap(),
+        chain_id: 137,
+        manager: DCL_ONE_POLYGON_MANAGER,
+        value: U256::from_str_radix(carried["amount"].as_str().unwrap(), 10).unwrap(),
+        expires_at: carried["expiresAt"].as_u64().unwrap(),
+        salt: parse_bytes32(&id).unwrap(),
+    };
+    assert_eq!(
+        crate::credits::digest::recover_credit_signer(identity.credit_hash(), signature),
+        Some(lane.signer),
+        "signed beside the route, by the credits signer, as the reserved credit: {signature}"
     );
     assert_eq!(
         status_of(&lane.pool, &id).await,
@@ -1973,11 +1985,24 @@ async fn a_live_route_is_answered_again_until_it_nears_its_expiry() {
     assert_eq!(lane.across.asked.lock().unwrap().len(), 1, "one quote");
     assert_eq!(stored(&lane.pool).await, 1, "one stored route");
 
-    // Under its minimum life: no second live route.
-    sqlx::query("UPDATE credits.name_routes SET expires_at = timezone('UTC', now()) + interval '30 seconds'")
-        .execute(&lane.pool)
-        .await
-        .unwrap();
+    // Under its minimum life: no second live route. The expiry and the call's hash
+    // move together, so the stored call is still whole and only its life refuses it.
+    let buyer: Address = lane.buyer.address.parse().unwrap();
+    let mut near = sent(buyer, &first);
+    let soon = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 30;
+    near.expires_at = U256::from(soon);
+    sqlx::query(
+        "UPDATE credits.name_routes SET expires_at = timezone('UTC', to_timestamp($1)), call_hash = $2",
+    )
+    .bind(soon as f64)
+    .bind(crate::credits::digest::bytes32_hex(near.hash()))
+    .execute(&lane.pool)
+    .await
+    .unwrap();
     let (status, v) = route(&lane, LEGACY, &query).await;
     assert_eq!(
         (status, v["code"].as_str()),
@@ -2024,9 +2049,43 @@ async fn a_withheld_credit_is_released_at_expiry_and_never_alerted_or_stamped() 
         (StatusCode::OK, Some(0)),
         "a credit never handed out is never submitted: {v}"
     );
-    // Expired a minute ago, while the index has read nothing past it: the clock alone releases it.
-    sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = $1")
+    // Two more withheld credits for the same NAME, copied from it, so three expire in
+    // one sweep: enough attempts for the repeated-expiry alert, were they attempts.
+    let mut copies = vec![];
+    for n in 0..2u8 {
+        let copy = format!("0x{}", format!("{:02x}", 0xc0 + n).repeat(32));
+        let mut tx = lane.pool.begin().await.unwrap();
+        for statement in [
+            "CREATE TEMP TABLE a_copy ON COMMIT DROP AS SELECT * FROM credits.authorizations WHERE id = $1",
+            "CREATE TEMP TABLE l_copy ON COMMIT DROP AS SELECT * FROM credits.authorization_lines WHERE authorization_id = $1",
+        ] {
+            sqlx::query(statement)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        for statement in [
+            "UPDATE a_copy SET id = $1, idempotency_key = NULL",
+            "UPDATE l_copy SET authorization_id = $1",
+            "INSERT INTO credits.authorizations SELECT * FROM a_copy",
+            "INSERT INTO credits.authorization_lines SELECT * FROM l_copy",
+        ] {
+            let query = sqlx::query(statement);
+            let query = if statement.contains("$1") {
+                query.bind(&copy)
+            } else {
+                query
+            };
+            query.execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        copies.push(copy);
+    }
+    // Expired a minute ago, while the index has read nothing past it: the clock alone releases them.
+    sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = $1 OR id = ANY($2)")
         .bind(&id)
+        .bind(&copies)
         .execute(&lane.pool)
         .await
         .unwrap();
@@ -2039,6 +2098,9 @@ async fn a_withheld_credit_is_released_at_expiry_and_never_alerted_or_stamped() 
         .await
         .unwrap();
     assert_eq!(status_of(&lane.pool, &id).await.0, "released");
+    for copy in &copies {
+        assert_eq!(status_of(&lane.pool, copy).await.0, "released");
+    }
     let alerts: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.alerts")
         .fetch_one(&lane.pool)
         .await
