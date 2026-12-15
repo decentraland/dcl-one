@@ -28,9 +28,8 @@ use base64::{
 const REDACTED: &str = "REDACTED";
 
 /// Credential field names and authorization schemes, matched case-insensitively.
+const SCHEMES: &[&str] = &["basic", "bearer"];
 const FIELDS: &[&str] = &[
-    "basic",
-    "bearer",
     "x-goog-signature",
     "authorization",
     "x-amz-signature",
@@ -72,7 +71,14 @@ pub fn credentials(text: &str) -> Cow<'_, str> {
     if let Some(changed) = redact_userinfo(&current) {
         current = Cow::Owned(changed);
     }
-    if let Some(changed) = redact_fields(&current) {
+    // Process fields first so a scheme cannot swallow a key and expose its quoted value.
+    // Reuse the lowercase copy on the common path where no field changes.
+    let mut lowered = current.to_ascii_lowercase();
+    if let Some(changed) = redact_fields(&current, &lowered, FIELDS) {
+        lowered = changed.to_ascii_lowercase();
+        current = Cow::Owned(changed);
+    }
+    if let Some(changed) = redact_fields(&current, &lowered, SCHEMES) {
         current = Cow::Owned(changed);
     }
     if let Some(changed) = redact_identities(&current) {
@@ -114,14 +120,12 @@ fn redact_userinfo(text: &str) -> Option<String> {
     })
 }
 
-fn redact_fields(text: &str) -> Option<String> {
-    // ASCII lowering keeps every byte offset of `text`
-    let lowered = text.to_ascii_lowercase();
+fn redact_fields(text: &str, lowered: &str, names: &[&'static str]) -> Option<String> {
     let mut out: Option<String> = None;
     // `text[..copied]` is already in `out`
     let mut copied = 0;
     let mut from = 0;
-    while let Some((at, name)) = next_name(&lowered, from) {
+    while let Some((at, name)) = next_name(lowered, from, names) {
         let name_end = at + name.len();
         from = name_end;
         let Some((start, end)) = value_span(text, name, at, name_end) else {
@@ -142,9 +146,9 @@ fn redact_fields(text: &str) -> Option<String> {
     })
 }
 
-/// The first of [`FIELDS`] at or after `from`.
-fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
-    FIELDS
+/// The first of `names` at or after `from`.
+fn next_name(lowered: &str, from: usize, names: &[&'static str]) -> Option<(usize, &'static str)> {
+    names
         .iter()
         .filter_map(|name| lowered[from..].find(name).map(|at| (from + at, *name)))
         .min_by_key(|(at, _)| *at)
@@ -181,7 +185,7 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
         if value.len() == rest.len() {
             return None;
         }
-        // A scheme can precede another logged field. Leave its key for the field scanner.
+        // Preserve the field label when the scheme precedes a redacted assignment.
         let field = value.split([':', '=', ' ', '\t']).next()?;
         let tail = value[field.len()..].trim_start();
         if (tail.starts_with([':', '='])

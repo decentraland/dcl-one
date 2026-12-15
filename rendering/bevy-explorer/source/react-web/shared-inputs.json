@@ -15141,7 +15141,7 @@
     },
     {
       "path": "library/explorer-core/test/credentialCases.json",
-      "sha256": "6584fde21ec5dd2a157eb444bad0d0a781d7410c3950974ca9b9c15151fb931f"
+      "sha256": "02a24486ea49db970dcaaba7dda31860cb143cc63e7ff79d30cd8b45a944cb25"
     },
     {
       "path": "library/explorer-core/test/donatePlace.test.ts",
