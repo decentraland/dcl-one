@@ -69,6 +69,7 @@ function Card({
   initial,
   storedOnly = false,
   isPortable,
+  noScene = false,
   onChoose
 }: {
   label: string
@@ -78,6 +79,8 @@ function Card({
   storedOnly?: boolean
   /** Leave "Always for Realm" out: the engine applies no realm rule to a portable. */
   isPortable: boolean
+  /** Leave "This visit" and "Always for Scene" out: the player stands in no scene to answer for. */
+  noScene?: boolean
   initial: PermissionRuleLevel
   onChoose: (allow: boolean, level: PermissionRuleLevel) => void
 }): React.JSX.Element {
@@ -94,7 +97,9 @@ function Card({
       {additional ? <div className={styles.additional}>{additional}</div> : null}
 
       <div className={styles.options} role="radiogroup" aria-label="Apply this decision">
-        {LEVELS.filter((opt) => !(storedOnly && opt.value === 'visit') && !(isPortable && opt.value === 'realm')).map((opt) => (
+        {LEVELS.filter(
+          ({ value }) => !((storedOnly || noScene) && value === 'visit') && !(noScene && value === 'scene') && !(isPortable && value === 'realm')
+        ).map((opt) => (
           <label key={opt.value} className={styles.option}>
             <input
               className={styles.input}
@@ -149,6 +154,7 @@ export function PermissionDialog(mode: Mode): React.JSX.Element {
       initial={initial}
       storedOnly={storedOnly}
       isPortable={subject.realm == null}
+      noScene={subject.scene == null}
       onChoose={onRule}
     />
   )

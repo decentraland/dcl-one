@@ -18,20 +18,12 @@ import type { PermissionUsedMessage } from '@explorer-core/engine/protocol'
 const USED_REPEAT_MS = 2000
 
 export function registerPermissions(ctx: Ctx): void {
-  // realm + scene hash → what liveSceneInfo says of it, filled on first sight so a busy scene costs
-  // one lookup. By realm, as a world's own scene can be another realm's portable.
-  const known = new Map<string, { sceneName: string; isPortable: boolean }>()
-  const sceneFacts = async (hash: string, realm: string): Promise<{ sceneName: string; isPortable: boolean }> => {
-    const key = `${realm}|${hash}`
-    const held = known.get(key)
-    if (held != null) return held
+  // What liveSceneInfo says of a scene now. Best-effort: a failure must never drop the message it is
+  // for (else no dialog ever shows).
+  const sceneFacts = async (hash: string): Promise<{ sceneName: string; isPortable: boolean }> => {
     try {
       const info = (await BevyApi.liveSceneInfo()).find((s) => s.hash === hash)
-      if (info != null) {
-        const facts = { sceneName: info.title, isPortable: info.isPortable }
-        known.set(key, facts)
-        return facts
-      }
+      if (info != null) return { sceneName: info.title, isPortable: info.isPortable }
     } catch (e) {
       console.error('[permissions] liveSceneInfo failed', e)
     }
@@ -47,13 +39,8 @@ export function registerPermissions(ctx: Ctx): void {
     // The engine's request names the scene by its HASH alone. Resolve the title (hash→title) and the
     // current realm from the existing SystemApi. Both are best-effort: a failure must never drop the
     // request (else no dialog ever shows).
-    let sceneName = 'A scene'
+    const { sceneName } = await sceneFacts(req.scene)
     let realm = ''
-    try {
-      sceneName = (await BevyApi.liveSceneInfo()).find((s) => s.hash === req.scene)?.title ?? 'A scene'
-    } catch (e) {
-      console.error('[permissions] liveSceneInfo failed', e)
-    }
     try {
       realm = await BevyApi.getRealmProvider()
     } catch (e) {
@@ -102,13 +89,12 @@ export function registerPermissions(ctx: Ctx): void {
     if (use.inForce != null) {
       // a start or an end, not a use: each one counts, so the repeat window does not apply
       const key = `${use.scene}|${use.ty}`
-      const realm = await realmProvider()
       const msg: PermissionUsedMessage = {
         kind: 'permissionUsed',
         ty: use.ty,
-        ...(await sceneFacts(use.scene, realm)),
+        ...(await sceneFacts(use.scene)),
         scene: use.scene,
-        realm,
+        realm: await realmProvider(),
         allowed: true,
         inForce: use.inForce
       }
@@ -124,13 +110,12 @@ export function registerPermissions(ctx: Ctx): void {
       if (last != null && now - last < USED_REPEAT_MS) return
       lastSent.set(key, now)
     }
-    const realm = await realmProvider()
     ctx.send({
       kind: 'permissionUsed',
       ty: use.ty,
-      ...(await sceneFacts(use.scene, realm)),
+      ...(await sceneFacts(use.scene)),
       scene: use.scene,
-      realm,
+      realm: await realmProvider(),
       allowed: use.wasAllowed
     })
   })
@@ -173,13 +158,14 @@ export function registerPermissions(ctx: Ctx): void {
 
   ctx.on('permissionRule', (msg) => {
     if (msg.level === 'visit') {
-      BevyApi.setPermanentPermission({ level: 'Scene', value: msg.scene, ty: msg.ty, allow: null })
+      if (msg.scene != null) BevyApi.setPermanentPermission({ level: 'Scene', value: msg.scene, ty: msg.ty, allow: null })
       if (msg.realm != null) BevyApi.setPermanentPermission({ level: 'Realm', value: msg.realm, ty: msg.ty, allow: null })
       BevyApi.setPermanentPermission({ level: 'Global', ty: msg.ty, allow: 'Ask' })
       return
     }
     const level = msg.level === 'scene' ? 'Scene' : msg.level === 'realm' ? 'Realm' : 'Global'
     const value = msg.level === 'scene' ? msg.scene : msg.level === 'realm' ? msg.realm : undefined
+    if (level !== 'Global' && value == null) return // no scene or realm to store it for
     const cleared = level === 'Global' ? 'Ask' : null
     BevyApi.setPermanentPermission({ level, value, ty: msg.ty, allow: msg.allow == null ? cleared : msg.allow ? 'Allow' : 'Deny' })
   })

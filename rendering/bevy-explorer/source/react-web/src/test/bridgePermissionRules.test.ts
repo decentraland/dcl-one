@@ -74,4 +74,13 @@ describe('bridge permission rules', () => {
     await b.receive({ kind: 'permissionRule', ty: 'OpenUrl', level: 'visit', allow: true, scene: 'bafkjetpack' })
     expect(levels()).toEqual(['Scene', 'Global'])
   })
+
+  it('stores no scene or realm rule without a scene or a realm to store it for', async () => {
+    const b = bridge()
+    await b.receive({ kind: 'permissionRule', ty: 'OpenUrl', level: 'scene', allow: true, realm: 'https://realm.example' })
+    await b.receive({ kind: 'permissionRule', ty: 'OpenUrl', level: 'realm', allow: true, scene: 'bafkjetpack' })
+    expect(api.setPermanentPermission).not.toHaveBeenCalled()
+    await b.receive({ kind: 'permissionRule', ty: 'OpenUrl', level: 'global', allow: false })
+    expect(api.setPermanentPermission).toHaveBeenCalledExactlyOnceWith({ level: 'Global', value: undefined, ty: 'OpenUrl', allow: 'Deny' })
+  })
 })

@@ -4,6 +4,7 @@
 // realm and everywhere. An "In force now" row opens the review on the scene's rule, so what a
 // default allowed without asking can be refused from here. Each running portable with something to
 // list has the same under its own name, without a realm: no realm rule applies to a portable.
+// The rules for everywhere show also where the player stands in no scene: they decide for portables there.
 // A row the scene or portable has run into this visit is highlighted — the answer or the rule in
 // force for the type — so a silent refusal points at what caused it; a dismissed prompt's refusal
 // has no row and shows nothing. Clicking a row clears that answer or rule at once and opens the

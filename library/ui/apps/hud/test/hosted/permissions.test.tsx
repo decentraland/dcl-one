@@ -7,6 +7,7 @@ import { Sidebar } from '../../features/sidebar/Sidebar'
 import { PopupHost, resetPopups } from '../../design'
 import { fakeSession } from '../harness'
 import type { PermissionRequestMessage, PermissionUsedMessage } from '@explorer-core/engine/protocol'
+import type { PortableInfo } from '@explorer-core/engine/generated'
 import type { PermissionSubject } from '../../features/session/useEngineSession'
 
 const REQ: PermissionRequestMessage = {
@@ -33,7 +34,7 @@ const USED: PermissionUsedMessage = {
 const SCENE_INFO = { kind: 'sceneInfo', title: 'Genesis Plaza', scene: 'bafkscenehash' } as const
 const RULES = { scene: [], realm: [{ ty: 'Fetch', allow: 'Allow' as const }], global: [{ ty: 'OpenUrl', allow: 'Deny' as const }] }
 // a visit answer's review subject
-const SUBJECT: PermissionSubject = { ty: 'OpenUrl', sceneName: 'Genesis Plaza', scene: 'bafkscenehash', realm: USED.realm, scope: 'visit', value: 'Deny' }
+const SUBJECT = { ty: 'OpenUrl', sceneName: 'Genesis Plaza', scene: 'bafkscenehash', realm: USED.realm, scope: 'visit', value: 'Deny' } satisfies PermissionSubject
 
 // enter the world standing in SCENE_INFO's scene: answers, uses and rules are scoped to it
 const enter = async (h: ReturnType<typeof renderSession>): Promise<void> => {
@@ -136,10 +137,12 @@ describe('permissions domain', () => {
     h.driver.emit({ kind: 'sceneInfo', title: 'Next door', scene: 'bafkotherhash' })
     h.driver.emit({ ...REQ, id: 9 })
     expect(h.session().permissions.pending.map((r) => r.id)).toEqual([9])
-    act(() => h.session().permissions.resolve(9, true, 'visit'))
+    act(() => h.session().permissions.resolve(9, true, 'once'))
+    h.driver.emit({ ...REQ, id: 10, scene: 'bafkotherhash' })
+    act(() => h.session().permissions.resolve(10, true, 'visit'))
     act(() => h.session().chat.send('/reload'))
-    h.driver.emit({ ...REQ, id: 10 })
-    expect(h.session().permissions.pending.map((r) => r.id)).toEqual([10])
+    h.driver.emit({ ...REQ, id: 11, scene: 'bafkotherhash' })
+    expect(h.session().permissions.pending.map((r) => r.id)).toEqual([11])
   })
 
   it('a dismissed prompt has no row: its refusal is not counted', async () => {
@@ -466,14 +469,57 @@ describe("a portable's answers", () => {
     expect(h.session().permissions.portables).toEqual([listed])
   })
 
-  it('are fetched where the player stands in no scene, whose other rules then stay unlisted', async () => {
+  it('are fetched where the player stands in no scene, with the global rules that decide for them', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     act(() => h.session().permissions.loadRules())
     expect(h.driver.last('getPermissionRules')).toEqual({ kind: 'getPermissionRules' })
     list(h)
     expect(h.session().permissions.portables).toHaveLength(1)
-    expect(h.session().permissions.rules).toBeNull()
+    expect(h.session().permissions.rules?.rules.global).toEqual(RULES.global)
+    // a global rule is rewritten there without naming a scene
+    act(() => h.session().permissions.setRule({ ty: 'OpenUrl', sceneName: '', realm: REQ.realm, scope: 'global', value: 'Deny' }, true, 'global'))
+    expect(h.driver.last('permissionRule')).toEqual({ kind: 'permissionRule', ty: 'OpenUrl', level: 'global', allow: true, realm: REQ.realm })
+  })
+
+  it('stay, with what it used, when the parcel scene is reloaded, and go when it stops', async () => {
+    const h = renderSession()
+    await enter(h)
+    const row: PortableInfo = { hash: JETPACK.scene, pid: 'urn:jetpack', name: 'Jetpack', kind: 'smartWearable', state: 'running', reason: null, source: 'equipped' }
+    h.driver.emit({ kind: 'portables', portables: [row] })
+    h.driver.emit(ASKS)
+    act(() => h.session().permissions.resolve(7, true, 'visit'))
+    h.driver.emit(USES)
+    h.driver.emit(USED)
+    list(h, 'bafkscenehash')
+    act(() => h.session().minimap.reloadScene())
+    expect(h.session().permissions.triggered).toEqual([])
+    expect(h.session().permissions.unseenDenied).toBe(1)
+    expect(jetpack(h)).toMatchObject({ visit: [{ ty: 'ChangeRealm' }], triggered: [{ ty: 'OpenUrl' }] })
+    // paused by the scene, it is still loaded
+    h.driver.emit({ kind: 'portables', portables: [{ ...row, state: 'blocked' }] })
+    expect(jetpack(h).visit).toHaveLength(1)
+    h.driver.emit({ kind: 'portables', portables: [{ ...row, hash: null, state: 'stopped' }] })
+    expect(h.session().permissions.portables).toEqual([])
+    expect(h.session().permissions.unseenDenied).toBe(0)
+    // started again, it asks again
+    h.driver.emit({ kind: 'portables', portables: [row] })
+    h.driver.emit({ ...ASKS, id: 8 })
+    expect(h.session().permissions.pending.map((r) => r.id)).toEqual([8])
+    list(h, 'bafkscenehash')
+    expect(jetpack(h)).toMatchObject({ visit: [], triggered: [] })
+  })
+
+  it('the refusal the player clicked is not badged when its report arrives in the next scene', async () => {
+    const h = renderSession()
+    await enter(h)
+    h.driver.emit({ ...ASKS, ty: 'OpenUrl' })
+    act(() => h.session().permissions.resolve(7, false, 'scene'))
+    h.driver.emit({ ...SCENE_INFO, title: 'Next door', scene: 'bafkotherhash' })
+    h.driver.emit(USES)
+    expect(h.session().permissions.unseenDenied).toBe(0)
+    h.driver.emit(USES)
+    expect(h.session().permissions.unseenDenied).toBe(1)
   })
 
   it('a stored rule is cleared and answered again for the portable, naming no realm', async () => {
@@ -746,6 +792,25 @@ describe('sidebar permissions button', () => {
     expect(scopes()).toEqual(['Always for Scene', 'Always for Global'])
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
     expect(session.permissions.setRule).toHaveBeenLastCalledWith({ ...of, ty: 'SetLocomotion', scope: 'scene', value: 'Allow' }, false, 'scene')
+  })
+
+  it('shows the rules for everywhere where the player stands in no scene; a row offers no scope that needs one', async () => {
+    const session = fakeSession()
+    session.permissions.rules = { realm: USED.realm, rules: { scene: [], realm: [], global: RULES.global } }
+    session.permissions.portables = [{ sceneName: 'Jetpack', scene: 'bafkjetpackhash', rules: [], visit: [], triggered: [{ ty: 'OpenUrl', allowed: false }], inForce: [] }]
+    await renderSettled(
+      <>
+        <Sidebar session={session} />
+        <PopupHost />
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
+    const row = screen.getByRole('button', { name: /open a url/ })
+    expect(row).toHaveAttribute('data-hit')
+    await userEvent.click(row)
+    expect(screen.getAllByRole('radio').map((r) => r.parentElement?.textContent)).toEqual(['Always for Realm', 'Always for Global'])
+    await userEvent.click(screen.getByRole('button', { name: 'Allow' }))
+    expect(session.permissions.setRule).toHaveBeenCalledWith({ ty: 'OpenUrl', sceneName: '', realm: USED.realm, scope: 'global', value: 'Deny' }, true, 'global')
   })
 
   it("a portable's use points at the global rule, past a realm rule that does not apply to it", async () => {

@@ -13803,7 +13803,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
-      "sha256": "770026261406890739acc5ef61454892618a757c561c1cb45565aec96e0593fb"
+      "sha256": "fe3ae3f08b4c860540c33a9656c5b81aa9bbe55cdaa4406d4ce1628b3294412d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
@@ -14139,11 +14139,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionRules.test.ts",
-      "sha256": "135c7f8e0eec7d8374d89b166696df383b5d72c6c6098256b39bbef1809ba4e9"
+      "sha256": "3735f1b62062ddaea463132c3b23616aa700df679b6299863e699606d2bacce8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
-      "sha256": "52075db4e2f62b8c690094b38aeb783eb845aac528448a702f4f3d06e8500cb3"
+      "sha256": "a2a9d1c61decf93f9b6dd00502a2aebfc82df009acbe540551c3581de3a3c610"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
@@ -14622,7 +14622,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "b7179d82042cb1d3a48faacfd545a6bc5355b96642588b99d64dde70ae200042"
+      "sha256": "d9847682c13e909ce9b9d7e71dcf134130550402a78dec0a25c581ca6e649eee"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -18238,7 +18238,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.tsx",
-      "sha256": "48939a043bc84100986ec50c8ed8a9e516ad9fbe1c93a44845db664e1a876374"
+      "sha256": "ebd9b6455b8eb96301693959bb34b91c5e43f194be052350430c3e1a62e7bf2d"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
@@ -18246,7 +18246,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.tsx",
-      "sha256": "2715ce825eb0c6c694a255e30d0865f6279fbd58f5d7db753f6a63480cf28fac"
+      "sha256": "26eccbb51e77b92ee7b11185ea3876d4aae3334c891a85f51cfd1c3e53dffc44"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
@@ -18442,7 +18442,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "91fb98ff0a8d7d785bb42c2fa5403ac5bf3b71277373fb4204e608a06075f15d"
+      "sha256": "44349aa9a731c8d502120b920415d69aec94f73c0f1ff2cc1045e349ab366b5b"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19382,7 +19382,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",
-      "sha256": "7a5566ecf45e8b34a79cd4fb66eac717b14574874c9475acf81f5b6ebfb05a74"
+      "sha256": "1a8a1b20d0d0a0dab2a469400d4a8cb1fe9f8ae31d2ca206d67dd7cd4832803d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",

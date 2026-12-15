@@ -1400,7 +1400,8 @@ export interface ShopRequestRefusedRequest {
 
 /** Which scope an Allow/Deny applies to. `once` = just this request (dismissing the prompt);
  *  `visit` = this request, and the page answers the same scene's later requests of the type the
- *  same way until the player leaves the scene or reloads it; the rest persist a rule in the engine. */
+ *  same way until the player leaves the scene or reloads it, or the portable stops; the rest persist
+ *  a rule in the engine. */
 export type PermissionLevelChoice = 'once' | 'visit' | 'scene' | 'realm' | 'global'
 
 /** Scope of a rule written from the permissions review (page → scene): the "Always for …" levels
@@ -1417,7 +1418,8 @@ export interface PermissionRuleRequest {
   /** Ignored for 'visit' (the page keeps that answer); null clears the stored rule at `level`
    *  (at 'global', stores Ask: the built-in default allows some types outright). */
   allow: boolean | null
-  scene: string
+  /** Absent where the player stands in no scene, for a realm or a global rule. */
+  scene?: string
   /** Absent for a portable, to which no realm rule applies: 'visit' then leaves the realm's alone. */
   realm?: string
 }

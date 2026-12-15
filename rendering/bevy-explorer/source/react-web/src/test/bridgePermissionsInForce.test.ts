@@ -6,8 +6,7 @@ import type { PermissionUsedRaw } from '../../bridge-scene/src/bevy-api'
 
 const { relay } = vi.hoisted(() => ({ relay: vi.fn() }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({ relay }))
-const getRealm = vi.hoisted(() => vi.fn(async () => ({ realmInfo: { baseUrl: 'https://realm.example' } })))
-vi.mock('~system/Runtime', () => ({ getRealm }))
+vi.mock('~system/Runtime', () => ({ getRealm: async () => ({ realmInfo: { baseUrl: 'https://realm.example' } }) }))
 const api = vi.hoisted(() => ({ liveSceneInfo: vi.fn(async () => [{ hash: 'bafkscene', title: 'Plaza', isPortable: false }]), getPermissionUsedStream: vi.fn() }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
@@ -40,10 +39,7 @@ const message = (inForce?: boolean): Record<string, unknown> => ({
 })
 
 describe('bridge permissions in force', () => {
-  beforeEach(() => {
-    relay.mockClear()
-    api.liveSceneInfo.mockClear()
-  })
+  beforeEach(() => relay.mockClear())
 
   it('relays every start and end, inside the window that drops a repeated allowed use', async () => {
     const b = bridge()
@@ -89,15 +85,13 @@ describe('bridge permissions in force', () => {
     expect(b.sent).toEqual([message(true)])
   })
 
-  it("says whether a portable caused it, also for a world's scene that is another realm's portable", async () => {
+  it("says whether a portable caused it, also for a scene the player visited before it ran as one", async () => {
     const b = bridge()
     await b.use(camera(true))
     await b.use(camera(false))
-    expect(api.liveSceneInfo).toHaveBeenCalledOnce()
-    getRealm.mockResolvedValueOnce({ realmInfo: { baseUrl: 'https://elsewhere.example' } })
     api.liveSceneInfo.mockResolvedValueOnce([{ hash: 'bafkscene', title: 'Plaza', isPortable: true }])
     await b.use(camera(true))
-    expect(b.sent).toEqual([message(true), message(false), { ...message(true), isPortable: true, realm: 'https://elsewhere.example' }])
+    expect(b.sent).toEqual([message(true), message(false), { ...message(true), isPortable: true }])
   })
 
   it('sends nothing on hello while nothing is in force', () => {
