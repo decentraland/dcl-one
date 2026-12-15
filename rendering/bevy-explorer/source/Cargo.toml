@@ -397,7 +397,7 @@ crc = "3"
 num-traits = "0.2"
 async-compat = "0.2"
 # The Segment queue and send daemon (crates/analytics); a commit on decentraland/segment.
-segment = { git = "https://github.com/decentraland/segment", rev = "8e74cd614ec69335ad0dc24e1b67249ae47314b1", default-features = false, features = [
+segment = { git = "https://github.com/decentraland/segment", rev = "97bf709e1ad9ee194bb3ff13c0166e2fe7f4644d", default-features = false, features = [
   "native-tls",
 ] }
 async-fs = "2.0"
