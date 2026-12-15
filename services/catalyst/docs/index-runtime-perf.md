@@ -112,8 +112,8 @@ Start [Catalyst index release checks](../../../.github/workflows/index-runtime-c
 on the candidate branch with the full commit SHA of a trusted ancestor.
 The workflow verifies harness compatibility before installing dependencies,
 builds the release pair once, runs the Committee version
-handoff and three seeded recovery cases per conformance fixture, then\ncompares three alternating
-rounds against a private PostgreSQL 18 instance. The workflow reserves 50,000
+handoff and three seeded recovery cases per conformance fixture, then
+compares three alternating rounds against a private PostgreSQL 18 instance. The workflow reserves 50,000
 statement entries and resets cluster-wide statistics immediately before
 the comparison. Only reset counters on a dedicated disposable cluster.
 Download `comparison.json`

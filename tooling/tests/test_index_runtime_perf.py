@@ -135,6 +135,11 @@ async fn measure_committee() {
                 self.assertEqual(bool(result["regressions"]), failed)
                 json.dumps(result, allow_nan=False)
 
+    def test_shorter_supervisor_warmup_still_requires_forty_measurements(self):
+        rows = [dict(row, sample=row["sample"] - 3) for row in fixture("supervisor")
+                if row["sample"] >= 3]
+        self.assertEqual(parse("supervisor", output("supervisor", rows))["supervisor"]["warmup_samples"], 13)
+
     def test_separates_cold_and_warm_samples(self):
         direct = parse("replay", output("replay", fixture("replay")))
         self.assertEqual(direct["replay/advance"]["p50_us"], 5.5)
