@@ -1005,7 +1005,7 @@ pub struct SocialConfig {
 }
 
 /// The Pulse room authority (`comms::gatekeeper`).
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct RoomAuthorityConfig {
     // comms::gatekeeper: the Pulse room authority (the application relay's
     // admission check, POST /internal/pulse/room-authority/v1).
