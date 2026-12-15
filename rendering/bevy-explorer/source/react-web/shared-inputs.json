@@ -19354,7 +19354,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "cf2feec2ff20ac2f07bb698b8e4913f437d1c82240771ab9f503052f6d62240c"
+      "sha256": "3bad7668b189ef5c856377d3cb813e641341ace315ed9f57032a94408d96d22c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -19470,7 +19470,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
-      "sha256": "4d31472a72924e0af3c4d776ac584c328d32dfeeb594268bd57c7d3a02835fb1"
+      "sha256": "7465560d16574a100d7cbb69726b1a1f4715b2bce5d2d0540e9574018ce1afdf"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
