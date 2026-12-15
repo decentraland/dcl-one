@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Avatar } from '../design/Avatar'
@@ -33,6 +34,32 @@ describe('Avatar', () => {
     expect(probe).toBeDefined()
     return probe!
   }
+
+  it('keeps the remaining delay across a replacement in the same commit', async () => {
+    const face = (key: number) => <Avatar key={key} src="https://faces/replace.png" name="R" />
+    const view = render(face(1))
+    fireEvent.error(imgs()[0])
+    act(() => vi.advanceTimersByTime(9000))
+    view.rerender(face(2))
+    await Promise.resolve()
+    expect(imgs()).toHaveLength(0)
+    act(() => vi.advanceTimersByTime(1000))
+    expect(FakeImage.probes).toHaveLength(1)
+  })
+
+  it('schedules one retry when the image fails before passive effects', () => {
+    function EarlyFailure(): React.JSX.Element {
+      useLayoutEffect(() => {
+        imgs()[0].dispatchEvent(new Event('error'))
+        expect(vi.getTimerCount()).toBe(0)
+      }, [])
+      return <Avatar src="https://faces/early.png" name="R" />
+    }
+    render(<EarlyFailure />)
+    expect(vi.getTimerCount()).toBe(1)
+    act(() => vi.advanceTimersByTime(10000))
+    expect(FakeImage.probes).toHaveLength(1)
+  })
 
   it('brings a failed picture back everywhere it is shown once a probe loads it', () => {
     render(
@@ -75,8 +102,12 @@ describe('Avatar', () => {
     expect(FakeImage.probes).toHaveLength(0)
     expect(imgs()).toHaveLength(0)
 
+    const other = render(<Avatar src="https://faces/other.png" name="other" />)
+    fireEvent.error(imgs()[0])
+    expect(imgs()).toHaveLength(0)
+    other.unmount()
     render(<Avatar src="https://faces/b.png" name="robtfm" />)
-    expect(imgs()).toHaveLength(1)
+    expect(imgs()).toHaveLength(2)
   })
 
   it('probes once when a picture fails again after an <img> loaded it', () => {
@@ -118,11 +149,12 @@ describe('Avatar', () => {
       expect(imgs()).toHaveLength(1)
     })
 
-    it('should try the picture again straight away when it is shown again, and retry it afresh if it fails', () => {
+    it('should try the picture again straight away when it is shown again, and retry it afresh if it fails', async () => {
       const { unmount } = render(<Avatar src="https://faces/h.png" name="robtfm" />)
       fireEvent.error(imgs()[0])
       for (let attempt = 0; attempt < 3; attempt++) act(() => nextProbe().onerror?.())
       unmount()
+      await Promise.resolve()
       act(() => vi.advanceTimersByTime(600_000))
       expect(FakeImage.probes).toHaveLength(0)
 
@@ -134,11 +166,12 @@ describe('Avatar', () => {
       expect(FakeImage.probes).toHaveLength(1)
     })
 
-    it('should schedule nothing when a probe in flight fails after the unmount', () => {
+    it('should schedule nothing when a probe in flight fails after the unmount', async () => {
       const { unmount } = render(<Avatar src="https://faces/i.png" name="robtfm" />)
       fireEvent.error(imgs()[0])
       const probe = nextProbe()
       unmount()
+      await Promise.resolve()
       probe.onerror?.()
       expect(vi.getTimerCount()).toBe(0)
 
