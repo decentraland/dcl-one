@@ -1,5 +1,6 @@
-import { useContext, useRef, useState, type ComponentProps } from 'react'
+import { useContext, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import {
+  GeneralCheck,
   GeneralEthereum,
   GeneralVerified,
   Alert,
@@ -54,6 +55,9 @@ import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
 import bare from './bareModal.module.css'
+import modalNoConnection from './assets/modal-no-connection.webp'
+import modalReview from './assets/modal-review.webp'
+import modalSuccess from './assets/modal-success.webp'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
 const rarityTagRarities: RarityTagRarity[] = [
@@ -90,6 +94,11 @@ type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'layout'> & {
   trigger: string
   /** Action labels, the main one last; each closes the dialog. */
   actions?: readonly string[]
+  /** The actions' Button size and the secondary one's variant. Defaults to `md` and `dark`. */
+  actionSize?: 'md' | 'lg'
+  secondaryVariant?: 'secondary' | 'dark'
+  /** An icon after the main action's label. */
+  mainEndIcon?: ReactNode
 }
 
 type TableSale = { id: string; buyer: string; type: string; price: string }
@@ -134,7 +143,15 @@ function TableExample() {
 
 // A dialog is rendered only while it is open; the trigger opens it again after it closes. Inside the Showcase it
 // starts closed: opening on load would take the reviewer's focus partway down the page.
-function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: ModalDemoProps) {
+function ModalDemo({
+  open: initiallyOpen = false,
+  trigger,
+  actions,
+  actionSize = 'md',
+  secondaryVariant = 'dark',
+  mainEndIcon,
+  ...props
+}: ModalDemoProps) {
   const embedded = useContext(EmbeddedCanvas)
   const [open, setOpen] = useState(initiallyOpen && !embedded)
   const close = () => setOpen(false)
@@ -150,8 +167,9 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
           actions={actions?.map((label, index) => (
             <Button
               key={label}
-              size="md"
-              variant={index === actions.length - 1 ? 'primary' : 'dark'}
+              size={actionSize}
+              variant={index === actions.length - 1 ? 'primary' : secondaryVariant}
+              endIcon={index === actions.length - 1 ? mainEndIcon : undefined}
               onClick={close}
             >
               {label}
@@ -689,6 +707,73 @@ export const feedbackEntries: GalleryEntry[] = [
             checkbox={{ label: "Don't ask again" }}
             divider
             actions={['Stay', 'Leave']}
+          />
+        )
+      },
+      {
+        id: 'web-single',
+        title: 'Web variant, one action, illustration (Figma web-modal, image=false)',
+        render: () => (
+          <ModalDemo
+            trigger="Open web dialog"
+            variant="web"
+            closeButton={false}
+            title="Your collection is being reviewed for approval"
+            description="This may take up to 5 minutes. We’ll notify you once the review is complete."
+            image={<img src={modalSuccess} alt="" width={48} height={48} style={{ margin: 6 }} />}
+            actionSize="lg"
+            mainEndIcon={<GeneralCheck aria-hidden="true" />}
+            actions={['Done']}
+          />
+        )
+      },
+      {
+        id: 'web-single-image',
+        title: 'Web variant, one action, image (Figma web-modal, image=true)',
+        render: () => (
+          <ModalDemo
+            trigger="Open web dialog with an image"
+            variant="web"
+            closeButton={false}
+            title="Your collection is being reviewed for approval"
+            description="This may take up to 5 minutes. We’ll notify you once the review is complete."
+            image={
+              <img
+                src={modalReview}
+                alt=""
+                width={262}
+                height={156}
+                style={{ objectFit: 'contain' }}
+              />
+            }
+            actionSize="lg"
+            mainEndIcon={<GeneralCheck aria-hidden="true" />}
+            actions={['Done']}
+          />
+        )
+      },
+      {
+        id: 'explorer-two',
+        title: 'Explorer variant, two actions (Figma explorer-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open Explorer dialog"
+            variant="explorer"
+            closeButton={false}
+            title="Unable to Connect to Decentraland"
+            description="Please check your internet connection and try again."
+            image={
+              <img
+                src={modalNoConnection}
+                alt=""
+                width={57}
+                height={60}
+                style={{ objectFit: 'fill' }}
+              />
+            }
+            actionSize="lg"
+            secondaryVariant="dark"
+            actions={['Exit application', 'Retry']}
           />
         )
       },
