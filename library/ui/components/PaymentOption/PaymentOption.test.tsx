@@ -142,12 +142,12 @@ describe('PaymentOption', () => {
           }}
         />
       )
-      const { value: _c, ...credits } = CREDITS
-      const { value: _p, ...polygon } = POLYGON
+      // A row's own fields, without the radio's value: a checkbox row is named by its testId.
+      const fields = ({ currency, label, balanceLabel, balance, price }: Row) => ({ currency, label, balanceLabel, balance, price })
       return (
         <div role="group" aria-label="Payment method">
-          {row('credits', credits)}
-          {row('polygon', { ...polygon, network: 'polygon' })}
+          {row('credits', fields(CREDITS))}
+          {row('polygon', { ...fields(POLYGON), network: 'polygon' })}
         </div>
       )
     }
