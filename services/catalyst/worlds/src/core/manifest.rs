@@ -60,31 +60,21 @@ pub async fn registry_layout(
     let Ok(world) = parse_world(world_name) else {
         return Ok(None);
     };
-    let empty = store::WorldManifest {
-        parcels: Vec::new(),
-        spawn_coordinates: None,
-        total: 0,
-    };
     if !state
         .names
         .check_name_deny_list(&state.pool, world_name)
         .await
     {
-        return Ok(Some(empty));
+        return Ok(Some(store::WorldManifest {
+            parcels: Vec::new(),
+            spawn_coordinates: None,
+            total: 0,
+        }));
     }
-    let Some((blocked, scenes)) = store::held_world(&state.pool, &world).await? else {
-        return Ok(None);
-    };
-    if blocked {
-        return Ok(Some(empty));
-    }
-    let denied: Vec<String> = scenes
-        .into_iter()
-        .filter(|entity_id| !crate::content::queries::non_denylisted(entity_id, denylist))
-        .collect();
-    Ok(Some(
-        store::local_world_manifest(&state.pool, &world, &denied).await?,
-    ))
+    store::registry_manifest(&state.pool, &world, |id| {
+        !crate::content::queries::non_denylisted(id, denylist)
+    })
+    .await
 }
 
 const MAX_SEARCH_TERM_LENGTH: usize = 64;
