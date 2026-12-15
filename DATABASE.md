@@ -6473,7 +6473,11 @@ with a 100 ms lock timeout, a one-second statement timeout and a three-second
 caller deadline. On failure it defers sales and still runs expiry and
 financial dispatch. Nonfinancial cleanup uses a savepoint and a 100 ms
 lock timeout. A blocked sweep leaves its batches intact. Due financial
-notices take priority within the pending queue. A
+notices take priority within the pending queue. Each pass expires up
+to 128 overdue financial rows, skipping locked rows. Both selection
+steps exclude overdue financial notices even when cleanup has to wait.
+An overdue reservation remains protected from another attempt. The
+next pass after lock release marks its outcome uncertain. A
 [documented refusal](https://docs.slack.dev/reference/methods/chat.postMessage/#errors)
 such as an archived destination can retry a financial batch. Unknown errors
 and responses that may have partial effects remain uncertain.

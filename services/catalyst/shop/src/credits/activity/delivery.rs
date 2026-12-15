@@ -201,6 +201,11 @@ async fn sweep_activity(
     s: &Settings,
     now: i64,
 ) -> sqlx::Result<Vec<(Uuid, String)>> {
+    // RELEASE SAVEPOINT preserves SET LOCAL. Restore the caller's
+    // timeout on success. A rollback restores it on failure.
+    let prior: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
     sqlx::query("SET LOCAL lock_timeout='100ms'")
         .execute(&mut *conn)
         .await?;
@@ -231,6 +236,10 @@ async fn sweep_activity(
     .bind(&FINANCIAL[..])
     .execute(&mut *conn)
     .await?;
+    sqlx::query("SELECT set_config('lock_timeout',$1,true)")
+        .bind(prior)
+        .execute(&mut *conn)
+        .await?;
     Ok(abandoned)
 }
 
@@ -296,12 +305,19 @@ async fn reserve_snapshot(
                 financial_only = true;
             }
         }
+        // A busy overdue row keeps its state and its attempt until the
+        // next pass. Neither it nor a backlog may enter a new batch.
         let overdue = sqlx::query_as::<_, (String, String, i64)>(
-            "UPDATE credits.shop_activity SET
-               state=CASE WHEN state='reserved' THEN 'uncertain' ELSE 'expired' END,
-               data=data||jsonb_build_object('terminalReason',$4::text)
-             WHERE live=$1 AND (state='pending' OR state='reserved')
-               AND occurred<=$2 AND kind=ANY($3) RETURNING kind,state,occurred",
+            "WITH expiring AS MATERIALIZED (
+               SELECT live,identity FROM credits.shop_activity
+               WHERE live=$1 AND state IN ('pending','reserved') AND occurred<=$2 AND kind=ANY($3)
+               ORDER BY occurred,identity LIMIT 128 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE credits.shop_activity a SET
+               state=CASE WHEN a.state='reserved' THEN 'uncertain' ELSE 'expired' END,
+               data=a.data||jsonb_build_object('terminalReason',$4::text)
+             FROM expiring e WHERE a.live=e.live AND a.identity=e.identity
+             RETURNING a.kind,a.state,a.occurred",
         )
         .bind(s.live)
         .bind(now - FINANCIAL_WINDOW)
@@ -326,14 +342,16 @@ async fn reserve_snapshot(
     }
     let mut rows=sqlx::query_as::<_,Event>(
         "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2
-             AND (NOT $4 OR kind=ANY($5)) ORDER BY (kind=ANY($5)) DESC,due,identity LIMIT 1)
+             AND (NOT $4 OR kind=ANY($5)) AND (kind<>ALL($5) OR occurred>$6)
+             ORDER BY (kind=ANY($5)) DESC,due,identity LIMIT 1 FOR UPDATE SKIP LOCKED)
          SELECT a.identity,a.kind,a.occurred,a.due,a.data||jsonb_build_object('validation',a.canonical) AS data,a.batch FROM credits.shop_activity a,head h
          WHERE a.live=$1 AND a.epoch=$3 AND a.state='pending' AND a.due<=$2
+         AND (a.kind<>ALL($5) OR a.occurred>$6)
          AND (a.identity=h.identity OR (h.batch IS NOT NULL AND a.batch=h.batch)
             OR (h.batch IS NULL AND a.batch IS NULL AND h.kind='sale' AND a.kind='sale' AND a.data->>'window'=h.data->>'window'))
          ORDER BY a.occurred,a.data->>'network',(a.data->>'block')::bigint,
                   (a.data->>'index')::integer,a.identity LIMIT 5 FOR UPDATE OF a NOWAIT")
-        .bind(s.live).bind(now).bind(s.activation).bind(financial_only).bind(&FINANCIAL[..]).fetch_all(&mut *tx).await?;
+        .bind(s.live).bind(now).bind(s.activation).bind(financial_only).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW).fetch_all(&mut *tx).await?;
     if rows.is_empty() {
         tx.commit().await?;
         return Ok(rows);

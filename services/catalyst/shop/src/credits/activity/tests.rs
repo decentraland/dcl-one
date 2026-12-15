@@ -3423,6 +3423,106 @@ async fn abandoned_activity_keeps_salts_closed_through_handback_and_accepts_late
 }
 
 #[tokio::test]
+async fn locked_overdue_financial_rows_do_not_take_a_refunds_last_pass() {
+    let Some(db) = OwnDatabase::create("shop_expiry_locks").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let deadline = at - FINANCIAL_WINDOW;
+    let (url, calls, task) = delivery_probe(false).await;
+    let http = Outbound::for_tests();
+    let mut live = simulated_live(deadline - 100);
+    Arc::get_mut(&mut live).unwrap().test_endpoint = Some(url);
+    handoff(pool, &live, deadline - 100).await.unwrap();
+    let mut pack = event("in-flight", deadline + 120);
+    pack.kind = alerts::PACK_CREDITED.into();
+    admit(pool, &live, &pack).await.unwrap();
+    let held = reserve(pool, &live, at - 20).await.unwrap();
+    let batch = held[0].batch.unwrap();
+    pack.identity = "waiting".into();
+    admit(pool, &live, &pack).await.unwrap();
+    // Age both packs to their deadline while preserving the original attempt.
+    sqlx::query("UPDATE credits.shop_activity SET occurred=$1,due=$1 WHERE kind='pack_credited'")
+        .bind(deadline)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut refund = event("refund", deadline + 30);
+    refund.kind = alerts::PACK_REVERSED.into();
+    admit(pool, &live, &refund).await.unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    let locked = sqlx::query(
+        "SELECT identity FROM credits.shop_activity WHERE kind='pack_credited' FOR UPDATE",
+    )
+    .fetch_all(&mut *lock)
+    .await
+    .unwrap();
+    assert_eq!(locked.len(), 2);
+    let send = || {
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            delivery::dispatch(pool, &live, &http),
+        )
+    };
+    assert_eq!(send().await.unwrap().unwrap(), 1);
+    assert_eq!(send().await.unwrap().unwrap(), 0);
+    assert_eq!(*calls.lock().unwrap(), [1, 0]);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT state='sent' FROM credits.shop_activity WHERE identity='refund'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
+    let states = || {
+        sqlx::query_as::<_,(String,String,Option<String>)>(
+        "SELECT identity,state,data->>'terminalReason' FROM credits.shop_activity WHERE kind='pack_credited' ORDER BY identity")
+        .fetch_all(pool)
+    };
+    assert_eq!(
+        states().await.unwrap(),
+        [
+            ("in-flight".into(), "reserved".into(), None),
+            ("waiting".into(), "pending".into(), None)
+        ]
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(send().await.unwrap().unwrap(), 0);
+    assert_eq!(
+        states().await.unwrap(),
+        [
+            (
+                "in-flight".into(),
+                "uncertain".into(),
+                Some(DEADLINE_REASON.into())
+            ),
+            (
+                "waiting".into(),
+                "expired".into(),
+                Some(DEADLINE_REASON.into())
+            )
+        ]
+    );
+    assert!(reserve(pool, &live, at + 120).await.unwrap().is_empty());
+    assert_eq!(*calls.lock().unwrap(), [1, 0]);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT batch=$1 AND data->>'dispatchAttempt'=$2
+        FROM credits.shop_activity WHERE identity='in-flight'"
+        )
+        .bind(batch)
+        .bind(held[0].field("dispatchAttempt"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
+    task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn periodic_pass_dispatches_refunds_and_expires_notices_through_sale_lookup_faults() {
     let Some(db) = OwnDatabase::create("shop_resolve").await else {
         return;
