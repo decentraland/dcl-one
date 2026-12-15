@@ -54,7 +54,7 @@ pub(super) async fn ops_states(
             analytics,
         )));
     }
-    credits.spawn_jobs(jobs);
+    credits.spawn_jobs(jobs).await;
     shop::credits::goals::spawn_job(&credits, jobs);
 
     let rpc = ops::rpc::State::new(
@@ -489,7 +489,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
-    logins: Arc<dyn comms::interfaces::LoginRecorder>,
+    logins: Option<Arc<dyn comms::interfaces::LoginRecorder>>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -511,7 +511,10 @@ pub(super) async fn comms_states(
         commit_hash: config.node.commit_hash.clone(),
     });
 
-    let social_directory = Arc::new(social::comms_directory::Directory::new(pool.clone()));
+    let social_directory = Arc::new(
+        social::comms_directory::Directory::new(pool.clone())
+            .with_notifications_cdn_url(config.stored_notification_icon_base().into()),
+    );
     let gatekeeper = comms::gatekeeper::CommsState::new(
         pool.clone(),
         http_client.clone(),
@@ -560,10 +563,21 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago =
-        archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
-            .await
-            .context("wiring archipelago")?;
+    let archipelago = archipelago::build_state_for_role(
+        archipelago_settings,
+        gatekeeper.clone(),
+        logins,
+        primary,
+        jobs,
+    )
+    .await
+    .context("wiring archipelago")?;
+    // The one population view of this `serve` (`archipelago.statistics.population()`) classifies
+    // Pulse realms against this node's Genesis realm.
+    archipelago
+        .statistics
+        .population()
+        .set_genesis_realm(&worlds::node_realm_name(config));
     // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
@@ -668,11 +682,6 @@ pub(super) fn social_states(
         .validate_provider_bootstrap()
         .map_err(anyhow::Error::msg)?;
     let non_empty = Config::non_empty;
-    let public_url = config
-        .node
-        .public_url
-        .clone()
-        .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
     let content_public_url = content.settings.content_public_url.clone();
     let profile_images_settings = profile_images::Settings::parse(
         crate::settings::profile_images_raw(config, content_public_url.clone()),
@@ -731,13 +740,7 @@ pub(super) fn social_states(
             restricted_names: communities::Settings::restricted_names_from(
                 &config.social.restricted_names,
             ),
-            cdn_url: config
-                .social
-                .communities_cdn_url
-                .clone()
-                .unwrap_or(public_url.clone())
-                .trim_end_matches('/')
-                .to_string(),
+            cdn_url: config.community_thumbnail_base_url(),
             faces: faces.clone(),
             places_ownership_check: config.social.communities_places_ownership_check,
             mirror_interval: Duration::from_secs(
@@ -773,6 +776,8 @@ pub(super) fn social_states(
                     .as_deref()
                     .is_some_and(|endpoint| !endpoint.trim().is_empty()),
             email: notifications::EmailConfig {
+                notifications_cdn_url: config.notifications_cdn_url(),
+                shop_email_assets_url: config.shop_email_assets_url(),
                 sendgrid_api_key: non_empty(&config.social.sendgrid_api_key),
                 api_url: config.social.sendgrid_api_url.clone(),
                 disposable_list_url: config.social.disposable_email_domains_url.clone(),

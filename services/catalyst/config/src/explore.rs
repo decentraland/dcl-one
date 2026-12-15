@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ExploreConfig {
     // explore: the places, world-catalogue and events mirrors (the old
     // catalyrst-places / catalyrst-events names).
@@ -235,8 +235,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
 
-    /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
-    /// an empty one runs no mirror of it.
+    /// Base URL of the banned-name policy. Empty disables its mirror.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
     pub explorer_lists_source_url: String,
 

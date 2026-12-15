@@ -27,6 +27,7 @@ import {
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
   registrarAbi,
+  routeCredit,
   sanitizeNameInput,
   sizeNameUsdCents,
   useCreditsAbi,
@@ -136,17 +137,46 @@ describe("Across fill", () => {
   });
 });
 
-const ROUTE = { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0xdd", expiresAt: 5, salt: "0x02" }, customExternalCallSignature: "0xc5", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", provider: "across" };
+const ROUTE = { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0xdd", expiresAt: 5, salt: "0x02" }, customExternalCallSignature: "0xc5", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", provider: "across" as const };
 const CREDIT = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1700000000, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
 
-function creditsServer(opts: { authorize?: { status?: number; body: unknown } } = {}) {
+const { signature: _withheld, ...UNSIGNED } = CREDIT;
+
+/** As the node answers: the authorization's credit unsigned, and the route carrying it signed. */
+function creditsServer(opts: { authorize?: { status?: number; body: unknown }; route?: unknown } = {}) {
   return stubClient({
-    "GET /shop-api/v1/names/credit-route": { body: ROUTE },
-    "POST /shop-api/v1/credit-authorizations": opts.authorize ?? { body: { credit: CREDIT, maxCreditedValue: "102000000000000000000", usdCents: 5000, oracleRate: "1" } },
+    "GET /shop-api/v1/names/credit-route": { body: opts.route ?? { ...ROUTE, credit: CREDIT } },
+    "POST /shop-api/v1/credit-authorizations": opts.authorize ?? { body: { credit: UNSIGNED, maxCreditedValue: "102000000000000000000", usdCents: 5000, oracleRate: "1" } },
     "POST /shop-api/v1/credit-authorizations/cancel": { body: { released: 1, retired: 0, spendableAtSeconds: null } },
     "POST /shop-api/v1/credit-authorizations/submitted": { body: { recorded: 1 } },
   });
 }
+
+describe("the NAME's credit, signed only with its route", () => {
+  it("takes the signed credit from the route when it is the one authorized", () => {
+    expect(routeCredit(UNSIGNED, { ...ROUTE, credit: CREDIT })).toEqual(CREDIT);
+  });
+
+  it.each([
+    ["no credit", undefined],
+    ["another credit", { ...CREDIT, id: `0x${"cd".repeat(32)}` }],
+    ["another value", { ...CREDIT, amount: "1" }],
+    ["another manager", { ...CREDIT, contract: "0x000000000000000000000000000000000000beef" }],
+    ["no signature", UNSIGNED],
+  ])("refuses a route with %s", (_, credit) => {
+    expect(() => routeCredit(UNSIGNED, { ...ROUTE, credit } as never)).toThrow(/without its credit/);
+  });
+
+  it("sends nothing when the route comes without its credit", async () => {
+    const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
+    const client = creditsServer({ route: ROUTE });
+    await expect(
+      registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, wait: pollCountedWait(20) }),
+    ).rejects.toThrow();
+    expect(wallet.sent).toEqual([]);
+    expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
+  });
+});
 
 describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   const fill = (body: unknown) => ({ fetchImpl: async () => new Response(JSON.stringify(body)), maxAttempts: 1, intervalMs: 0 });
@@ -170,6 +200,10 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(stages).toEqual(["preparing", "awaiting-confirmation", "confirming", "registering"]);
     const authorize = client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!;
     expect(JSON.parse(authorize.body!)).toEqual({ usdPriceCents: 5000, name: "Nacho", source: "website" });
+    const paths = client.requests.map((r) => new URL(r.url).pathname);
+    expect(paths.indexOf("/shop-api/v1/credit-authorizations")).toBeLessThan(paths.indexOf("/shop-api/v1/names/credit-route"));
+    const routeRequest = new URL(client.requests.find((r) => r.url.includes("/names/credit-route"))!.url);
+    expect(routeRequest.searchParams.get("creditId")).toBe(CREDIT.id);
     expect(wallet.sent[0]).toMatchObject({ to: CREDIT.contract, fn: "useCredits" });
     await vi.waitFor(() => expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/submitted"))).toBe(true), { timeout: 10_000 });
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
@@ -200,18 +234,24 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
   });
 
-  it("stops before submitting when the credit route is closed, and never reserves", async () => {
+  it("stops before submitting when the credit route is closed, and releases the reservation", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON });
-    const client = stubClient({ "GET /shop-api/v1/names/credit-route": { status: 404, body: { code: "NAMES_DISABLED", error: "Name registration is not enabled" } } });
+    const client = stubClient({
+      "POST /shop-api/v1/credit-authorizations": { body: { credit: CREDIT, maxCreditedValue: "102000000000000000000", usdCents: 5000, oracleRate: "1" } },
+      "GET /shop-api/v1/names/credit-route": { status: 404, body: { code: "NAMES_DISABLED", error: "Name registration is not enabled" } },
+      "POST /shop-api/v1/credit-authorizations/cancel": { body: { released: 1, retired: 0, spendableAtSeconds: null } },
+    });
     await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client })).rejects.toBeInstanceOf(NameCreditsClosedError);
-    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual(["/shop-api/v1/names/credit-route"]);
+    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual(["/shop-api/v1/credit-authorizations", "/shop-api/v1/names/credit-route", "/shop-api/v1/credit-authorizations/cancel"]);
     expect(wallet.sent).toEqual([]);
   });
 
   it("on the mixed rail approves only the MANA gap and refuses a gap above what was agreed", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [useCreditsAbi] });
     const mixedCredit = { ...CREDIT, amount: "60000000000000000000", availableAmount: "60000000000000000000" };
-    const client = creditsServer({ authorize: { body: { credit: mixedCredit, maxCreditedValue: "60000000000000000000", usdCents: 3000, oracleRate: "1" } } });
+    const { signature: _mixedWithheld, ...mixedUnsigned } = mixedCredit;
+    const mixed = () => creditsServer({ authorize: { body: { credit: mixedUnsigned, maxCreditedValue: "60000000000000000000", usdCents: 3000, oracleRate: "1" } }, route: { ...ROUTE, credit: mixedCredit } });
+    const client = mixed();
     await expect(
       registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(3000), quotedCents: usdCents(5000), maxManaWei: 39n * 10n ** 18n, provider: wallet, client }),
     ).rejects.toThrow("moved past what was agreed");
@@ -223,7 +263,7 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
       quotedCents: usdCents(5000),
       maxManaWei: 40n * 10n ** 18n,
       provider: wallet,
-      client: creditsServer({ authorize: { body: { credit: mixedCredit, maxCreditedValue: "60000000000000000000", usdCents: 3000, oracleRate: "1" } } }),
+      client: mixed(),
       acrossPoll: fill({ status: "filled", actionsSucceeded: true }),
       wait: pollCountedWait(20),
     });

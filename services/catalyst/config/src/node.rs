@@ -5,7 +5,7 @@ use clap::Args;
 use crate::storage::StorageConfig;
 
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct NodeConfig {
     /// mirror, island or journey: the defaults of every sync, mirror, index,
     /// upstream, cache and write variable this one name expands into before
@@ -140,8 +140,7 @@ pub struct NodeConfig {
 
     /// The map service `/lambdas/users/{address}/lands` points its parcel and
     /// estate images at (`<base>/v1/parcels/{x}/{y}/map.png`); empty is this
-    /// node's own `<PUBLIC_URL>/api`. `NODE_POSTURE=mirror` sets
-    /// `https://api.decentraland.org`, the base of the subgraph's images.
+    /// node's own `<PUBLIC_URL>/api`.
     #[arg(long, env = "LAND_IMAGE_BASE_URL", default_value = "")]
     pub land_image_base_url: String,
 
@@ -372,7 +371,7 @@ impl NodeConfig {
 /// market half, and the upstream local content deploys are forwarded to (with both forwarding
 /// lanes' retry schedule); the creator, worlds and operator planes keep theirs beside their
 /// settings.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WritesConfig {
     // social: the first slice where this node is the authority for user
     // writes (communities, friendships, blocks, settings, moderation,

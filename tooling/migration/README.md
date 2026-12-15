@@ -85,7 +85,11 @@ in-app purchases cannot be clawed back by a later Apple refund
   when the upstream badge processor stops, and seed the processor's cursors at
   that boundary before enabling it (`sources/badges/cutover_positions.sql`,
   `sources/badges/cutover.sql`; [Processor cutover](sources/badges/MAPPING.md#processor-cutover)).
-- **Badge art.** The node embeds the art of its seed badges only. After
+- **Badge art.** The node serves `/badges/assets` from `BADGES_ASSETS_DIR`.
+  No art is embedded. Without that setting, catalog links keep using the upstream CDN.
+  An explicit `BADGES_PUBLIC_ASSET_BASE_URL` overrides both. Populate and verify the
+  directory on every replica before switching the server and processor together.
+  Badge grants persist the image URL in notification metadata. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
   `--from-dir`, a local copy laid out by path) into the node's badge art
@@ -184,6 +188,26 @@ in-app purchases cannot be clawed back by a later Apple refund
   `ADMIN_ADDRESSES` is the console's list, not this one.
 - **Same secrets.** Values the upstream encrypted (world env variables) are
   copied as ciphertext; the node must run with the upstream key.
+
+### Curated points of interest
+
+An upgraded node keeps the POIs from its last successful mirror pass as stored
+rows. For additional parcels, use a POI export or make a one-time `POST /pois`
+read from the source list. The response is a JSON object with a `data` array of
+parcel strings such as `"0,0"`. Select the parcels the destination should publish.
+
+Sign into the destination's operator console. With `OPS_WRITES_ENABLED` active,
+open **Explorer overlays** and use **Add POI** for each selected parcel. Use
+**Hide** to withdraw a stored POI. The corresponding authenticated writes are
+`POST /admin/api/places/poi-create` and `POST /admin/api/places/poi-delete`,
+each with a JSON `position` field.
+
+Verify the effective set with `POST /dcl-lists/pois` against the destination.
+An empty destination serves `{"data":[]}`. The next full Places derive pass or
+daily POI reconciliation removes stale `poi` tags from enabled, locally derived
+Genesis City places, including when the Lists mirror is disabled. The `lists`
+entry on `/mirrors` tracks banned-name refreshes. Scene deployments and files
+have their own migration steps.
 
 ## Usage
 

@@ -1,7 +1,7 @@
 // from: shop@3a322cf9:app/src/components/PaymentMethodStep/PaymentMethodStep.tsx, app/src/assets/payment/credits-coin.webp,
 //       app/src/intl/en.json (buyModal)
-// "Choose your payment method": Buy now's payment step for a buyer holding MANA. Two rows, Credits and MANA, and one
-// Buy. The rows are CHECKBOXES, not radio buttons, because ticking both is how the buyer pays with Credits and MANA
+// "Choose your payment method": Buy now's payment step for a buyer holding MANA. Two rows, Credits and MANA, then
+// Cancel and Buy. The rows are CHECKBOXES, not radio buttons, because ticking both is how the buyer pays with Credits and MANA
 // together, so the ticks are a set mapped onto the rails the dialog can settle:
 //
 //   {credits}        -> "credits"   the whole price from the Credits balance
@@ -13,10 +13,13 @@
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
 import { ShopManaMark } from './ShopManaMark'
+import { Button } from '../../components/Button/Button'
+import { CurrencyTip } from '../../components/CurrencyTip/CurrencyTip'
 import { GeneralCheck, GeneralClose } from '../../foundations/icons/general'
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
+import { t } from '../../../shop/discovery/intl'
 import { rarityCardPalette } from '../../../shop/discovery/lib/rarity'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
 import type { MixedPayment } from '../../../shop/payment/presentation'
@@ -38,6 +41,7 @@ const TEXT = {
     "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
   manaAlone:
     "Your MANA doesn't cover this on its own. Tick Credits too to pay part of it with them.",
+  cancel: 'Cancel',
   buy: 'Buy',
   itemFallback: 'Item'
 } as const
@@ -105,6 +109,12 @@ export type ShopPaymentMethodStepProps = {
   onClose(): void
   /** Something to read before confirming, above Buy: a price that changed, what Buy waits for. */
   notice?: ReactNode
+  /**
+   * `false` inside a dialog whose own header holds the title, the balance and the close button (the web Shop's purchase
+   * modal, Figma `shop-purchase-modal` item-mana): the step draws no heading or close button of its own, and the dialog
+   * pads it. Defaults to `true`.
+   */
+  header?: boolean
 }
 
 export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
@@ -183,19 +193,25 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
   const hasC = picked.has('credits')
   const hasM = picked.has('mana')
   return (
-    <div className={styles.step} data-testid="payment-method-step">
-      <div className={styles.head}>
-        <h2 className={styles.title}>{TEXT.title}</h2>
-        <button
-          type="button"
-          className={styles.close}
-          onClick={props.onClose}
-          aria-label={TEXT.close}
-          data-testid="buy-modal-close"
-        >
-          <GeneralClose aria-hidden="true" className={styles.closeIco} />
-        </button>
-      </div>
+    <div
+      className={styles.step}
+      data-bare={props.header === false || undefined}
+      data-testid="payment-method-step"
+    >
+      {props.header === false ? null : (
+        <div className={styles.head}>
+          <h2 className={styles.title}>{TEXT.title}</h2>
+          <button
+            type="button"
+            className={styles.close}
+            onClick={props.onClose}
+            aria-label={TEXT.close}
+            data-testid="buy-modal-close"
+          >
+            <GeneralClose aria-hidden="true" className={styles.closeIco} />
+          </button>
+        </div>
+      )}
 
       <div className={styles.asset} data-testid="payment-method-asset">
         <div className={styles.thumb} style={tile}>
@@ -209,11 +225,15 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
             </p>
             {props.creator ? <div className={styles.creator}>{props.creator}</div> : null}
           </div>
-          <div className={styles.assetPrice}>
-            <img src={creditsMark} alt="" aria-hidden="true" className={styles.assetPriceIco} />
-            <span title={formatCreditsFull(props.priceCredits)}>
+          <div className={styles.assetPrice} data-testid="asset-price">
+            <CurrencyTip currency="credits">
+              {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.assetPriceIco} />}
+            </CurrencyTip>
+            <span title={formatCreditsFull(props.priceCredits)} aria-hidden="true">
               {formatCredits(props.priceCredits)}
             </span>
+            {/* The exact price with its unit, for assistive technology: the coin beside it is decorative. */}
+            <span className={styles.srOnly}>{t('assetCard.credits', { count: props.priceCredits })}</span>
           </div>
         </div>
       </div>
@@ -239,13 +259,17 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
           <span className={styles.content}>
             <span className={styles.infoGroup}>
               <span className={styles.logo}>
-                <img className={styles.creditsArt} src={creditsCoin} alt="" aria-hidden="true" />
+                <CurrencyTip currency="credits">
+                  {(ref) => <img ref={ref} className={styles.creditsArt} src={creditsCoin} alt="" aria-hidden="true" />}
+                </CurrencyTip>
               </span>
               <span className={styles.text}>
                 <span className={styles.label}>{TEXT.credits}</span>
                 <span className={styles.balance}>
                   {TEXT.creditsBalance}
-                  <img src={creditsMark} alt="" aria-hidden="true" className={styles.balanceIco} />
+                  <CurrencyTip currency="credits">
+                    {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.balanceIco} />}
+                  </CurrencyTip>
                   <span
                     className={styles.balanceValue}
                     title={
@@ -261,7 +285,9 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
             </span>
             <span className={styles.priceCol}>
               <span className={styles.price}>
-                <img src={creditsMark} alt="" aria-hidden="true" className={styles.priceIco} />
+                <CurrencyTip currency="credits">
+                  {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.priceIco} />}
+                </CurrencyTip>
                 <span data-testid="pay-with-credits-amount" title={formatCreditsFull(creditsLeg)}>
                   {formatCredits(creditsLeg)}
                 </span>
@@ -338,15 +364,28 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         </div>
       ) : null}
 
-      <button
-        type="button"
-        className={styles.buy}
-        data-testid="confirm-payment"
-        disabled={rail === null || !props.ready}
-        onClick={() => rail && props.onBuy(rail)}
-      >
-        {TEXT.buy}
-      </button>
+      {/* Figma `shop-purchase-modal` item-mana: Cancel and Buy side by side at the same width. */}
+      <div className={styles.actions}>
+        <Button
+          type="button"
+          size="lg"
+          viewport="responsive"
+          variant="secondaryLight"
+          onClick={props.onClose}
+        >
+          {TEXT.cancel}
+        </Button>
+        <Button
+          type="button"
+          size="lg"
+          viewport="responsive"
+          data-testid="confirm-payment"
+          disabled={rail === null || !props.ready}
+          onClick={() => rail && props.onBuy(rail)}
+        >
+          {TEXT.buy}
+        </Button>
+      </div>
     </div>
   )
 }

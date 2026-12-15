@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { CurrencyTips } from '../../components/CurrencyTip/CurrencyTip'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import type { ManaWei } from '../../../shop/model/money'
 import {
@@ -89,21 +91,52 @@ describe('ShopActivityListings', () => {
     expect(priced[0]).toHaveTextContent('MANA')
   })
 
+  it("should put a figureless price's note on its text under the currency tips, and on the whole price without them", async () => {
+    const note = 'Priced in MANA at checkout'
+    const priced = () =>
+      screen.getByTestId('activity-listing').querySelector('[data-kind="mana-at-checkout"]')!
+    const { unmount } = listings({ rows: [listing({ mana: null })] })
+    expect(priced()).toHaveAttribute('title', note)
+    expect(within(priced() as HTMLElement).getByText('MANA')).not.toHaveAttribute('title')
+    unmount()
+    render(
+      <CurrencyTips>
+        <ShopActivityListings
+          rows={[listing({ mana: null })]}
+          loaded
+          sort="cheapest"
+          onSort={() => undefined}
+          total={1}
+          network="polygon"
+          {...paging}
+          {...routing}
+        />
+      </CurrencyTips>
+    )
+    const mark = priced().querySelector('svg')!
+    for (let node: Element | null = mark; node; node = node.parentElement)
+      expect(node.hasAttribute('title'), node.tagName).toBe(false)
+    expect(within(priced() as HTMLElement).getByText('MANA')).toHaveAttribute('title', note)
+    await userEvent.hover(mark)
+    expect(screen.getAllByRole('tooltip').map((tip) => tip.textContent)).toEqual(['MANA on Polygon'])
+  })
+
   it('should page only past five listings and say which ones show', () => {
     listings({ total: 5 })
     expect(screen.getByText('Showing 1-5 of 5')).toBeInTheDocument()
     expect(screen.queryByRole('navigation')).toBeNull()
   })
 
-  it('should say no copies are on sale when there is no listing', () => {
+  it('should say there are no listings yet, with its line, when there is no listing', () => {
     listings({ rows: [], total: 0 })
-    expect(screen.getByText('No copies are on sale right now.')).toBeInTheDocument()
+    expect(screen.getByText('There are no listings yet')).toBeInTheDocument()
+    expect(screen.getByText("This item isn't listed for sale right now.")).toBeInTheDocument()
     expect(screen.queryByTestId('activity-listing')).toBeNull()
   })
 
   it('should not say no copies are on sale while its reads have not answered', () => {
     listings({ rows: [], total: 0, loaded: false })
-    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    expect(screen.queryByText('There are no listings yet')).toBeNull()
   })
 
   it('should keep the rows that answered and say some may be missing when another read failed', () => {
@@ -147,7 +180,7 @@ describe('ShopActivityListings', () => {
     const onRetry = vi.fn()
     listings({ rows: [], total: 0, loaded: false, failed: { onRetry } })
     expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
-    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    expect(screen.queryByText('There are no listings yet')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
@@ -170,10 +203,11 @@ describe('ShopActivityOwners', () => {
 
   it('should say no one owns the item only once the owners answered', () => {
     const view = owners({ loaded: false })
-    expect(screen.queryByText('No one owns this item yet.')).toBeNull()
+    expect(screen.queryByText('There are no owners yet')).toBeNull()
     view.unmount()
     owners({ loaded: true })
-    expect(screen.getByText('No one owns this item yet.')).toBeInTheDocument()
+    expect(screen.getByText('There are no owners yet')).toBeInTheDocument()
+    expect(screen.getByText('Nobody owns this item yet.')).toBeInTheDocument()
   })
 
   it("should say a page failed over the rows kept from the last one, with a retry", () => {
