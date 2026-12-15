@@ -10,6 +10,14 @@ Identify exactly what can be switched off and what would break. Start with the d
 - **Removal.** Before planning implementation, apply the [design feasibility gate](../../../../docs/design-feasibility.md) when it covers the change. Establish the baseline, implement the requested change in the assigned worktree and add regression tests.
 - **Independent review.** Start in fresh context with the base and PR head, the requested outcome and the submitted evidence. Stay read-only on the change. Derive the affected paths from the diff and its callers, reproduce the claims and look for a counterexample. Return findings to the coordinator. An implementer's self-check cannot substitute for this review.
 
+## Isolate content on dcl.dev
+
+Keep dcl.dev content isolated. The required set includes local publications and content selected for migration. If the only blocker is serving items outside that set on demand from upstream, disable that read-through path in the proposed change. Return the route's normal missing result without fetching, importing or redirecting to the upstream item. In review, accept that result without requiring a full copy of the upstream catalog.
+
+Check what local content references. A world published only upstream may be absent. A missing scene file, permission or bundle needed by a world dcl-one serves still blocks removal. Preserve authorization and moderation. Check shared settings for effects on other readers and evaluate bootstrap, scheduled sync and other deployment profiles separately.
+
+Test a local item and an upstream-only item outside the migration set with cold caches and after restart. Verify the local item and its dependencies still work, the other item stays absent, and neither request triggers a call or queued fetch to the retired source. Report intentional gaps separately from failures of required content.
+
 ## Trace the dependency
 
 Consult the [Production APIs inventory](../../../../docs/development.md#production-apis-in-use). Search beyond the listed hosts. Trace each affected operation from the caller to its data source. Include constants, generated URLs, environment defaults and explicit overrides. For Catalyst, compare the binary defaults with `NODE_POSTURE` unset, the selected posture and the development settings in `tooling/dev.py`. Run `catalyst posture show <name>` to see the posture defaults defined in `services/catalyst/config/src/posture.rs`. Record the observed deployment separately, including any unknowns.
