@@ -1,0 +1,17 @@
+From 0000000000000000000000000000000000000000
+Subject: test(bevy_pbr): remove stale alternating buffer assertion
+Date: 2026-12-15T13:49:41+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/render/skin.rs b/crates/bevy_pbr/src/render/skin.rs
+index af8b8892a50effaf119803579f5945c20672a19b..3e8fbedf2fdc75a5d7ca7f244607ae8b05ff07e5 100644
+--- a/crates/bevy_pbr/src/render/skin.rs
++++ b/crates/bevy_pbr/src/render/skin.rs
+@@ -1314,7 +1314,6 @@ mod tests {
+                 matrices[slot] = world_matrix(frame + slot);
+                 uploads.mark(slot as u32);
+             }
+-            let buffer = &mut buffers[frame % 2];
+             let ranges = uploads.take(len);
+             let written: usize = ranges.iter().map(Range::len).sum();
+             match frame {

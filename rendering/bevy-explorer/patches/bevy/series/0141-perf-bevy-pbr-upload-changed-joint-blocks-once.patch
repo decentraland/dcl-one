@@ -1,0 +1,34 @@
+diff --git a/crates/bevy_pbr/src/render/skin.rs b/crates/bevy_pbr/src/render/skin.rs
+index fe71fba6c626d8d4440f57693cf4490dd6bb2bd5..af8b8892a50effaf119803579f5945c20672a19b 100644
+--- a/crates/bevy_pbr/src/render/skin.rs
++++ b/crates/bevy_pbr/src/render/skin.rs
+@@ -107,7 +107,8 @@ impl SkinByteOffset {
+ #[derive(Resource)]
+ pub struct SkinUniforms {
+     /// The CPU-side buffer that stores the joint matrices for skinned meshes in
+-    /// the current frame.
++    /// the current frame. In storage mode, writes to it must go through
++    /// [`StorageSkins`] so the corresponding GPU block is marked dirty.
+     pub current_staging_buffer: Vec<Mat4>,
+     /// The GPU-side buffer that stores the joint matrices for skinned meshes in
+     /// the current frame.
+@@ -426,18 +427,12 @@ const MATRICES_PER_BLOCK: usize = 4096 / size_of::<Mat4>();
+ const MAX_JOINT_WRITES: usize = 8;
+ type JointRanges = SmallVec<[Range<usize>; MAX_JOINT_WRITES]>;
+ 
++#[derive(Default)]
+ struct JointUploads {
+     // Storage mode has one joint input buffer; each dirty block is uploaded once.
+     dirty: Vec<bool>,
+ }
+ 
+-impl Default for JointUploads {
+-    fn default() -> Self {
+-        // Slot zero holds the identity even when every joint is dirty.
+-        Self { dirty: vec![true] }
+-    }
+-}
+-
+ impl JointUploads {
+     fn mark(&mut self, slot: u32) {
+         let block = slot as usize / MATRICES_PER_BLOCK;
