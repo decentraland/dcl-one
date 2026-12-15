@@ -329,7 +329,7 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     // Verify the stub records requests to an unavailable thumbnail route.
     let thumb_path = format!("/social/communities/{}/raw-thumbnail.png", ids[0]);
     let response = client
-        .request(Method::HEAD, &format!("{}{thumb_path}", cfg.source.base()))
+        .request(Method::HEAD, format!("{}{thumb_path}", cfg.source.base()))
         .send()
         .await
         .unwrap();
