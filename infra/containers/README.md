@@ -807,7 +807,7 @@ the [bundled PNGs](../../services/catalyst/social/src/notifications/assets/) eve
 
 | Images | Default base | Override |
 | --- | --- | --- |
-| Credits, referral and streaming icons | `PUBLIC_URL/notifications/assets` | `NOTIFICATIONS_CDN_URL` |
+| Referral and streaming icons | `PUBLIC_URL/notifications/assets` | `NOTIFICATIONS_CDN_URL` |
 | Credits grants and purchase receipts | `PUBLIC_URL/notifications/assets/email` | `SHOP_EMAIL_ASSETS_URL` |
 
 A blank override uses the default. A custom base must serve the corresponding files
