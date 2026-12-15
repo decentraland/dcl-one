@@ -28,7 +28,7 @@ code owner's review, use [engine-pr-ready](.claude/skills/engine-pr-ready/SKILL.
 For an issue-based review of service availability or recovery across replicas, use
 [service-reliability-reviewer](.claude/skills/service-reliability-reviewer/SKILL.md).
 
-To remove an upstream dependency or independently review a proposed removal, use
+To isolate `dcl-one` from upstream content or independently review a proposed removal, use
 [upstream-removal-specialist](services/catalyst/.claude/agents/upstream-removal-specialist.md).
 From the repository root, give a fresh agent session the linked instructions.
 Sessions started in `services/catalyst/` can use the registered
