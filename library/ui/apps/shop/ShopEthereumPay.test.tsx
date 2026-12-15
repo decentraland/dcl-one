@@ -297,6 +297,19 @@ describe('ShopEthereumReview', () => {
     expect(box).not.toHaveTextContent('120.01')
   })
 
+  it('should name the most the approve step lets the spender take when it authorizes more than the price', () => {
+    // A price set in USD: the approve step authorizes its cap, and the line says so beside the spender.
+    render(review({ approve: 125n * MANA }))
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace take up to 125 MANA (once).')
+    expect(box).toHaveTextContent('Price120 MANA')
+  })
+
+  it('should name the price in the approve step when it authorizes exactly the price', () => {
+    render(review({ approve: 120n * MANA }))
+    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Authorize MANA: lets the Marketplace take the 120 MANA (once).')
+  })
+
   it('should list the figures as terms and name their MANA for a screen reader', () => {
     render(review())
     expect(screen.getByText('Price').tagName).toBe('DT')
@@ -444,6 +457,36 @@ describe('ShopEthereumSend', () => {
     const send = screen.getByTestId('ethereum-send')
     expect(send).toHaveTextContent('Nothing was charged.')
     expect(send).not.toHaveTextContent('the fee is paid')
+  })
+
+  it.each([
+    ['sold', 'Someone else bought it first'],
+    ['listing-ended', 'The listing is no longer available'],
+    ['name-taken', 'Someone else registered this NAME first']
+  ] as const)('should say why it was stopped before anything was sent when the check found it %s', (cause, lead) => {
+    render(<ShopEthereumSend state={{ kind: 'failed', reason: 'rejected', cause, steps: [] }} onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent(`${lead}, so nothing was sent. Nothing was charged.`)
+  })
+
+  it('should say why the rest was stopped after a paid approval, without saying nothing was charged', () => {
+    render(
+      <ShopEthereumSend
+        state={{
+          kind: 'failed',
+          reason: 'rejected',
+          cause: 'sold',
+          steps: [
+            { step: 'approve', state: 'confirmed', fee: micro(800) },
+            { step: 'buy', state: 'waiting' }
+          ]
+        }}
+        onClose={noop}
+      />
+    )
+    const send = screen.getByTestId('ethereum-send')
+    expect(send).toHaveTextContent("Someone else bought it first, so the rest of your purchase wasn't sent.")
+    expect(send).not.toHaveTextContent('Nothing was charged')
+    expect(send).toHaveTextContent('The approval stays: a new try skips it.')
   })
 
   it('should not confirm the new fee twice while it is being sent', () => {

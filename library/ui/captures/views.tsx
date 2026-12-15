@@ -147,6 +147,24 @@ const SHOP_ETHEREUM: CaptureView[] = [
     )
   },
   {
+    id: 'shop/ethereum/review-usd-cap',
+    title: 'Review: a price set in USD, authorized up to its cap',
+    shows: ['Authorize MANA: lets the Marketplace take up to 14,000 MANA (once).'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={PRICE}
+        approve={14_000n * MANA}
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
     id: 'shop/ethereum/sending-first',
     title: 'Sending: the authorization is on its way',
     shows: ['Authorizing MANA: waiting for the network', 'Buying: not sent yet'],
@@ -310,6 +328,17 @@ const SHOP_ETHEREUM: CaptureView[] = [
             { step: 'buy', state: 'waiting' }
           ]
         }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/stopped-sold',
+    title: 'Stopped before sending: someone else bought it first',
+    shows: ['Someone else bought it first, so nothing was sent. Nothing was charged.'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'failed', reason: 'rejected', cause: 'sold', steps: [] }}
         onClose={noop}
       />
     )

@@ -33,6 +33,11 @@ export type ShopEthereumReviewProps = {
   spender: string
   /** MANA wei. */
   price: bigint
+  /**
+   * MANA wei the approve step lets `spender` take, when it differs from `price`: the most a price set in USD may come to.
+   * Missing or null, the approve step authorizes the price.
+   */
+  approve?: bigint | null
   /** ETH wei, every step together. */
   fee: { likely: bigint; max: bigint }
   steps: readonly ShopEthereumStep[]
@@ -47,18 +52,24 @@ export type ShopEthereumReviewProps = {
 
 const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register' } as const
 
-function stepText(step: ShopEthereumStep, { spender, price, kind: shown }: { spender: string; price: string; kind: string }): string {
+function stepText(
+  step: ShopEthereumStep,
+  { spender, price, cap, kind: shown }: { spender: string; price: string; cap: string | null; kind: string }
+): string {
   // "LAND" and "NAME" keep their capitals in a sentence; "Wearable" doesn't.
   const kind = shown === shown.toUpperCase() ? shown : shown.toLowerCase()
-  if (step === 'approve') return `Authorize MANA: lets ${spender} take the ${price} MANA (once).`
+  if (step === 'approve')
+    return cap === null ? `Authorize MANA: lets ${spender} take the ${price} MANA (once).` : `Authorize MANA: lets ${spender} take up to ${cap} MANA (once).`
   if (step === 'register') return `Register: the ${kind} comes to your account.`
   return `Buy: the ${kind} comes to your account.`
 }
 
 /** The last look at a purchase on Ethereum before it is sent. */
-export function ShopEthereumReview({ item, spender, price, fee, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
-  // Exact, as the purchase complete shows it: the amount the buyer authorizes is the amount they pay.
+export function ShopEthereumReview({ item, spender, price, approve, fee, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
+  // Exact, as the purchase complete shows it: the amount the buyer authorizes is the amount they pay, unless the approve
+  // step authorizes more (a price set in USD), which the step names.
   const shownPrice = formatMana(price as ManaWei, { group: true })
+  const cap = approve != null && approve !== price ? formatMana(approve as ManaWei, { group: true }) : null
   const priceUsd = formatUsdAbout(price, usd?.mana)
   const feeUsd = formatUsdAbout(fee.likely, usd?.eth)
   const final = steps.includes('register') ? 'register' : 'buy'
@@ -100,7 +111,7 @@ export function ShopEthereumReview({ item, spender, price, fee, steps, usd, onCo
         {several ? (
           <ol className={styles.steps}>
             {steps.map((step) => (
-              <li key={step}>{stepText(step, { spender, price: shownPrice, kind: item.kind })}</li>
+              <li key={step}>{stepText(step, { spender, price: shownPrice, cap, kind: item.kind })}</li>
             ))}
           </ol>
         ) : null}
