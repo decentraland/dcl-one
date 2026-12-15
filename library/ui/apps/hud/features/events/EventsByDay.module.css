@@ -1,5 +1,5 @@
 /* A day's events: a row with Back and the day's name at (20, 20), then the grid from 70 down,
-   358-wide cards 20 apart. */
+   358-wide cards 20 apart (the calendar's are narrower, to fit its columns). */
 .byDay {
   position: absolute;
   inset: 0;
@@ -12,10 +12,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 40px;
-}
-.back {
-  width: 40px;
   height: 40px;
 }
 .counter {
@@ -37,8 +33,9 @@
   mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.2) 0, var(--black) 40px, var(--black) calc(100% - 50px), transparent 100%);
 }
 .grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 358px);
+  align-items: start;
   gap: 20px;
   padding: 10px 30px 50px 20px;
 }
@@ -47,28 +44,4 @@
   align-items: center;
   justify-content: center;
   height: 100%;
-}
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 240px;
-  text-align: center;
-}
-.emptyTitle {
-  margin: 30px 0 0;
-  font-size: var(--type-20);
-  font-weight: 600;
-  line-height: 24px;
-}
-.emptyText {
-  margin: 10px 0 0;
-  font-size: var(--type-16);
-  line-height: 19px;
-}
-.nextDay {
-  width: 180px;
-  height: 46px;
-  margin-top: 31px;
-  font-size: var(--type-14);
 }

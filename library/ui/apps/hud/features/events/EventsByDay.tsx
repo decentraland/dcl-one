@@ -1,14 +1,11 @@
-// One day's events, in a grid of big cards.
+// One day's events, in a grid of the shared day cards.
 
 import type { EventData } from '@explorer-core/engine/protocol'
-import arrowLeftIcon from '../../assets/events/arrow-left.png'
-import emptyArt from '../../assets/events/empty-events-img.png'
-import { EventCardBig, EventCardSkeleton, friendsAtEvent } from './EventCard'
 import { dayLabel } from './eventFormat'
-import type { EventCardContext } from './EventsCalendar'
 import type { QueryStatus } from './eventsStore'
+import { CalendarEventCard, type EventCardContext } from './SharedEventCard'
 import styles from './EventsByDay.module.css'
-import { Button, EmptyState, MaskIcon } from '@dcl/one-ui'
+import { Button, EmptyState, EventCardSkeleton, GeneralCalendar, GeneralLeftArrow } from '@dcl/one-ui'
 
 const SKELETON_CARDS = 10
 
@@ -34,8 +31,8 @@ export function EventsByDay({
   return (
     <div className={styles.byDay}>
       <div className={styles.top}>
-        <Button appearance="hud" size="bare" radius="md" variant="scrim" className={styles.back} aria-label="Back to the calendar" onClick={onBack}>
-          <MaskIcon src={arrowLeftIcon} size={20} />
+        <Button variant="dark" size="md" iconOnly aria-label="Back to the calendar" onClick={onBack}>
+          <GeneralLeftArrow size={20} />
         </Button>
         <h2 className={styles.counter}>{loaded ? `${label} (${events.length})` : label}</h2>
       </div>
@@ -47,30 +44,22 @@ export function EventsByDay({
         ) : !loaded ? (
           <div className={styles.grid}>
             {Array.from({ length: SKELETON_CARDS }, (_, i) => (
-              <EventCardSkeleton key={i} wide />
+              <EventCardSkeleton key={i} />
             ))}
           </div>
         ) : events.length === 0 ? (
-          <div className={styles.empty}>
-            <img src={emptyArt} alt="" width={100} height={100} draggable={false} />
-            <p className={styles.emptyTitle}>No plans here yet</p>
-            <p className={styles.emptyText}>Skip ahead and see what’s coming up next.</p>
-            <Button appearance="hud" size="bare" radius="md" variant="primary" className={styles.nextDay} onClick={onNextDay}>
-              GO TO NEXT DAY
-            </Button>
-          </div>
+          <EmptyState
+            size="lg"
+            iconWash
+            icon={<GeneralCalendar size={48} />}
+            title="No plans here yet"
+            subtitle="Skip ahead and see what’s coming up next."
+            actions={[{ label: 'Go to next day', onClick: onNextDay }]}
+          />
         ) : (
           <div className={styles.grid}>
             {events.map((event) => (
-              <EventCardBig
-                key={event.id}
-                wide
-                event={event}
-                friends={friendsAtEvent(event, context.friends)}
-                community={event.community_id != null ? context.memberOf.find((c) => c.id === event.community_id) : undefined}
-                actions={context.actions}
-                onOpen={() => context.onOpen(event)}
-              />
+              <CalendarEventCard key={event.id} event={event} size="big" context={context} />
             ))}
           </div>
         )}

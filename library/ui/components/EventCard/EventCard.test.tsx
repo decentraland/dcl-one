@@ -1074,4 +1074,11 @@ describe('EventCardSkeleton', () => {
     const { container } = render(<EventCardSkeleton />)
     expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true')
   })
+
+  describe('when it is rendered', () => {
+    it('should be an article named by its title', () => {
+      render(<EventCard variant="small" title="Weekly poker" onOpen={() => undefined} />)
+      expect(screen.getByRole('article', { name: 'Weekly poker' })).toBeInTheDocument()
+    })
+  })
 })

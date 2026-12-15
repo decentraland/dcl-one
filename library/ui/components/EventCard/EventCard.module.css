@@ -610,7 +610,7 @@
     margin: var(--dcl-space-12) 0 var(--dcl-space-4);
   }
 
-  .day .actions > a:not(.action),
+  .day .actions > :is(a, button):not(.action),
   .day .labelled {
     flex: 1 1 0;
     min-width: 0;

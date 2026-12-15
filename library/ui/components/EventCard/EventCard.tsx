@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type {
   AnchorHTMLAttributes,
   ButtonHTMLAttributes,
@@ -213,11 +214,13 @@ function DetailCard(props: EventCardDetailProps) {
     reminderSurface = false
   } = props
   const Heading = `h${headingLevel}` as const
+  // the card is an article named by its title
+  const headingId = useId()
   const hasActions = actions !== undefined && actions !== null && actions !== false
   const faces = attendees?.people.length ? attendees : undefined
   const hasBadges = live || players !== undefined || faces !== undefined
   const heading = (
-    <Heading className={variant === 'small' ? styles.smallTitle : styles.title}>
+    <Heading id={headingId} className={variant === 'small' ? styles.smallTitle : styles.title}>
       <OpenTarget {...props} />
     </Heading>
   )
@@ -243,6 +246,7 @@ function DetailCard(props: EventCardDetailProps) {
   if (variant === 'small')
     return (
       <article
+        aria-labelledby={headingId}
         className={[
           styles.card,
           styles.small,
@@ -299,6 +303,7 @@ function DetailCard(props: EventCardDetailProps) {
   const liveAppearance = live || appearance === 'live'
   return (
     <article
+      aria-labelledby={headingId}
       className={[
         styles.card,
         styles[variant],
