@@ -489,8 +489,11 @@ mod tests {
                 crate::node_assets::DEFAULT_EVENT_IMAGE
             );
         }
+        assert_eq!(
+            default_image(&world, "https://events.example.org/"),
+            "https://events.example.org/images/event-default.jpg"
+        );
         for base in [
-            "https://events.example.org",
             "https://decentraland.org/Events",
             "https://events.decentraland.org.",
         ] {
