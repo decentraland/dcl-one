@@ -12,8 +12,8 @@ import {
   chargeForQuote,
   creditsFloor,
   manaForRemainder,
+  splitLeg,
   subCents,
-  wholeCreditsFloor,
   type ManaWei,
   type UsdCents,
 } from "../model/money";
@@ -21,73 +21,15 @@ import { offerQuote, type PurchaseOffer } from "../model/purchase";
 import {
   CREDIT_REASONS,
   hasWallet,
+  offersMana,
   type Eligibility,
-  type MissingFact,
-  type PaymentMethod,
-  type Quote,
-  type Reason,
   type Session,
-  type WalletGuidance,
 } from "../model/settlement";
+import type { Quote, WalletGuidance } from "../model/payment";
 import { identitySale, ruleFor } from "./rule";
+import type { Inconsistency, InconsistencyCode, MixedPayment, OptionState, PaymentOptionView, PaymentPresentation } from "./presentation";
 
-export type OptionState =
-  | { kind: "ready" }
-  /** Signed out: sign in (and buy credits as needed) to pay with credits. */
-  | { kind: "signInRequired" }
-  /** The balance does not cover the whole-credit charge: offer an explicit top-up. */
-  | { kind: "topUpRequired"; balance: UsdCents; required: UsdCents; short: UsdCents }
-  | { kind: "insufficientMana"; balance: ManaWei; required: ManaWei; short: ManaWei }
-  /** A MANA-only line for a session without a web3 wallet: the guidance says how to get one. */
-  | { kind: "walletRequired" }
-  /**
-   * The rule offers the method but the server cannot price it now, or (`withheld`) does not offer it at
-   * all, e.g. a credits kill switch: the option stays on screen, unavailable, with a retry; never a switch.
-   */
-  | { kind: "unavailable"; missing: MissingFact | null; withheld?: boolean };
-
-/**
- * Credits first, then MANA for the remainder: only ever inside the MANA option of an eligible line. `priceCents` is the
- * line's whole Credits quote, the price the credit is authorized against; `creditsCents` the part Credits pay.
- */
-export type MixedPayment = { priceCents: UsdCents; creditsCents: UsdCents; credits: number; manaWei: ManaWei };
-
-export type PaymentOptionView = {
-  method: PaymentMethod;
-  quote: Quote | null;
-  /** The whole-credit amount a credits quote is debited at. */
-  charge: UsdCents | null;
-  state: OptionState;
-  mixed: MixedPayment | null;
-};
-
-export type InconsistencyCode =
-  | "creditsOnRestricted"
-  | "creditsQuoteOnRestricted"
-  | "manaWithoutWallet"
-  | "serverNarrower"
-  | "defaultMismatch"
-  | "saleIdentityMismatch"
-  | "creditReasonOnRestricted"
-  | "reasonsMismatch"
-  | "guidanceMismatch"
-  | "missingQuote"
-  | "nonPositiveQuote"
-  | "nothingOffered";
-
-export type Inconsistency = { code: InconsistencyCode; asset: string; detail: string };
-
-export type PaymentPresentation = {
-  /** The main action: credits for an eligible primary line, MANA for a restricted one. */
-  primary: PaymentMethod;
-  /** In presentation order (credits first); empty when the server offered nothing presentable. */
-  options: PaymentOptionView[];
-  /** Wallet/network/funding guidance for a MANA-only line without a web3 wallet. */
-  guidance: WalletGuidance | null;
-  reasons: Reason[];
-  manaOnly: boolean;
-  inconsistencies: Inconsistency[];
-};
+export type { Inconsistency, InconsistencyCode, MixedPayment, OptionState, PaymentOptionView, PaymentPresentation } from "./presentation";
 
 // Tests of the split turn it on file-wide; nothing else may. Every render passes its own rollout (`PaymentContext.split`),
 // so no request or page can turn it on for another.
@@ -111,8 +53,17 @@ export type PaymentContext = {
   split?: boolean;
   /** The buyer's spendable credit balance, when known. */
   creditsBalance?: UsdCents | null;
-  /** The connected wallet's MANA on the settlement chain, when known. */
+  /**
+   * The buyer's MANA on the settlement chain: a web3 wallet's, or a web2 account's. On a credits-eligible line a web2
+   * account is shown MANA only while it holds some (`offersMana`): unknown (not read, unreadable, or not passed) shows it
+   * Credits only, as before.
+   */
   manaBalance?: ManaWei | null;
+  /**
+   * The check of a method already chosen (a cart's revalidation, a purchase's resolution): every method the rule offers,
+   * none hidden for a balance. The chain refuses a MANA payment the buyer can't cover; the dialog says so first.
+   */
+  everyMethod?: boolean;
   report?: (issue: Inconsistency) => void;
 };
 
@@ -145,14 +96,17 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
   if (identitySale(offer) !== offer.sale) {
     flag("saleIdentityMismatch", `a ${offer.sale} ${offer.kind} on a ${offer.asset.token.kind} id is judged as a resale`);
   }
-  const rule = ruleFor(offer, session);
+  // An offer with no MANA settlement (a MANA quote outage) names no call, so the route comes from the server's own
+  // guidance: none for a relayed route, and off Ethereum its gas flag is set only for the buyer's own transaction.
+  const relayedIfUnpriced = offer.eligibility.guidance ? !offer.eligibility.guidance.nativeGasRequired : true;
+  const rule = ruleFor(offer, session, relayedIfUnpriced);
   const server = offer.eligibility;
   const manaOnly = !rule.allowed.includes("credits");
   const primary = rule.default ?? "mana";
 
   if (manaOnly && server.allowed.includes("credits")) flag("creditsOnRestricted", "the server offered credits on a MANA-only line");
   if (!rule.allowed.includes("mana") && server.allowed.includes("mana")) {
-    flag("manaWithoutWallet", "the server offered MANA on an eligible line to a session without a web3 wallet");
+    flag("manaWithoutWallet", "the server offered MANA on an eligible line to a session that cannot pay it");
   }
   for (const method of rule.allowed) {
     if (!server.allowed.includes(method)) flag("serverNarrower", `the server does not offer ${method}, which the rule offers`);
@@ -168,7 +122,11 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
   if (!sameSet(serverReasons, rule.reasons)) {
     flag("reasonsMismatch", `server [${server.reasons.join(", ")}], rule [${rule.reasons.join(", ")}]`);
   }
-  const reasons = serverReasons.length > 0 ? serverReasons : rule.reasons;
+  // A credits-eligible line offers MANA second to whoever may pay it; a web2 account is shown it only while it holds MANA.
+  // A MANA-only line keeps MANA whoever the buyer is (its state says when a wallet is needed).
+  const manaShown = manaOnly || ctx.everyMethod === true || offersMana(session, ctx.manaBalance);
+  const served = serverReasons.length > 0 ? serverReasons : rule.reasons;
+  const reasons = manaShown ? served : served.filter((r) => r !== "manaSecond");
 
   let guidance: WalletGuidance | null = null;
   if (rule.guidance) {
@@ -186,6 +144,7 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
 
   const options: PaymentOptionView[] = [];
   for (const method of rule.allowed) {
+    if (method === "mana" && !manaShown) continue;
     const outage = offer.unavailable.find((u) => u.method === method);
     if (!server.allowed.includes(method)) {
       options.push({ method, quote: null, charge: null, state: { kind: "unavailable", missing: outage?.missing ?? null, withheld: true }, mixed: null });
@@ -203,18 +162,31 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
       options.push({ method, quote: null, charge: null, state: { kind: "unavailable", missing: null }, mixed: null });
       continue;
     }
-    options.push(optionView(quote, session, ctx));
+    // The rule's guidance names the wallet a session needs for this line's MANA; none means it can pay it here.
+    options.push(optionView(quote, session, ctx, rule.guidance === null));
   }
   if (options.length === 0) flag("nothingOffered", "no payment method is presentable for this line");
 
   const manaOption = options.find((o) => o.method === "mana");
   const creditsQuote = options.find((o) => o.method === "credits")?.quote;
   const splitOffered = ctx.split === true || splitForTests;
-  if (!manaOnly && splitOffered && offer.splittable === true && manaOption?.quote?.method === "mana" && creditsQuote?.method === "credits") {
+  // Credits and MANA together only from a web3 wallet: its run follows the wallet's account changes, which a web2 account's
+  // in-app signer doesn't report. A web2 account holding MANA pays MANA alone.
+  if (!manaOnly && splitOffered && hasWallet(session) && offer.splittable === true && manaOption?.quote?.method === "mana" && creditsQuote?.method === "credits") {
     manaOption.mixed = mixedPayment(creditsQuote.quoted, manaOption.quote.amount, ctx);
   }
 
   return { primary, options, guidance, reasons, manaOnly, inconsistencies };
+}
+
+/**
+ * The rule's choices as this buyer is shown them: on a credits-eligible line a web2 account that holds no MANA (or whose
+ * MANA isn't known) is not shown MANA (`offersMana`), as `presentPayment` hides it. For `presentUnpriced`.
+ */
+export function shownRule(rule: Eligibility, session: Session, manaBalance: ManaWei | null | undefined): Eligibility {
+  const manaOnly = !rule.allowed.includes("credits");
+  if (manaOnly || offersMana(session, manaBalance) || !rule.allowed.includes("mana")) return rule;
+  return { ...rule, allowed: rule.allowed.filter((m) => m !== "mana"), reasons: rule.reasons.filter((r) => r !== "manaSecond") };
 }
 
 /**
@@ -234,7 +206,11 @@ export function presentUnpriced(rule: Eligibility): PaymentPresentation {
   };
 }
 
-function optionView(quote: Quote, session: Session, ctx: PaymentContext): PaymentOptionView {
+/**
+ * One priced option. `payable`: whether the session may pay this line's MANA (`paysManaOn` on its settlement: a web3 wallet,
+ * or a web2 account on a gasless one), a MANA-only line's too; where it can't, the MANA option asks for a wallet.
+ */
+function optionView(quote: Quote, session: Session, ctx: PaymentContext, payable: boolean): PaymentOptionView {
   if (quote.method === "credits") {
     const charge = chargeForQuote(quote.quoted);
     let state: OptionState = { kind: "ready" };
@@ -245,7 +221,7 @@ function optionView(quote: Quote, session: Session, ctx: PaymentContext): Paymen
     return { method: "credits", quote, charge, state, mixed: null };
   }
   let state: OptionState = { kind: "ready" };
-  if (!hasWallet(session)) state = { kind: "walletRequired" };
+  if (!payable) state = { kind: "walletRequired" };
   else if (ctx.manaBalance != null && ctx.manaBalance < quote.amount) {
     state = {
       kind: "insufficientMana",
@@ -262,9 +238,8 @@ function optionView(quote: Quote, session: Session, ctx: PaymentContext): Paymen
  * MANA for the remainder, rounded up. Null when credits alone or MANA alone is the whole story.
  */
 function mixedPayment(priceCents: UsdCents, priceWei: ManaWei, ctx: PaymentContext): MixedPayment | null {
-  if (ctx.creditsBalance == null || ctx.creditsBalance <= 0) return null;
-  const leg = wholeCreditsFloor(ctx.creditsBalance);
-  if (leg <= 0 || leg >= priceCents) return null;
+  const leg = splitLeg(ctx.creditsBalance, priceCents);
+  if (leg === null) return null;
   const remainder = subCents(priceCents, leg);
   const manaWei = remainder === null ? null : manaForRemainder(remainder, priceCents, priceWei);
   if (manaWei === null) return null;

@@ -98,6 +98,11 @@ impl<'a> ContentHashView<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn is_content_hash_filename(hash: &str) -> bool {
+    ContentHashKind::try_from(hash).is_ok() && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 pub(crate) fn check_content_hash(hash: &str, bytes: &[u8]) -> Check {
     match ContentHashView::try_from(hash) {
         Ok(view) if view.matches(bytes) => Check::Matches,

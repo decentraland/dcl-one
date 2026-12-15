@@ -66,15 +66,6 @@ export const SERVICES: ServiceDef[] = [
     "gatewayDirect": null
   },
   {
-    "name": "storage",
-    "value": "http",
-    "scheme": "https",
-    "sub": "storage",
-    "path": "",
-    "gatewayVirtualHost": null,
-    "gatewayDirect": null
-  },
-  {
     "name": "ethereumRpc",
     "value": "websocket",
     "scheme": "wss",
@@ -127,6 +118,15 @@ export const SERVICES: ServiceDef[] = [
     "path": "",
     "gatewayVirtualHost": "api",
     "gatewayDirect": "api"
+  },
+  {
+    "name": "satelliteMaps",
+    "value": "http",
+    "scheme": "https",
+    "sub": "satellite-maps",
+    "path": "",
+    "gatewayVirtualHost": "satellite-maps",
+    "gatewayDirect": "satellite-maps"
   },
   {
     "name": "cameraReel",

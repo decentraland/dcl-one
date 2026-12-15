@@ -10,8 +10,8 @@ describe('InputField public contracts', () => {
         'dangerouslySetInnerHTML'
       )
       expectTypeOf<Exclude<InputExplorerNamesProps, { appearance: 'hud' }>>().not.toHaveProperty('children')
-      expectTypeOf<Exclude<InputExplorerNamesProps, { appearance: 'hud' }>>().not.toHaveProperty('labelHidden')
-      expectTypeOf<InputExplorerNamesProps>().not.toHaveProperty('labelHidden')
+      // Figma's input-white and textarea-white show their title, which `labelHidden` hides as the title boolean does.
+      expectTypeOf<Exclude<InputExplorerNamesProps, { appearance: 'hud' }>>().toHaveProperty('labelHidden')
       expectTypeOf<InputExplorerNamesProps>().not.toHaveProperty('dangerouslySetInnerHTML')
     })
   })
@@ -22,6 +22,13 @@ describe('InputField public contracts', () => {
       expectTypeOf<InputWebCreatorToolsProps>().not.toHaveProperty('dangerouslySetInnerHTML')
       expectTypeOf<InputWebCreatorToolsProps>().not.toHaveProperty('surface')
       expectTypeOf<InputWebCreatorToolsProps>().toHaveProperty('labelHidden')
+    })
+
+    it('should take text or elements as its label, never a missing one', () => {
+      expectTypeOf<'Email'>().toExtend<InputWebCreatorToolsProps['label']>()
+      expectTypeOf<undefined>().not.toExtend<InputWebCreatorToolsProps['label']>()
+      expectTypeOf<null>().not.toExtend<InputWebCreatorToolsProps['label']>()
+      expectTypeOf<false>().not.toExtend<InputWebCreatorToolsProps['label']>()
     })
   })
 })

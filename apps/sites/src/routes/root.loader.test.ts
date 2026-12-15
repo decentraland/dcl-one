@@ -5,12 +5,17 @@ import { markPublicResponse } from "@/core/lib/telemetry/session";
 
 import { loader } from "./root";
 
+const LAMBDAS = "http://127.0.0.1:5212/lambdas/";
+const nodeAbout = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/node-network.server", () => ({ nodeAbout }));
+beforeEach(() => nodeAbout.mockReset().mockResolvedValue({ networkId: 11155111, lambdasUrl: LAMBDAS }));
+
 afterEach(() => vi.unstubAllEnvs());
 
 const load = async () => {
   const context = new RouterContextProvider();
   markPublicResponse(context);
-  return loader({ request: new Request("https://example.test/"), params: {}, context } as never);
+  return loader({ request: new Request("http://localhost:5212/"), params: {}, context } as never);
 };
 
 it("hands the page the build revision the image sets", async () => {
@@ -31,6 +36,52 @@ it("hands the page the Pulse host the deployment sets", async () => {
 it("hands the page no Pulse host when the deployment sets none", async () => {
   vi.stubEnv("PUBLIC_PULSE_SERVER", "");
   expect((await load()).pulseServer).toBe("");
+});
+
+it("hands the page the Intercom workspace the deployment sets, for the Create pages' help chat", async () => {
+  vi.stubEnv("INTERCOM_APP_ID", "app-example123");
+  expect((await load()).intercomAppId).toBe("app-example123");
+});
+
+it("hands the page no Intercom workspace when the deployment turned the chat off", async () => {
+  vi.stubEnv("INTERCOM_APP_ID", "");
+  expect((await load()).intercomAppId).toBe("");
+});
+
+describe("when the root loader reads the node's network", () => {
+  const loadFrom = (url: string) => {
+    const context = new RouterContextProvider();
+    markPublicResponse(context);
+    return loader({ request: new Request(url), params: {}, context } as never);
+  };
+
+  it("should neither ask the node nor hand a network to a page on a Decentraland host", async () => {
+    expect((await loadFrom("https://decentraland.org/create")).nodeNetworkId).toBeUndefined();
+    expect(nodeAbout).not.toHaveBeenCalled();
+  });
+
+  it.each(["http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
+    "should hand a page on %s the node's lambdas address, its token metadata base, and no network",
+    async (url) => {
+      const data = await loadFrom(url);
+      expect(data.nodeNetworkId).toBeUndefined();
+      expect(data.nodeLambdasUrl).toBe(LAMBDAS);
+    },
+  );
+
+  it("should hand a local page no lambdas address while its node is down, so the page falls back to its own base", async () => {
+    nodeAbout.mockResolvedValue(undefined);
+    expect((await loadFrom("http://127.0.0.1:5212/create")).nodeLambdasUrl).toBeUndefined();
+  });
+
+  it.each([
+    "https://dcl.dev/create",
+    "https://dcl.live/",
+    "https://create.dcl.dev/",
+    "https://creators.example.test/create",
+  ])("should hand the page the network id of the node's about answer on %s", async (url) => {
+    expect((await loadFrom(url)).nodeNetworkId).toBe(11155111);
+  });
 });
 
 describe("when the shared locale is read for an Events request", () => {

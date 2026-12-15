@@ -313,6 +313,7 @@ mod gateway_tests {
         let direct = Gateway::parse("http://localhost:5222").unwrap();
         for external in [
             Service::Storage,
+            Service::Credits,
             Service::Reels,
             Service::AuthPage,
             Service::EthereumRpc,
@@ -332,6 +333,7 @@ mod gateway_tests {
             (Service::AuthApi, "auth-api"),
             (Service::SocialApi, "social-api"),
             (Service::MapApi, "api"),
+            (Service::SatelliteMaps, "satellite-maps"),
             (Service::Opensea, "opensea"),
             (Service::CameraReel, "camera-reel-service"),
             (Service::Events, "events"),

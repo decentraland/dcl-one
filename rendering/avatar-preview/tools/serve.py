@@ -34,10 +34,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.dist:
             self.send_header("Cache-Control", "no-cache")
         elif urlsplit(self.path).path.startswith(ASSETS):
-            # react-router-serve's /assets/
+            # the Sites server's /assets/
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         else:
-            # react-router-serve's default for every other client file
+            # the Sites server's rule for every other client file
             self.send_header("Cache-Control", "public, max-age=0")
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
         super().end_headers()

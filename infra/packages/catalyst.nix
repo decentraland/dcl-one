@@ -18,13 +18,15 @@ let
       (backend + /src)
       (root + /schemas)
       # Embedded by the events fallback-image route.
-      (root + /apps/ui3/public/assets/event-default.webp)
+      (root + /apps/sites/public/assets/event-default.webp)
       (root + /apps/dcl-scene-cli/Cargo.toml)
       (root + /apps/dcl-scene-cli/src/main.rs)
       # All that the build reads under library/, beside the crates. A change to any other library
       # file keeps this derivation, so the image job does not compile the backend again. A new
       # compile-time read of another library file fails this build: add its path here.
       (library + /vendor/rusty_enet)
+      # The vendored Basis Universal transcoder, which dcl-satellite-tiles links.
+      (library + /vendor/basisu)
       (library + /protocol/proto)
       (lib.fileset.fileFilter (file: file.hasExt "json") (library + /catalyst-api/openapi))
       (root + /.cargo/config.toml)

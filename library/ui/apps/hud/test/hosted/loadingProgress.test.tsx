@@ -31,6 +31,68 @@ describe('loading progress', () => {
     expect(steps.at(-1)).toBeLessThan(100)
   })
 
+  it('counts each step forward, even while the shown value holds', () => {
+    const p = createLoadingProgress()
+    p.next(input({ scene: scene(10) }))
+    // a bigger batch arrives after half the first: the shown value holds at its highest
+    const held = p.next(input({ scene: scene(5) }))
+    expect(p.next(input({ scene: scene(40) }))).toBe(held)
+    const before = p.advances()
+    expect(p.next(input({ scene: scene(30) }))).toBe(held)
+    expect(p.advances()).toBe(before + 1)
+  })
+
+  // Reported: the bar read 92 % from the first second to the end of the scene load. The player
+  // is ready from the lobby, and a reading taken before the scene showed held the bar above the
+  // whole model stage.
+  it('a player already spawned does not hold the bar above the models', () => {
+    const p = createLoadingProgress()
+    const before = p.next(input({ scene: scene(null, false), playerReady: true }))
+    const models = [20, 15, 10, 5, 0].map((n) => p.next(input({ scene: scene(n), playerReady: true })))
+    expect(before).toBeLessThan(10)
+    for (let i = 1; i < models.length; i++) expect(models[i]).toBeGreaterThan(models[i - 1])
+    expect(models.at(-1)).toBeLessThanOrEqual(80)
+    expect(p.next(input({ scene: scene(null, false), playerReady: true }))).toBe(92)
+  })
+
+  // A travel to a scene already loaded never shows it: the realm connect and the spawn still move
+  // the loading, so its no-progress limit restarts at each, and the bar stays below the models.
+  it('a loading whose scene never shows still moves', () => {
+    const p = createLoadingProgress()
+    const seen = [
+      input({ scene: scene(null, false), travelling: true }),
+      input({ scene: scene(null, false) }),
+      input({ scene: scene(null, false), playerReady: true })
+    ].map((s) => {
+      const before = p.advances()
+      const value = p.next(s)
+      return { value, moved: p.advances() > before }
+    })
+    expect(seen[1].moved && seen[2].moved).toBe(true)
+    for (let i = 1; i < seen.length; i++) expect(seen[i].value).toBeGreaterThan(seen[i - 1].value)
+    expect(seen.at(-1)!.value).toBeLessThan(10)
+  })
+
+  it('starts over when a new travel starts', () => {
+    const p = createLoadingProgress()
+    p.next(input({ scene: scene(0) }))
+    expect(p.next(input({ scene: scene(null, false), playerReady: true }))).toBe(92)
+    expect(p.next(input({ scene: scene(null, false), playerReady: true, travelling: true }))).toBeLessThan(10)
+    const models = [8, 4, 0].map((n) => p.next(input({ scene: scene(n), playerReady: true })))
+    for (let i = 1; i < models.length; i++) expect(models[i]).toBeGreaterThan(models[i - 1])
+  })
+
+  it('does not count a loading that is not moving, nor a new batch of models', () => {
+    const p = createLoadingProgress()
+    p.next(input({ scene: scene(10) }))
+    const start = p.advances()
+    p.next(input({ scene: scene(10) }))
+    p.next(input({ scene: scene(40) }))
+    expect(p.advances()).toBe(start)
+    p.next(input({ scene: scene(30) }))
+    expect(p.advances()).toBe(start + 1)
+  })
+
   it('starts over for the next loader', () => {
     const p = createLoadingProgress()
     p.next(input({ scene: scene(null, false), playerReady: true }))

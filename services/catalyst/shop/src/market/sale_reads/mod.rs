@@ -19,7 +19,7 @@ macro_rules! sales_query {
     };
     ($nets:expr, summary; $($path:literal),+) => {
         sales_query!(@query $nets, concat!(", requested_wallet AS (SELECT $7::text AS address)",
-            include_str!("wallet_assets.sql"),include_str!("summary_assets.sql")); $($path),+)
+            include_str!("wallet_assets.sql"),include_str!("v1_resale_items.sql"),include_str!("summary_assets.sql")); $($path),+)
     };
     ($nets:expr, scope $file:literal; $($path:literal),+) => {
         sales_query!(@query $nets, include_str!($file); $($path),+)
@@ -28,7 +28,13 @@ macro_rules! sales_query {
         sales_query!(@query $nets, ", scoped_assets AS NOT MATERIALIZED (SELECT * FROM shop.sale_asset)"; $($path),+)
     };
     (@query $nets:expr, $scope:expr; $($path:literal),+) => {
-        sqlx::query_as(concat!(include_str!("seller_evidence.sql"), $scope, include_str!("public_sales.sql"),$(include_str!($path)),+))
+        sales_query!(@tail $nets, $scope, concat!($(include_str!($path)),+))
+    };
+    (@tail $nets:expr, $scope:expr, $tail:expr) => {
+        sales_query!(@bind $nets,concat!(include_str!("seller_evidence.sql"), $scope, include_str!("public_sales.sql"), $tail))
+    };
+    (@bind $nets:expr,$sql:expr) => {
+        sqlx::query_as($sql)
             .bind($nets.iter().map(|n|n.db_name()).collect::<Vec<_>>())
             .bind(listings::mana_token(1)).bind(listings::mana_token(137))
             .bind(LAND_REGISTRY_MAINNET).bind(ESTATE_REGISTRY_MAINNET).bind(nft_index::DCL_REGISTRAR)
@@ -50,8 +56,7 @@ fn db_error(error: impl Into<anyhow::Error>) -> Response {
     }
     if error
         .downcast_ref::<sqlx::Error>()
-        .and_then(sqlx::Error::as_database_error)
-        .is_some_and(|e| e.code().as_deref() == Some("57014"))
+        .is_some_and(crate::db::read_scope::observe)
     {
         tracing::warn!("published marketplace sales query exceeded its statement timeout");
         return super::nft_reads::timed_out();
@@ -86,7 +91,7 @@ where
         // A cold request already holds a read transaction. Bound the number
         // that can wait for another request's cache fill as well as leaders.
         let _slot = read_slot(slots)?;
-        readers::memoized(state, ttl, key, || async {
+        readers::memoized_response(state, ttl, key, || async {
             let result = fetch.await?;
             deadline.ensure_fresh()?;
             serde_json::to_value(result).map_err(db_error)
@@ -232,31 +237,55 @@ pub(crate) fn enabled(state: &MarketplaceState) -> bool {
             == Some(crate::shared::network::ChainPair::Mainnet)
 }
 
+/// `503 sales-index` unless this node serves the mainnet sales index.
+pub(crate) fn require_enabled(state: &MarketplaceState) -> Result<(), Response> {
+    if enabled(state) {
+        Ok(())
+    } else {
+        Err(unavailable(
+            Source::SalesIndex,
+            "the mainnet sales index is disabled",
+        ))
+    }
+}
+
+/// The refusal of a read whose networks lack a valid, fresh publication.
+pub(crate) fn no_fresh_publication() -> Response {
+    unavailable(
+        Source::SalesIndex,
+        "the requested sales history has no fresh publication",
+    )
+}
+
 pub(crate) async fn snapshot(
     state: &MarketplaceState,
     network: Option<Network>,
+) -> Result<(sale_fold::SalesSnapshot, &'static [ChainNet]), Response> {
+    page_snapshot(state, network, false).await
+}
+
+async fn page_snapshot(
+    state: &MarketplaceState,
+    network: Option<Network>,
+    category: bool,
 ) -> Result<(sale_fold::SalesSnapshot, &'static [ChainNet]), Response> {
     let nets: &'static [ChainNet] = match network {
         Some(Network::Ethereum) => &[ChainNet::Ethereum],
         Some(Network::Matic) => &[ChainNet::Matic],
         None => &ChainNet::ALL,
     };
-    if !enabled(state) {
-        return Err(unavailable(
-            Source::SalesIndex,
-            "the mainnet sales index is disabled",
-        ));
-    }
+    require_enabled(state)?;
     let now = Utc::now();
-    let snap = sale_fold::snapshot(&state.pool, nets, now)
+    let snap = sale_fold::page_snapshot(&state.pool, nets, now, category)
         .await
-        .map_err(db_error)?
-        .ok_or_else(|| {
-            unavailable(
-                Source::SalesIndex,
-                "the requested sales history has no fresh publication",
-            )
-        })?;
+        .map_err(|error| {
+            if category && matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(db)) if db.code().as_deref()==Some("55P03")) {
+                unavailable(Source::SalesIndex, "sale category sources are locked for maintenance")
+            } else {
+                db_error(error)
+            }
+        })?
+        .ok_or_else(no_fresh_publication)?;
     Ok((snap, nets))
 }
 
@@ -289,6 +318,16 @@ impl MetadataProofs {
         }
         Ok(self.identities)
     }
+}
+
+// A wallet can be linked to an unresolved sale by either its item or its collection.
+async fn require_wallet_metadata(
+    snap: &mut sale_fold::SalesSnapshot,
+    nets: &[ChainNet],
+) -> Result<(), Response> {
+    require_metadata(snap, nets, "items", Source::ItemsMirror).await?;
+    require_metadata(snap, nets, "collections", Source::CollectionsMirror).await?;
+    Ok(())
 }
 
 pub(crate) async fn require_metadata(
@@ -512,58 +551,103 @@ pub(super) async fn list(
         }
     }
     let _slot = read_slot(&state.sales_pages_slots)?;
-    let (mut snap, nets) = snapshot(state, f.network).await?;
-    if f.categories
+    let (mut snap, nets) = page_snapshot(state, f.network, !f.categories.is_empty()).await?;
+    if f.seller.is_some() {
+        require_wallet_metadata(&mut snap, nets).await?;
+    } else if f
+        .categories
         .iter()
         .any(|c| matches!(c.as_str(), "wearable" | "emote"))
     {
         require_metadata(&mut snap, nets, "items", Source::ItemsMirror).await?;
+        if nets.contains(&ChainNet::Ethereum) && f.categories.iter().any(|c| c == "wearable") {
+            require_metadata(
+                &mut snap,
+                &[ChainNet::Ethereum],
+                "collections",
+                Source::CollectionsMirror,
+            )
+            .await?;
+        }
     }
     sale_page(&mut snap, nets, f, first, skip, false).await
+}
+
+#[derive(Default)]
+pub(super) struct ActivitySales {
+    pub bought: Vec<Sale>,
+    pub sold: Vec<Sale>,
+    pub partial: Option<&'static str>,
+}
+
+impl ActivitySales {
+    fn omitted(reason: &'static str) -> Self {
+        Self {
+            partial: Some(reason),
+            ..Self::default()
+        }
+    }
 }
 
 pub(super) async fn activity_sales(
     state: &MarketplaceState,
     address: &str,
     limit: i64,
-) -> (Vec<Sale>, Vec<Sale>) {
+) -> ActivitySales {
     if !enabled(state) {
-        return (Vec::new(), Vec::new());
+        return ActivitySales::omitted("disabled");
     }
     let Ok(_slot) = seller_slot(state).await else {
         tracing::warn!("activity omitted sales while seller sales queries were busy");
-        return (Vec::new(), Vec::new());
+        return ActivitySales::omitted("busy");
     };
     let (mut snap, nets) = match snapshot(state, None).await {
         Ok(snapshot) => snapshot,
         Err(response) => {
             tracing::debug!(status=%response.status(), "activity omitted sales without a usable publication");
-            return (Vec::new(), Vec::new());
+            return ActivitySales::omitted("snapshot");
         }
     };
+    // A SQL error on the buyer read aborts its transaction. A savepoint lets
+    // the seller read continue on the same publication.
+    if let Err(error) = sqlx::query("SAVEPOINT activity_buyer")
+        .execute(&mut *snap.transaction)
+        .await
+    {
+        tracing::warn!(%error, "activity could not start the buyer sales read");
+        return ActivitySales::omitted("read");
+    }
+    let mut result = ActivitySales::default();
     let bought = SaleFilters {
         buyer: Some(address.to_owned()),
         ..Default::default()
     };
+    match sale_page(&mut snap, nets, &bought, limit, 0, true).await {
+        Ok((rows, _)) => result.bought = rows,
+        Err(response) => {
+            tracing::warn!(status=%response.status(), "activity omitted buyer sales");
+            result.partial = Some("read");
+            if let Err(error) = sqlx::query("ROLLBACK TO SAVEPOINT activity_buyer")
+                .execute(&mut *snap.transaction)
+                .await
+            {
+                tracing::warn!(%error, "activity could not restore the sales snapshot");
+                return result;
+            }
+        }
+    }
     let sold = SaleFilters {
         seller: Some(address.to_owned()),
         ..Default::default()
     };
-    let mut legs = [Vec::new(), Vec::new()];
-    for (sales, filters) in legs.iter_mut().zip([bought, sold]) {
-        match sale_page(&mut snap, nets, &filters, limit, 0, true).await {
-            Ok((rows, _)) => *sales = rows,
-            Err(response) => {
-                tracing::warn!(
-                    status=%response.status(),
-                    buyer=filters.buyer.is_some(),
-                    "activity omitted a failed sales read"
-                );
-            }
+    match sale_page(&mut snap, nets, &sold, limit, 0, true).await {
+        Ok((rows, _)) => result.sold = rows,
+        Err(response) => {
+            tracing::warn!(status=%response.status(), "activity omitted seller sales");
+            result.partial = Some("read");
         }
     }
-    let [buyers, sellers] = legs;
-    (buyers, sellers)
+    result
 }
 
 async fn sale_page(
@@ -594,20 +678,61 @@ async fn sale_page(
         && f.max_price.is_none()
         && f.categories.is_empty()
         && f.sort_by != Some(SaleSortBy::MostExpensive);
-    let query = if f.seller.is_some() {
-        sales_query!(nets, wallet "$9"; "list.sql")
-    } else if recent_lane {
-        sales_query!(@query nets, include_str!("recent_assets.sql"); "list.sql")
-    } else {
-        sales_query!(nets, "list.sql")
-    };
+    // Buyer, seller and asset identifiers have selective ledger indexes. Start
+    // both the page and its count there, even when category keys are standing.
+    let selective = f.buyer.is_some()
+        || f.seller.is_some()
+        || f.contract_address.is_some()
+        || f.token_id.is_some()
+        || f.item_id.is_some();
     // A generic plan cannot distinguish a token lookup from a wide page
     // when the predicates are optional. Keep the index paths parameter-aware.
     sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
         .execute(&mut *snap.transaction)
         .await
         .map_err(db_error)?;
-    let (total, incomplete, rows): (i64, bool, Value) = query
+    let pending = if selective || f.categories.is_empty() {
+        None
+    } else {
+        Some(
+            super::category_jobs::pending(&mut snap.transaction, nets, &snap.published_through)
+                .await
+                .map_err(db_error)?
+                .ok_or_else(|| {
+                    unavailable(Source::SalesIndex, "the sale category index is catching up")
+                })?,
+        )
+    };
+    let has_changes = pending.as_ref().is_some_and(|keys| !keys.is_empty());
+    let query = if pending.is_some() && !has_changes {
+        // Keep catalogue history and Issue evidence out of the standing page's
+        // plan. Its keys already reflect those sources on this snapshot.
+        sales_query!(@bind nets,concat!(include_str!("seller_evidence.sql"),
+            ", saved AS NOT MATERIALIZED (SELECT k.* FROM shop.sale_category k ",include_str!("category_filters.sql"),
+            "), fresh AS (SELECT * FROM shop.sale_category WHERE false ",include_str!("category_page.sql"),include_str!("sale_page_json.sql")))
+    } else if has_changes {
+        sales_query!(@tail nets, ", pending_keys AS MATERIALIZED (SELECT * FROM unnest($24::text[],$25::bigint[],$26::integer[]) AS p(network,block_number,log_index)),
+            scoped_assets AS NOT MATERIALIZED (SELECT a.* FROM pending_keys p JOIN shop.sale_asset a USING(network,block_number,log_index))",
+            concat!(include_str!("v1_resale_items.sql"), include_str!("classified_categories.sql"),
+                ", saved AS NOT MATERIALIZED (SELECT k.* FROM shop.sale_category k ", include_str!("category_filters.sql"),
+                " AND (cardinality($24::text[])=0 OR NOT EXISTS (SELECT FROM pending_keys p
+                    WHERE (p.network,p.block_number,p.log_index)=(k.network,k.block_number,k.log_index)))
+                 ), fresh AS NOT MATERIALIZED (SELECT k.* FROM (SELECT network,block_number,log_index,ordinal,
+                    public_id,sale_category AS category,block_time,price FROM classified_categories) k ",
+                include_str!("category_filters.sql"), include_str!("category_page.sql"), include_str!("sale_page_json.sql")))
+    } else if f.seller.is_some() {
+        sales_query!(nets, wallet "$9"; "v1_resale_items.sql","list.sql","sale_page_json.sql")
+    } else if recent_lane {
+        sales_query!(@query nets, include_str!("recent_assets.sql"); "v1_resale_items.sql","list.sql","sale_page_json.sql")
+    } else {
+        sales_query!(
+            nets,
+            "v1_resale_items.sql",
+            "list.sql",
+            "sale_page_json.sql"
+        )
+    };
+    let query = query
         .bind(f.sale_type.map(|t| t.as_str()))
         .bind(&f.buyer)
         .bind(&f.seller)
@@ -627,14 +752,23 @@ async fn sale_page(
         .bind(skip)
         .bind(unfiltered)
         .bind(readers::count_cap(first, skip))
-        .bind(allow_partial)
+        .bind(allow_partial);
+    let query = if let Some(keys) = pending.filter(|keys| !keys.is_empty()) {
+        let networks: Vec<_> = keys.iter().map(|(net, _, _)| net.clone()).collect();
+        let blocks: Vec<_> = keys.iter().map(|(_, b, _)| *b).collect();
+        let logs: Vec<_> = keys.iter().map(|(_, _, l)| *l).collect();
+        query.bind(networks).bind(blocks).bind(logs)
+    } else {
+        query
+    };
+    let (total, incomplete, rows): (i64, bool, Value) = query
         .fetch_one(&mut *snap.transaction)
         .await
         .map_err(db_error)?;
     if incomplete {
         return Err(unavailable(
             Source::SalesIndex,
-            "the requested sales are missing asset or seller evidence",
+            "the requested sales are missing seller evidence",
         ));
     }
     ensure_fresh(snap.expires_at)?;
@@ -653,23 +787,12 @@ pub(super) async fn volume(
         key,
         snap.expires_at,
         async {
-            let (sales, volume, creators_earnings, dao_earnings, incomplete): (
-                i64,
-                String,
-                String,
-                String,
-                bool,
-            ) = sales_query!(nets, "volume.sql")
-                .bind(from_ms / 1000)
-                .fetch_one(&mut *snap.transaction)
-                .await
-                .map_err(db_error)?;
-            if incomplete {
-                return Err(unavailable(
-                    Source::SalesIndex,
-                    "the requested volume contains an unresolved payment split",
-                ));
-            }
+            let (sales, volume, creators_earnings, dao_earnings): (i64, String, String, String) =
+                sales_query!(nets, "volume.sql")
+                    .bind(from_ms / 1000)
+                    .fetch_one(&mut *snap.transaction)
+                    .await
+                    .map_err(db_error)?;
             Ok(super::rankings::VolumeData {
                 sales,
                 volume,

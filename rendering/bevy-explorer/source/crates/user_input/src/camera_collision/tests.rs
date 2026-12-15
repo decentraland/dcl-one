@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bevy::{
     asset::io::memory::{Dir, MemoryAssetReader},
-    gltf::{Gltf, GltfMesh},
+    gltf::{Gltf, GltfMesh, GltfNode},
     render::mesh::MeshTag,
 };
 use dcl_component::{proto_components::sdk::components::ColliderLayer, SceneEntityId};
@@ -480,6 +480,7 @@ fn tagging_app() -> (App, Entity) {
         .init_asset::<StandardMaterial>()
         .init_asset::<Gltf>()
         .init_asset::<GltfMesh>()
+        .init_asset::<GltfNode>()
         .add_event::<PlayerCollisionToggled>()
         .init_resource::<CameraCollision>()
         .init_resource::<RedrawnMeshes>()

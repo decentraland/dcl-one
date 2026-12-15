@@ -1,7 +1,7 @@
 // Design system — tokens (src/styles/tokens.css) + base primitives.
 // Rebuilt in TS + CSS Modules, design referencing eordano/dcl-react-ui.
 
-export { ArmedButton, ARM_MS } from './ArmedButton'
+export { ArmedButton, ARM_MS, useArmed } from './ArmedButton'
 export { IconButton } from './IconButton'
 export { ControlButton } from './ControlButton'
 export { ColorPicker } from './ColorPicker'
@@ -23,7 +23,7 @@ export { Dropdown, type DropdownProps } from './Dropdown'
 export { Tabs, type TabItem, type TabsProps } from './Tabs'
 export { PopupHost, openPopup, closeTopPopup, hasOpenPopup, subscribePopups, topPopupOrder, showDialog, showConfirm, resetPopups, type DialogAction, type DialogOptions, type ConfirmOptions, type PopupOptions } from './popups'
 export * from './Glyphs'
-export { rarityOf, rarityPanel, rarityTile } from './rarityArt'
+export { preloadRarityPanels, rarityOf, rarityPanel, rarityTile } from './rarityArt'
 export { Chip } from './Chip'
 export { Pager } from './Pager'
 export { OptionMenu, type OptionSection } from './OptionMenu'

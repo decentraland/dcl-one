@@ -942,9 +942,10 @@ pub async fn authorize_group(
     })?;
     // A Credits part is judged on the session the quote that offered it was:
     // the signed metadata's (`mana::quote::session_of`), so only a signed web3
-    // wallet may pay the rest in MANA and a web2 or unstated session is refused
-    // by the rule. A whole-price credit keeps the signed address as its
-    // session, as before, so clients that send no metadata keep working.
+    // wallet may pay the rest in MANA (`policy::mana_remainder_allowed`): a
+    // web2 or unstated session is refused, even one the rule lets pay MANA
+    // alone. A whole-price credit keeps the signed address as its session, as
+    // before, so clients that send no metadata keep working.
     let session = match leg {
         Some(_) => crate::mana::quote::session_of(Some(signer), metadata),
         None => Session::Web3 { wallet: buyer },
@@ -1165,7 +1166,7 @@ pub async fn authorize_group(
     };
     let reserved = match state
         .credits
-        .reserve_credit_group(&group, idempotency_key, request_digest)
+        .reserve_credit_group(&group, idempotency_key, request_digest, None)
         .await?
     {
         Ok(reserved) => reserved,
@@ -1323,7 +1324,7 @@ fn listed_marketplace(venue: ContractRef) -> bool {
         .is_some_and(|routes| routes.marketplaces.contains(&venue.contract.address()))
 }
 
-fn getrandom_32() -> Option<[u8; 32]> {
+pub(super) fn getrandom_32() -> Option<[u8; 32]> {
     let mut buf = [0u8; 32];
     getrandom::fill(&mut buf).ok()?;
     Some(buf)

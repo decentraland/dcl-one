@@ -75,12 +75,6 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD meshes); absent = `https://abgen-cdn.<base>`"
   },
   {
-    "name": "storage",
-    "kind": "string",
-    "delivery": "resolved",
-    "doc": "World storage; absent = `https://storage.<base>`. https only: an http instance is never signed for (the delegation claim must not go out in cleartext)"
-  },
-  {
     "name": "ethereumRpc",
     "kind": "string",
     "delivery": "resolved",
@@ -115,6 +109,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "resolved",
     "doc": "Map tile api, used by the HUD; absent = `https://api.<base>`"
+  },
+  {
+    "name": "satelliteMaps",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Genesis City satellite map; absent = `https://satellite-maps.<base>`"
   },
   {
     "name": "cameraReel",
@@ -207,10 +207,22 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Log the frame rate to the console"
   },
   {
+    "name": "computeThreads",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count. The server a web page runs has no compute workers and ignores it"
+  },
+  {
     "name": "portables",
     "kind": "string",
     "delivery": "launch",
-    "doc": "`;`-separated portable/startup scene sources; absent = `movecontroller.dcl.eth` (DEFAULT_PORTABLES)"
+    "doc": "`;`-separated portable/startup scene sources; absent = the movement scene the host ships (`bundledPortables`: the web pages and the desktop client), else `movecontroller.dcl.eth` (DEFAULT_PORTABLES: the headless binaries, the npm engine, a build without the export)"
+  },
+  {
+    "name": "bundledPortables",
+    "kind": "string",
+    "delivery": "host",
+    "doc": "The movement scene the build ships, run when `portables` is absent. The web pages pass it; the desktop client finds the export in `assets/movement-scene` itself, and this flag replaces what it finds. The headless binaries look for none"
   },
   {
     "name": "contentServer",
@@ -231,16 +243,22 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited"
   },
   {
-    "name": "computeThreads",
-    "kind": "number",
-    "delivery": "launch",
-    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count"
-  },
-  {
     "name": "autopilot",
     "kind": "flag",
     "delivery": "launch",
     "doc": "Benchmark run, unattended: sign in as the local guest (an account of its own, made once and kept with this install, so its address never changes; a stored account is never used or replaced), wait until in world, stand at spawn for 90 s of real time while the CSV records, then quit. With no CSV destination it quits on arriving in world (the warm-up). For decentraland/performance-testing; `common::autopilot` has the details"
+  },
+  {
+    "name": "autopilotWalkTo",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Benchmark walk-in (`autopilot` with a CSV): once measuring starts, walk from where the run arrived to the centre of this parcel at 6 m/s, then stand there; the scenes on the way load during play, with no loading screen. Without it the run stands at spawn"
+  },
+  {
+    "name": "autopilotAvatars",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Benchmark crowd (`autopilot` with a CSV): once measuring starts, spawn this many demo avatars (1 to 1024), the same looks every run, in a grid in front of where the player faces, with the Max Avatars cap lifted for the session, so every avatar in the realm is shown; the measured time includes building them"
   },
   {
     "name": "editor",
@@ -265,6 +283,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "host",
     "doc": "The landing page's Segment anonymous id, stamped on every analytics event so the warehouse joins this session to the web visit it came from"
+  },
+  {
+    "name": "referrer",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Inviter wallet (`0x` + 40 hex digits; anything else is ignored) from the launcher or web URL"
   },
   {
     "name": "ff",

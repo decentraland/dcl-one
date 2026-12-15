@@ -26,8 +26,7 @@
 //!   five minutes before it ([`super::onchain`]), as for a local deploy; item
 //!   ownership leaves out the items the reference never asks about (a v2
 //!   item on L1, a v1 item on L2, a third-party item whose NFT chain is not
-//!   a listed network) and the escrow lease overlay, which knows only the
-//!   leases active now, and counts a collection URN naming no item as owned
+//!   a listed network), and counts a collection URN naming no item as owned
 //!   (the reference skips URNs it cannot parse). Its item caps are wider than
 //!   a local deploy's and past them the entity is undecided, never refused
 //!   (the reference has no cap). A source unset or failing, or a node without
@@ -117,8 +116,7 @@ impl ExternalCalls for Synced<'_> {
 }
 
 /// Every access question goes to the chain at the entity timestamp, as for a
-/// local deploy; item ownership without the escrow lease overlay, which only
-/// knows the leases active now.
+/// local deploy.
 #[async_trait]
 impl BlockchainChecker for Synced<'_> {
     async fn check_land_access(
@@ -369,7 +367,11 @@ mod tests {
 
     /// A wearable file on `pointers` whose thumbnail is not among its content.
     fn wearable_file(pointers: &[&str], timestamp: i64) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({
+        serde_json::to_vec(&wearable_json(pointers, timestamp)).unwrap()
+    }
+
+    fn wearable_json(pointers: &[&str], timestamp: i64) -> serde_json::Value {
+        serde_json::json!({
             "version": "v3", "type": "wearable", "pointers": pointers,
             "timestamp": timestamp,
             "content": [{"file": "male/hat.glb", "hash": crate::auth::hash_bytes_v1(MODEL)}],
@@ -388,8 +390,7 @@ mod tests {
                     }]
                 }
             }
-        }))
-        .unwrap()
+        })
     }
 
     /// A signed wearable with no thumbnail on `pointers`, and the sources over
@@ -397,7 +398,18 @@ mod tests {
     async fn wearable(
         pointers: &[&str],
     ) -> (Vec<u8>, String, AuthChain, Sources, std::path::PathBuf) {
-        let bytes = wearable_file(pointers, 1_700_000_000_000);
+        signed(wearable_file(pointers, 1_700_000_000_000)).await
+    }
+
+    async fn wearable_with_vertex_colour_flag(
+        flag: serde_json::Value,
+    ) -> (Vec<u8>, String, AuthChain, Sources, std::path::PathBuf) {
+        let mut file = wearable_json(&[HAT_BY_NAME], 1_700_000_000_000);
+        file["metadata"]["data"]["useVertexColor"] = flag;
+        signed(serde_json::to_vec(&file).unwrap()).await
+    }
+
+    async fn signed(bytes: Vec<u8>) -> (Vec<u8>, String, AuthChain, Sources, std::path::PathBuf) {
         let id = crate::auth::hash_bytes_v1(&bytes);
         let chain = crate::sync_test_support::signed_chain(&id).await;
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-item").await;
@@ -406,7 +418,6 @@ mod tests {
             .await
             .unwrap();
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             None,
@@ -445,6 +456,62 @@ mod tests {
             "{local:?}"
         );
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    async fn local_errors(
+        bytes: Vec<u8>,
+        id: &str,
+        chain: &AuthChain,
+        sources: &Sources,
+    ) -> Vec<ValidationError> {
+        let entity = entity_parser::parse_entity_from_bytes(&bytes, id).unwrap();
+        let files = HashMap::from([(id.to_string(), bytes::Bytes::from(bytes).into())]);
+        super::super::validate(
+            &entity,
+            &files,
+            &super::super::Context {
+                sources,
+                auth_chain: chain,
+            },
+        )
+        .await
+        .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_vertex_colour_flag_that_is_no_boolean_is_refused_only_on_a_local_deploy() {
+        let (bytes, id, chain, sources, tmp) =
+            wearable_with_vertex_colour_flag(serde_json::json!("true")).await;
+        validate_synced(&sources, &bytes, &id, &chain, SyncedContent::Fetched, false)
+            .await
+            .expect("a synced wearable keeps the flag the reference accepted");
+
+        let local = local_errors(bytes, &id, &chain, &sources).await;
+        assert!(
+            matches!(&local[..], [ValidationError::Rejected(sentence), ValidationError::Rejected(reason)]
+                if sentence == "The metadata for this entity type (wearable) is not valid."
+                    && reason == "metadata.data.useVertexColor must be boolean"),
+            "{local:?}"
+        );
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn a_local_deploy_takes_a_boolean_or_null_vertex_colour_flag() {
+        for flag in [
+            serde_json::json!(true),
+            serde_json::json!(false),
+            serde_json::Value::Null,
+        ] {
+            let (bytes, id, chain, sources, tmp) = wearable_with_vertex_colour_flag(flag).await;
+            // The fixture has no thumbnail: the check after the metadata's is the one that fails.
+            let local = local_errors(bytes, &id, &chain, &sources).await;
+            assert!(
+                matches!(&local[..], [ValidationError::Rejected(m)] if m.starts_with("Couldn't find hash for thumbnail")),
+                "{local:?}"
+            );
+            let _ = std::fs::remove_dir_all(tmp);
+        }
     }
 
     #[tokio::test]
@@ -537,7 +604,6 @@ mod tests {
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-block").await;
         let asks = std::sync::Arc::new(AsksAt::default());
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             Some(asks.clone()),
@@ -618,7 +684,6 @@ mod tests {
     async fn a_synced_contract_wallet_accepted_at_latest_needs_no_l1_rpc() {
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-latest").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             Some(std::sync::Arc::new(SignsAtLatest)),
@@ -676,7 +741,6 @@ mod tests {
     async fn a_synced_contract_wallet_refused_at_latest_without_l1_is_undecided() {
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-no-l1").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             Some(std::sync::Arc::new(RefusesAtLatest)),
@@ -733,7 +797,6 @@ mod tests {
         let chain = fake_chain::serve(|q, _| panic!("unexpected question {q:?}")).await;
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-deadline").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             Some(std::sync::Arc::new(Stalled)),
@@ -863,7 +926,6 @@ mod tests {
 
         let (storage, tmp) = crate::sync_test_support::temp_storage("bench").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             None,
@@ -943,11 +1005,9 @@ mod tests {
             files: &files,
             auth_chain: &chain,
         };
-        // Neither check reads the database: without the escrow-lease opt-in
-        // the local check reads no lease either.
+        // Neither check reads the database.
         let (storage, tmp) = crate::sync_test_support::temp_storage("malformed-urn").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             None,
@@ -986,7 +1046,6 @@ mod tests {
         .await;
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-caps").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             None,
@@ -1024,7 +1083,6 @@ mod tests {
         let chain = fake_chain::serve(|q, _| panic!("unexpected question {q:?}")).await;
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-overflow").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             None,
@@ -1070,7 +1128,6 @@ mod tests {
         .await;
         let (storage, tmp) = crate::sync_test_support::temp_storage("synced-skips").await;
         let sources = Sources::new(
-            sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
             storage,
             crate::http::Outbound::for_tests(),
             None,
