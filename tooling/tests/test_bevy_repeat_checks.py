@@ -105,6 +105,19 @@ class RepeatChecksTest(unittest.TestCase):
             ('crates/d/src/lib.rs', 13, 'shader-text-test'),
         ])
 
+    def test_test_code_follows_modules_like_the_lock_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            commit(root, BASE)
+            write(root, {
+                SOURCE + 'crates/f/src/lib.rs': '#[cfg(test)]\nmod checks;\npub fn shipped() { let _ = include_str!("a.wgsl"); }\n',
+                SOURCE + 'crates/f/src/checks.rs': 'fn reads() { let _ = include_str!("a.wgsl"); }\n',
+            })
+            git(root, 'add', '.')
+            found = check.hits(root, check.added_lines(root, 'HEAD'))
+        self.assertEqual([(rel.removeprefix(SOURCE), line, name) for rel, line, name, _ in found], [
+            ('crates/f/src/checks.rs', 1, 'shader-text-test')])
+
     def test_added_lines_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

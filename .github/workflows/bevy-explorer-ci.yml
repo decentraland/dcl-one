@@ -10,6 +10,7 @@
       - tooling/dev-regressions*
       - tooling/bevy-ci.py
       - tooling/bevy-dead-code-check.py
+      - tooling/bevy-added-lines.py
       - tooling/bevy-lock-unwrap-check.py
       - tooling/bevy-repeat-checks.py
       - tooling/ci_paths.py
