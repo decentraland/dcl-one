@@ -100,6 +100,8 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   });
   // A refreshed list drops the failures of items it no longer holds (removed after all, or from elsewhere), so one that
   // comes back later shows no stale alert. A removal still running keeps its entry.
+  // A failure that lands after such a refresh (the removal still running when the list stopped holding the item) is
+  // reconciled the same way, so the effect also follows the removals.
   const fresh = items.isSuccess ? items.data : null;
   useEffect(() => {
     if (!fresh) return;
@@ -111,8 +113,17 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
       for (const key of gone) delete next[key];
       return next;
     });
-  }, [fresh]);
+  }, [fresh, removals]);
   if (items.isPending) return <ShopFavoritesGrid loading loadingLabel="Loading the list…" />;
+  // A list the node now refuses (private, deleted, or the session gone) hides what was read before, and its controls.
+  if (items.isError && items.error instanceof ListNotAvailableError)
+    return viewer ? (
+      <ShopFavoriteListState icon={notFound} title="This list is private or doesn't exist." subtitle="Try with another list." testId="shop-list-unavailable" />
+    ) : (
+      <div data-testid="shop-list-signin">
+        <MarketSignIn />
+      </div>
+    );
   // Only a list that never loaded is an error page: a refresh that fails keeps the grid, with a notice.
   if (items.isError && !items.data)
     return (

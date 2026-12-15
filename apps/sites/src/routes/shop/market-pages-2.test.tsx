@@ -5,11 +5,16 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { LISTS, list, MANA } from "@/features/shop/market/fixtures";
-import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
+import { DEFAULT_LIST_ID, fetchListPicks, getList } from "@shop/market/lib/favorites";
+import { fetchCatalogByIds } from "@shop/market/lib/catalog";
 import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
 import { fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
-import { mountShop } from "./market-test-harness";
+import { mountShop, testIdentity } from "./market-test-harness";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { RouterProvider } from "react-router";
 
 const catalogRow = (itemId: string, over: Record<string, unknown> = {}) => ({
   id: `${BOOK.collection}-${itemId}`,
@@ -492,6 +497,100 @@ describe("One list: a private list is never rendered to another account", () => 
     expect(await screen.findByRole("heading", { name: "Summer fits" })).toBeInTheDocument();
     await screen.findAllByTestId("shop-item-card");
     expect(screen.queryByTestId("shop-list-remove-failed")).toBeNull();
+  });
+
+  it("a failed removal's alert belongs to its viewer: another account signed in on the same page shows none", async () => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    // A shared list, so another account can read it too.
+    const shared = { ...privateList, isPrivate: false, userAddress: wallet.address };
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: shared } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: [{ itemId: item, createdAt: 1 }], total: 1 } } }) },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => ({ status: 503, body: { ok: false, error: "The service is unavailable." } }) },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    expect(await screen.findByTestId("shop-list-remove-failed")).toBeInTheDocument();
+    // The other account's header and items are already read and fresh, so the page draws them at once, with no loading
+    // screen in between that would remount the list on its own.
+    const other = "0x00000000000000000000000000000000000000c1";
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+    const read = await m.client.fetchQuery({ queryKey: ["favorite-list", "list-private", other], queryFn: () => getList(m.shop.client, "list-private", other) });
+    await m.client.fetchQuery({
+      queryKey: ["favorite-list-items", "list-private", other],
+      queryFn: async () => fetchCatalogByIds((await fetchListPicks(m.shop.client, read, other, { first: 100 })).results.map((p) => p.itemId), m.shop.client),
+    });
+    // The same page, client and router, with another account's session.
+    m.rerender(
+      <QueryClientProvider client={m.client}>
+        <ShopWalletProvider host={{ ...m.host, identity: testIdentity(other) }}>
+          <ShopManaHeldContext.Provider value={null}>
+            <RouterProvider router={m.router} />
+          </ShopManaHeldContext.Provider>
+        </ShopWalletProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull());
+    await screen.findAllByTestId("shop-item-card");
+    expect(screen.queryByTestId("shop-list-remove-failed")).toBeNull();
+  });
+
+  it.each([403, 404])("a list whose items read is refused (%i) hides what was read before and its removals", async (status) => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    let refused = false;
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }) },
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/[^/]+\/picks$/,
+          reply: () => (refused ? { status, body: { ok: false, error: "Not found." } } : { body: { ok: true, data: { results: [{ itemId: item, createdAt: 1 }], total: 1 } } }),
+        },
+        catalog,
+      ],
+    });
+    // The header stays as it was read; only the items are read again.
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+    await screen.findAllByTestId("shop-item-card");
+    refused = true;
+    await act(() => m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+    expect(await screen.findByTestId("shop-list-unavailable")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull();
+    expect(screen.queryByTestId("shop-list-refresh-failed")).toBeNull();
+  });
+
+  it.each([
+    ["the refresh drops the item before its removal fails", true],
+    ["its removal fails before the refresh drops it", false],
+  ])("a failed removal of an item a refresh no longer lists leaves no alert, also once it comes back: %s", async (_, refreshFirst) => {
+    const page = removableThree();
+    page.m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
+    await screen.findAllByTestId("shop-item-card");
+    page.press("Item 7");
+    const refresh = async () => {
+      page.elsewhere("7", false);
+      await act(() => page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+      await waitFor(() => expect(page.card("Item 7")).toBeUndefined());
+    };
+    if (refreshFirst) await refresh();
+    await page.answer("7", false);
+    if (!refreshFirst) await refresh();
+    expect(page.alerts()).toEqual([]);
+    page.elsewhere("7", true);
+    await act(() => page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+    await waitFor(() => expect(page.card("Item 7")).toBeDefined());
+    expect(page.alerts()).toEqual([]);
   });
 
   it("a second press while the removal runs sends nothing: one unpick, its button busy until it settles", async () => {

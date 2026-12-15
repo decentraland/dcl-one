@@ -141,7 +141,10 @@ async function ownList(client: ShopClient, listId: string, viewer: string): Prom
   }
 }
 
-/** A list's picks, fetched only after the list itself was authorized for the viewer. */
+/**
+ * A list's picks, fetched only after the list itself was authorized for the viewer. A list the node refuses now (it
+ * turned private, was deleted, or the session ended) is a ListNotAvailableError, as `getList`'s, never a failed read.
+ */
 export async function fetchListPicks(
   client: ShopClient,
   list: FavoriteList,
@@ -149,7 +152,14 @@ export async function fetchListPicks(
   opts: { first?: number; skip?: number } = {},
 ): Promise<{ results: ListPickItem[]; total: number }> {
   if (!canViewList(list, viewer)) throw new ListNotAvailableError(list.id);
-  const page = unwrap<Page<ListPickItem>>(await client.lists.picks(list.id, { limit: opts.first, offset: opts.skip }), "fetchListPicks");
+  let answer: Awaited<ReturnType<ShopClient["lists"]["picks"]>>;
+  try {
+    answer = await client.lists.picks(list.id, { limit: opts.first, offset: opts.skip });
+  } catch (e) {
+    if (isShopApiError(e) && (e.status === 401 || e.status === 403 || e.status === 404)) throw new ListNotAvailableError(list.id);
+    throw e;
+  }
+  const page = unwrap<Page<ListPickItem>>(answer, "fetchListPicks");
   return { results: page.results, total: page.total };
 }
 
