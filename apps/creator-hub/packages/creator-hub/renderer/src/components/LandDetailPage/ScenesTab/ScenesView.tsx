@@ -10,9 +10,10 @@ import type { SceneExportResult, SceneSource } from '/shared/types/scene-export'
 
 import { SelectCheckbox } from '../SelectCheckbox';
 import Button from '/@/atoms/Button';
+import { SearchField, SelectField } from '../../FiltersBar';
 import { ArrowDownIcon } from '../../Icons';
 import { EmptyState } from '../../ManagePage/EmptyState';
-import { SearchField, SelectField, SORT_OPTIONS } from '../../ManagePage/ViewBar';
+import { SORT_OPTIONS } from '../../ManagePage/ViewBar';
 import { DefaultModal } from '../../Modals/DefaultModal';
 import { UnpublishSceneModal, type UnpublishTarget } from '../../Modals/UnpublishSceneModal';
 import { SceneRow, type DownloadState, type RowMode } from './SceneRow';
