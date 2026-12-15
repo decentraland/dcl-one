@@ -7,6 +7,8 @@ export type PropTypes = {
   onCancel(): void;
   isNameAvailable(asset: Asset, newName: string): boolean;
   isImporting?: boolean;
+  /** The size of the tools a texture resize downloads first, when the host lacks them. */
+  textureToolsDownloadMb?: number;
 };
 
 export type AssetWithEmote = Asset & { isEmote?: boolean };

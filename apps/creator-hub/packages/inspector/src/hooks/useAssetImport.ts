@@ -15,7 +15,7 @@ import {
 } from '../components/ImportAsset/utils';
 import { isModelAsset } from '../components/ImportAsset/types';
 import type { Asset, ValidationError } from '../components/ImportAsset/types';
-import { resizeModelTextures } from '../components/ImportAsset/textures';
+import { getTextureTools, resizeModelTextures } from '../components/ImportAsset/textures';
 
 /**
  * The asset as it is imported: a model whose textures break the size constraints has them
@@ -58,6 +58,8 @@ export interface UseAssetImportReturn {
   areAssetsValid: boolean;
   /** Error message if import failed */
   importError: string | null;
+  /** The size of the tools a texture resize downloads first, when the host lacks them. */
+  textureToolsDownloadMb?: number;
   /** Start the import process with files */
   startImport: (files: File[]) => Promise<void>;
   /** Submit the import (called by Slider) */
@@ -86,6 +88,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [textureToolsDownloadMb, setTextureToolsDownloadMb] = useState<number>();
 
   const areAssetsValid = useMemo(() => assetsAreValid(pendingAssets), [pendingAssets]);
 
@@ -118,7 +121,19 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
       if (filesToProcess.length === 0) return;
 
-      const processedAssets = await processAssets(filesToProcess);
+      const [checkedAssets, textureTools] = await Promise.all([
+        processAssets(filesToProcess),
+        getTextureTools(),
+      ]);
+      // Without a host that resizes textures, none is announced and none is attempted.
+      const processedAssets = textureTools
+        ? checkedAssets
+        : checkedAssets.map(asset =>
+            isModelAsset(asset) ? { ...asset, textureIssues: [] } : asset,
+          );
+      setTextureToolsDownloadMb(
+        textureTools && !textureTools.installed ? textureTools.downloadSizeMb : undefined,
+      );
       const validatedAssets = validateFile
         ? await Promise.all(
             processedAssets.map(async asset =>
@@ -200,6 +215,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
     pendingAssets,
     areAssetsValid,
     importError,
+    textureToolsDownloadMb,
     startImport,
     submitImport,
     cancelImport,

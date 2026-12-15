@@ -26,6 +26,7 @@ import type {
   OptimizeResult,
   OptimizeScanResult,
   OptimizeToolsInfo,
+  TextureResizeRequest,
 } from './optimizer';
 import type { RecordingResult, RecordingStartResult, RecordingToolsStatus } from './recording';
 
@@ -252,6 +253,7 @@ export interface Ipc {
   'optimizer.revert': (path: string) => Promise<{ restored: number }>;
   'optimizer.tools': () => Promise<OptimizeToolsInfo>;
   'optimizer.installTools': (path: string) => Promise<OptimizeToolsInfo>;
+  'optimizer.resizeTextures': (textures: TextureResizeRequest[]) => Promise<Uint8Array[]>;
   'recording.start': (
     projectPath: string,
     projectTitle: string,

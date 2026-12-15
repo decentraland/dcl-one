@@ -1,13 +1,28 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BaseAsset, ModelAsset } from './types';
 import {
   findTextureIssues,
   fitTextureSide,
+  getTextureTools,
   readImageSize,
   resizeModelTextures,
-  type ResizeImage,
+  type ResizeTextures,
 } from './textures';
+
+const host = vi.hoisted(() => ({
+  client: undefined as unknown,
+  parentUrl: null as string | null,
+  create: (_origin: string) => {},
+}));
+
+vi.mock('../../lib/logic/config', () => ({
+  getConfig: () => ({ dataLayerRpcParentUrl: host.parentUrl }),
+}));
+vi.mock('../../lib/rpc/scene', () => ({
+  getSceneClient: () => host.client,
+  createIframeScene: (origin: string) => host.create(origin),
+}));
 
 /** A PNG as far as its header goes: the signature and the size, then filler up to `length`. */
 function png(width: number, height: number, length = 32): Uint8Array {
@@ -33,7 +48,7 @@ function jpeg(width: number, height: number): Uint8Array {
 type View = { buffer: number; byteOffset: number; byteLength: number };
 
 /** A `.glb` whose binary chunk is the given parts, one buffer view each, in order. */
-function glb(parts: Uint8Array[], images: number[]): Uint8Array {
+function glb(parts: Uint8Array[], images: number[], extra: object = {}): Uint8Array {
   const views: View[] = [];
   let offset = 0;
   for (const part of parts) {
@@ -47,6 +62,7 @@ function glb(parts: Uint8Array[], images: number[]): Uint8Array {
     buffers: [{ byteLength: bin.length }],
     bufferViews: views,
     images: images.map(view => ({ bufferView: view, mimeType: 'image/png' })),
+    ...extra,
   };
   let text = JSON.stringify(json);
   text += ' '.repeat((4 - (text.length % 4)) % 4);
@@ -198,9 +214,14 @@ describe('findTextureIssues', () => {
 
 describe('resizeModelTextures', () => {
   // The resized texture is a PNG of the asked size, of a length that makes what follows move.
-  const resize = vi.fn<ResizeImage>(async (_bytes, _mimeType, width, height) =>
-    png(width, height, 27),
+  const resize = vi.fn<ResizeTextures>(async textures =>
+    textures.map(({ width, height }) => png(width, height, 27)),
   );
+  const asked = () => resize.mock.calls.flatMap(([textures]) => textures);
+
+  beforeEach(() => {
+    resize.mockClear();
+  });
 
   describe('when a .glb stores a texture that breaks the limits before its other data', () => {
     const mesh = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
@@ -212,13 +233,14 @@ describe('resizeModelTextures', () => {
       return readGlb(await bytesOf(result.blob));
     };
 
-    it('should ask for the texture at its fitting size, in its format', async () => {
-      resize.mockClear();
-
+    it('should ask for that texture alone, at its fitting size', async () => {
       await resized();
 
       expect(resize).toHaveBeenCalledTimes(1);
-      expect(resize).toHaveBeenCalledWith(expect.any(Uint8Array), 'image/png', 1024, 1024);
+      expect(asked()).toEqual([
+        { data: expect.any(Uint8Array), width: 1024, height: 1024, alpha: 'data' },
+      ]);
+      expect(readImageSize(asked()[0].data)).toMatchObject({ width: 2048, height: 1000 });
     });
 
     it('should store the resized texture in its place', async () => {
@@ -276,13 +298,90 @@ describe('resizeModelTextures', () => {
     });
   });
 
+  describe('when a .glb stores two textures that break the limits', () => {
+    it('should ask for both in one call', async () => {
+      const source = model(glb([png(2048, 2048), png(1500, 1500)], [0, 1]), 'rock.glb');
+
+      await resizeModelTextures(source, resize);
+
+      expect(resize).toHaveBeenCalledTimes(1);
+      expect(asked()).toHaveLength(2);
+    });
+  });
+
   describe('when every texture of a .glb fits', () => {
-    it('should hand the same file back', async () => {
+    it('should hand the same file back without asking for a resize', async () => {
       const source = model(glb([png(512, 512)], [0]), 'rock.glb');
 
       const result = await resizeModelTextures(source, resize);
 
       expect(result.blob).toBe(source.blob);
+      expect(resize).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the resize answers for fewer textures than it was asked', () => {
+    it('should fail, so the model is not written with a texture missing', async () => {
+      const source = model(glb([png(2048, 2048), png(1500, 1500)], [0, 1]), 'rock.glb');
+
+      await expect(resizeModelTextures(source, async () => [png(1024, 1024)])).rejects.toThrow();
+    });
+  });
+
+  // Alpha weighs the colour in a resize only where it is how much of the pixel shows.
+  describe('when a texture is the base colour of a material', () => {
+    const material = (alphaMode?: string) => ({
+      textures: [{ source: 0 }],
+      materials: [{ alphaMode, pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    });
+    const alphaAskedFor = async (extra: object) => {
+      await resizeModelTextures(model(glb([png(2048, 2048)], [0], extra), 'rock.glb'), resize);
+      return asked()[0].alpha;
+    };
+
+    it('should have its alpha taken as coverage when the material blends', async () => {
+      await expect(alphaAskedFor(material('BLEND'))).resolves.toBe('coverage');
+    });
+
+    it('should have its alpha taken as coverage when the material is masked', async () => {
+      await expect(alphaAskedFor(material('MASK'))).resolves.toBe('coverage');
+    });
+
+    it('should have its alpha taken as data when the material is opaque', async () => {
+      await expect(alphaAskedFor(material('OPAQUE'))).resolves.toBe('data');
+      await expect(alphaAskedFor(material())).resolves.toBe('data');
+    });
+  });
+
+  describe('when a texture is the normal map of a blended material', () => {
+    it('should have its alpha taken as data', async () => {
+      const extra = {
+        textures: [{ source: 0 }],
+        materials: [{ alphaMode: 'BLEND', normalTexture: { index: 0 } }],
+      };
+
+      await resizeModelTextures(model(glb([png(2048, 2048)], [0], extra), 'rock.glb'), resize);
+
+      expect(asked()[0].alpha).toBe('data');
+    });
+  });
+
+  describe('when a .gltf names an image file as the base colour of a blended material', () => {
+    it('should have its alpha taken as coverage', async () => {
+      const json = {
+        images: [{ uri: 'Leaf Atlas.png' }],
+        textures: [{ source: 0 }],
+        materials: [
+          { alphaMode: 'BLEND', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } },
+        ],
+      };
+      const source = model(new TextEncoder().encode(JSON.stringify(json)), 'tree.gltf', [
+        asset(png(2048, 2048), 'Leaf Atlas.png'),
+      ]);
+
+      await resizeModelTextures(source, resize);
+
+      expect(asked()[0].alpha).toBe('coverage');
     });
   });
 
@@ -303,6 +402,90 @@ describe('resizeModelTextures', () => {
         height: 256,
       });
       expect(result.images[1].blob).toBe(bark.blob);
+    });
+  });
+});
+
+describe('getTextureTools', () => {
+  afterEach(() => {
+    host.client = undefined;
+    vi.useRealTimers();
+  });
+
+  describe('when no host is connected', () => {
+    it('should have no tools to offer', async () => {
+      await expect(getTextureTools()).resolves.toBeUndefined();
+    });
+  });
+
+  describe('when the inspector runs in a host whose client is not set up yet', () => {
+    afterEach(() => {
+      host.parentUrl = null;
+      host.create = () => {};
+    });
+
+    it('should set the client up and ask it', async () => {
+      host.parentUrl = 'http://localhost:5173';
+      host.create = origin => {
+        host.client = {
+          getTextureTools: async () => ({ installed: true, downloadSizeMb: 20, origin }),
+        };
+      };
+
+      await expect(getTextureTools()).resolves.toEqual({
+        installed: true,
+        downloadSizeMb: 20,
+        origin: 'http://localhost:5173',
+      });
+    });
+  });
+
+  describe('when the host answers', () => {
+    it('should hand its answer back', async () => {
+      host.client = { getTextureTools: async () => ({ installed: false, downloadSizeMb: 20 }) };
+
+      await expect(getTextureTools()).resolves.toEqual({ installed: false, downloadSizeMb: 20 });
+    });
+  });
+
+  describe('when the host does not know the request', () => {
+    it('should have no tools to offer', async () => {
+      host.client = { getTextureTools: () => Promise.reject(new Error('unknown method')) };
+
+      await expect(getTextureTools()).resolves.toBeUndefined();
+    });
+  });
+
+  describe('when the first request is lost', () => {
+    it('should ask again and hand back the answer', async () => {
+      vi.useFakeTimers();
+      const ask = vi
+        .fn()
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockResolvedValue({ installed: true, downloadSizeMb: 20 });
+      host.client = { getTextureTools: ask };
+
+      const tools = getTextureTools();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(tools).resolves.toEqual({ installed: true, downloadSizeMb: 20 });
+      expect(ask).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('when the host never answers', () => {
+    it('should stop asking after 5 seconds', async () => {
+      vi.useFakeTimers();
+      const ask = vi.fn(() => new Promise(() => {}));
+      host.client = { getTextureTools: ask };
+
+      const tools = getTextureTools();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await expect(tools).resolves.toBeUndefined();
+      expect(ask).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ask).toHaveBeenCalledTimes(5);
     });
   });
 });

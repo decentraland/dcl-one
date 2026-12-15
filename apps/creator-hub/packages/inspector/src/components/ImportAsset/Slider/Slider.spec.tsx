@@ -40,13 +40,14 @@ describe('Slider', () => {
   let onSubmit: Mock;
   let onCancel: Mock;
 
-  const slider = (assets: Asset[], isImporting = false) => (
+  const slider = (assets: Asset[], isImporting = false, textureToolsDownloadMb?: number) => (
     <Slider
       assets={assets}
       onSubmit={onSubmit}
       onCancel={onCancel}
       isNameAvailable={() => true}
       isImporting={isImporting}
+      textureToolsDownloadMb={textureToolsDownloadMb}
     />
   );
 
@@ -254,6 +255,15 @@ describe('Slider', () => {
       await renderSlider([oversized(0, 2), model(1), oversized(2, 1)]);
 
       expect(screen.getByText(/^3 textures of 2 models will be resized on import/)).toBeTruthy();
+    });
+
+    it('should say that the import downloads the tools first when the host lacks them', async () => {
+      render(slider([oversized(0, 1)], false, 20));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(
+        screen.getByText(/The import first downloads the optimizer tools \(about 20 MB\)\.$/),
+      ).toBeTruthy();
     });
 
     it('should hand the model to the import with the textures it named', async () => {

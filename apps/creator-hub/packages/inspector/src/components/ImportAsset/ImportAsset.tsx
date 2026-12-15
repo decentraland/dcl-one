@@ -388,6 +388,7 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
     pendingAssets,
     areAssetsValid,
     importError,
+    textureToolsDownloadMb,
     startImport,
     submitImport,
     cancelImport,
@@ -431,6 +432,7 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
             onCancel={cancelImport}
             isNameAvailable={isNameAvailable}
             isImporting={isImporting}
+            textureToolsDownloadMb={textureToolsDownloadMb}
           />
         ) : (
           <Error

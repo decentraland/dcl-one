@@ -26,7 +26,7 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
  * What the import will do to the textures that break the size constraints, or nothing to say.
  * Shown beside the import button: importing is how the user agrees to it.
  */
-export function textureResizeNotice(assets: Asset[]): string | undefined {
+export function textureResizeNotice(assets: Asset[], downloadMb?: number): string | undefined {
   const models = assets.filter($ => isModelAsset($) && !!$.textureIssues?.length);
   if (!models.length) return undefined;
   const textures = models.reduce(
@@ -34,9 +34,12 @@ export function textureResizeNotice(assets: Asset[]): string | undefined {
     0,
   );
   const where = assets.length === 1 ? 'this model' : plural(models.length, 'model');
+  const download = downloadMb
+    ? ` The import first downloads the optimizer tools (about ${downloadMb} MB).`
+    : '';
   return (
     `${plural(textures, 'texture')} of ${where} will be resized on import: each side of a ` +
-    `texture must be a power of two, ${MAX_TEXTURE_SIZE} px at most.`
+    `texture must be a power of two, ${MAX_TEXTURE_SIZE} px at most.${download}`
   );
 }
 
@@ -51,6 +54,7 @@ export function Slider({
   onCancel,
   isNameAvailable,
   isImporting = false,
+  textureToolsDownloadMb,
 }: PropTypes) {
   const {
     assets: uploadedAssets,
@@ -155,7 +159,10 @@ export function Slider({
     [setUploadedAssets],
   );
 
-  const resizeNotice = useMemo(() => textureResizeNotice(uploadedAssets), [uploadedAssets]);
+  const resizeNotice = useMemo(
+    () => textureResizeNotice(uploadedAssets, textureToolsDownloadMb),
+    [uploadedAssets, textureToolsDownloadMb],
+  );
 
   const manyAssets = uploadedAssets.length > 1;
   const importText = `Import${manyAssets ? ` all (${uploadedAssets.length})` : ''}`;

@@ -4,9 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { importAsset } from '../redux/data-layer';
 import type { ModelAsset } from '../components/ImportAsset/types';
 import type * as Textures from '../components/ImportAsset/textures';
+import type * as Utils from '../components/ImportAsset/utils';
 import { useAssetImport } from './useAssetImport';
 
-const mocks = vi.hoisted(() => ({ dispatch: vi.fn(), resizeModelTextures: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  dispatch: vi.fn(),
+  resizeModelTextures: vi.fn(),
+  getTextureTools: vi.fn(),
+  processAssets: vi.fn(),
+}));
 
 vi.mock('../redux/hooks', () => ({
   useAppDispatch: () => mocks.dispatch,
@@ -15,7 +21,13 @@ vi.mock('../redux/hooks', () => ({
 vi.mock('../components/ImportAsset/textures', async importOriginal => ({
   ...(await importOriginal<typeof Textures>()),
   resizeModelTextures: mocks.resizeModelTextures,
+  getTextureTools: mocks.getTextureTools,
 }));
+vi.mock('../components/ImportAsset/utils', async importOriginal => {
+  const actual = await importOriginal<typeof Utils>();
+  mocks.processAssets.mockImplementation(actual.processAssets);
+  return { ...actual, processAssets: mocks.processAssets };
+});
 
 const pngFile = () => new File([new Uint8Array([1, 2, 3])], 'thumbnail.png', { type: 'image/png' });
 
@@ -136,6 +148,54 @@ describe('useAssetImport', () => {
         expect(mocks.resizeModelTextures).not.toHaveBeenCalled();
         expect([...importedContent().get('rock.glb')!]).toEqual([1, 2, 3]);
       });
+    });
+  });
+
+  describe('when a dropped model has textures that break the size constraints', () => {
+    const oversized: ModelAsset = {
+      blob: new File([], 'rock.glb'),
+      name: 'rock',
+      extension: 'glb',
+      gltf: {} as ModelAsset['gltf'],
+      buffers: [],
+      images: [],
+      textureIssues: [
+        { name: 'image 0', width: 2048, height: 2048, fitWidth: 1024, fitHeight: 1024 },
+      ],
+    };
+
+    const start = async () => {
+      mocks.processAssets.mockResolvedValueOnce([oversized]);
+      const { result } = renderHook(() => useAssetImport());
+      await act(async () => {
+        await result.current.startImport([oversized.blob]);
+      });
+      return result.current;
+    };
+
+    it('should keep them to announce when the host has the tools to resize them', async () => {
+      mocks.getTextureTools.mockResolvedValue({ installed: true, downloadSizeMb: 20 });
+
+      const { pendingAssets, textureToolsDownloadMb } = await start();
+
+      expect((pendingAssets[0] as ModelAsset).textureIssues).toHaveLength(1);
+      expect(textureToolsDownloadMb).toBeUndefined();
+    });
+
+    it('should say how much the host downloads first when it lacks the tools', async () => {
+      mocks.getTextureTools.mockResolvedValue({ installed: false, downloadSizeMb: 20 });
+
+      const { textureToolsDownloadMb } = await start();
+
+      expect(textureToolsDownloadMb).toBe(20);
+    });
+
+    it('should announce none when no host can resize them', async () => {
+      mocks.getTextureTools.mockResolvedValue(undefined);
+
+      const { pendingAssets } = await start();
+
+      expect((pendingAssets[0] as ModelAsset).textureIssues).toEqual([]);
     });
   });
 });

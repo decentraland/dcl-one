@@ -1,9 +1,17 @@
+import { getConfig } from '../../lib/logic/config';
+import { createIframeScene, getSceneClient } from '../../lib/rpc/scene';
+import type { TextureAlpha, TextureResizeRequest, TextureTools } from '../../lib/rpc/scene/client';
 import type { BaseAsset, ModelAsset, TextureIssue } from './types';
 
 /**
  * The texture size constraints of a scene: each side of a texture is a power of two, 1024 px at
  * most. The import dialog names the textures of a model that break them (`findTextureIssues`), and
  * the import resizes them once the user confirms it (`resizeModelTextures`).
+ *
+ * The pixels are resized by the host, with the toolchain of its Optimize tool (`resizeOnHost`):
+ * the browser's canvas stores colour multiplied by alpha, which loses the colour of pixels whose
+ * alpha is low. This file finds the textures, says what each one's alpha means and puts the
+ * resized bytes back where the originals were, leaving the rest of the model byte for byte.
  *
  * Covered: PNG and JPEG textures stored inside a `.glb`, and the image files a model names beside
  * it. Left as they are: textures in another format, a `.gltf`'s textures written as data URIs or
@@ -14,13 +22,8 @@ export const MAX_TEXTURE_SIZE = 1024;
 type ImageFormat = 'image/png' | 'image/jpeg';
 type ImageSize = { width: number; height: number; mimeType: ImageFormat };
 
-/** Draws an image again at another size, in the format it has. */
-export type ResizeImage = (
-  bytes: Uint8Array,
-  mimeType: ImageFormat,
-  width: number,
-  height: number,
-) => Promise<Uint8Array>;
+/** Resizes each texture to the size asked for, in the format it has, in the order given. */
+export type ResizeTextures = (textures: TextureResizeRequest[]) => Promise<Uint8Array[]>;
 
 /** The side a texture's side becomes: the nearest power of two, `MAX_TEXTURE_SIZE` at most. */
 export function fitTextureSide(side: number): number {
@@ -78,11 +81,44 @@ const GLB_MAGIC = 0x46546c67;
 const JSON_CHUNK = 0x4e4f534a;
 const BIN_CHUNK = 0x004e4942;
 
+type TextureRef = { index?: number };
+
 type GltfJson = {
   buffers?: { uri?: string; byteLength: number }[];
   bufferViews?: { buffer: number; byteOffset?: number; byteLength: number }[];
   images?: { name?: string; uri?: string; bufferView?: number; mimeType?: string }[];
+  textures?: { source?: number; extensions?: Record<string, { source?: number } | undefined> }[];
+  materials?: {
+    alphaMode?: string;
+    pbrMetallicRoughness?: { baseColorTexture?: TextureRef };
+    extensions?: { KHR_materials_pbrSpecularGlossiness?: { diffuseTexture?: TextureRef } };
+  }[];
 };
+
+/**
+ * What the alpha channel of an image is to the model. It is how much of each pixel shows only
+ * where a blended or masked material uses the image as its base colour; anywhere else (an opaque
+ * material, a normal or roughness map) the renderer ignores alpha or reads it as data, so its
+ * value must not change the colour beside it.
+ */
+function alphaOf(json: GltfJson, image: number): TextureAlpha {
+  const textures = new Set<number>();
+  (json.textures ?? []).forEach((texture, index) => {
+    const sources = [
+      texture.source,
+      ...Object.values(texture.extensions ?? {}).map($ => $?.source),
+    ];
+    if (sources.includes(image)) textures.add(index);
+  });
+  const covers = (json.materials ?? []).some(material => {
+    if (material.alphaMode !== 'BLEND' && material.alphaMode !== 'MASK') return false;
+    const colour =
+      material.pbrMetallicRoughness?.baseColorTexture ??
+      material.extensions?.KHR_materials_pbrSpecularGlossiness?.diffuseTexture;
+    return colour?.index !== undefined && textures.has(colour.index);
+  });
+  return covers ? 'coverage' : 'data';
+}
 
 type Glb = { json: GltfJson; bin: Uint8Array };
 
@@ -125,7 +161,7 @@ function writeGlb({ json, bin }: Glb): Uint8Array {
   return bytes;
 }
 
-type EmbeddedTexture = { name: string; view: number; start: number; end: number };
+type EmbeddedTexture = { name: string; image: number; view: number; start: number; end: number };
 
 /** The textures a `.glb` stores in buffer views that nothing else in the file overlaps. */
 function embeddedTextures({ json, bin }: Glb): EmbeddedTexture[] {
@@ -147,7 +183,8 @@ function embeddedTextures({ json, bin }: Glb): EmbeddedTexture[] {
       const taken = range(other);
       return taken.start < end && start < taken.end;
     });
-    if (!overlapped) found.set(view, { name: image.name || `image ${index}`, view, start, end });
+    if (overlapped) return;
+    found.set(view, { name: image.name || `image ${index}`, image: index, view, start, end });
   });
   return [...found.values()].sort((a, b) => a.start - b.start);
 }
@@ -183,9 +220,22 @@ export async function findTextureIssues(
     }));
 }
 
-async function resizeGlb(file: File, resize: ResizeImage): Promise<File> {
-  const glb = parseGlb(await bytesOf(file));
-  if (!glb) return file;
+/** A texture to resize, and where its resized bytes go. */
+type Job = { request: TextureResizeRequest; store: (resized: Uint8Array) => void };
+
+const jobOf = (
+  name: string,
+  data: Uint8Array,
+  alpha: TextureAlpha,
+  store: Job['store'],
+): Job | undefined => {
+  const issue = issueOf(name, data);
+  if (!issue) return undefined;
+  return { request: { data, width: issue.fitWidth, height: issue.fitHeight, alpha }, store };
+};
+
+/** The `.glb` with each of its textures replaced by the bytes given for it, if any. */
+function replaceEmbedded(glb: Glb, replaced: Map<EmbeddedTexture, Uint8Array>): Uint8Array {
   const views = glb.json.bufferViews ?? [];
   const parts: Uint8Array[] = [];
   let copied = 0;
@@ -195,21 +245,19 @@ async function resizeGlb(file: File, resize: ResizeImage): Promise<File> {
   const resized = new Set<number>();
 
   for (const texture of embeddedTextures(glb)) {
-    const old = glb.bin.subarray(texture.start, texture.end);
-    const issue = issueOf(texture.name, old);
-    if (!issue) continue;
-    const drawn = await resize(old, issue.mimeType, issue.fitWidth, issue.fitHeight);
+    const drawn = [...replaced].find(([$]) => $.view === texture.view)?.[1];
+    if (!drawn) continue;
+    const length = texture.end - texture.start;
     // Padded so what follows moves by a multiple of 4 and keeps the alignment it had.
-    const padding = (((old.length - drawn.length) % 4) + 4) % 4;
+    const padding = (((length - drawn.length) % 4) + 4) % 4;
     parts.push(glb.bin.subarray(copied, texture.start), drawn, new Uint8Array(padding));
     copied = texture.end;
     views[texture.view].byteOffset = texture.start + shift;
     views[texture.view].byteLength = drawn.length;
-    shift += drawn.length + padding - old.length;
+    shift += drawn.length + padding - length;
     shifts.push({ from: texture.end, by: shift });
     resized.add(texture.view);
   }
-  if (!shifts.length) return file;
   parts.push(glb.bin.subarray(copied));
 
   views.forEach((view, index) => {
@@ -226,57 +274,112 @@ async function resizeGlb(file: File, resize: ResizeImage): Promise<File> {
     written += part.length;
   }
   glb.json.buffers![0].byteLength = bin.length;
-  return new File([writeGlb({ json: glb.json, bin }) as BlobPart], file.name, { type: file.type });
+  return writeGlb({ json: glb.json, bin });
 }
 
-async function resizeImageFile(file: File, resize: ResizeImage): Promise<File> {
-  const bytes = await bytesOf(file);
-  const issue = issueOf(file.name, bytes);
-  if (!issue) return file;
-  const drawn = await resize(bytes, issue.mimeType, issue.fitWidth, issue.fitHeight);
-  return new File([drawn as BlobPart], file.name, { type: file.type });
+// As the import matches a model's image URIs to the files dropped with it (`utils.ts`).
+const fileNameOf = (uri: string) => uri.trim().replace(/\s+/g, '_');
+
+function parseJson(bytes: Uint8Array): GltfJson {
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return {};
+  }
 }
 
 /**
- * The model with every texture `findTextureIssues` names drawn again at its fitting size: inside
- * the `.glb`, and in the image files beside the model. Each keeps its format and its name.
+ * The model with every texture `findTextureIssues` names resized to its fitting size: inside the
+ * `.glb`, and in the image files beside the model. Each keeps its format and its name. All of a
+ * model's textures go to `resize` in one call.
  */
 export async function resizeModelTextures<T extends ModelAsset>(
   model: T,
-  resize: ResizeImage = resizeInBrowser,
+  resize: ResizeTextures = resizeOnHost,
 ): Promise<T> {
-  const blob = isGlb(model) ? await resizeGlb(model.blob, resize) : model.blob;
-  const images: BaseAsset[] = [];
-  for (const image of model.images) {
-    images.push({ ...image, blob: await resizeImageFile(image.blob, resize) });
+  const modelBytes = await bytesOf(model.blob);
+  const glb = isGlb(model) ? parseGlb(modelBytes) : undefined;
+  const json = glb?.json ?? (isGlb(model) ? {} : parseJson(modelBytes));
+  const jobs: (Job | undefined)[] = [];
+
+  const embedded = new Map<EmbeddedTexture, Uint8Array>();
+  for (const texture of glb ? embeddedTextures(glb) : []) {
+    const data = glb!.bin.subarray(texture.start, texture.end);
+    jobs.push(
+      jobOf(texture.name, data, alphaOf(json, texture.image), $ => embedded.set(texture, $)),
+    );
   }
+
+  const images = [...model.images];
+  for (const [index, image] of model.images.entries()) {
+    const { name, type } = image.blob;
+    const declared = (json.images ?? []).findIndex(
+      $ => $.uri && fileNameOf($.uri) === fileNameOf(name),
+    );
+    jobs.push(
+      jobOf(name, await bytesOf(image.blob), alphaOf(json, declared), resized => {
+        images[index] = { ...image, blob: new File([resized as BlobPart], name, { type }) };
+      }),
+    );
+  }
+
+  const wanted = jobs.filter($ => !!$);
+  if (!wanted.length) return { ...model, textureIssues: [] };
+  const resized = await resize(wanted.map($ => $.request));
+  if (resized.length !== wanted.length) throw new Error('The host did not resize every texture');
+  wanted.forEach((job, index) => job.store(resized[index]));
+
+  const blob = embedded.size
+    ? new File([replaceEmbedded(glb!, embedded) as BlobPart], model.blob.name, {
+        type: model.blob.type,
+      })
+    : model.blob;
   return { ...model, blob, images, textureIssues: [] };
 }
 
-const JPEG_QUALITY = 0.92;
+/** The host's resize: the Creator Hub, with the toolchain of its Optimize tool. */
+/**
+ * The client of the host the inspector runs in (the Creator Hub), if any. Under some renderers
+ * the inspector only sets it up once the renderer is built, which an import can come before, so
+ * it is set up here when it is not there yet.
+ */
+function hostClient() {
+  const { dataLayerRpcParentUrl } = getConfig();
+  if (dataLayerRpcParentUrl) createIframeScene(dataLayerRpcParentUrl);
+  return getSceneClient();
+}
 
-/** Resizes with the browser's own decoder and encoder, so the import needs no other tool. */
-const resizeInBrowser: ResizeImage = async (bytes, mimeType, width, height) => {
-  const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mimeType }), {
-    resizeWidth: width,
-    resizeHeight: height,
-    resizeQuality: 'high',
-    // The pixels are data as much as colour (normal and roughness maps): no colour management.
-    colorSpaceConversion: 'none',
-  });
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('No 2D canvas to resize the texture on');
-    context.drawImage(bitmap, 0, 0);
-    const blob = await new Promise<Blob | null>(resolve =>
-      canvas.toBlob(resolve, mimeType, JPEG_QUALITY),
-    );
-    if (!blob) throw new Error('The resized texture could not be encoded');
-    return new Uint8Array(await blob.arrayBuffer());
-  } finally {
-    bitmap.close();
-  }
+const resizeOnHost: ResizeTextures = async textures => {
+  const client = hostClient();
+  if (!client) throw new Error('No host to resize the textures');
+  return (await client.resizeTextures(textures)).textures;
 };
+
+// A request sent while the host is still setting its side up (a scene that has just opened) is
+// lost, and a host with no such method never answers, so the question is asked again until an
+// answer comes or the time is up.
+const TOOLS_ASK_EVERY_MS = 1_000;
+const TOOLS_ASK_TIMES = 5;
+
+/**
+ * Whether the host can resize textures, and whether it has to download its toolchain first.
+ * `undefined` without such a host (the standalone inspector, or one that does not answer): the
+ * import then neither announces a resize nor attempts one.
+ */
+export async function getTextureTools(): Promise<TextureTools | undefined> {
+  const client = hostClient();
+  if (!client) return undefined;
+  return new Promise(resolve => {
+    let asked = 0;
+    const done = (tools: TextureTools | undefined) => {
+      clearInterval(timer);
+      resolve(tools);
+    };
+    const ask = () => {
+      if (asked++ === TOOLS_ASK_TIMES) return done(undefined);
+      client.getTextureTools().then(done, () => done(undefined));
+    };
+    const timer = setInterval(ask, TOOLS_ASK_EVERY_MS);
+    ask();
+  });
+}

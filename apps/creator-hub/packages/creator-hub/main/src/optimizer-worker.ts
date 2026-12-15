@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { isMainThread, workerData } from 'node:worker_threads';
 
 import type { OptimizeWorkerJob, OptimizeWorkerMessage } from '/shared/types/optimizer';
@@ -8,6 +10,7 @@ import {
   runCompressPoolWorker,
 } from './modules/optimizer/compress-pool';
 import { runPipeline } from './modules/optimizer/pipeline';
+import { resizeTexture } from './modules/optimizer/resize';
 
 // Entry of the optimizer worker: a separate bundle (main/vite.worker.config.js) that the host
 // (modules/optimizer/index.ts) copies next to the downloaded toolchain and runs on the bundled
@@ -25,6 +28,15 @@ async function main(): Promise<void> {
   const raw = process.env.OPTIMIZER_JOB;
   if (!raw) throw new Error('OPTIMIZER_JOB is not set');
   const job = JSON.parse(raw) as OptimizeWorkerJob;
+  if (job.command === 'resize') {
+    for (const { file, width, height, alpha } of job.textures) {
+      const source = path.join(job.dir, file);
+      const resized = await resizeTexture(await fs.readFile(source), width, height, alpha);
+      await fs.writeFile(`${source}.resized`, resized);
+    }
+    await send({ type: 'resized', count: job.textures.length });
+    return;
+  }
   if (job.command !== 'run') {
     throw new Error(`Unknown optimizer job "${(job as { command: string }).command}"`);
   }
