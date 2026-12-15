@@ -27,6 +27,8 @@ export type SendRecord = {
   fee?: string;
   /** The block it was mined in, as a decimal string: a success always has it. */
   block?: string;
+  /** When this browser learned how it ended, which can be long after it was sent: every outcome read from the chain has it. */
+  settledAt?: number;
 };
 
 export interface RecordStore {
@@ -34,7 +36,7 @@ export interface RecordStore {
   write(account: string, records: readonly SendRecord[]): void;
 }
 
-/** Records older than this are dropped: their outcome no longer matters to any screen. */
+/** Records older than this, counted from how they ended once known, are dropped: they no longer matter to any screen. */
 export const RECORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const key = (account: string) => `dcl:shop:eth-sends:v1:${account.toLowerCase()}`;
@@ -59,6 +61,7 @@ function isRecord(value: unknown): value is SendRecord {
     typeof r.sentAt === "number" &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
     (r.fee === undefined || (typeof r.fee === "string" && DECIMAL.test(r.fee))) &&
+    (r.settledAt === undefined ? r.outcome === undefined || r.outcome === "refused" : typeof r.settledAt === "number") &&
     (r.block === undefined ? r.outcome !== "success" : typeof r.block === "string" && DECIMAL.test(r.block))
   );
 }
@@ -66,7 +69,7 @@ function isRecord(value: unknown): value is SendRecord {
 /** Keeps what reads as a record and is younger than the TTL; anything else in the key is dropped, never trusted. */
 export function liveRecords(raw: unknown, now: number): SendRecord[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter((r): r is SendRecord => isRecord(r) && now - r.sentAt < RECORD_TTL_MS);
+  return raw.filter((r): r is SendRecord => isRecord(r) && now - (r.settledAt ?? r.sentAt) < RECORD_TTL_MS);
 }
 
 /** The browser's store. A storage that can't be read or written reads as empty and writes nothing. */
@@ -122,7 +125,7 @@ export function settleRecords(store: RecordStore, account: string, settled: read
     account,
     records.map((r) => {
       const end = unresolved(r) ? ends.get(r.hash) : undefined;
-      return end ? { ...r, outcome: end.outcome, ...(end.fee !== undefined ? { fee: end.fee } : {}), ...(end.block !== undefined ? { block: end.block } : {}) } : r;
+      return end ? { ...r, outcome: end.outcome, ...(end.fee !== undefined ? { fee: end.fee } : {}), ...(end.block !== undefined ? { block: end.block } : {}), ...(end.settledAt !== undefined ? { settledAt: end.settledAt } : {}) } : r;
     }),
   );
 }

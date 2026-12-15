@@ -13,26 +13,29 @@ export const DROPPED_DEPTH = 5n;
 /** How long after it was sent a step the node doesn't know may still be reaching it. After that it counts as lost. */
 export const LOST_AFTER_MS = 2 * 60 * 1000;
 
-/** `record` as its receipt says it ended. */
-export function minedRecord(record: SendRecord, receipt: Receipt): SendRecord {
-  return { ...record, outcome: receipt.status, block: receipt.blockNumber.toString(), ...(receipt.fee !== null ? { fee: receipt.fee.toString() } : {}) };
+/** `record` as its receipt says it ended, learned `now`. */
+export function minedRecord(record: SendRecord, receipt: Receipt, now: number): SendRecord {
+  return { ...record, outcome: receipt.status, settledAt: now, block: receipt.blockNumber.toString(), ...(receipt.fee !== null ? { fee: receipt.fee.toString() } : {}) };
 }
+
+/** `record` once another transaction is known to have taken its nonce, learned `now`. */
+export const droppedRecord = (record: SendRecord, now: number): SendRecord => ({ ...record, outcome: "dropped", settledAt: now });
 
 /**
  * The records with every unresolved one of this chain settled when the chain settles it (the same array when nothing
- * changed). Read errors throw.
+ * changed), as learned `now`. Read errors throw.
  */
-export async function resolveRecords(chainId: EthereumChainId, account: string, records: readonly SendRecord[]): Promise<readonly SendRecord[]> {
+export async function resolveRecords(chainId: EthereumChainId, account: string, records: readonly SendRecord[], now: number): Promise<readonly SendRecord[]> {
   const here = records.filter((r) => onChain(r, chainId));
   const open = here.filter(unresolved);
   if (open.length === 0) return records;
   const ends = new Map<string, SendRecord>();
   const drop = (nonce: number) => {
-    for (const r of open) if (r.nonce === nonce && !ends.has(r.hash)) ends.set(r.hash, { ...r, outcome: "dropped" });
+    for (const r of open) if (r.nonce === nonce && !ends.has(r.hash)) ends.set(r.hash, droppedRecord(r, now));
   };
   const readReceipts = async (of: readonly SendRecord[]) => {
     const receipts = await Promise.all(of.map((r) => receiptOf(chainId, r.hash)));
-    const mined = of.flatMap((r, i) => (receipts[i] ? [minedRecord(r, receipts[i])] : []));
+    const mined = of.flatMap((r, i) => (receipts[i] ? [minedRecord(r, receipts[i], now)] : []));
     for (const r of mined) ends.set(r.hash, r);
     for (const r of mined) drop(r.nonce);
   };

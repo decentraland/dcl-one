@@ -26,8 +26,8 @@ import {
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { balanceAt, callAt, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
 import type { SendLock } from "./lock";
-import { minedFloor, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
-import { LOST_AFTER_MS, minedRecord, resolveRecords, standingOf } from "./resolve";
+import { minedFloor, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
+import { droppedRecord, LOST_AFTER_MS, minedRecord, resolveRecords, standingOf } from "./resolve";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
 
@@ -49,7 +49,10 @@ const APPROVE_FROM_ZERO_GAS = 46_448n;
 export const GAS_MARGIN_PCT = 120n;
 /** How long a sent step is watched before it reads as unconfirmed (it may still be mined). */
 export const UNCONFIRMED_AFTER_MS = 15 * 60 * 1000;
-/** A settled record older than this no longer sets the purchase's state: a new review starts from the chain. */
+/**
+ * How long a settled record sets the purchase's state, from when this browser learned how it ended (a step can be read,
+ * or replaced, long after it was sent). After that a new review starts from the chain.
+ */
 export const SETTLED_RECENT_MS = 60 * 60 * 1000;
 const RECEIPT_POLL_MS = 3_000;
 /** How often a step sent a while ago is looked for in the pool, to tell whether the network ever got it. */
@@ -334,7 +337,7 @@ export class EthereumPurchaseStore {
         hash = (await wallet.request({ method: "eth_sendTransaction", params: [sendRequestParams(tx.request)] })) as Hex;
       } catch (e) {
         // A step of this purchase is on its way from before, or from another tab. This one sent nothing.
-        if (e instanceof SendRefusedError && e.reason === "pending") return this.leaveToRecords(mine, "rejected");
+        if (e instanceof SendRefusedError && e.reason === "pending") return this.leaveToRecords(mine, () => this.fail("rejected", null));
         if (e instanceof SendRefusedError && e.reason === "fee") {
           const moved = await this.replan(intent, plan, step);
           return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
@@ -346,7 +349,7 @@ export class EthereumPurchaseStore {
       this.set({ busy: false, txUrlHash: hash, send: { kind: "sending", steps: this.screenSteps() } });
       const outcome = await this.watch(hash, mine, true);
       if (outcome.kind === "stale") return;
-      if (outcome.kind === "records") return this.leaveToRecords(mine, "dropped");
+      if (outcome.kind === "records") return this.leaveToRecords(mine, () => this.unsure());
       current.state = outcome.kind === "success" ? "confirmed" : "failed";
       if (outcome.fee !== null) current.fee = outcome.fee;
       if (outcome.kind === "reverted") return this.fail("reverted", null);
@@ -355,11 +358,16 @@ export class EthereumPurchaseStore {
     this.complete(plan);
   }
 
-  /** Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, or `otherwise`. */
-  private async leaveToRecords(mine: () => boolean, otherwise: "rejected" | "dropped"): Promise<void> {
+  /** Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, else `otherwise`. */
+  private async leaveToRecords(mine: () => boolean, otherwise: () => void): Promise<void> {
     this.set({ mustStayOpen: false });
-    if (!(await this.fromRecords(mine))) return this.fail(otherwise, null);
+    if (!(await this.fromRecords(mine))) return otherwise();
     if (mine()) this.set({ busy: false });
+  }
+
+  /** A step was sent and no record tells what became of it (the site's data was cleared): it may still go through. */
+  private unsure(): void {
+    this.set({ send: { kind: "unconfirmed" }, review: null, replaceable: false, mustStayOpen: false, busy: false });
   }
 
   private complete(plan: Plan): void {
@@ -441,14 +449,14 @@ export class EthereumPurchaseStore {
       if (!own) return { kind: "records" };
       if (own.outcome === "success" || own.outcome === "reverted") return { kind: own.outcome, fee: own.fee === undefined ? null : BigInt(own.fee) };
       if (!unresolved(own)) return { kind: "records" };
-      const group = all.filter((r) => r.nonce === own.nonce && unresolved(r));
+      const group = all.filter((r) => onChain(r, chainId) && r.nonce === own.nonce && unresolved(r));
       // A failed read is no answer: keep watching.
       const receipts = await Promise.all(group.map((r) => receiptOf(chainId, r.hash).catch(() => null)));
       const at = receipts.findIndex((receipt) => receipt !== null);
       if (at >= 0) {
         const receipt = receipts[at]!;
         const taken = group[at]!;
-        await this.keep(group.map((r) => (r === taken ? minedRecord(r, receipt) : { ...r, outcome: "dropped" })));
+        await this.keep(group.map((r) => (r === taken ? minedRecord(r, receipt, now()) : droppedRecord(r, now()))));
         return taken === own ? { kind: receipt.status, fee: receipt.fee } : { kind: "records" };
       }
       if (now() - started >= UNCONFIRMED_AFTER_MS) return { kind: "records" };
@@ -478,7 +486,8 @@ export class EthereumPurchaseStore {
 
   /** Watches a step found on its way in the records, then shows how the records settle. */
   private async follow(hash: Hex, mine: () => boolean, orLost: boolean): Promise<void> {
-    if ((await this.watch(hash, mine, orLost)).kind !== "stale") await this.fromRecords(mine);
+    if ((await this.watch(hash, mine, orLost)).kind === "stale") return;
+    if (!(await this.fromRecords(mine)) && mine()) this.unsure();
   }
 
   /**
@@ -490,7 +499,7 @@ export class EthereumPurchaseStore {
     const { account, chainId } = this.deps;
     const kept = this.deps.records.read(account);
     if (!recordsOf(kept, this.key).some((r) => r.outcome !== "refused")) return false;
-    const all = await resolveRecords(chainId, account, kept).catch(() => kept);
+    const all = await resolveRecords(chainId, account, kept, this.deps.now()).catch(() => kept);
     if (all !== kept) await this.keep(all.filter((r, i) => r !== kept[i]));
     const sent = recordsOf(all, this.key).filter((r) => r.outcome !== "refused");
     const { attempt } = sent[sent.length - 1]!;
@@ -500,7 +509,7 @@ export class EthereumPurchaseStore {
     const shown = sent.filter((r) => nonces.has(r.nonce) && !(r.outcome === "dropped" && took(r.nonce)));
     const now = this.deps.now();
     const open = shown.filter(unresolved);
-    const recent = shown.filter((r) => !unresolved(r) && now - r.sentAt < SETTLED_RECENT_MS);
+    const recent = shown.filter((r) => !unresolved(r) && now - (r.settledAt ?? r.sentAt) < SETTLED_RECENT_MS);
     if (open.length === 0 && recent.length === 0) return false;
     const newest = open[open.length - 1];
     const lost = newest !== undefined && (await this.isLost(newest));

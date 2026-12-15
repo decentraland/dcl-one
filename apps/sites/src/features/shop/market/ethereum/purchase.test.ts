@@ -237,7 +237,7 @@ describe("an email account's Ethereum purchase", () => {
       nonce: 4,
       maxFee: "1",
       sentAt: clock - 1000,
-      ...(overrides.outcome === "success" ? { block: "90" } : {}),
+      ...(overrides.outcome === "success" ? { block: "90", settledAt: clock - 500 } : {}),
       ...overrides,
     });
 
@@ -454,6 +454,88 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when how a step ended is read long after it was sent", () => {
+    const HOUR = 60 * 60 * 1000;
+    const sent = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - 20 * HOUR, ...over });
+    /** `hash` is mined, so the NAME is taken: by this purchase. */
+    const buys = (hash: Hex) => {
+      chain.receipts.set(hash, { status: 1, gasUsed: 3n, price: 1n, block: chain.block });
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+    };
+    const shown = async (s: EthereumPurchaseStore) => {
+      s.start();
+      for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
+      return s.snapshot();
+    };
+
+    it("should read as complete, never as taken by someone else", async () => {
+      const step = sent({ sentAt: clock - 70 * 60_000 });
+      records.write(signer.address, [step]);
+      buys(step.hash);
+      expect((await shown(store())).send).toMatchObject({ kind: "complete", steps: [{ step: "register", fee: 3n }] });
+    });
+
+    it("should read as complete when the step replaced the next day is the one mined, also after a reload", async () => {
+      const first = sent();
+      const second = sent({ attempt: "a2", hash: `0x${"cd".repeat(32)}`, sentAt: clock });
+      records.write(signer.address, [first, second]);
+      chain.known.add(second.hash);
+      let polls = 0;
+      const s = store(NAME, async (ms) => {
+        clock += ms;
+        if (++polls === 2) buys(first.hash);
+      });
+      expect((await shown(s)).send).toMatchObject({ kind: "complete" });
+      expect(records.read(signer.address).map((r) => r.outcome)).toEqual(["success", "dropped"]);
+      expect((await shown(store())).send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should start a new review once that was learned a while ago", async () => {
+      records.write(signer.address, [sent({ outcome: "success", block: "90", settledAt: clock - HOUR })]);
+      expect(await shown(store())).toMatchObject({ send: null, review: { steps: ["approve", "register"] } });
+    });
+  });
+
+  describe("when the records are gone while a step is on its way", () => {
+    const pending = () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
+      chain.broadcast = (raw) => keccak256(raw);
+      let polls = 0;
+      return store(NAME, async (ms) => {
+        clock += ms;
+        if (++polls === 2) records.write(signer.address, []);
+      });
+    };
+
+    it("should read as unconfirmed, never as nothing charged", async () => {
+      const s = pending();
+      await s.refresh();
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: false, busy: false, mustStayOpen: false });
+    });
+
+    it("should not stay on its way when the step was found in the records", async () => {
+      const step: SendRecord = { purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(signer.address, [step]);
+      const s = pending();
+      s.start();
+      for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: false });
+    });
+  });
+
+  describe("when a record of another chain has the same nonce", () => {
+    it("should leave it alone", async () => {
+      const elsewhere: SendRecord = { purchase: "11155111:name:other", step: "buy", attempt: "b1", hash: `0x${"ee".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(signer.address, [elsewhere]);
+      const s = store();
+      await s.refresh();
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(records.read(signer.address)).toContainEqual(elsewhere);
+    });
+  });
+
   describe("when another of the account's transactions takes a step's nonce", () => {
     it("should read as dropped", async () => {
       scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
@@ -480,7 +562,7 @@ describe("an email account's Ethereum purchase", () => {
           let asks = 0;
           chain.receipts.get = (asked) => {
             if (asked !== hash || ++asks > 1) return get(asked);
-            records.write(signer.address, records.read(signer.address).map((r) => ({ ...r, outcome: "success" as const, block: "100", fee: "5" })));
+            records.write(signer.address, records.read(signer.address).map((r) => ({ ...r, outcome: "success" as const, block: "100", fee: "5", settledAt: clock })));
             return undefined;
           };
         }
@@ -498,8 +580,8 @@ describe("an email account's Ethereum purchase", () => {
     it("should show only the last one", async () => {
       const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1" };
       records.write(signer.address, [
-        { ...base, step: "approve", attempt: "a1", hash: `0x${"01".repeat(32)}`, nonce: 1, sentAt: clock - 5000, outcome: "success", block: "90", fee: "7" },
-        { ...base, step: "reset", attempt: "a2", hash: `0x${"02".repeat(32)}`, nonce: 2, sentAt: clock - 4000, outcome: "success", block: "91", fee: "8" },
+        { ...base, step: "approve", attempt: "a1", hash: `0x${"01".repeat(32)}`, nonce: 1, sentAt: clock - 5000, outcome: "success", block: "90", fee: "7", settledAt: clock - 4500 },
+        { ...base, step: "reset", attempt: "a2", hash: `0x${"02".repeat(32)}`, nonce: 2, sentAt: clock - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - 3500 },
       ]);
       const s = store();
       s.start();

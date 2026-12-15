@@ -97,7 +97,7 @@ describe("the Ethereum purchase sender", () => {
     nonce: 3,
     maxFee: "1",
     sentAt: NOW - 1000,
-    ...(overrides.outcome === "success" ? { block: "90" } : {}),
+    ...(overrides.outcome === "success" ? { block: "90", settledAt: NOW - 500 } : {}),
     ...overrides,
   });
 

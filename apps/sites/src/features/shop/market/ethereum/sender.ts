@@ -239,9 +239,9 @@ async function nextNonce(account: string, chainId: EthereumChainId, all: readonl
 }
 
 /** The account's records with every unresolved one read again; what changed is written back. */
-async function refreshed(account: string, chainId: EthereumChainId, deps: Pick<SenderDeps, "records">): Promise<readonly SendRecord[]> {
+async function refreshed(account: string, chainId: EthereumChainId, deps: Pick<SenderDeps, "now" | "records">): Promise<readonly SendRecord[]> {
   const records = deps.records.read(account);
-  const next = await resolveRecords(chainId, account, records);
+  const next = await resolveRecords(chainId, account, records, deps.now());
   if (next !== records) deps.records.write(account, next);
   return next;
 }
