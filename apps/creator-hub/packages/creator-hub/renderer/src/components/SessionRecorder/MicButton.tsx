@@ -1,6 +1,7 @@
 import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { t } from '/@/modules/store/translation/utils';
 import { MicrophoneOnIcon } from '../Icons';
@@ -18,6 +19,7 @@ export function MicButton({ starting, disabled, onClick }: Props) {
   const label = t('editor.recording.record_tooltip');
   return (
     <Tooltip
+      {...LIGHT_REGULAR_TOOLTIP}
       label={label}
       side="top"
       portal
