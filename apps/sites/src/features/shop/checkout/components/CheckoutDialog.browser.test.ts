@@ -181,6 +181,64 @@ describe("the checkout dialog's buttons in a short window", () => {
   }, 30_000);
 });
 
+describe("a row whose label is too long to share a phone's row", () => {
+  type Fit = { label: string; inside: boolean; stacked: boolean; first: string; reached: boolean };
+  /** Each control's label within its own box, the two one over the other with the main one first, both reachable. */
+  const fit = () =>
+    page.evaluate<Fit>(`(() => {
+      const dialog = document.querySelector("[data-testid=checkout]");
+      const long = dialog.querySelector("[data-testid=long]");
+      const cancel = dialog.querySelector("[data-testid=cancel]");
+      const inside = [long, cancel].every((control) => {
+        const box = control.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(control);
+        return [...range.getClientRects()].filter((r) => r.width > 0).every((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5);
+      });
+      const a = long.getBoundingClientRect();
+      const b = cancel.getBoundingClientRect();
+      long.scrollIntoView({ block: "nearest" });
+      const card = dialog.getBoundingClientRect();
+      const now = long.getBoundingClientRect();
+      return {
+        label: long.textContent.trim(),
+        inside,
+        stacked: a.bottom <= b.top + 0.5,
+        first: a.top < b.top ? "long" : "cancel",
+        reached: now.top >= card.top && now.bottom <= card.bottom,
+      };
+    })()`);
+
+  it.each([360, 390])("at %i px keeps every label inside its control, stacked with the main action first", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 640, deviceScaleFactor: 1, mobile: false });
+    try {
+      const seen: Fit[] = [];
+      for (const which of ["switch", "switching", "tx"]) {
+        await open(`labels=${which}`);
+        seen.push(await fit());
+      }
+      expect(seen).toEqual([
+        { label: "Switch to Ethereum", inside: true, stacked: true, first: "long", reached: true },
+        { label: "Confirm in your wallet…", inside: true, stacked: true, first: "long", reached: true },
+        { label: "View transaction", inside: true, stacked: true, first: "long", reached: true },
+      ]);
+      expect(await page.evaluate<string>("document.querySelector('[data-testid=long]').tagName")).toBe("A");
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 60_000);
+
+  it("keeps the two side by side on a desktop", async () => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=switch");
+      expect(await fit()).toEqual({ label: "Switch to Ethereum", inside: true, stacked: false, first: "cancel", reached: true });
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
 describe("the checkout dialog's closing", () => {
   it("closes on Escape and gives the focus back to Buy now", async () => {
     await open();

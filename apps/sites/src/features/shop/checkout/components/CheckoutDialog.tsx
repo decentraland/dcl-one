@@ -532,7 +532,8 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
 
 /**
  * The screen's buttons (Figma `shop-purchase-modal`'s Buttons): side by side at the same width, 12px apart, 32px under
- * the body and 16px over the card's edge; or, with `stack`, one over the other on a phone, the main one first.
+ * the body and 16px over the card's edge; or, with `stack`, one over the other on a phone, the main one first, for a
+ * label too long to share a phone's row ("Switch to Ethereum", "View transaction").
  */
 export function DialogCtas({ stack, children }: { stack?: boolean; children: ReactNode }) {
   return (

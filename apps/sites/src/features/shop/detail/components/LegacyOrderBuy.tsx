@@ -216,7 +216,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
             <DialogButton variant="secondary" onClick={close}>
               Cancel
             </DialogButton>
@@ -237,7 +237,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
+          <DialogCtas stack={!!txUrl}>
             <DialogButton variant="secondary" full={!txUrl} onClick={close}>
               Close
             </DialogButton>

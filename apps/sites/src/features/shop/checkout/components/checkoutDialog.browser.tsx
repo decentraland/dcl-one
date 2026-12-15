@@ -8,7 +8,10 @@
 //     which gives the page back to the checkout once approved;
 //   - `long=1`: a body taller than a short window, ending in the screen's buttons;
 //   - `nested=1`: a wallet's dialog (the shared Modal) rendered as a React child of the checkout, in a portal, with two
-//     controls of its own.
+//     controls of its own;
+//   - `labels=switch`, `labels=switching` or `labels=tx`: the resale dialogs' rows whose label is too long to share a
+//     phone's row (LegacyOrderBuy.tsx, LandTradeBuy.tsx): Cancel with Switch to Ethereum, Cancel with the switch's
+//     disabled "Confirm in your wallet…", and Close with the View transaction link.
 // The page writes the state on <html> once drawn, and counts on <html> each time the dialog asks to close.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -18,7 +21,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Modal } from "@dcl/one-ui";
-import { DialogButton, DialogCtas, DialogShell } from "./CheckoutDialog";
+import { DialogButton, DialogCtas, DialogLinkButton, DialogShell } from "./CheckoutDialog";
 
 document.body.style.margin = "0";
 const state = sessionStorage.getItem("fixture") ?? "";
@@ -28,6 +31,7 @@ const wallet = options.get("wallet");
 const replace = options.get("replace") === "1";
 const long = options.get("long") === "1";
 const nested = options.get("nested") === "1";
+const labels = options.get("labels");
 
 const closed = () => {
   document.documentElement.dataset.closed = String(Number(document.documentElement.dataset.closed ?? 0) + 1);
@@ -38,6 +42,28 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
   const [ordering, setOrdering] = useState(false);
   const [gone, setGone] = useState(false);
   if (busy) return <p>Completing your purchase…</p>;
+  if (labels === "tx")
+    return (
+      <DialogCtas stack>
+        <DialogButton variant="secondary" onClick={onClose} data-testid="cancel">
+          Close
+        </DialogButton>
+        <DialogLinkButton variant="primary" href={`https://etherscan.io/tx/0x${"a".repeat(64)}`} target="_blank" rel="noreferrer" data-testid="long">
+          View transaction
+        </DialogLinkButton>
+      </DialogCtas>
+    );
+  if (labels === "switch" || labels === "switching")
+    return (
+      <DialogCtas stack>
+        <DialogButton variant="secondary" onClick={onClose} data-testid="cancel">
+          Cancel
+        </DialogButton>
+        <DialogButton variant="primary" disabled={labels === "switching"} data-testid="long">
+          {labels === "switching" ? "Confirm in your wallet…" : "Switch to Ethereum"}
+        </DialogButton>
+      </DialogCtas>
+    );
   if (long)
     return (
       <>
