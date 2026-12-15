@@ -295,8 +295,13 @@ async fn lane(without: Without) -> Option<Lane> {
 }
 
 async fn route(lane: &Lane, path: &str, query: &str) -> (StatusCode, Value) {
-    let headers = signed_headers(&lane.buyer, "get", path).await;
-    let (status, _, body) = send(&lane.app, "GET", &format!("{path}?{query}"), headers, None).await;
+    route_on(&lane.app, &lane.buyer, path, query).await
+}
+
+/// [`route`] from a spawned task, which can't borrow the lane.
+async fn route_on(app: &Router, buyer: &Wallet, path: &str, query: &str) -> (StatusCode, Value) {
+    let headers = signed_headers(buyer, "get", path).await;
+    let (status, _, body) = send(app, "GET", &format!("{path}?{query}"), headers, None).await;
     (status, body)
 }
 
@@ -1773,6 +1778,35 @@ async fn a_refused_route_leaves_the_balance_spendable_at_once() {
         );
     }
 
+    // A route refused for its rate is refused the same way.
+    {
+        let Some(lane) = lane(Without::default()).await else {
+            return;
+        };
+        one_names_worth(&lane).await;
+        let (_, credit) = name_credit(&lane, NAME).await;
+        let id = credit["credit"]["id"].as_str().unwrap().to_string();
+        *lane.across.down.lock().unwrap() = true;
+        let mut limited = false;
+        for _ in 0..=super::ROUTES_PER_MINUTE * 2 {
+            let (status, _) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                limited = true;
+                break;
+            }
+        }
+        assert!(limited, "the rate refuses the wallet's routes");
+        let (status, v) = cancel(&lane, &id).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(status_of(&lane.pool, &id).await.0, "released");
+        let (status, again) = name_credit(&lane, NAME).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a rate-limited wallet's balance is spendable again at once: {again}"
+        );
+    }
+
     // A contract wallet's route is refused the same way.
     let Some(lane) = lane(Without {
         plain_accounts: Some(Ok(true)),
@@ -1881,6 +1915,42 @@ async fn a_cancel_and_a_route_on_one_credit_settle_by_its_lock() {
         status_of(&lane.pool, &id).await.0,
         "retired",
         "the cancel read the flag the route's transaction left"
+    );
+
+    // Under the lock the other way: a route waits for a cancel that holds the
+    // credit's row, and is then refused, with nothing stored or signed.
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    let routes_before = stored(&lane.pool).await;
+    let mut holder = lane.pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE credits.authorizations SET status = CASE WHEN signature_withheld THEN 'released' ELSE 'retired' END WHERE id = $1",
+    )
+    .bind(&id)
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    let routing = {
+        let (app, buyer, query) = (
+            lane.app.clone(),
+            lane.buyer.clone(),
+            format!("name={NAME}&chainId=137&creditId={id}"),
+        );
+        tokio::spawn(async move { route_on(&app, &buyer, LEGACY, &query).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    holder.commit().await.unwrap();
+    let (status, v) = routing.await.unwrap();
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("NAME_NOT_AUTHORIZED")),
+        "the route read the cancel's release under the lock: {v}"
+    );
+    assert!(v.get("credit").is_none());
+    assert_eq!(stored(&lane.pool).await, routes_before, "nothing stored");
+    assert_eq!(
+        status_of(&lane.pool, &id).await,
+        ("released".to_string(), true)
     );
 }
 
