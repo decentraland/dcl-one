@@ -21,13 +21,13 @@
     "dependencies": [
       {
         "path": "library/ui/package.json",
-        "sha256": "45c1a0cbca92d4fe121ebc2ac1a6a68efcede6a626c8e4fb97bee4503be0689b",
-        "indexBlobSha": "04404c542e1f287ef4b0acc6323ed6602b50918f"
+        "sha256": "bfa9cdd130c0e899d5089133c88b96d53026015e94ce2d23cbf1bbbf741ff71e",
+        "indexBlobSha": "75079c06644929fc54f846b28f2662a841c32a55"
       },
       {
         "path": "library/ui/pnpm-lock.yaml",
-        "sha256": "3a6ff824e14465229e9523d734a261b60a3bae83d76fe1ca0bc4aec18ffd5b89",
-        "indexBlobSha": "fb60fce20cb1a7c8468f96548a606e6069ca5956"
+        "sha256": "305473cc91a5ec6fbbc62306988735eacdad153cace9991226081dcc07ab2f9b",
+        "indexBlobSha": "81bfdaeb092a38c92a29e5368b908089c3e689c7"
       },
       {
         "path": "library/ui/tsconfig.json",
