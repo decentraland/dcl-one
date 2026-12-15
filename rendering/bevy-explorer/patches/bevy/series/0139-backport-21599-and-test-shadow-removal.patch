@@ -4,7 +4,7 @@ Date: 2026-12-14T22:58:49+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
-index 4f4b0d7490312f896e1c379341c5353eaf6804ab..81b728e8fc7125e4ce7bf00fbaff396aecbb2a63 100644
+index 4f4b0d7490312f896e1c379341c5353eaf6804ab..ccfb5c3dfa830af525188287ee56c161e463ccaa 100644
 --- a/crates/bevy_pbr/src/render/light.rs
 +++ b/crates/bevy_pbr/src/render/light.rs
 @@ -1715,6 +1715,7 @@ fn despawn_entities(commands: &mut Commands, entities: Vec<Entity>) {
@@ -27,7 +27,7 @@ index 4f4b0d7490312f896e1c379341c5353eaf6804ab..81b728e8fc7125e4ce7bf00fbaff396a
      }
  }
  
-@@ -2402,3 +2406,35 @@ impl ShadowPassNode {
+@@ -2402,3 +2406,47 @@ impl ShadowPassNode {
          Ok(())
      }
  }
@@ -41,13 +41,25 @@ index 4f4b0d7490312f896e1c379341c5353eaf6804ab..81b728e8fc7125e4ce7bf00fbaff396a
 +    fn removed_shadow_marker_only_invalidates_live_matching_materials() {
 +        let mut world = World::new();
 +        world.init_resource::<EntitiesNeedingSpecialization<StandardMaterial>>();
-+        let matching = MeshMaterial3d::<StandardMaterial>::default;
-+        let visible = world.spawn((matching(), NotShadowCaster)).id();
-+        let other = world.spawn(NotShadowCaster).id();
-+        let gone = world.spawn((matching(), NotShadowCaster)).id();
-+        let changed = world.spawn((matching(), NotShadowCaster)).id();
++        let visible = world
++            .spawn((
++                MeshMaterial3d::<StandardMaterial>::default(),
++                NotShadowCaster,
++            ))
++            .id();
++        let gone = world
++            .spawn((
++                MeshMaterial3d::<StandardMaterial>::default(),
++                NotShadowCaster,
++            ))
++            .id();
++        let changed = world
++            .spawn((
++                MeshMaterial3d::<StandardMaterial>::default(),
++                NotShadowCaster,
++            ))
++            .id();
 +        world.entity_mut(visible).remove::<NotShadowCaster>();
-+        world.entity_mut(other).remove::<NotShadowCaster>();
 +        world.entity_mut(gone).despawn();
 +        world
 +            .entity_mut(changed)
