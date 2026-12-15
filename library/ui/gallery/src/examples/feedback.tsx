@@ -54,6 +54,7 @@ import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
+import bare from './bareModal.module.css'
 import modalNoConnection from './assets/modal-no-connection.webp'
 import modalReview from './assets/modal-review.webp'
 import modalSuccess from './assets/modal-success.webp'
@@ -87,12 +88,13 @@ const tagVariants: TagVariant[] = [
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'layout'> & {
+  layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string
   /** Action labels, the main one last; each closes the dialog. */
   actions?: readonly string[]
-  /** The actions' Button size and the secondary one's variant. Defaults to `md` and `secondary`. */
+  /** The actions' Button size and the secondary one's variant. Defaults to `md` and `dark`. */
   actionSize?: 'md' | 'lg'
   secondaryVariant?: 'secondary' | 'dark'
   /** An icon after the main action's label. */
@@ -146,7 +148,7 @@ function ModalDemo({
   trigger,
   actions,
   actionSize = 'md',
-  secondaryVariant = 'secondary',
+  secondaryVariant = 'dark',
   mainEndIcon,
   ...props
 }: ModalDemoProps) {
@@ -174,6 +176,43 @@ function ModalDemo({
             </Button>
           ))}
         />
+      ) : null}
+    </>
+  )
+}
+
+// A bare dialog draws nothing of its own: the caller's scrim and card, as the Play host's shell dialogs draw theirs.
+// Here the card is the Explorer modal (ModalCard's `explorer` look), dismissed by its buttons or Escape.
+function BareModalDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open bare dialog
+      </Button>
+      {open ? (
+        <Modal layout="bare" title="Leave this scene?" onClose={close} closeOnBackdrop={false}>
+          <div aria-hidden="true" className={bare.scrim} />
+          <div className={bare.stage}>
+            <ModalCard look="explorer" ariaLabel="Leave this scene?">
+              <div className={bare.content}>
+                <p className={bare.title}>Leave this scene?</p>
+                <p className={`${textClasses.bodyMd} ${bare.text}`}>
+                  You will return to Genesis Plaza.
+                </p>
+                <div className={bare.buttons}>
+                  <Button size="lg" variant="dark" onClick={close}>
+                    Stay
+                  </Button>
+                  <Button size="lg" className={bare.main} onClick={close}>
+                    Leave
+                  </Button>
+                </div>
+              </div>
+            </ModalCard>
+          </div>
+        </Modal>
       ) : null}
     </>
   )
@@ -768,6 +807,12 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'bare',
+        title:
+          'Bare layout: no parts of its own, the caller draws the scrim and the panel (the Play shell dialogs)',
+        render: () => <BareModalDemo />
+      },
+      {
         id: 'titled',
         title: 'Titled layout: the web modal with its title bar (Figma web-modal)',
         render: () => (
@@ -1353,11 +1398,12 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark, solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px and 12px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
+            <ScrollThumbExample tone="dark" size="md" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>
@@ -1671,6 +1717,16 @@ export const feedbackEntries: GalleryEntry[] = [
             <ConnectionStatus status="away" />
           </div>
         )
+      },
+      {
+        id: 'name',
+        title: 'Before a name: 12px with a Snow rim',
+        render: () => (
+          <div className={layout.row}>
+            <ConnectionStatus status="online" variant="name" />
+            <ConnectionStatus status="away" variant="name" />
+          </div>
+        )
       }
     ]
   },
@@ -1778,7 +1834,13 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone']> }) {
+function ScrollThumbExample({
+  tone,
+  size
+}: {
+  tone: NonNullable<ScrollThumbProps['tone']>
+  size?: ScrollThumbProps['size']
+}) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>
@@ -1786,7 +1848,7 @@ function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone
         ref={scroller}
         tabIndex={0}
         role="group"
-        aria-label={`A list that scrolls, ${tone} handle`}
+        aria-label={`A list that scrolls, ${size ? `${tone} ${size}` : tone} handle`}
         style={{ height: '100%', overflowY: 'auto', scrollbarWidth: 'none', paddingRight: 24 }}
       >
         {Array.from({ length: 12 }, (_, index) => (
@@ -1795,7 +1857,13 @@ function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone
           </p>
         ))}
       </div>
-      <ScrollThumb target={scroller} tone={tone} length={40} className={layout.thumbRight} />
+      <ScrollThumb
+        target={scroller}
+        tone={tone}
+        size={size}
+        length={40}
+        className={layout.thumbRight}
+      />
     </div>
   )
 }

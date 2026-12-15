@@ -959,8 +959,8 @@ export const cardEntries: GalleryEntry[] = [
       },
       {
         id: 'tile',
-        title: 'Tile: a profile grid, its ribbon, price and actions under the lifted card',
-        note: 'Point at a card, or tab to its actions: one with a price or actions lifts over its neighbours. The last has neither and stays put.',
+        title: 'Tile: a profile grid, the price under the rarity tag and the actions on hover',
+        note: 'Point at a card, or tab to its actions: they take the place of the tag and the price. The last has none and does not answer the pointer.',
         render: () => (
           <div className={layout.shopTiles}>
             <ShopCard
@@ -968,23 +968,19 @@ export const cardEntries: GalleryEntry[] = [
               name="Swing this way"
               image={covers.emote}
               rarity="epic"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
-              ribbon="On sale"
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               price={<ShopCardPrice kind="credits" coin amount="13" />}
               headingLevel={3}
               actions={
                 <>
-                  <Button appearance="hud" size="card">
-                    Buy
-                  </Button>
+                  <Button size="sm">Buy</Button>
                   <Button
-                    appearance="hud"
-                    variant="secondary"
-                    size="cardIcon"
+                    variant="secondaryLight"
+                    size="sm"
                     href="#item"
                     aria-label="Open Swing this way on the web"
                   >
-                    <GeneralExternalLink size={20} aria-hidden="true" />
+                    <GeneralExternalLink size={16} aria-hidden="true" />
                   </Button>
                 </>
               }
@@ -994,12 +990,16 @@ export const cardEntries: GalleryEntry[] = [
               name="Golden gloves"
               image={covers.wearable}
               rarity="legendary"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               headingLevel={3}
               actions={
-                <Button appearance="hud" variant="secondary" size="card" href="#item">
+                <Button
+                  variant="secondaryLight"
+                  size="sm"
+                  href="#item"
+                  endIcon={<GeneralExternalLink aria-hidden="true" />}
+                >
                   View
-                  <GeneralExternalLink size={20} aria-hidden="true" />
                 </Button>
               }
             />
@@ -1008,7 +1008,7 @@ export const cardEntries: GalleryEntry[] = [
               name="Plain gloves"
               image={covers.wearable}
               rarity="base"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               headingLevel={3}
             />
           </div>
