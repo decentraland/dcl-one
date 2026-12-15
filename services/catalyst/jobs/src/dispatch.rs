@@ -200,7 +200,10 @@ async fn dispatch(
                 route.guard = None;
                 route.trace.lock().state = Some(super::JobState::Standby);
                 route.earliest_wake = None;
-                route.due = now;
+                // A lost session must not shorten an outstanding retry delay.
+                if route.failures == 0 {
+                    route.due = now;
+                }
             }
             if let Some(wake) = &route.wake
                 && wake.notified().now_or_never().is_some()
@@ -260,7 +263,6 @@ impl Route {
                 self.due = Instant::now() + leases.settings.standby_wait(&self.name);
                 return self;
             }
-            self.failures = 0;
             self.trace.lock().state = None;
             // Apply startup jitter on every acquisition, including takeover.
             let delay = self.cfg.first_delay(&self.name);
@@ -304,6 +306,7 @@ impl Route {
                 self.due = now + delay;
                 self.earliest_wake = Some(now + self.cfg.wake_min_gap);
                 self.failures = 0;
+                self.trace.lock().last_error = None;
                 ("success", None)
             }
             Ok(Err(error)) => ("error", Some(format!("{error:#}"))),
@@ -382,6 +385,10 @@ mod tests {
                 ("slow", 8)
             ]
         );
+        let reports = jobs.delivery_reports();
+        let recovered = reports.iter().find(|r| r.name == "retry").unwrap();
+        assert_eq!(recovered.passes, 3);
+        assert!(recovered.last_error.is_none());
         assert!(jobs.shutdown(Duration::from_secs(10)).await.is_empty());
     }
 
@@ -454,6 +461,48 @@ mod tests {
         assert_eq!(rows[1].passes, 2);
         assert!(rows[1].last_error.is_none());
         assert_eq!(rows[1].progress.as_deref(), Some("delivered"));
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_loss_preserves_the_retry_deadline_and_failure_count() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(
+            pool.clone(),
+            LeaseSettings {
+                namespace: format!("retry-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        );
+        let period = Duration::from_millis(300);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.register_delivery(
+            "failing",
+            PeriodicCfg::every(period).with_error_backoff(Duration::from_secs(5)),
+            move |_| {
+                tx.send(Instant::now()).unwrap();
+                std::future::ready(Err(anyhow::anyhow!("retry")))
+            },
+        );
+        jobs.start_notification_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let first = rx.recv().await.unwrap();
+            let leases = jobs.leases().unwrap();
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(leases.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            leases.keepalive_once().await;
+            let second = rx.recv().await.unwrap();
+            let third = rx.recv().await.unwrap();
+            assert!(second.duration_since(first) >= period);
+            assert!(third.duration_since(second) >= period * 2);
+        })
+        .await
+        .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

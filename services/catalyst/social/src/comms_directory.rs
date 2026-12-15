@@ -69,7 +69,8 @@ impl SocialDirectory for Directory {
             .await?;
         }
         let refresh: Vec<_> = refresh.into_iter().map(convert).collect();
-        crate::notifications::store::insert_notifications(transaction, &refresh).await?;
+        crate::notifications::store::insert_notifications_without_wake(transaction, &refresh)
+            .await?;
         Ok(())
     }
     async fn community_members(&self, community: CommunityId) -> Result<Vec<Address>, sqlx::Error> {

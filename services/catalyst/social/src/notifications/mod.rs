@@ -52,7 +52,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 pub use email::EmailConfig;
 pub use errors::ApiError;
 pub use first_wear::FirstWearSettings;
-pub use store::{NewNotification, NotificationsStore, insert_notifications};
+pub use store::{NewNotification, NotificationsStore, insert_notifications_without_wake};
 
 pub const ADMIN_TOKEN_ENV: &str = "CATALYRST_NOTIFICATIONS_ADMIN_TOKEN";
 
