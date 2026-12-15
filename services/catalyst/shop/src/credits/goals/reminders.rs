@@ -313,9 +313,6 @@ pub fn spawn(state: &SharedState, jobs: &Jobs) {
         move |ctx| {
             let (state, ran) = (state.clone(), ran.clone());
             async move {
-                if !state.settings.writes_enabled {
-                    return Ok(());
-                }
                 let now = crate::credits::store::now();
                 pass(&state, &ran, now, &ctx.cancel).await?;
                 Ok(())

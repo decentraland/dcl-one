@@ -674,7 +674,7 @@
       "current": "Actual"
     },
     "app_settings": {
-      "title": "Preferencias de la aplicación",
+      "title": "Configuración",
       "tabs": {
         "scenes": {
           "label": "ESCENAS"
@@ -842,7 +842,7 @@
         "applying": "Aplicando actualizaciones.",
         "dont_close": "Por favor no cierres la aplicación.",
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
-        "downloading": "Descargando... {progress}%",
+        "downloading_title": "Descargando actualizaciones",
         "install": "Instalar ahora",
         "installing": "Instalando…",
         "update": "Actualizar ahora",
