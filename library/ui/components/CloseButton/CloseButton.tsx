@@ -30,7 +30,10 @@ export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'ch
          * instead of reflowing.
          */
         appearance?: 'desktop-cover' | 'cover'
-        /** The `filled` look's size: `md` (40px, a 32px cross) or `sm` (30px, a 16px thick cross). */
+        /**
+         * The `filled` look's size: `md` (40px, a 32px cross) or `sm` (Figma's `filled-sm`: 30px, a 16px thick
+         * cross). The cover appearances are 40px, so `sm` ignores `appearance`.
+         */
         size?: 'md' | 'sm'
       }
     | {
@@ -89,7 +92,7 @@ export function CloseButton({
       aria-label={ariaLabel}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
-      data-appearance={appearance}
+      data-appearance={variant === 'filled' && size === 'sm' ? undefined : appearance}
       data-size={
         variant === 'thick' && size === 'lg'
           ? 'lg'

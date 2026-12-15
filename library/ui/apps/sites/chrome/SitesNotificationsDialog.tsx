@@ -132,6 +132,8 @@ export default function SitesNotificationsDialog({
       className={styles.dialog}
       data-presentation={presentation}
       aria-labelledby={titleId}
+      // A press on a part of the panel that takes no focus keeps the focus in the panel, so Escape still reaches it.
+      tabIndex={-1}
       onKeyDown={(event) => {
         if (isPopover || event.key !== 'Escape' || event.defaultPrevented) return
         event.preventDefault()
@@ -144,15 +146,19 @@ export default function SitesNotificationsDialog({
         else dismissModal()
       }}
       onClick={(event) => {
-        if (isPopover || event.target !== event.currentTarget) return
+        // A press outside the box lands on the backdrop: the modal's, or the phone panel's see-through one over the
+        // bar, where it stands for the bell the panel made inert.
+        if (event.target !== event.currentTarget || (isPopover && !modalRef.current)) return
         const box = event.currentTarget.getBoundingClientRect()
         if (
           event.clientX < box.left ||
           event.clientX > box.right ||
           event.clientY < box.top ||
           event.clientY > box.bottom
-        )
-          dismissModal()
+        ) {
+          if (isPopover) dismissPopover()
+          else dismissModal()
+        }
       }}
     >
       <NotificationsPanel

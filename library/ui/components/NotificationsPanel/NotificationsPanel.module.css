@@ -39,24 +39,25 @@
     text-transform: uppercase;
   }
 
-  /* product=web: the heading/4 title over a 0.5px border/strong divider; the web dialog pads the panel's top. */
+  /* product=web: the heading/4 title over a 0.5px border/strong divider, 12px under the panel's top. */
   .panel[data-product='web'] .header {
     min-height: 0;
-    padding: 0 var(--dcl-space-12) var(--dcl-space-12) var(--dcl-space-24);
+    padding: var(--dcl-space-12) var(--dcl-space-12) var(--dcl-space-12) var(--dcl-space-24);
     border-bottom: 0.5px solid var(--dcl-border-strong);
   }
 
-  .panel[data-product='web'] .title {
-    font-size: var(--dcl-font-size-heading-4);
-    font-weight: 600;
-    line-height: 1.25;
+  .webTitle {
+    composes: text68656164696e672f34 from '../../foundations/typography/text-styles.module.css';
+    flex: 1;
+    margin: 0;
+    color: var(--dcl-text-primary);
   }
 
-  /* product=web viewport=mobile: a 37px header whose close sits 16px from the edge. */
+  /* product=web viewport=mobile: a 37px header row, 12px under the panel's top, whose close sits 16px from the edge. */
   @media (max-width: 767px) {
     .panel[data-product='web'] .header {
-      min-height: 37px;
-      padding-block: 0;
+      min-height: calc(37px + var(--dcl-space-12));
+      padding-block: var(--dcl-space-12) 0;
       padding-inline-end: var(--dcl-space-16);
     }
   }
