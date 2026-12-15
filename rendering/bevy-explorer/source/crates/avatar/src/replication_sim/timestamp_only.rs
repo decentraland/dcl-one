@@ -37,7 +37,7 @@ impl Trial {
         self.delta_bytes.extend(other.delta_bytes);
     }
 
-    fn report(&self, sweep_ms: u32, network: &str, arm: &str) {
+    fn report(&self, sweep_ms: u32, network: &str, arm: &str, paired: usize) {
         let tail = |measure: fn(&ClipOnset) -> f32, q| {
             quantile(&mut self.onsets.iter().map(measure).collect::<Vec<_>>(), q)
         };
@@ -55,7 +55,7 @@ impl Trial {
         let (deltas, mean_bytes, p95_bytes) = wire(|_| true);
         let (anim_deltas, mean_anim_bytes, p95_anim_bytes) = wire(|delta| delta.carries_animation);
         println!(
-            "{sweep_ms},{network},{arm},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{deltas},{mean_bytes:.2},{p95_bytes:.0},{anim_deltas},{mean_anim_bytes:.2},{p95_anim_bytes:.0}",
+            "{sweep_ms},{network},{arm},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{deltas},{mean_bytes:.2},{p95_bytes:.0},{anim_deltas},{mean_anim_bytes:.2},{p95_anim_bytes:.0},{paired}",
             self.onsets.len(),
             self.missed,
             self.extra,
@@ -111,6 +111,13 @@ impl Comparison {
         self.posed.merge(posed);
         self.timestamp.merge(timestamp);
     }
+
+    fn report(&self, sweep_ms: u32, network: &str) {
+        let paired = self.timing_shift_ms.len();
+        self.posed.report(sweep_ms, network, "posed", paired);
+        self.timestamp
+            .report(sweep_ms, network, "timestamp_only", paired);
+    }
 }
 
 #[test]
@@ -132,7 +139,7 @@ fn pulse_animation_timing_ab() {
     ];
 
     println!(
-        "sweep_ms,network,arm,matched,missed,extra,path_pos_p95_cm,path_yaw_p95_deg,onset_pos_p95_cm,onset_yaw_p95_deg,timing_median_ms,timing_abs_p95_ms,timing_abs_max_ms,deltas,mean_unbatched_delta_bytes,p95_unbatched_delta_bytes,anim_deltas,mean_anim_bytes,p95_anim_bytes"
+        "sweep_ms,network,arm,matched,missed,extra,path_pos_p95_cm,path_yaw_p95_deg,onset_pos_p95_cm,onset_yaw_p95_deg,timing_median_ms,timing_abs_p95_ms,timing_abs_max_ms,deltas,mean_unbatched_delta_bytes,p95_unbatched_delta_bytes,anim_deltas,mean_anim_bytes,p95_anim_bytes,paired"
     );
     for tier in [SweepTier::Near, SweepTier::Mid, SweepTier::Far] {
         let sweep_ms = (tier.interval_secs() * 1000.0).round() as u32;
@@ -144,8 +151,7 @@ fn pulse_animation_timing_ab() {
                     cell.pair(scenario, net, seed, tier);
                 }
             }
-            cell.posed.report(sweep_ms, network, "posed");
-            cell.timestamp.report(sweep_ms, network, "timestamp_only");
+            cell.report(sweep_ms, network);
             total.posed.merge(cell.posed);
             total.timestamp.merge(cell.timestamp);
             total.timing_shift_ms.extend(cell.timing_shift_ms);
@@ -162,8 +168,7 @@ fn pulse_animation_timing_ab() {
             bytes(&total.timestamp) < bytes(&total.posed),
             "no byte savings at {sweep_ms} ms"
         );
-        total.posed.report(sweep_ms, "all", "posed");
-        total.timestamp.report(sweep_ms, "all", "timestamp_only");
+        total.report(sweep_ms, "all");
         println!(
             "paired_timing_shift,{sweep_ms},{},{:.2},{:.2}",
             total.timing_shift_ms.len(),

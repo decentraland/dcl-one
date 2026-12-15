@@ -512,7 +512,9 @@ pub struct ClipOnsets {
     pub extra: usize,
 }
 
-/// Compare first selected frames, before crossfade. Initial selection establishes the baseline.
+/// Compare first selected frames against source onsets using the playhead. The initial selection
+/// establishes the baseline. An onset without a playhead is extra because its timing is unknown.
+/// `measure` compares the dominant clip during crossfade, so its change counts can differ.
 pub fn measure_clip_onsets(recording: &Recording) -> ClipOnsets {
     let selection = |sample: &Sample| sample.selection.map(|(clip, _)| clip);
     let source = &recording.source;
@@ -521,21 +523,31 @@ pub fn measure_clip_onsets(recording: &Recording) -> ClipOnsets {
         .map(|(i, clip)| (source[i].t, clip))
         .collect();
     let first_selection = observer.iter().position(|frame| selection(frame).is_some());
-    let (observer_changes, observer_frames): (Vec<_>, Vec<_>) = clip_changes(observer, selection)
-        .filter_map(|(i, clip)| {
-            let frame = &observer[i];
-            let playhead = frame.t_play?;
-            let initial_clip = Some(i) == first_selection
-                && source.first().and_then(selection) == Some(clip)
-                && source_changes.first().is_none_or(|(t, _)| playhead < *t);
-            (!initial_clip).then_some(((playhead, clip), frame))
-        })
-        .unzip();
+    let mut observer_changes = Vec::new();
+    let mut observer_frames = Vec::new();
+    let mut changes_without_playhead = 0;
+    for (i, clip) in clip_changes(observer, selection) {
+        let frame = &observer[i];
+        let initial_clip = Some(i) == first_selection
+            && source.first().and_then(selection) == Some(clip)
+            && source_changes
+                .first()
+                .is_none_or(|(t, _)| frame.t_play.is_none_or(|playhead| playhead < *t));
+        if initial_clip {
+            continue;
+        }
+        if let Some(playhead) = frame.t_play {
+            observer_changes.push((playhead, clip));
+            observer_frames.push(frame);
+        } else {
+            changes_without_playhead += 1;
+        }
+    }
 
     let pairs = pair_changes(&source_changes, &observer_changes);
     ClipOnsets {
         missed: source_changes.len() - pairs.len(),
-        extra: observer_changes.len() - pairs.len(),
+        extra: observer_changes.len() - pairs.len() + changes_without_playhead,
         samples: pairs
             .into_iter()
             .map(|(gap, i, j)| {
@@ -816,6 +828,29 @@ mod tests {
         );
         assert!((sample.yaw_at_clip_deg - 5.0).abs() < 0.01, "{sample:?}");
         assert!((sample.timing_ms - 250.0).abs() < 0.01, "{sample:?}");
+    }
+
+    #[test]
+    fn an_onset_without_playhead_is_counted_as_extra() {
+        let recording = Recording {
+            source: vec![run_at(0.0), run_at(1.0)],
+            observer: vec![
+                Sample {
+                    selection: None,
+                    ..run_at(0.0)
+                },
+                run_at(0.2),
+                run_at(1.0),
+                Sample {
+                    t_play: Some(1.0),
+                    ..run_at(1.1)
+                },
+            ],
+            path_delay: 0.0,
+        };
+        let onsets = measure_clip_onsets(&recording);
+        assert!(onsets.samples.is_empty());
+        assert_eq!((onsets.missed, onsets.extra), (1, 1));
     }
 
     /// an observer that shows the source exactly, 120 ms late, measures that and nothing else

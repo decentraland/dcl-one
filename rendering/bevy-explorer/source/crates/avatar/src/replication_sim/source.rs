@@ -451,9 +451,9 @@ impl Scenario {
         })
     }
 
-    /// Turns at takeoff and near landing exercise path sampling at clip changes.
+    /// S22: turns at takeoff and near landing exercise path sampling at clip changes.
     pub fn turn_into_jump() -> Self {
-        Self::record("Turn into jump", 4.5, |t| Input {
+        Self::record("S22 turn into jump", 4.5, |t| Input {
             want: if (0.5..1.5).contains(&t) {
                 NORTH * JOG
             } else if (1.5..2.05).contains(&t) {

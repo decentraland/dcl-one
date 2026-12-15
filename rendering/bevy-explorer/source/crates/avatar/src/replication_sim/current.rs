@@ -15,7 +15,7 @@ use comms::{
         position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
         PulseCarriesSceneAnimation, RemoteAnimState,
     },
-    pulse::plugin::SilenceProbe,
+    pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
 use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
 
@@ -25,9 +25,7 @@ use super::{
 };
 use crate::{
     animate::{animate, ActiveEmote},
-    foreign_dynamics::{
-        add_flat_ground, add_playback_systems, QueueChangesWithoutPoses, RemoteTimeline,
-    },
+    foreign_dynamics::{add_flat_ground, add_playback_systems, playback_fixture, RemoteTimeline},
 };
 
 /// What arrived since the last frame, for the transport stand-in to raise as events.
@@ -112,6 +110,7 @@ pub struct CurrentReceiver {
     clock: Instant,
     placed: bool,
     scene_clips_only: bool,
+    timestamp_only: bool,
 }
 
 impl CurrentReceiver {
@@ -164,6 +163,7 @@ impl CurrentReceiver {
             clock,
             placed: false,
             scene_clips_only: false,
+            timestamp_only: false,
         }
     }
 
@@ -181,12 +181,48 @@ impl CurrentReceiver {
     }
 
     pub fn queue_changes_without_poses(&mut self) {
-        self.app.insert_resource(QueueChangesWithoutPoses);
+        self.timestamp_only = true;
+    }
+
+    /// Route clips directly to the playback queue in receipt order for this single-clock run.
+    /// The candidate's Change events are animation only, so they do not enter the motion buffer.
+    fn timestamp_only_arrival(&mut self, mut arrival: Arrival) -> Option<Arrival> {
+        let Arrival::Movement {
+            movement,
+            timestamp,
+            teleport,
+            receipt,
+        } = &mut arrival
+        else {
+            return Some(arrival);
+        };
+        if movement.scene_driven_animation.is_some() {
+            let event =
+                position_event(movement, self.avatar, *timestamp, *teleport, Some(*receipt));
+            if let Some(animation) = event.scene_anim {
+                playback_fixture::queue_scene_animation(
+                    self.app.world_mut(),
+                    self.avatar,
+                    *timestamp,
+                    &animation,
+                );
+            }
+            movement.scene_driven_animation = None;
+        }
+        (receipt.kind != PulseSampleKind::Change).then_some(arrival)
     }
 }
 
 impl Receiver for CurrentReceiver {
     fn receive(&mut self, at: f64, arrival: Arrival) {
+        let arrival = if self.timestamp_only {
+            let Some(arrival) = self.timestamp_only_arrival(arrival) else {
+                return;
+            };
+            arrival
+        } else {
+            arrival
+        };
         self.placed |= matches!(arrival, Arrival::Movement { .. });
         self.app
             .world_mut()
@@ -235,8 +271,6 @@ impl Receiver for CurrentReceiver {
 
 #[cfg(test)]
 mod tests {
-    use comms::pulse::PulseSampleKind;
-
     use super::*;
     use crate::{
         link_sim::Net,
