@@ -60,7 +60,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use futures::StreamExt;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::Row;
@@ -760,6 +760,17 @@ pub(crate) async fn fetch_json(
     cap: usize,
     timeout: Duration,
 ) -> Result<(Value, usize), String> {
+    let bytes = fetch_bytes(state, url, cap, timeout).await?;
+    let body = serde_json::from_slice(&bytes).map_err(|e| format!("parse failed: {e}"))?;
+    Ok((body, bytes.len()))
+}
+
+async fn fetch_bytes(
+    state: &MarketplaceState,
+    url: &str,
+    cap: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     if !state.upstream_allowed(url) {
         return Err("upstream URL is not a publicly routable http(s) endpoint".to_string());
     }
@@ -803,9 +814,7 @@ pub(crate) async fn fetch_json(
             .map(|v| v.trim().to_ascii_lowercase());
         let bytes = read_body_capped(resp, cap).await?;
         let bytes = inflate_if_gzip(encoding.as_deref(), bytes, cap)?;
-        let body: Value =
-            serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("parse failed: {e}"))?;
-        Ok(RetryDecision::Done((body, bytes.len())))
+        Ok(RetryDecision::Done(bytes))
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -851,8 +860,60 @@ fn page_of<T: Clone>(all: &[T], skip: i64) -> Vec<T> {
 /// failed row by the page that reaches it).
 pub type ListRow = Result<UpstreamTradeHead, String>;
 
-fn parse_rows(rows: Vec<Value>) -> Vec<ListRow> {
-    rows.iter().map(parse_list_row).collect()
+// Decode one row at a time. Holding every JSON object alongside the parsed
+// heads doubles up on the most expensive part of a whole-list response.
+struct ParsedRow(ListRow);
+
+impl<'de> Deserialize<'de> for ParsedRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self(parse_list_row(&Value::deserialize(d)?)))
+    }
+}
+
+// Both layers of data must be objects. A derived struct would also accept
+// positional arrays, which could turn a malformed response into an empty pass.
+struct Data<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Data<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+            type Value = Data<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with a data field")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut data = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "data" {
+                        data = Some(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                data.map(Data)
+                    .ok_or_else(|| serde::de::Error::missing_field("data"))
+            }
+        }
+        d.deserialize_map(Object(std::marker::PhantomData))
+    }
+}
+
+fn decode_list(bytes: &[u8]) -> Result<Vec<ListRow>, String> {
+    let Data(Data(rows)) = serde_json::from_slice::<Data<Data<Vec<ParsedRow>>>>(bytes)
+        .map_err(|e| format!("parse failed: {e}"))?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+async fn fetch_list(state: &MarketplaceState, url: &str) -> Result<(Vec<ListRow>, usize), String> {
+    let bytes = fetch_bytes(state, url, LIST_BODY_CAP, LIST_TIMEOUT).await?;
+    Ok((decode_list(&bytes)?, bytes.len()))
 }
 
 /// The whole-list answer of an upstream that ignores paging, parsed once
@@ -1063,13 +1124,7 @@ pub async fn run_pass(
         let rows: Vec<ListRow> = match &whole {
             Some(all) => page_of(&all.rows, s.next_skip),
             None => {
-                let (mut body, bytes) = match fetch_json(
-                    state,
-                    &list_url(upstream, s.next_skip),
-                    LIST_BODY_CAP,
-                    LIST_TIMEOUT,
-                )
-                .await
+                let (rows, bytes) = match fetch_list(state, &list_url(upstream, s.next_skip)).await
                 {
                     Ok(b) => b,
                     Err(e) => {
@@ -1081,14 +1136,6 @@ pub async fn run_pass(
                 s.bytes_downloaded += crate::market::casts::len_i64(bytes);
                 s.list_downloads += 1;
                 page_requests += 1;
-                // Moved out, not cloned: the whole-list answer is 74,531 rows.
-                let rows = body
-                    .get_mut("data")
-                    .and_then(|d| d.get_mut("data"))
-                    .and_then(|d| d.as_array_mut())
-                    .map(std::mem::take)
-                    .ok_or_else(|| anyhow::anyhow!("upstream list missing data.data array"))?;
-                drop(body);
                 if crate::market::casts::len_i64(rows.len()) > PAGE_SIZE {
                     // The steady state against production: marketplace-server's
                     // getTradesHandler has no paging, so first/skip are sent for a
@@ -1102,14 +1149,14 @@ pub async fn run_pass(
                     let list = Arc::new(PassList {
                         pass: s.pass,
                         upstream: upstream.to_string(),
-                        rows: parse_rows(rows),
+                        rows,
                     });
                     let page = page_of(&list.rows, s.next_skip);
                     hold_list(state, Some(list.clone()));
                     whole = Some(list);
                     page
                 } else {
-                    parse_rows(rows)
+                    rows
                 }
             }
         };
@@ -1957,6 +2004,27 @@ mod tests {
     }
 
     #[test]
+    fn list_decoding_keeps_row_errors_in_order_and_rejects_malformed_pages() {
+        let row = fixture_list_row();
+        let body = json!({"ok": true, "data": {"count": 3, "data": [row, null, row]}});
+        let rows = decode_list(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].as_ref().unwrap().id, row["id"]);
+        assert!(rows[1].is_err());
+        assert_eq!(rows[2].as_ref().unwrap().checks, row["checks"]);
+        assert!(decode_list(br#"{"data":{"data":[]}}"#).unwrap().is_empty());
+        for bad in [
+            r#"{"data":{}}"#,
+            r#"{"data":{"data":null}}"#,
+            "[[[]]]",
+            r#"{"data":[[]]}"#,
+            r#"{"data":{"data":[]}}!"#,
+        ] {
+            assert!(decode_list(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn list_row_maps_to_trades_columns() {
         let head = parse_list_row(&fixture_list_row()).unwrap();
         assert_eq!(head.id, "6aa4130b-42b1-4ee5-84c1-6bac9e6b63f5");
@@ -2032,6 +2100,13 @@ mod tests {
             }
         );
         assert_eq!(assets[0].asset_type, 4);
+        let mut padded = detail;
+        padded["sent"][0]["itemId"] = json!("007");
+        assert!(
+            parse_detail_assets(&padded)
+                .unwrap_err()
+                .contains("canonical decimal uint256")
+        );
     }
 
     #[test]

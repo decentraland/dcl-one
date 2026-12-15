@@ -458,7 +458,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         };
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
-            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: unset EVENTS_MIRROR_UPSTREAM first"
+            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
         );
     }
     let configured_public_base =

@@ -21061,11 +21061,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "bd87bca39f8e93f86ffa0c7958f6c1e9ab48d4df7dfbd4759419faf44af950d5"
+      "sha256": "f5ab90ffdc7335471784c5bb84010f91b2d045d9dfce3532228828aea4619953"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "ecb3bb4e191e78feebca0f397e8a4e1afc655ea492ead1c75b30557cb34036f2"
+      "sha256": "0e676478a9fc39718c63bcb19d3c9d67b19ed26fda95e6f8612f9a31b6580feb"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -22037,7 +22037,7 @@
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.tsx",
-      "sha256": "987d16ece673201d593f7a0f3d08a2b8fb9e486bea057a30f04e9cd28f214736"
+      "sha256": "ba0bb3d028934e3be69ed1c949ccf48f8f5e7e8951f20443d828497fbdcb6b9b"
     },
     {
       "path": "library/ui/components/CodeInput/CodeInput.module.css",
@@ -22161,11 +22161,11 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "cbe53f7e8e2caf3e9957a4e102d3bf398cbce9863c10ef77f88ee3765fa7dedf"
+      "sha256": "b0d0dfef592390609006b2874b975f7014c94b5d4c5db79f19c993af9c793c2b"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "84c6e5397c2ca95ff92f426a3362390d4fb4106ee344bd4166741bb513b31766"
+      "sha256": "9b592bf4df4dcc814bed65a5fc62b03cc0e353be9b7734209a41d103d0a81515"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
@@ -22209,7 +22209,7 @@
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
-      "sha256": "bfdd6838e462109b92968caa501442c3e28b23461b55c6fe8a722b02f7fc5471"
+      "sha256": "f82c4fd49c02ebece5a7fcee75781814b76c3b5bdf9d0f32a114413efcf09c23"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.tsx",
@@ -22441,11 +22441,11 @@
     },
     {
       "path": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
-      "sha256": "68882adf2a9ebb4001a8cfaaf56543f8ef2d9277b97331b236412b35fbefadd0"
+      "sha256": "02207795f7c4cb509ccbaad5c35877bc8c282f4975d8081342987eb2808d6cd1"
     },
     {
       "path": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
-      "sha256": "87e50e58cb2b1a0a77ffa5f16535f44ae5e2b77fdcc8f79bf5ab2c1dfe372c94"
+      "sha256": "ce9c3aaa7431068eb8225f0622d64f29b6bf5cf23c2e39d8aae9a70bd69a0317"
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.module.css",
@@ -85858,6 +85858,21 @@
     },
     {
       "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
@@ -87325,6 +87340,21 @@
       "from": "library/ui/components/NavProfileButton/NavProfileButton.tsx",
       "to": "library/ui/components/NavProfileButton/NavProfileButton.module.css",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",

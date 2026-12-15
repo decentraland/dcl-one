@@ -5,10 +5,10 @@ import { productionBrowser } from './production-browser.helpers'
 
 const b = productionBrowser('test/consumer/date-range-dropdown-browser.tsx')
 
-async function open(width: number, align: string) {
+async function open(width: number, align: string, extra = '') {
   await resize(width)
   const errorStart = b.session.runtimeErrors.length
-  await b.session.navigate(`${b.origin}?align=${align}`)
+  await b.session.navigate(`${b.origin}?align=${align}${extra}`)
   await waitForFixture(
     'Date range dropdown',
     () => b.evaluate<boolean>('Boolean(document.querySelector("button[aria-expanded]"))'),
@@ -145,4 +145,133 @@ describe('when the date range dropdown opens', () => {
     await frames()
     expect(await b.evaluate('document.activeElement.getAttribute("aria-expanded")')).toBe('false')
   })
+})
+
+describe.each(['text', 'select'])(
+  'when the picker widens with the focus on an arrow, its month named by %s',
+  (months) => {
+    afterEach(async () => {
+      await b.session.send('Emulation.clearDeviceMetricsOverride')
+    })
+
+    const arrow = (name: string) => `document.querySelector('button[aria-label="${name}"]')`
+    const focused = () =>
+      b.evaluate<{ inside: boolean; name: string | null; tabIndex: number; disabled: boolean }>(`
+      (() => {
+        const focus = document.activeElement
+        return {
+          inside: Boolean(document.querySelector('[role="dialog"]')?.contains(focus)),
+          name: focus.getAttribute('aria-label'),
+          tabIndex: focus.tabIndex,
+          disabled: Boolean(focus.disabled)
+        }
+      })()
+    `)
+
+    async function escape() {
+      await press('Escape', 'Escape', 27)
+      await frames()
+      return b.evaluate<string | null>('document.activeElement.getAttribute("aria-expanded")')
+    }
+
+    it.each([
+      { name: 'Previous month', from: 'October', steps: 0, day: 'Monday, October 26, 2026' },
+      { name: 'Next month', from: 'September', steps: 1, day: 'Monday, October 26, 2026' }
+    ])(
+      'should pass the focus of $name, disabled from $from on, to the active day',
+      async ({ name, steps, day }) => {
+        await open(390, 'start', `&months=${months}`)
+        for (let step = 0; step < steps; step++)
+          await b.evaluate(`${arrow('Previous month')}.click()`)
+        await frames()
+        await b.evaluate(`${arrow(name)}.focus()`)
+        expect(await focused()).toMatchObject({ name, disabled: false })
+        await resize(1440)
+        await frames()
+        expect(await b.evaluate<boolean>(`${arrow(name)}.disabled`)).toBe(true)
+        expect(await focused()).toEqual({ inside: true, name: day, tabIndex: 0, disabled: false })
+        expect(await escape()).toBe('false')
+      }
+    )
+
+    it('should leave the focus on an arrow that still has a month to go to', async () => {
+      await open(390, 'start', `&months=${months}&min=2026-01-01`)
+      await b.evaluate(`${arrow('Previous month')}.focus()`)
+      await resize(1440)
+      await frames()
+      expect(await focused()).toMatchObject({
+        inside: true,
+        name: 'Previous month',
+        disabled: false
+      })
+      expect(await escape()).toBe('false')
+    })
+  }
+)
+
+describe('when the first month is named by its month and year selects', () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  // A select's scrollWidth says nothing about its text, so each is compared with the width its longest option asks for.
+  const selects = () =>
+    b.evaluate<{ count: number; clipped: string[]; underArrow: boolean; scroll: number }>(`
+      (() => {
+        const dialog = document.querySelector('[role="dialog"]')
+        const all = [...dialog.querySelectorAll('select')]
+        const clipped = all.filter(select => {
+          const natural = select.cloneNode(true)
+          natural.style.cssText = 'position: absolute; visibility: hidden; flex: none; width: max-content'
+          select.parentElement.append(natural)
+          const asked = natural.getBoundingClientRect().width
+          natural.remove()
+          return select.getBoundingClientRect().width < asked - 0.5
+        })
+        const frames = all.map(select => select.parentElement.getBoundingClientRect())
+        const arrows = [...dialog.querySelectorAll('button[aria-label="Previous month"], button[aria-label="Next month"]')]
+          .map(arrow => arrow.getBoundingClientRect())
+        return {
+          count: all.length,
+          clipped: clipped.map(select => select.getAttribute('aria-label')),
+          underArrow: arrows.some(a => frames.some(f => a.left < f.right && f.left < a.right && a.top < f.bottom && f.top < a.bottom)),
+          scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth
+        }
+      })()
+    `)
+  const whole = { count: 2, clipped: [], underArrow: false, scroll: 0 }
+
+  // The page's font is the machine's, so the text is drawn wider than any of them would: in a wide font, spaced out.
+  const openWide = async (width: number, extra: string) => {
+    await open(width, 'start', extra)
+    await b.evaluate(`
+      (() => {
+        const style = document.createElement('style')
+        style.textContent = '* { font-family: Verdana, "DejaVu Sans", sans-serif !important; letter-spacing: 2px !important }'
+        document.head.append(style)
+      })()
+    `)
+  }
+
+  // Spanish has the longest month name of the languages tried: septiembre.
+  it.each([320, 360, 389, 390, 767, 768, 820, 1023, 1024, 1440])(
+    'should show them whole and clear of the arrows beside the presets at %ipx',
+    async (width) => {
+      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es')
+      await b.evaluate(
+        '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
+      )
+      await frames()
+      expect(await selects()).toEqual(whole)
+    }
+  )
+
+  it.each([320, 360, 389, 390, 641, 767])(
+    'should show them whole in the two-month layout a host keeps at %ipx',
+    async (width) => {
+      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es&compact=0')
+      await frames()
+      expect(await selects()).toEqual(whole)
+    }
+  )
 })
