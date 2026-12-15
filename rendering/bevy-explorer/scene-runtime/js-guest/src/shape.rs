@@ -18,8 +18,8 @@ use std::{cell::RefCell, collections::HashMap};
 use prost_reflect::{
     prost_types::{
         field_descriptor_proto::{Label, Type},
-        DescriptorProto, FieldDescriptorProto, FieldOptions, FileDescriptorProto,
-        FileDescriptorSet, OneofDescriptorProto,
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+        OneofDescriptorProto,
     },
     DescriptorPool, MessageDescriptor,
 };
@@ -125,14 +125,9 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
             "present" | "default" => property,
             "repeated" | "packed" => {
                 proto.set_label(Label::Repeated);
-                let packable =
-                    !matches!(proto.r#type(), Type::Message | Type::String | Type::Bytes);
-                if packable {
-                    proto.options = Some(FieldOptions {
-                        packed: Some(how == "packed"),
-                        ..FieldOptions::default()
-                    });
-                } else if how == "packed" {
+                // the writer packs every list of numbers, and no other
+                let numbers = !matches!(proto.r#type(), Type::Message | Type::String | Type::Bytes);
+                if numbers != (how == "packed") {
                     return None;
                 }
                 property

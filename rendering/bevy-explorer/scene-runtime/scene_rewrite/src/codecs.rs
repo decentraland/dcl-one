@@ -97,12 +97,16 @@ pub struct Codec {
 }
 
 impl Codec {
-    /// The component this codec is, by its message's name, if it is one.
+    /// The component this codec is, by its message's name, if it is one: the message its file is
+    /// named after (`PBMeshRenderer` in `mesh_renderer.gen.js`), and no other there
+    /// (`PBAnimationState` in `animator.gen.js`).
     pub fn component(&self) -> Option<&str> {
-        (self.module.contains(COMPONENTS_AT)
-            && self.name.starts_with("PB")
-            && !self.name.contains('_'))
-        .then_some(self.name.as_str())
+        let (_, file) = self.module.split_once(COMPONENTS_AT)?;
+        let file = file.strip_suffix(".gen.js")?.replace('_', "");
+        let message = self.name.strip_prefix("PB")?;
+        message
+            .eq_ignore_ascii_case(&file)
+            .then_some(self.name.as_str())
     }
 }
 
@@ -1073,6 +1077,20 @@ var PBThing;
         );
         // and as the file of a table
         assert_eq!(parsed(&written(&learnt)).unwrap(), learnt);
+    }
+
+    #[test]
+    fn a_component_is_the_message_its_file_is_named_after() {
+        let codec = |name: &str, file: &str| Codec {
+            name: name.to_owned(),
+            module: format!("@dcl/ecs{COMPONENTS_AT}{file}"),
+            print: String::new(),
+            fields: Vec::new(),
+        };
+        let is = |name: &str, file: &str| codec(name, file).component().is_some();
+        assert!(is("PBMeshRenderer", "mesh_renderer.gen.js"));
+        assert!(!is("PBMeshRenderer_BoxMesh", "mesh_renderer.gen.js"));
+        assert!(!is("PBAnimationState", "animator.gen.js"));
     }
 
     #[test]

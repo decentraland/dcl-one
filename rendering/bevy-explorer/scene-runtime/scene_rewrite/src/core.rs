@@ -617,8 +617,6 @@ pub struct Rewritten {
     /// the methods of libraries it carries that are now the library's to answer, each as
     /// what it was, of which release, and what it is now
     pub carried: Vec<String>,
-    /// the components the core writes in the bundle's own shapes of them
-    pub native: Vec<String>,
 }
 
 fn known(tables: &str) -> Result<Vec<Known>, String> {
@@ -704,16 +702,11 @@ fn offers_the_core(text: &str) -> bool {
     })
 }
 
-/// The names of the components the core writes in the bundle's shapes, and how many are left to
-/// the bundle's own codecs.
-fn written_and_left(native: &[(&str, Option<&str>)]) -> (Vec<String>, usize) {
-    let written = native
-        .iter()
-        .filter(|(_, shape)| shape.is_some())
-        .map(|(name, _)| (*name).to_owned())
-        .collect::<Vec<_>>();
-    let left = native.len() - written.len();
-    (written, left)
+/// How many components the core writes in the bundle's shapes, and how many are left to the
+/// bundle's own codecs.
+fn written_and_left(native: &[(&str, Option<&str>)]) -> (usize, usize) {
+    let written = native.iter().filter(|(_, shape)| shape.is_some()).count();
+    (written, native.len() - written)
 }
 
 fn refused(why: impl AsRef<str>) -> String {
@@ -977,8 +970,7 @@ pub fn rewritten(
         let (written, left) = written_and_left(&native);
         return Ok(Rewritten {
             said: format!(
-                "its engine left as it is; components the core writes in the bundle's shapes: {}, left to its own codecs: {left}\n{} bytes -> {} bytes",
-                written.len(),
+                "its engine left as it is; components the core writes in the bundle's shapes: {written}, left to its own codecs: {left}\n{} bytes -> {} bytes",
                 text.len(),
                 changed.len()
             ),
@@ -988,7 +980,6 @@ pub fn rewritten(
             pointer: false,
             ui: false,
             carried: Vec::new(),
-            native: written,
         });
     }
     let Some(is) = is else {
@@ -1147,7 +1138,7 @@ pub fn rewritten(
                 .collect::<Vec<_>>()
                 .join("; ")
         },
-        written.len(),
+        written,
         left,
         text.len(),
         rewritten.len()
@@ -1160,7 +1151,6 @@ pub fn rewritten(
         pointer: !pointer.is_empty(),
         ui: ui.is_some(),
         carried: carried.into_iter().map(|(.., said)| said).collect(),
-        native: written,
     })
 }
 
