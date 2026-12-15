@@ -41,6 +41,13 @@ durable inputs even if the previous owner missed a signal. The operator
 console lists the local dispatcher and labels its held leases as `handler`.
 Per-handler metrics keep their original names.
 
+Keep the sender and signing configuration consistent on all replicas
+eligible for Social email and on all Credits writers. With the existing
+policies, a Social owner without credentials holds mail until expiry and
+a Credits writer without a sender marks receipts skipped. Shop waitlist
+delivery explicitly leaves the lease to a mail-capable peer unless the
+fleet is configured to skip delivery.
+
 Only a confirmed LAND publication makes a range eligible. Social checks
 the publication again before committing the notices and cursor. A signal
 alone carries no recipient or permission. Recovery deadlines cover older
