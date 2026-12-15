@@ -92,11 +92,31 @@ describe('CloseButton', () => {
     })
 
     it('should ignore a cover appearance, whose CSS would hide the small cross', () => {
+      // @ts-expect-error the cover appearances are 40px
       render(<CloseButton variant="filled" size="sm" appearance="desktop-cover" />)
       const button = screen.getByRole('button', { name: 'Close' })
       expect(button).not.toHaveAttribute('data-appearance')
       expect(button.querySelectorAll('svg')).toHaveLength(1)
       expect(button.querySelector('svg')).toHaveAttribute('width', '16')
+    })
+  })
+
+  describe('when the caller chooses the look at run time', () => {
+    it.each([
+      [true, 'filled'],
+      [false, 'plain']
+    ])('should type-check without a size or a cover (%s)', (filled, variant) => {
+      render(<CloseButton variant={filled ? 'filled' : 'plain'} />)
+      expect(screen.getByRole('button', { name: 'Close' })).toHaveAttribute('data-variant', variant)
+    })
+
+    it.each([
+      [true, 'desktop-cover'],
+      [false, null]
+    ])('should type-check a filled look whose cover is optional (%s)', (cover, appearance) => {
+      render(<CloseButton variant="filled" appearance={cover ? 'desktop-cover' : undefined} />)
+      const button = screen.getByRole('button', { name: 'Close' })
+      expect(button.getAttribute('data-appearance')).toBe(appearance)
     })
   })
 

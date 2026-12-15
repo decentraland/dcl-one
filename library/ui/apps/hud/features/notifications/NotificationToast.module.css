@@ -62,6 +62,8 @@
 /* a Credits notification's whole picture: the type icon, round, with no frame */
 .typeIcon {
   flex: none;
+  width: 40px;
+  height: 40px;
 }
 .img {
   width: 100%;
