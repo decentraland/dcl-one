@@ -117,6 +117,41 @@ pub struct Config {
 }
 
 impl Config {
+    fn artwork_base(&self, configured: &str, suffix: &str) -> String {
+        let base = configured.trim().trim_end_matches('/');
+        let mount = format!(
+            "{}{suffix}",
+            catalyst_shared::notifications::DEFAULT_CDN_URL
+        );
+        if base.is_empty() || base == mount {
+            format!("{}{mount}", self.node.own_url())
+        } else {
+            base.to_string()
+        }
+    }
+
+    /// Keep the node's own icons relative in stored notices. Resolve the public origin
+    /// when the inbox is read or mail is rendered, even if the node has moved.
+    pub fn stored_notification_icon_base(&self) -> &str {
+        match self
+            .social
+            .notifications_cdn_url
+            .trim()
+            .trim_end_matches('/')
+        {
+            "" => catalyst_shared::notifications::DEFAULT_CDN_URL,
+            base => base,
+        }
+    }
+
+    pub fn notifications_cdn_url(&self) -> String {
+        self.artwork_base(&self.social.notifications_cdn_url, "")
+    }
+
+    pub fn shop_email_assets_url(&self) -> String {
+        self.artwork_base(&self.shop.shop_email_assets_url, "/email")
+    }
+
     /// Every secret may arrive as `<NAME>_FILE` instead of `<NAME>`: the file's
     /// trimmed contents replace the value (systemd `LoadCredential`,
     /// agenix). A `_FILE` that cannot be read fails startup naming the
@@ -125,7 +160,7 @@ impl Config {
     pub fn resolve_secret_files(&mut self) -> anyhow::Result<()> {
         for (name, slot) in self.secret_slots() {
             let from_file = std::env::var_os(format!("{name}_FILE")).is_some_and(|p| !p.is_empty());
-            Self::refuse_plain_signing_key(name, slot.as_deref(), from_file)?;
+            Self::refuse_plain_file_only_secret(name, slot.as_deref(), from_file)?;
             Self::read_secret_file(name, slot)?;
             Self::refuse_short_operator_secret(name, slot.as_deref())?;
         }
@@ -263,7 +298,7 @@ impl Config {
         Ok(())
     }
 
-    fn refuse_plain_signing_key(
+    fn refuse_plain_file_only_secret(
         name: &str,
         value: Option<&str>,
         from_file: bool,
@@ -273,7 +308,7 @@ impl Config {
             && value.is_some_and(|v| !v.trim().is_empty())
         {
             anyhow::bail!(
-                "{name} is a signing key and is read from {name}_FILE alone (a LoadCredential or agenix file), never from the plain {name} environment variable"
+                "{name} is read from {name}_FILE alone (a LoadCredential or agenix file), never from the plain {name} environment variable"
             );
         }
         Ok(())
@@ -299,7 +334,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 94] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 95] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -310,6 +345,7 @@ impl Config {
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
             ("SLACK_BOT_TOKEN", &mut self.social.referral_slack_token),
+            ("SHOP_SLACK_BOT_TOKEN", &mut self.shop.shop_slack_bot_token),
             (
                 "ANALYTICS_API_TOKEN",
                 &mut self.social.social_analytics_api_token,
@@ -569,14 +605,14 @@ impl Config {
         ]
     }
 
-    /// The signing keys: each signs value on this node's behalf (treasury
-    /// credit claims, the calls a credit pays for, relayed transactions, Wert
-    /// card purchases), so each is
-    /// read from `<NAME>_FILE` alone (a `LoadCredential` or agenix file). A
+    /// The Shop bot token and the keys signing treasury claims, purchases,
+    /// relayed transactions and Wert payments are read from `<NAME>_FILE`
+    /// alone (a `LoadCredential` or agenix file). A
     /// plain environment variable would sit in `/proc/<pid>/environ`,
     /// `systemctl show` and, set through a unit's `environment`, the unit
     /// file in the world-readable nix store.
-    pub const FILE_ONLY_SECRETS: [&'static str; 6] = [
+    pub const FILE_ONLY_SECRETS: [&'static str; 7] = [
+        "SHOP_SLACK_BOT_TOKEN",
         "CREDITS_SIGNER_KEY",
         "CREDITS_REVOKER_KEY",
         "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
@@ -672,6 +708,15 @@ impl Config {
                 "/api/v1/estatemap.png",
             ),
             land_image_base: or_own(&self.node.land_image_base_url, "/api"),
+        }
+    }
+
+    /// The gateway forwards `/social-api` to Catalyst. The community route
+    /// appends `/social/communities/<id>/raw-thumbnail.png`.
+    pub fn community_thumbnail_base_url(&self) -> String {
+        match Self::non_empty(&self.social.communities_cdn_url) {
+            Some(base) => base.trim_end_matches('/').to_string(),
+            None => format!("{}/social-api", self.node.own_url()),
         }
     }
 
@@ -1061,6 +1106,7 @@ mod tests {
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
+        "SHOP_SLACK_BOT_TOKEN",
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
@@ -1123,6 +1169,26 @@ mod tests {
         "TRANSLATE_LLM_API_KEY",
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
     ];
+
+    #[test]
+    fn shop_debug_omits_credentials() {
+        let (mut config, _) =
+            Config::parse_with_matches_for_tests(&["catalyst", "--database-url", "postgres://x/y"])
+                .unwrap();
+        let sentinel = "shop-test-credential";
+        config.shop.shop_slack_bot_token = Some(sentinel.into());
+        config.shop.credits_alerts_slack_webhook =
+            Some(format!("https://example.invalid/{sentinel}"));
+        config.shop.stripe_secret_key = Some(sentinel.into());
+        for output in [
+            format!("{:?}", config.shop),
+            format!("{:#?}", config.shop),
+            format!("{config:?}"),
+            format!("{config:#?}"),
+        ] {
+            assert!(!output.contains(sentinel));
+        }
+    }
 
     /// A new secret slot is classified here: an inbound operator secret is length-checked.
     #[test]
@@ -1263,7 +1329,7 @@ mod tests {
     #[test]
     fn a_signing_key_is_read_from_its_file_alone() {
         for key in Config::FILE_ONLY_SECRETS {
-            let err = Config::refuse_plain_signing_key(key, Some("0xfeedface"), false)
+            let err = Config::refuse_plain_file_only_secret(key, Some("0xfeedface"), false)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -1271,12 +1337,12 @@ mod tests {
                 "{err}"
             );
             assert!(
-                Config::refuse_plain_signing_key(key, Some("0xfeedface"), true).is_ok(),
+                Config::refuse_plain_file_only_secret(key, Some("0xfeedface"), true).is_ok(),
                 "the file's value"
             );
-            assert!(Config::refuse_plain_signing_key(key, None, false).is_ok());
+            assert!(Config::refuse_plain_file_only_secret(key, None, false).is_ok());
         }
-        assert!(Config::refuse_plain_signing_key("SESSION_SECRET", Some("x"), false).is_ok());
+        assert!(Config::refuse_plain_file_only_secret("SESSION_SECRET", Some("x"), false).is_ok());
     }
 
     #[test]
@@ -1447,6 +1513,60 @@ mod tests {
         ])
         .unwrap();
         assert!(c.ops.ops_writes_enabled && c.shop.credits_mock_card && !c.ab_cdn.ab_cdn_enabled);
+    }
+
+    #[test]
+    fn notification_artwork_uses_independent_public_bases() {
+        let mut c = parse(&[
+            "x",
+            "--database-url",
+            "postgres:///catalyst",
+            "--public-url",
+            "https://node.example.org/",
+        ])
+        .unwrap();
+        c.shop.shop_base_url = "https://shop.example.org".into();
+        c.social.notifications_cdn_url = " ".into();
+        c.shop.shop_email_assets_url.clear();
+        assert_eq!(c.stored_notification_icon_base(), "/notifications/assets");
+        assert_eq!(
+            c.notifications_cdn_url(),
+            "https://node.example.org/notifications/assets"
+        );
+        assert_eq!(
+            c.shop_email_assets_url(),
+            "https://node.example.org/notifications/assets/email"
+        );
+        c.social.notifications_cdn_url = "/notifications/assets/".into();
+        assert_eq!(c.stored_notification_icon_base(), "/notifications/assets");
+        assert_eq!(
+            c.notifications_cdn_url(),
+            "https://node.example.org/notifications/assets"
+        );
+        c.social.notifications_cdn_url = " https://cdn.example.org/icons/ ".into();
+        assert_eq!(
+            c.stored_notification_icon_base(),
+            "https://cdn.example.org/icons"
+        );
+        assert_eq!(c.notifications_cdn_url(), "https://cdn.example.org/icons");
+        assert_eq!(
+            c.shop_email_assets_url(),
+            "https://node.example.org/notifications/assets/email"
+        );
+        c.shop.shop_email_assets_url = "/notifications/assets/email/".into();
+        assert_eq!(
+            c.shop_email_assets_url(),
+            "https://node.example.org/notifications/assets/email"
+        );
+        c.shop.shop_email_assets_url = " https://cdn.example.org/mail/ ".into();
+        assert_eq!(c.shop_email_assets_url(), "https://cdn.example.org/mail");
+        c.node.public_url = None;
+        c.social.notifications_cdn_url.clear();
+        assert_eq!(c.stored_notification_icon_base(), "/notifications/assets");
+        assert_eq!(
+            c.notifications_cdn_url(),
+            format!("http://{}/notifications/assets", c.node.bind_addr())
+        );
     }
 
     /// The map URLs advertise this node's own routes unless one is
