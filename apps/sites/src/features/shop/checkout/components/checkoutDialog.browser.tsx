@@ -14,7 +14,8 @@
 //     disabled "Confirm in your wallet…", and Close with the View transaction link; `labels=credits`, the no-funds
 //     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card;
 //     `labels=asset`, an item row whose name is too long for one line, bought three times (`&mana=<wei>`: priced in
-//     MANA on Ethereum, that exact amount).
+//     MANA on Ethereum, that exact amount); `labels=complete&n=<count>`, the success screen with that many purchased
+//     items (the first bought three times); `labels=processing`, the processing screen.
 // The page writes the state on <html> once drawn, and counts on <html> each time the dialog asks to close.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -24,7 +25,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CreditsPack, Modal } from "@dcl/one-ui";
-import { DialogAsset, DialogButton, DialogCtas, DialogLinkButton, DialogShell } from "./CheckoutDialog";
+import { CompleteBody, DialogAsset, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "./CheckoutDialog";
 import styles from "./CheckoutDialog.module.css";
 import { manaWei } from "@shop/model/money";
 
@@ -58,6 +59,28 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
         </DialogLinkButton>
       </DialogCtas>
     );
+  if (labels === "complete") {
+    const n = Number(options.get("n") ?? 1);
+    return (
+      <CompleteBody
+        testId="complete"
+        lines={Array.from({ length: n }, (_, i) => ({ key: String(i), display: { name: `Item ${i + 1}`, category: "wearable", wearableCategory: "hat", rarity: "epic" }, quantity: i === 0 ? 3 : 1 }))}
+        ctas={
+          <DialogCtas stack>
+            <DialogButton variant="secondary" onClick={onClose} data-testid="cancel">
+              Continue shopping
+            </DialogButton>
+            <DialogLinkButton variant="primary" href="https://decentraland.org/jump" target="_blank" rel="noreferrer" data-testid="long">
+              Try in world
+            </DialogLinkButton>
+          </DialogCtas>
+        }
+      >
+        Your purchase was successful! You can find it in My Items.
+      </CompleteBody>
+    );
+  }
+  if (labels === "processing") return <ProcessingBody text="Completing transaction..." />;
   if (labels === "asset") {
     const mana = options.get("mana");
     return (

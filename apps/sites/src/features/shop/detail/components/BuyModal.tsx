@@ -43,9 +43,8 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
-import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { ShopJumpInIcon } from "@dcl/one-ui";
+import { GeneralVerified, ShopJumpInIcon } from "@dcl/one-ui";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -62,16 +61,15 @@ const TEXT = {
   close: "Close",
   cancel: "Cancel",
   buy: "Buy",
-  completing: "Completing your purchase…",
+  completing: "Completing transaction...",
   completingResume: "Completing Purchase…",
   stillConfirming: "Your purchase is still being confirmed. It can take a few minutes; nothing is charged twice.",
   checkAgain: "Check again",
   connectWallet: "Connect wallet",
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
-  successTitle: "Your purchase was successful!",
-  successBody: "You can find your item in the My Items tab.",
-  myItems: "My items",
+  success: "Your purchase was successful! You can find it in My Items.",
+  continueShopping: "Continue shopping",
   tryInWorld: "Try in world",
   goToBackpack: "Go to backpack",
   outage: "Prices can't be checked right now. Try again in a moment.",
@@ -420,6 +418,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   return (
     <DialogShell
       title={title}
+      titleIcon={phase === "complete" ? <GeneralVerified size={32} /> : undefined}
       subject={display.name || TEXT.itemFallback}
       balance={balance}
       testId="buy-modal"
@@ -584,25 +583,26 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         {phase === "complete" ? (
           <CompleteBody
             testId="buy-modal-complete"
+            lines={[{ key: display.urn || "item", display, quantity: purchased?.reduce((n, l) => n + l.quantity, 0) || 1 }]}
             ctas={
-            <DialogCtas stack>
-              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([display.category]))}>
-                {TEXT.myItems}
-              </DialogButton>
-              {isIapMode() ? (
-                <DialogLinkButton variant="primary" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
-                  {TEXT.goToBackpack}
-                </DialogLinkButton>
-              ) : (
-                <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
-                  {TEXT.tryInWorld}
-                  <ShopJumpInIcon />
-                </DialogLinkButton>
-              )}
-            </DialogCtas>
+              <DialogCtas stack>
+                <DialogButton variant="secondary" onClick={close}>
+                  {TEXT.continueShopping}
+                </DialogButton>
+                {isIapMode() ? (
+                  <DialogLinkButton variant="primary" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
+                    {TEXT.goToBackpack}
+                  </DialogLinkButton>
+                ) : (
+                  <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
+                    {TEXT.tryInWorld}
+                    <ShopJumpInIcon />
+                  </DialogLinkButton>
+                )}
+              </DialogCtas>
             }
           >
-            <b>{TEXT.successTitle}</b> {TEXT.successBody}
+            {TEXT.success}
           </CompleteBody>
         ) : null}
     </DialogShell>

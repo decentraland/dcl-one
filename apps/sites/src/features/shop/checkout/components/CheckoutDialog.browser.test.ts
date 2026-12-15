@@ -279,6 +279,69 @@ describe("the no-funds screen's Credits packs", () => {
   }, 30_000);
 });
 
+describe("the success screen's purchased items", () => {
+  it.each([
+    [360, 1],
+    [390, 3],
+    [1440, 1],
+    [1440, 5],
+  ])("at %i px with %i items: every card whole and inside the card, 148px or two to a phone's row, labels clear of each other", async (width, n) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open(`labels=complete&n=${n}`);
+      const got = await page.evaluate<{ sizes: number[]; rows: number; inside: boolean; labelsClear: boolean; names: string[]; actionsReachable: boolean }>(`(() => {
+        const dialog = document.querySelector("[data-testid=checkout]");
+        const box = dialog.getBoundingClientRect();
+        const items = [...document.querySelectorAll("[data-testid=complete-lines] > li")];
+        const cards = items.map((li) => li.firstElementChild.getBoundingClientRect());
+        const labels = items.map((li) => [...li.children].filter((c) => c.getAttribute("aria-hidden") === "true").map((c) => c.getBoundingClientRect()));
+        const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const cta = document.querySelector("[data-testid=long]");
+        cta.scrollIntoView({ block: "nearest" });
+        const c = cta.getBoundingClientRect();
+        return {
+          sizes: [...new Set(cards.map((r) => Math.round(r.width) + "x" + Math.round(r.height)))],
+          rows: new Set(cards.map((r) => Math.round(r.top))).size,
+          inside: cards.every((r) => r.left >= box.left + 15.5 && r.right <= box.right - 15.5),
+          labelsClear: labels.every((ls) => ls.length < 2 || !overlap(ls[0], ls[1])),
+          names: items.map((li) => li.lastElementChild.textContent),
+          actionsReachable: c.top >= 0 && c.bottom <= innerHeight,
+        };
+      })()`);
+      const card = width >= 768 ? 148 : Math.floor((Math.min(width - 32, 560) - 32 - 12) / 2);
+      expect(got.sizes).toEqual([`${Math.min(card, 148)}x${Math.min(card, 148)}`]);
+      expect(got.rows).toBe(width >= 768 ? Math.ceil(n / 3) : Math.ceil(n / 2));
+      expect(got.inside).toBe(true);
+      expect(got.labelsClear).toBe(true);
+      expect(got.names).toEqual(Array.from({ length: n }, (_, i) => (i === 0 ? "Item 1, × 3" : `Item ${i + 1}`)));
+      expect(got.actionsReachable).toBe(true);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
+describe("the processing screen's bar", () => {
+  it("slides its band, and holds it still for a reader who asked for less motion", async () => {
+    const read = () =>
+      page.evaluate<{ name: string | null; now: string | null; animation: string }>(`(() => {
+        const bar = document.querySelector("[role=progressbar]");
+        const band = bar.querySelector("span > span");
+        const label = document.getElementById(bar.getAttribute("aria-labelledby"));
+        return { name: label && label.textContent, now: bar.getAttribute("aria-valuenow"), animation: getComputedStyle(band).animationName };
+      })()`);
+    await open("labels=processing");
+    const moving = await read();
+    expect(moving).toEqual({ name: "Completing transaction...", now: null, animation: expect.stringMatching(/progress-bar-slide/) });
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    try {
+      expect((await read()).animation).toBe("none");
+    } finally {
+      await page.send("Emulation.setEmulatedMedia", { features: [] });
+    }
+  }, 30_000);
+});
+
 describe("an item row with a long name", () => {
   it.each([360, 390, 1440])("at %i px cuts the name, never its units, and fills the row's height with the item-card", async (width) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });

@@ -23,7 +23,6 @@ import {
   type ReactNode,
 } from "react";
 
-import loaderLogo from "../../credits/assets/loader-logo.svg?url";
 import { useBalance, useCreditPacks } from "../../credits/hooks";
 import { CARD_CLOSED, cardPurchasesOf, cardRefusal } from "@shop/credits/credits";
 import { useCardSwitch } from "../../credits/cardSwitch";
@@ -31,14 +30,13 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, ItemThumb, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopGlyph, ShopManaMark, shopCreditsCoinUrl, type RarityTagRarity } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopGlyph, ShopManaMark, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, type RarityTagRarity } from "@dcl/one-ui";
 import { slotIcon } from "../../discovery/lib/itemIcons";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
-import buyErrorArt from "../assets/buy-error.png?url";
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import styles from "./CheckoutDialog.module.css";
@@ -56,7 +54,7 @@ const TEXT = {
   buy: "Buy",
   buyCredits: "Buy Credits",
   errorHeadline: "We couldn't complete your purchase this time.",
-  errorBody: "Don't worry, your Credits are safe. Please try again in a moment.",
+  errorBody: "Please try again.",
   tryAgain: "Try again",
   itemFallback: "Item",
   packsFailed: "Couldn't start the Credits checkout — please try again.",
@@ -128,6 +126,8 @@ function trapTab(dialog: HTMLElement, e: KeyboardEvent<HTMLElement>) {
 export function DialogShell(props: {
   /** The title the design draws: "Buy Item", "Purchase complete!". */
   title: string;
+  /** The 32px icon before the title (the verified mark of "Purchase complete!"), decorative. */
+  titleIcon?: ReactNode;
   /** What is bought, read after the title in the dialog's name ("Buy Item — Nacho Hat") and not drawn. */
   subject?: string;
   /** The balance line under the title. Without it the header holds the title alone. */
@@ -190,6 +190,7 @@ export function DialogShell(props: {
           ) : null}
         </>
       }
+      titleIcon={props.titleIcon}
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
       className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
@@ -276,6 +277,13 @@ function flapped(category: string | undefined): boolean {
   return category === undefined || category === "wearable" || category === "emote";
 }
 
+/** The category flap's 16px glyph for an item that carries one (a wearable's slot, an emote's), else none. */
+function flapGlyph(display: Pick<CartLineDisplay, "category" | "wearableCategory">): ReactNode {
+  if (!flapped(display.category)) return undefined;
+  const glyph = slotIcon({ category: (display.category ?? "wearable") as CatalogItem["category"], wearableCategory: display.wearableCategory });
+  return glyph ? <ShopGlyph name={glyph} size={16} /> : undefined;
+}
+
 /** The rarities the item-card draws a glow for; any other is the base gray. */
 const CARD_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
 const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
@@ -305,11 +313,10 @@ export function DialogAsset({
   testId?: string;
 }) {
   const creator = useCreatorName(display.creator);
-  const glyph = flapped(display.category) ? slotIcon({ category: (display.category ?? "wearable") as CatalogItem["category"], wearableCategory: display.wearableCategory }) : null;
   return (
     <CartItem
       data-testid={testId}
-      art={<ItemThumb image={display.thumbnail ?? undefined} rarity={cardRarity(display.rarity)} categoryIcon={glyph ? <ShopGlyph name={glyph} size={16} /> : undefined} className={styles.thumb} />}
+      art={<ItemThumb image={display.thumbnail ?? undefined} rarity={cardRarity(display.rarity)} categoryIcon={flapGlyph(display)} className={styles.thumb} />}
       title={
         // The name gives way to the units, never the other way round.
         <span className={styles.nameRow}>
@@ -569,61 +576,86 @@ export function LoadingBody() {
   );
 }
 
-/** A purchase sent and not confirmed yet: the loader, what to expect, and the screen's buttons. */
+/** A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. */
 export function PendingBody({ text, testId, children }: { text: string; testId?: string; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
-      <div className={styles.success}>
-        <img className={styles.logo} src={loaderLogo} alt="" width={61} height={61} />
-        <p className={styles.processing}>{text}</p>
+      <div className={styles.outcome}>
+        <DclLogo size={48} />
+        <p className={styles.outcomeText}>{text}</p>
       </div>
       {children}
     </DialogBody>
   );
 }
 
-/** A purchase on its way: the loader, what is happening, and a sliding bar that claims no progress it has not made. */
+/**
+ * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text.
+ */
 export function ProcessingBody({ text }: { text: string }) {
+  const textId = useId();
   return (
     <DialogBody processing>
-      <img className={styles.logo} src={loaderLogo} alt="" width={61} height={61} />
-      <div className={styles.processing}>{text}</div>
-      <div className={styles.progress} aria-hidden="true">
-        <span className={styles.progressFill} />
+      <DclLogo size={48} />
+      <div className={styles.progressGroup}>
+        <div className={styles.processing} id={textId}>
+          {text}
+        </div>
+        <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
       </div>
     </DialogBody>
   );
 }
 
+/** A confirmed purchase on the success screen: what it is and how many were bought. */
+export type CompletedLine = {
+  key: string;
+  display: Pick<CartLineDisplay, "name" | "thumbnail" | "rarity" | "category" | "wearableCategory">;
+  quantity: number;
+};
+
 /**
- * "Purchase complete!": the celebration over the whole viewport, the check, what was bought (`children`, the line in bold
- * first) and the screen's buttons (`ctas`).
+ * Figma `shop-purchase-modal` success: the celebration over the whole viewport, the confirmed lines as Figma
+ * `purchased-items` (each item-card with its NEW label, and its units past one), the line saying where they are, and the
+ * screen's buttons (`ctas`). The cards are decorative; each line is read as its name and units.
  */
-export function CompleteBody({ testId, children, ctas }: { testId?: string; children: ReactNode; ctas: ReactNode }) {
+export function CompleteBody({ testId, lines, children, ctas }: { testId?: string; lines: CompletedLine[]; children: ReactNode; ctas: ReactNode }) {
   return (
     <DialogBody>
       <ShopConfetti className={styles.confetti} />
       <div className={styles.complete} data-testid={testId}>
-        <svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
-          <circle cx="32" cy="32" r="32" className={styles.completeMark} />
-          <path d="M20 33l8 8 16-18" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <p className={styles.completeText}>{children}</p>
+        <ul className={styles.purchased} data-testid={testId ? `${testId}-lines` : undefined}>
+          {lines.map((line) => (
+            <li key={line.key} className={styles.purchasedLine}>
+              <ItemThumb image={line.display.thumbnail ?? undefined} rarity={cardRarity(line.display.rarity)} categoryIcon={flapGlyph(line.display)} size={148} className={styles.purchasedThumb} />
+              <ItemLabel variant="new" className={styles.newLabel} aria-hidden="true" />
+              {line.quantity > 1 ? (
+                <ItemLabel variant="amount" className={styles.amountLabel} aria-hidden="true">{`× ${line.quantity}`}</ItemLabel>
+              ) : null}
+              <span className={styles.sr}>{line.quantity > 1 ? `${line.display.name || TEXT.itemFallback}, × ${line.quantity}` : line.display.name || TEXT.itemFallback}</span>
+            </li>
+          ))}
+        </ul>
+        <p className={styles.outcomeText}>{children}</p>
       </div>
       {ctas}
     </DialogBody>
   );
 }
 
-/** The failure panel: the reason (or that the Credits are safe), and a retry when there is one to make. */
-/** The failure panel; `link`, a page that can clear it (another item whose purchase holds this one, say). */
+/**
+ * Figma `shop-purchase-modal` error: the modal illustration, what failed and why (the generic line only when the cause is
+ * unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
+ * this one, say).
+ */
 export function ErrorBody({ message, onClose, onRetry, link }: { message: string | null; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
-      <div className={styles.error} data-testid="buy-error">
-        <img className={styles.errorArt} src={buyErrorArt} alt="" width={64} height={80} />
-        <p className={styles.errorText} role="alert">
-          <b>{TEXT.errorHeadline}</b> {message ?? TEXT.errorBody}
+      <div className={styles.outcome} data-testid="buy-error">
+        <img className={styles.illustration} src={shopModalIllustrationErrorUrl} alt="" width={60} height={60} />
+        <p className={styles.outcomeText} role="alert">
+          <span>{TEXT.errorHeadline}</span> {message ?? TEXT.errorBody}
         </p>
         {link ? (
           <Link className={styles.errorLink} to={link.href} data-testid="buy-error-link">

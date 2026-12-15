@@ -7816,6 +7816,10 @@
           "kind": "regular"
         },
         {
+          "name": "illustration-error-cross.png",
+          "kind": "regular"
+        },
+        {
           "name": "illustration-error.png",
           "kind": "regular"
         },
@@ -20100,6 +20104,10 @@
       "sha256": "f8a832a91396df2ece624bc8c4e0529cc5062000a49dfe070452bf59a6bf6f70"
     },
     {
+      "path": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "sha256": "4e9367a056c0dcb7694513f4b25db675fb73bc7a2ba550de626acca9d3235f93"
+    },
+    {
       "path": "library/ui/apps/shop/assets/modal/illustration-error.png",
       "sha256": "16aa4635a1ecdb081d53d31ffa26acf59bcacb767140a27b7ef4671de56d42e6"
     },
@@ -20273,7 +20281,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "ac1d3f19e63c202fc3423a90931446d24b4a1503b85b0694693ae1a6c4170c40"
+      "sha256": "82330eab10b5f11f46d328ee8399071aaf9b00b70b4ce2e112a72036237853a4"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -22681,11 +22689,11 @@
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
-      "sha256": "252a11d92f3ad89748192b4a50a63b1e1dab8741617f6faa2fbce1e980e35265"
+      "sha256": "e83c4979aa520b989e36a489b9f8d68718af03babdf4b6554fc4d70aa25775b1"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
-      "sha256": "cb6ec10665aa38e6c0c9232d591960c9a40291ee331b29054900caa86ea7b0a6"
+      "sha256": "77b8b3af92e51979b80d9fed62bc34f9e818f01391635f4c63045fe92e32847d"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
@@ -72942,6 +72950,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
       "kind": "native:runtime"
     },
@@ -105103,6 +105126,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/shop/assets/favorites-empty.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "test:asset"
     },
     {

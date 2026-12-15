@@ -633,20 +633,24 @@ describe("Buy now's dialog", () => {
   });
 
   it("enough Credits: Buy Item, and Buy settles through the cart's checkout without touching the buyer's cart", async () => {
-    const { demo } = renderBuy({ session: "web2" });
+    const { demo, closed } = renderBuy({ session: "web2" });
     const dialog = await settledDialog();
     expect(within(dialog).getByRole("heading", { name: /^Buy Item — / })).toBeTruthy();
     expect(within(dialog).getByTestId("buy-modal-asset")).toHaveTextContent("Rainbow Hat");
     expect(within(dialog).queryByTestId("payment-method-step")).toBeNull();
     await pressBuy(dialog);
-    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find your item in the My Items tab.");
+    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find it in My Items.");
     expect(within(dialog).getByRole("heading", { name: /^Purchase complete! — / })).toBeTruthy();
+    // The confirmed line, as Figma's purchased item: its card is decorative, read as the item's name.
+    expect(within(within(dialog).getByTestId("buy-modal-complete-lines")).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["NewRainbow Hat"]);
     const auth = authorizations(demo)[0]!;
     expect((auth.body as { items: { usdPriceCents: number }[] }).items).toEqual([expect.objectContaining({ usdPriceCents: 115 })]);
     expect(demo.cart.getSnapshot().lines).toEqual([]);
     expect(demo.cart.getSnapshot().checkout).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "My items" }));
-    expect(await screen.findByText("MY ITEMS")).toBeTruthy();
+    // Figma's pair with Try in world for the primary: Continue shopping closes the dialog.
+    expect(within(dialog).getByRole("link", { name: /^Try in world/ })).toHaveAttribute("target", "_blank");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
+    expect(closed()).toBe(1);
   });
 
   it("under StrictMode the item is bought once, one unit", async () => {
