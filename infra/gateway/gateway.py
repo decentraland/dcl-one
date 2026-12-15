@@ -615,8 +615,8 @@ http {{
         default "";
     }}
     # A second policy would override the preview's no-referrer and expose its
-    # token to same-origin requests. Keep stricter policies without allowing
-    # an upstream to weaken the gateway default.
+    # token to same-origin requests. Emit one policy, allowing only known
+    # restrictive upstream values in place of the gateway default.
     proxy_hide_header Referrer-Policy;
     # A gateway error has no upstream header. The preview URL still contains the token.
     map $uri $gateway_referrer_policy {{
@@ -627,6 +627,7 @@ http {{
     map $upstream_http_referrer_policy $upstream_referrer_policy {{
         no-referrer no-referrer;
         same-origin same-origin;
+        strict-origin strict-origin;
         default strict-origin-when-cross-origin;
     }}
     map $upstream_http_cross_origin_opener_policy $coop_fallback {{

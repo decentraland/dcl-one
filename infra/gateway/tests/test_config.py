@@ -22,7 +22,7 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("proxy_hide_header Referrer-Policy;", text)
         default = "strict-origin-when-cross-origin"
         for policy, expected in (("", default), ("no-referrer", "no-referrer"), ("same-origin", "same-origin"),
-                                 ("unsafe-url", default), ("unknown", default)):
+                                 ("strict-origin", "strict-origin"), ("unsafe-url", default), ("unknown", default)):
             with self.subTest(policy=policy):
                 request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
                 self.assertEqual(request["gateway_referrer_policy"], expected)
