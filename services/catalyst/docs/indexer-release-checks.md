@@ -105,7 +105,9 @@ baseline alone, candidate alone and baseline → candidate → baseline. The
 mixed run preserves the database through both handoffs. It checks a
 paused prefix, publication, fork withdrawal and recovery on the replacement
 branch. The runner requires a compatible replay fixture and rejects changes
-under `schemas/`. It does not exercise schema upgrades, live providers or
+under `schemas/` or in `services/catalyst/db/build.rs`. Choose a recent
+baseline even for unrelated schema edits. The check deliberately excludes
+migration changes. It does not exercise schema upgrades, live providers or
 the deployed service entrypoint.
 
 Use a separate staging exercise with two actual builds and **one disposable

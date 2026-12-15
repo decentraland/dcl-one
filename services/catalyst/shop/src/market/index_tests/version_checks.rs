@@ -28,6 +28,9 @@ async fn snapshot(replay: &Replay<'_>) -> Value {
     ).fetch_all(replay.pool).await.unwrap();
     json!({
         "chain": cursor.chain_id, "block": cursor.last_block,
+        "last_block_time": cursor.last_block_time,
+        "diverged": cursor.diverged_at.is_some(),
+        "rebuild": cursor.rebuild_requested_at.is_some(),
         "hash": cursor.last_block_hash, "full": cursor.full_history,
         "fold": cursor.fold_through, "published": cursor.folded_block,
         "available": cursor.folded_at.is_some(), "members": published,

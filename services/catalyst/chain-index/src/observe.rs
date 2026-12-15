@@ -1,8 +1,10 @@
-//! Opt-in metadata for comparing log requests across processes. All sink
-//! work runs on a dedicated thread. The reader never retains RPC payloads.
+//! Opt-in metadata for comparing log requests across processes. The reader
+//! fingerprints bounded inputs inline without retaining RPC payloads.
+//! A dedicated thread formats and logs queued metadata.
 
 use std::fmt::Write as _;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
@@ -21,7 +23,8 @@ pub(crate) const DROPS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFami
 
 type Key = [u8; 32];
 type Labels = [&'static str; 3];
-static SINK: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
+static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static SINK: OnceLock<mpsc::Sender<(u64, Event)>> = OnceLock::new();
 
 /// Install once at index startup. Use opaque labels, a common scope for
 /// comparable sources, and a distinct replica name per concurrent process.
@@ -40,16 +43,17 @@ pub fn observe_log_reads(scope: &str, replica: &str) -> anyhow::Result<()> {
     }
     if !tracing::enabled!(tracing::Level::INFO) {
         tracing::warn!(
-            "RPC observation enabled but info logs for catalyst_chain_index::observe are disabled"
+            "RPC observation enabled but info logs for catalyst_chain_index::observe are disabled, skipping installation"
         );
+        return Ok(());
     }
     let (scope, replica) = (scope.to_owned(), replica.to_owned());
-    let (tx, mut rx) = mpsc::channel::<Event>(1024);
+    let (tx, mut rx) = mpsc::channel::<(u64, Event)>(1024);
     std::thread::Builder::new()
         .name("index-observations".into())
         .spawn(move || {
             let boot = now_ms();
-            for (sequence, event) in std::iter::from_fn(|| rx.blocking_recv()).enumerate() {
+            while let Some((sequence, event)) = rx.blocking_recv() {
                 if !tracing::enabled!(tracing::Level::INFO) {
                     DROPS.handle(["filtered"]).increment(1);
                     continue;
@@ -66,7 +70,8 @@ pub fn observe_log_reads(scope: &str, replica: &str) -> anyhow::Result<()> {
 
 fn send(event: Event) {
     if let Some(tx) = SINK.get()
-        && tx.try_send(event).is_err()
+        // Reserve a number before enqueue so dropped events leave a gap.
+        && tx.try_send((NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed), event)).is_err()
     {
         DROPS.handle(["queue"]).increment(1);
     }
@@ -103,7 +108,7 @@ enum Detail {
 }
 
 impl Event {
-    fn record(self, scope: &str, replica: &str, boot: u64, sequence: usize) -> Value {
+    fn record(self, scope: &str, replica: &str, boot: u64, sequence: u64) -> Value {
         let [indexer, network, phase] = self.labels;
         let mut record = json!({
             "scope":scope, "replica":replica, "boot":boot, "seq":sequence, "at_ms":self.at_ms,

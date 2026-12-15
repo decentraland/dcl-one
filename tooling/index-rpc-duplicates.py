@@ -81,6 +81,12 @@ def summarize(events, ttl_ms):
         groups[(event["scope"], event["network"])].append(event)
     if not groups:
         raise ValueError("No observations found")
+    # Sequence numbers span networks within a single observer lifetime.
+    # Ignore missing tails and prefixes since exports may be time slices.
+    sequences = defaultdict(list)
+    for scope, lifetime, seq in seen:
+        sequences[scope, lifetime].append(seq)
+    missing = {key: max(ids) - min(ids) + 1 - len(ids) for key, ids in sequences.items()}
     reports = []
     for (scope, network), batch in sorted(groups.items()):
         stats = Counter(attempts=0, retries=0, failed_attempts=0, successful_first_attempts=0,
@@ -125,8 +131,10 @@ def summarize(events, ttl_ms):
                 elif attempt and same:
                     stats["same_replica_exact"] += 1
             recent.append(item)
+        processes = {process(r) for r in batch}
+        gaps = sum(missing[scope, lifetime] for lifetime in processes)
         reports.append(dict(scope=scope, network=network, ttl_ms=ttl_ms,
-                            replicas=len({process(r) for r in batch}), **stats))
+                            replicas=len(processes), process_sequence_gaps=gaps, **stats))
     return reports
 
 

@@ -161,8 +161,9 @@ four setup requests and two batches of 100 addresses before its first
 commit. At 13 seconds per response that takes at least 78 seconds.
 A shared timeout can therefore leave no rows even when every request
 succeeds. Check the subsequent solo attempt for new finalized rows in
-`shop.collection_hint`. A completed RPC can extend the idle timer, but
-only committed rows survive cancellation.
+`shop.collection_hint`. In a solo gate, a non-null RPC result can
+extend the idle timer within the five-minute cap. Only committed rows
+survive cancellation.
 
 On a provider that refuses batches, 200 individual reads at 1.6 seconds
 each need at least 320 seconds. The early commits let the next attempt
