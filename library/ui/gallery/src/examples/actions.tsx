@@ -982,6 +982,7 @@ export const actionEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
+            <CloseButton variant="filled" size="sm" />
             <CloseButton variant="plain" aria-label="Dismiss" />
             <CloseButton variant="thick" />
             <CloseButton variant="thick" size="lg" />
