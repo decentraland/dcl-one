@@ -344,7 +344,7 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         (out.upserted, out.local_conflicts, out.skipped_rows),
         (150, 1, 1)
     );
-    assert_eq!(out.thumbnails_found, 0);
+    assert_eq!(serde_json::to_value(&out).unwrap()["thumbnails_found"], 0);
     assert_eq!(shared.lock().unwrap().offsets, vec![0, 100]);
     let (name, owner): (String, String) =
         sqlx::query_as("SELECT name, owner_address FROM social.communities WHERE id = $1")
@@ -361,8 +361,8 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     let roles = "SELECT count(*) FROM social.community_members WHERE community_id = $1";
     assert_eq!(scalar_i64(&pool, roles, ids[0]).await, 0, "no local role");
 
-    // 2. An old probe URL does not produce a thumbnail. The serving route
-    // uses a local blob reference, and the list and detail omit thumbnail URLs.
+    // 2. The raw route misses without a local blob. The list and detail
+    // keep their public JSON shape even when a legacy probe URL is present.
     sqlx::query("UPDATE social.community_mirror SET thumbnail_url = $2 WHERE community_id = $1")
         .bind(ids[0])
         .bind(format!("{}{thumb_path}", cfg.source.base()))
@@ -378,8 +378,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     assert_eq!(body["data"]["membersCount"], 1000);
     assert_eq!(body["data"]["ownerAddress"], format!("0x{:040x}", 1));
     assert!(body["data"].get("thumbnailUrl").is_none());
-    let (_, body) = call(&app, "GET", &format!("/v1/communities/{}", ids[1])).await;
-    assert!(body["data"].get("thumbnailUrl").is_none(), "{body}");
     let (status, body) = call(
         &app,
         "GET",

@@ -139,7 +139,17 @@ fn communities_mirror_requires_a_listing_source() {
             .unwrap();
         assert!(source.is_required_set());
         assert!(source.get_default_values().is_empty());
-        assert_eq!(source.get_env().unwrap(), "COMMUNITIES_UPSTREAM_URL");
+        let source_key = "COMMUNITIES_UPSTREAM_URL";
+        assert_eq!(source.get_env().unwrap(), source_key);
+        let mirror_defaults = catalyst_config::posture::env_file(
+            catalyst_config::posture::Posture::Mirror,
+            &[source_key.to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            mirror_defaults,
+            "COMMUNITIES_UPSTREAM_URL=https://social-api.decentraland.org\n"
+        );
 
         let parsed = mirror
             .clone()
