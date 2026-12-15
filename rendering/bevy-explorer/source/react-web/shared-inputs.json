@@ -8653,10 +8653,6 @@
           "kind": "directory"
         },
         {
-          "name": "notifications",
-          "kind": "directory"
-        },
-        {
           "name": "referrals",
           "kind": "directory"
         },
@@ -8837,143 +8833,6 @@
         },
         {
           "name": "card-places-placeholder.webp",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications",
-      "entries": [
-        {
-          "name": "AccessRestored.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "AccessRestricted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "BidAccepted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Coauthor.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Credits.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "CreditsCompleteYourGoalsReminder.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "CreditsExpireSoonReminder.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "EventApproved.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "EventDeleted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "EventRejected.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "EventStarted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "EventStartsSoon.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Gift.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Governance.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ItemSold.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "LandRented.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ManaMainnet.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ManaPolygon.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "MissingResources.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "NewComment.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "PermissionGranted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "PermissionRevoked.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Pitch.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ProjectEnacted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ProposalFinished.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ReferralInviteFriends.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "ReferralInvitedUserAccepted.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "RentPeriodEnding.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Reward.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Streaming.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Tender.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "Tip.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "VotingEnded.svg",
           "kind": "regular"
         }
       ]
@@ -20841,138 +20700,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
-      "sha256": "0e9a90bae3bd642fc33ef538b0ad68119442a4be46fe36020ecb50822a304371"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/AccessRestricted.svg",
-      "sha256": "a69926cb732793e62faf45ead078306c84ed5cecc16acfc753406c9b9dbdbb03"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/BidAccepted.svg",
-      "sha256": "43117a0d9f0d8c4afae1b470b5589ec69e5f1768d9c941eaf8daece24e4e010b"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Coauthor.svg",
-      "sha256": "bbd90ab31d1450c68e6c8e1774c138b7ed22557cea9513c2cfb51fcb0749c4d3"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Credits.svg",
-      "sha256": "ab9d64d257b29b6f1f8915ff8443eecb30cdb4658081592fedc6e5627a34eff1"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/CreditsCompleteYourGoalsReminder.svg",
-      "sha256": "5ca0064d2fe95c017b727c710b87b6835f5c584675f0bbbc2977949aa433dca2"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/CreditsExpireSoonReminder.svg",
-      "sha256": "0284376ce9634c68833aece38ad69c1816264bde2f2e5988ee4df6821ceec24e"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/EventApproved.svg",
-      "sha256": "38e70aa8a7a78bd6cbbdd426e7f16dac7eb90f1090af82e3f4860f9b52ac594a"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/EventDeleted.svg",
-      "sha256": "ecd98a4bb19094ea034b2b5b7bb999f5b13ae6c868a9258d43e0c874bc6e020c"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/EventRejected.svg",
-      "sha256": "b87952ca84930ed15e791df61adf570b076871013f0468f9c8b8397f75a5414b"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/EventStarted.svg",
-      "sha256": "ccef028670eb838efac25143593bc148ebe8fe9a1359446bda3650db3ed1436b"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/EventStartsSoon.svg",
-      "sha256": "c861512e4c880f108ccee615c2fdb6d6971a3328010c3fad435782be5bebb4c3"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Gift.svg",
-      "sha256": "48ef118efa558a49ccb835ea1e4cbbb68bd9a3cf653bc4e33e9b766fadec43e7"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Governance.svg",
-      "sha256": "1f09d40c004d68b4e2f31a9b7ffa3c79f89711d67398de8359b19e6e7d09d50c"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ItemSold.svg",
-      "sha256": "9d9a22ead5c5cb2f165ead02dcea49c1c0e3b1514356042d34eabb62f3f76519"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/LandRented.svg",
-      "sha256": "d01dee8ab98b09971aac3838da50f7c52eca0c296ecc6ef4132a289463ad7018"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ManaMainnet.svg",
-      "sha256": "90fab64322df40d3006cb8bf7d6b1b8fbc701c9a3d571e560ae5743e627e7f63"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ManaPolygon.svg",
-      "sha256": "9c8f24eaff7f6b23be480b4ea7499131426b4ab2e0ef942eb9f3e2cd3345d7c9"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/MissingResources.svg",
-      "sha256": "0f6e7eb263db27fa66a032ac5036b4635f67a7bdb37d44f786d223a15395a26e"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/NewComment.svg",
-      "sha256": "2607d8ddca898706e6b80d5aa5833c601aa53c03bfebbed56752624d6b0d518f"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/PermissionGranted.svg",
-      "sha256": "986bd1f644f10bff1171406a1d4c4470eec19de1beb5512f34e766a83c643857"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/PermissionRevoked.svg",
-      "sha256": "226cf25dd55ed02a005cc8686fef7c3bc68d3f732956115acce5a3b5a16757b2"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Pitch.svg",
-      "sha256": "6a35f4a7978fa641cbbdcc5fe8f17ca2af3a0d8b400b9b597dde730794f9291d"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ProjectEnacted.svg",
-      "sha256": "c8e5f2a44c504657ce609541730d87c52002406207cba13c87755f0ac6e294b0"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ProposalFinished.svg",
-      "sha256": "db6aa070dab77e38bebadb0a06043622a7641015184415830a48c42b3a563e1b"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ReferralInviteFriends.svg",
-      "sha256": "d5b532c0733ca52394b0c0b90061f9d523ae29a85e80c4f3d9c098cfe497928a"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/ReferralInvitedUserAccepted.svg",
-      "sha256": "d713a34c7965f71de6fc34baf217f272d9ecadcfb61cf791a15ff0b073f1da74"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/RentPeriodEnding.svg",
-      "sha256": "8efe185b0990a91863ddc485be8beabe1339a2884e2a1224272943210e3be937"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Reward.svg",
-      "sha256": "01b941b04edc5a1cb132717a6618d4136a1dc79773055368f907a28538061cf9"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Streaming.svg",
-      "sha256": "2c6e0cee8e2fdbe8b9c0a0eaab11264ff5ab58694c332405a05c06364f30b250"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Tender.svg",
-      "sha256": "25d0601e2601f022421e3f05937741baf2f4b8ee4b42b82fab483b75ecf548fb"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/Tip.svg",
-      "sha256": "29f05124d529ae39abdfe07c87a7289a58ce0d1550d643abb6470680064b1013"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/notifications/VotingEnded.svg",
-      "sha256": "35ff4218d29bdbd207b9ec1a128d62a0e23d1ab7ed1f7e7effac3bf5d9cfff43"
-    },
-    {
       "path": "library/ui/apps/sites/assets/referrals/logo-with-pointer.webp",
       "sha256": "738bf37380f886ac2ff9769d43442180e4b970dfd5729be4e1b59604d348ad2d",
       "lfs": {
@@ -21278,11 +21005,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "da51fc88059249981c20c29d792c23f7add2e166830732352fa403fa974a1b50"
+      "sha256": "bd87bca39f8e93f86ffa0c7958f6c1e9ab48d4df7dfbd4759419faf44af950d5"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "3372209c81cc9da1e3a2b8c6e4db356675972c1c50ac937583410d6625dde34e"
+      "sha256": "ecb3bb4e191e78feebca0f397e8a4e1afc655ea492ead1c75b30557cb34036f2"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -21298,7 +21025,7 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/notification-media.ts",
-      "sha256": "e4f342f1b0e927a4a1993eb76ed032d638e7e4e19aefd12636f7a8b8cd9cc589"
+      "sha256": "bb98b88714d17720e8f43682358561f6246f84f9bc22be9e8d5d2e64b0010a11"
     },
     {
       "path": "library/ui/apps/sites/chrome/profile-navigation.ts",
@@ -22250,11 +21977,11 @@
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
-      "sha256": "58b96f0a45d85a3a6169990a89662bcc3719fb1c3db7697eaa74c950d7faf53e"
+      "sha256": "7eb58e9c164a78b6fcb7056167458f04d71aee531f2ff2294d1f1b242056d561"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.tsx",
-      "sha256": "fbd9bb0cc337817b351d65c37ed40bf687d82cf2d18f7bf4d70cf4983c3591a7"
+      "sha256": "987d16ece673201d593f7a0f3d08a2b8fb9e486bea057a30f04e9cd28f214736"
     },
     {
       "path": "library/ui/components/CodeInput/CodeInput.module.css",
@@ -22426,7 +22153,7 @@
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
-      "sha256": "06584e0ba8319b2b161ca09a9df973a2d7dfc184f1d589db2905980a4ccb76c0"
+      "sha256": "bfdd6838e462109b92968caa501442c3e28b23461b55c6fe8a722b02f7fc5471"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.tsx",
@@ -22658,7 +22385,7 @@
     },
     {
       "path": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
-      "sha256": "2a57ec838d1250eb11ce922167fd41689fb3f7db13d1a5a88a25ed57e7f40098"
+      "sha256": "68882adf2a9ebb4001a8cfaaf56543f8ef2d9277b97331b236412b35fbefadd0"
     },
     {
       "path": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
@@ -76080,6 +75807,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/apps/sites/assets/dcl-logo.svg",
       "kind": "native:runtime"
@@ -76200,21 +75942,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "to": "library/ui/foundations/icons/notifications.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "to": "library/ui/foundations/icons/notifications.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "to": "library/ui/foundations/icons/notifications.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/chrome/SitesSectionNavigation.tsx",
       "to": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
       "kind": "native:runtime"
@@ -76246,497 +75973,17 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
+      "to": "library/ui/foundations/icons/notifications.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
+      "to": "library/ui/foundations/icons/notifications.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestricted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestricted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestricted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/BidAccepted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/BidAccepted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/BidAccepted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Coauthor.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Coauthor.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Coauthor.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Credits.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Credits.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Credits.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsCompleteYourGoalsReminder.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsCompleteYourGoalsReminder.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsCompleteYourGoalsReminder.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsExpireSoonReminder.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsExpireSoonReminder.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsExpireSoonReminder.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventApproved.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventApproved.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventApproved.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventDeleted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventDeleted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventDeleted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventRejected.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventRejected.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventRejected.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStarted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStarted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStarted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStartsSoon.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStartsSoon.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStartsSoon.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Gift.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Gift.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Gift.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Governance.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Governance.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Governance.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ItemSold.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ItemSold.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ItemSold.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/LandRented.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/LandRented.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/LandRented.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaMainnet.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaMainnet.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaMainnet.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaPolygon.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaPolygon.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaPolygon.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/MissingResources.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/MissingResources.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/MissingResources.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/NewComment.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/NewComment.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/NewComment.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionGranted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionGranted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionGranted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionRevoked.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionRevoked.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionRevoked.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Pitch.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Pitch.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Pitch.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProjectEnacted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProjectEnacted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProjectEnacted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProposalFinished.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProposalFinished.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProposalFinished.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInviteFriends.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInviteFriends.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInviteFriends.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInvitedUserAccepted.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInvitedUserAccepted.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInvitedUserAccepted.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/RentPeriodEnding.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/RentPeriodEnding.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/RentPeriodEnding.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Reward.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Reward.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Reward.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Streaming.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Streaming.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Streaming.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tender.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tender.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tender.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tip.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tip.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tip.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/VotingEnded.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/VotingEnded.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/notification-media.ts",
-      "to": "library/ui/apps/sites/assets/notifications/VotingEnded.svg",
+      "to": "library/ui/foundations/icons/notifications.tsx",
       "kind": "test:runtime"
     },
     {
@@ -106437,171 +105684,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/jump/card-places-placeholder.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/AccessRestricted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/BidAccepted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Coauthor.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Credits.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsCompleteYourGoalsReminder.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/CreditsExpireSoonReminder.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventApproved.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventDeleted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventRejected.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStarted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/EventStartsSoon.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Gift.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Governance.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ItemSold.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/LandRented.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaMainnet.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ManaPolygon.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/MissingResources.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/NewComment.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionGranted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/PermissionRevoked.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Pitch.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProjectEnacted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ProposalFinished.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInviteFriends.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/ReferralInvitedUserAccepted.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/RentPeriodEnding.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Reward.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Streaming.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tender.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/Tip.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications/VotingEnded.svg",
       "kind": "test:asset"
     },
     {
