@@ -893,7 +893,7 @@ async fn own_draft_while_stale(
     conn: &mut PgConnection,
     clock: &chain_state::Clock,
     chain: i64,
-    signer: &Signer,
+    signer: &str,
     id: Uuid,
     registry: Option<&[Provider]>,
 ) -> Result<Option<bool>, ApiError> {
@@ -915,9 +915,9 @@ async fn own_draft_while_stale(
         let programmatic = registry
             .and_then(|r| third_parties::provider(r, &provider))
             .map_or(virtual_programmatic.unwrap_or(false), |p| p.is_programmatic);
-        return Ok(has_manager(&managers, signer.as_str()).then_some(programmatic));
+        return Ok(has_manager(&managers, signer).then_some(programmatic));
     }
-    if owner != signer.as_str() {
+    if owner != signer {
         return Ok(None);
     }
     Ok(match contract {
@@ -980,7 +980,7 @@ pub async fn read_collection(
                 &mut conn,
                 &state.items.clock,
                 chain,
-                signer,
+                signer.as_str(),
                 id,
                 providers(&registry),
             )
@@ -1016,7 +1016,7 @@ pub async fn collection_items(
     raw: &str,
     status: Option<&str>,
 ) -> Result<CollectionRead, ApiError> {
-    let listed = listed_collection(state, signer, raw).await;
+    let listed = listed_collection(state, signer.as_str(), raw).await;
     if let Some(status) = status.filter(|s| !CURATION_STATUSES.contains(s))
         && listed.is_ok()
     {
@@ -1042,7 +1042,7 @@ enum Listed {
 /// The collection a listing names by id or contract address.
 async fn listed_collection(
     state: &SharedState,
-    signer: &Signer,
+    signer: &str,
     raw: &str,
 ) -> Result<Listed, ApiError> {
     let registry = match Uuid::parse_str(raw) {
@@ -2440,44 +2440,44 @@ const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video 
          AND CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
        LIMIT 1) named)";
 
+/// The items naming the hash `$1`, in an entry or as their video, whose
+/// name counts: its writer holds an upload record, the videos route's for a
+/// video.
+const BACKED: &str = "(SELECT ic.item_id FROM builder.uploaded_contents u \
+       JOIN builder.item_contents ic ON ic.hash = u.hash AND ic.named_by = u.uploaded_by WHERE u.hash = $1 \
+     UNION ALL SELECT v.id FROM builder.uploaded_contents u \
+       JOIN builder.items v ON v.video = u.hash AND v.video_named_by = u.uploaded_by WHERE u.hash = $1 AND u.video)";
+
 /// [`FILE_READ`]'s answer: public, the signer's own, and the providers
-/// with their virtual third parties' managers.
+/// with their virtual third parties' managers and whether a collection of
+/// theirs naming the file was submitted for review.
 type FileAnswer = (
     bool,
     bool,
-    sqlx::types::Json<Vec<(String, Option<Vec<String>>)>>,
+    sqlx::types::Json<Vec<(String, Option<Vec<String>>, bool)>>,
 );
 
 /// The most providers a file read checks the signer against.
 const FILE_PROVIDERS: i64 = 20;
 
 const FILE_READ: &str = "SELECT p.public, o.own, CASE WHEN p.public OR o.own OR $2::text IS NULL THEN '[]'::jsonb \
-       ELSE COALESCE((SELECT jsonb_agg(jsonb_build_array(t.id, v.managers)) FROM ( \
-         SELECT DISTINCT c.third_party_id AS id FROM builder.uploaded_contents u \
-           JOIN builder.item_contents ic ON ic.hash = u.hash AND ic.named_by = u.uploaded_by \
-           JOIN builder.items i ON i.id = ic.item_id \
-           JOIN builder.collections c ON c.id = i.collection_id \
-           WHERE u.hash = $1 AND c.third_party_id IS NOT NULL ORDER BY 1 LIMIT $3) t \
+       ELSE COALESCE((SELECT jsonb_agg(jsonb_build_array(t.id, v.managers, t.submitted)) FROM ( \
+         SELECT c.third_party_id AS id, bool_or({published}) AS submitted \
+           FROM (SELECT DISTINCT i.collection_id AS id FROM {backed} b JOIN builder.items i ON i.id = b.item_id) named \
+           JOIN builder.collections c ON c.id = named.id {chain_join} \
+           WHERE c.third_party_id IS NOT NULL GROUP BY 1 ORDER BY 1 LIMIT $3) t \
          LEFT JOIN builder.virtual_third_parties v ON v.id = t.id), '[]'::jsonb) END \
      FROM (SELECT {public} AS public OFFSET 0) p \
      CROSS JOIN LATERAL (SELECT CASE WHEN p.public OR $2::text IS NULL THEN false ELSE ( \
          EXISTS (SELECT 1 FROM builder.uploaded_contents WHERE hash = $1 AND uploaded_by = $2) \
-         OR EXISTS (SELECT 1 FROM builder.uploaded_contents u \
-           JOIN builder.item_contents ic ON ic.hash = u.hash AND ic.named_by = u.uploaded_by \
-           JOIN builder.items i ON i.id = ic.item_id \
+         OR EXISTS (SELECT 1 FROM {backed} b JOIN builder.items i ON i.id = b.item_id \
            LEFT JOIN builder.collections c ON c.id = i.collection_id \
-           WHERE u.hash = $1 AND c.third_party_id IS NULL \
-             AND COALESCE(c.eth_address, i.eth_address) = $2)) END AS own) o";
+           WHERE c.third_party_id IS NULL AND COALESCE(c.eth_address, i.eth_address) = $2)) END AS own) o";
 
 /// [`PUBLIC_FILE`] for the hash `hash` (a bound parameter or a column), with
 /// the published rule of [`chain_state::published_by_any_pass`].
 fn public_file_sql(hash: &str) -> String {
-    let (chain_join, published) = chain_state::published_by_any_pass();
-    PUBLIC_FILE
-        .replace("{chain_join}", chain_join)
-        .replace("{published}", published)
-        .replace("{curated}", ITEM_CURATED)
-        .replace("{hash}", hash)
+    with_published_rule(&PUBLIC_FILE.replace("{hash}", hash))
 }
 
 /// The bytes and files of every upload record of `wallet`'s
@@ -2587,11 +2587,7 @@ pub(crate) async fn tally_uploads(
 }
 
 async fn unpublished_sums(pool: &sqlx::PgPool, listed: &[String]) -> Result<Sums, sqlx::Error> {
-    let (chain_join, published) = chain_state::published_by_any_pass();
-    let public = PUBLIC_HASHES
-        .replace("{chain_join}", chain_join)
-        .replace("{published}", published)
-        .replace("{curated}", ITEM_CURATED);
+    let public = with_published_rule(PUBLIC_HASHES);
     let mut tx = pool.begin().await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SET LOCAL statement_timeout = '{}s'",
@@ -2630,33 +2626,57 @@ pub(crate) async fn unpublished(
         .unwrap_or_default())
 }
 
-/// Whether an item of the collection `$2` names the hash `$1` in its
-/// contents (an `item_contents` index led by `hash`) or as its video
-/// (`items_video_idx`).
-pub(crate) const GRANTED_FILE: &str = "SELECT EXISTS (SELECT 1 FROM builder.item_contents ic \
-       JOIN builder.items i ON i.id = ic.item_id WHERE ic.hash = $1 AND i.collection_id = $2) \
-     OR EXISTS (SELECT 1 FROM builder.items WHERE video = $1 AND collection_id = $2)";
+/// Whether an item of the collection `$2` names the hash `$1`, in an entry
+/// or as its video, and that name counts as in [`BACKED`]; unless `$3`, only
+/// a published item's name does ([`PUBLIC_FILE`]).
+const GRANTED_FILE: &str = "SELECT EXISTS (SELECT 1 FROM builder.item_contents ic \
+       JOIN builder.items i ON i.id = ic.item_id \
+       JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
+       WHERE ic.hash = $1 AND i.collection_id = $2 \
+         AND EXISTS (SELECT 1 FROM builder.uploaded_contents u WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by) \
+         AND ($3 OR CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END)) \
+     OR EXISTS (SELECT 1 FROM builder.items i \
+       JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
+       WHERE i.video = $1 AND i.collection_id = $2 \
+         AND EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+           WHERE u.hash = i.video AND u.uploaded_by = i.video_named_by AND u.video) \
+         AND ($3 OR CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END))";
 
-/// [`FILE_READ`] with the published rule of [`chain_state::published_by_any_pass`].
+/// `sql` with the published rule of [`chain_state::published_by_any_pass`].
+fn with_published_rule(sql: &str) -> String {
+    let (chain_join, published) = chain_state::published_by_any_pass();
+    sql.replace("{chain_join}", chain_join)
+        .replace("{published}", published)
+        .replace("{curated}", ITEM_CURATED)
+}
+
 pub(crate) fn file_read_sql() -> String {
-    FILE_READ.replace("{public}", &public_file_sql("$1"))
+    with_published_rule(
+        &FILE_READ
+            .replace("{public}", &public_file_sql("$1"))
+            .replace("{backed}", BACKED),
+    )
+}
+
+pub(crate) fn granted_file_sql() -> String {
+    with_published_rule(GRANTED_FILE)
 }
 
 /// `GET /v1/storage/contents/:hash` and its `exists` probe: who may read an
 /// item file. Anyone, signed or not, while a published item names the hash
 /// in an entry, or as its video, whose writer holds an upload record for it (a standard item is
 /// published once its collection is; a third-party item once it has an item
-/// curation, [`ITEM_CURATED`]). A signer also reads a file it uploaded itself, and a file
-/// that an item it owns (the owner of its standard collection, or of an
-/// item with no collection), or a third-party item whose collection it manages,
-/// names in such an entry. A name opens a file only for the wallet that
-/// wrote it holding the bytes; the committee and on-chain managers read what
-/// anyone reads. Whether the signer manages a provider is the registry's
-/// answer ([`provider_managers`]), read only for a signed request of a file
-/// no other branch opens that a third-party item names.
+/// curation, [`ITEM_CURATED`]). A signer also reads a file it uploaded
+/// itself, and one that such a name, in an item it has a role on, names: the
+/// owner of its standard collection, or of an item with no collection, a
+/// manager of its third-party collection's provider, and the committee once
+/// that collection was submitted for review. The registry
+/// ([`provider_managers`]) and then the committee are read only for a signed
+/// request of a file no other branch opens that a third-party item names.
 /// `None` refuses: a hash that is not a canonical CID or that the node
 /// withholds (`content::Denylist`) is refused before any read, and a private
-/// file is refused as an absent one. Reads no committee and no fresh chain fact
+/// file is refused as an absent one, as it is to the committee while its
+/// index can't tell. Reads no fresh chain fact
 /// ([`chain_state::published_by_any_pass`]).
 pub async fn read_file(
     state: &SharedState,
@@ -2673,10 +2693,11 @@ pub async fn read_file(
     }))
 }
 
-/// `GET /v1/storage/preview/:grant/contents/:hash`: what [`read_file`]
-/// answers the grant's signer, and only while an item of the granted
-/// collection names `hash` in its contents or as its video ([`GRANTED_FILE`]).
-/// Never public.
+/// `GET /v1/storage/preview/:grant/contents/:hash`: a file an item of the
+/// granted collection names ([`GRANTED_FILE`]), to a signer who reads that
+/// collection in full; to any other signer, a published item's alone. Who
+/// uploaded it never matters, so an uploader with no role can't probe which
+/// collection names its file. Never public.
 pub async fn read_granted_file(
     state: &SharedState,
     grant: &Grant,
@@ -2685,21 +2706,33 @@ pub async fn read_granted_file(
     if !dcl_auth::is_canonical_cid(hash) || state.denylist.contains(hash) {
         return Ok(None);
     }
+    let listed = listed_collection(state, grant.signer(), &grant.collection().to_string()).await;
+    let (full, unknown) = match listed {
+        Ok(Listed::OwnDraft(_)) => (true, None),
+        Ok(Listed::Found(c, id)) => match collection_read(state, &c, id, grant.signer()).await {
+            Some(read) => (read.full(), None),
+            None => return Ok(None),
+        },
+        Err(error) if error.status() == 404 => return Ok(None),
+        // A published item's file needs no role, so it opens while the role can't be told.
+        Err(error) => (false, Some(error)),
+    };
     // Planned per call: a cached generic plan always walks every item naming
     // the hash, even when the granted collection is the smaller side.
-    let named: bool = sqlx::query_scalar(GRANTED_FILE)
+    let opens: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(granted_file_sql()))
         .persistent(false)
         .bind(hash)
         .bind(grant.collection())
+        .bind(full)
         .fetch_one(state.items.pool())
         .await?;
-    if !named || !file_decision(state, Some(grant.signer()), hash).await? {
-        return Ok(None);
+    match unknown {
+        Some(error) if !opens => Err(error),
+        _ => Ok(opens.then(|| FileRead {
+            hash: hash.to_string(),
+            public: false,
+        })),
     }
-    Ok(Some(FileRead {
-        hash: hash.to_string(),
-        public: false,
-    }))
 }
 
 /// [`FILE_READ`]'s decision for `signer` (`None`: unsigned).
@@ -2715,20 +2748,22 @@ async fn file_decision(
         .bind(FILE_PROVIDERS)
         .fetch_one(state.items.pool())
         .await?;
-    let readable = own
-        || match (signer, named.0.is_empty()) {
-            (Some(signer), false) => {
-                let registry = registry(state, since).await?;
-                named.0.iter().any(|(provider, listed)| {
-                    has_manager(
-                        &provider_managers(Some(&registry), provider, listed.as_deref()),
-                        signer,
-                    )
-                })
-            }
-            _ => false,
-        };
-    Ok(public || readable)
+    if public || own {
+        return Ok(true);
+    }
+    let Some(signer) = signer.filter(|_| !named.0.is_empty()) else {
+        return Ok(false);
+    };
+    let registry = registry(state, since).await?;
+    let manages = named.0.iter().any(|(provider, listed, _)| {
+        has_manager(
+            &provider_managers(Some(&registry), provider, listed.as_deref()),
+            signer,
+        )
+    });
+    Ok(manages
+        || (named.0.iter().any(|(_, _, submitted)| *submitted)
+            && known_committee(state, since, signer).await))
 }
 
 /// `GET /v1/published-collections/:address/items/:id/utility` and `GET

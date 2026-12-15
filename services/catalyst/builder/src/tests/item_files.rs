@@ -4,8 +4,8 @@
 //! stale, with no complete pass and with the committee source down. A
 //! refusal answers exactly what a hash nobody uploaded answers, headers and
 //! body. The preview grant route (`/v1/storage/preview/:grant/contents/:hash`)
-//! answers each signer's grant as that signer's signed read, within the
-//! granted collection.
+//! answers each signer's grant by that signer's role on the granted
+//! collection.
 
 #![allow(
     clippy::cast_possible_wrap,
@@ -132,6 +132,17 @@ impl File {
         )
     }
 
+    /// What a grant of the collection naming the file opens for `caller`.
+    fn granted(self, caller: Caller) -> bool {
+        self.public()
+            || match caller {
+                Owner => self == Draft,
+                Provider => matches!(self, ThirdParty | UncuratedInCurated),
+                Committee => self == UncuratedInCurated,
+                _ => false,
+            }
+    }
+
     /// The decision table.
     fn readable(self, caller: Caller) -> bool {
         self.public()
@@ -149,6 +160,7 @@ impl File {
                         | VideoNamedByOther
                 ),
                 Provider => matches!(self, ThirdParty | UncuratedInCurated),
+                Committee => self == UncuratedInCurated,
                 Manager => self == ManagerRecordOnly,
                 Uploader => self != NobodyUploaded,
                 _ => false,
@@ -555,13 +567,19 @@ async fn files_with(
 
 /// Every cell of the table against `f`; the failures, one line each.
 async fn table(f: &Files) -> Vec<String> {
+    table_for(f, true).await
+}
+
+/// [`table`], with the committee index able to tell or not.
+async fn table_for(f: &Files, committee_tells: bool) -> Vec<String> {
     let mut failures = Vec::new();
     for state in FILES {
         let (hash, bytes) = file(&f.pool, &f.store, state).await;
         let absent = dcl_auth::hash_bytes_v1(&unique("never-uploaded"));
         for caller in CALLERS {
             for mount in MOUNTS {
-                let readable = state.readable(caller);
+                let readable = state.readable(caller)
+                    && (committee_tells || caller != Committee || state.public());
                 for method in ["GET", "HEAD"] {
                     let path = format!("{mount}/v1/storage/contents/{hash}");
                     let got = send(&f.app, caller, method, &path, &[]).await;
@@ -720,12 +738,13 @@ async fn a_stale_copy_or_one_without_a_pass_answers_the_same_table() {
 }
 
 #[tokio::test]
-async fn a_committee_source_that_is_down_changes_no_cell() {
+async fn a_committee_source_that_is_down_refuses_a_curator_as_an_absent_file_and_changes_no_other_cell()
+ {
     let committee = FakeCommittee::down();
     let Some(f) = files(&committee).await else {
         return;
     };
-    let failures = table(&f).await;
+    let failures = table_for(&f, false).await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1325,6 +1344,13 @@ async fn mixed_edits_of_a_published_item_keep_each_file_with_the_wallet_that_nam
     assert_eq!(read(&f.app, Anonymous, &new_thumbnail_h).await, open);
 }
 
+fn seq_scans(plan: &serde_json::Value, relation: &str) -> bool {
+    (plan["Node Type"] == "Seq Scan" && plan["Relation Name"] == relation)
+        || plan["Plans"]
+            .as_array()
+            .is_some_and(|plans| plans.iter().any(|p| seq_scans(p, relation)))
+}
+
 /// How many times the plan scanned `relation`, over every node.
 fn scans(plan: &serde_json::Value, relation: &str) -> f64 {
     let own = if plan["Relation Name"] == relation {
@@ -1616,7 +1642,7 @@ fn granted_headers(got: &Answer) -> (&str, &str) {
 const GRANTED_HEADERS: (&str, &str) = (PRIVATE_CACHE, "no-referrer");
 
 #[tokio::test]
-async fn a_grant_reads_exactly_what_its_signer_reads_inside_its_collection() {
+async fn a_grant_opens_by_its_signers_role_on_the_collection_and_not_by_upload() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(f) = files(&committee).await else {
         return;
@@ -1664,7 +1690,7 @@ async fn a_grant_reads_exactly_what_its_signer_reads_inside_its_collection() {
                     if granted_headers(&got) != GRANTED_HEADERS {
                         failures.push(format!("{cell}: headers {:?}", granted_headers(&got)));
                     }
-                    if !state.readable(caller) {
+                    if !state.granted(caller) {
                         if got.shape() != refusal.shape() || got.status != StatusCode::NOT_FOUND {
                             failures.push(format!("{cell}: refused as {:?}", got.status));
                         }
@@ -1792,7 +1818,7 @@ async fn a_grant_stops_reading_when_its_signer_loses_the_role_or_the_item_drops_
 
     let (draft, _) = file(&f.pool, &f.store, Draft).await;
     let c = collection_of(&f.pool, &draft).await.unwrap();
-    let token = grant(Uploader, c);
+    let token = grant(Owner, c);
     assert_eq!(granted_status(&f, &token, &draft).await, StatusCode::OK);
     sqlx::query(
         "DELETE FROM builder.item_contents ic USING builder.items i \
@@ -1815,6 +1841,10 @@ async fn a_grant_stops_reading_when_its_signer_loses_the_role_or_the_item_drops_
         granted_status(&f, &token, &third_party).await,
         StatusCode::OK
     );
+    assert_eq!(
+        read(&f.app, Provider, &third_party).await,
+        [StatusCode::OK; 4]
+    );
     sqlx::query("UPDATE builder.virtual_third_parties SET managers = '{}' WHERE id = $1")
         .bind(PROVIDER_ID)
         .execute(&f.pool)
@@ -1824,6 +1854,10 @@ async fn a_grant_stops_reading_when_its_signer_loses_the_role_or_the_item_drops_
         granted_status(&f, &token, &third_party).await,
         StatusCode::NOT_FOUND,
         "the provider no longer lists its manager"
+    );
+    assert_eq!(
+        read(&f.app, Provider, &third_party).await,
+        [StatusCode::NOT_FOUND; 4]
     );
 
     let (draft, _) = file(&f.pool, &f.store, Draft).await;
@@ -2064,7 +2098,7 @@ async fn a_granted_read_spends_the_signers_read_budget() {
     assert_eq!(granted_headers(&got), GRANTED_HEADERS);
     assert_eq!(
         granted_status(&f, &grant(Uploader, c), &draft).await,
-        StatusCode::OK,
+        StatusCode::NOT_FOUND,
         "another signer's budget is its own"
     );
 }
@@ -2135,15 +2169,18 @@ async fn the_granted_scope_check_reads_by_index() {
             .unwrap();
         let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "EXPLAIN (FORMAT JSON) {}",
-            crate::access::GRANTED_FILE
+            crate::access::granted_file_sql()
         )))
         .bind(&hash)
         .bind(c)
+        .bind(true)
         .fetch_one(&mut *conn)
         .await
         .unwrap();
         let text = plan.to_string();
-        assert!(!text.contains("\"Seq Scan\""), "{mode}: {text}");
+        for table in ["items", "item_contents"] {
+            assert!(!seq_scans(&plan[0]["Plan"], table), "{mode}: {text}");
+        }
         assert!(
             text.contains("\"Index Name\":\"item_contents_hash"),
             "{mode}: {text}"
@@ -2257,4 +2294,193 @@ async fn a_grant_that_does_not_verify_spends_no_wallet_budget() {
         granted_status(&f, &valid, &draft).await,
         StatusCode::TOO_MANY_REQUESTS
     );
+}
+
+/// Whoever with a role brings the bytes of a name another wallet wrote, the
+/// file opens by the item's own rule; the same name elsewhere keeps its
+/// writer.
+#[tokio::test]
+async fn an_upload_by_any_role_backs_a_name_another_wallet_wrote() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let open = [StatusCode::OK; 4];
+    let closed = [StatusCode::NOT_FOUND; 4];
+
+    let bytes = unique("named by the manager, sent by the owner");
+    let hash = dcl_auth::hash_bytes_v1(&bytes);
+    let contract = contract();
+    let c = collection(&f.pool, Owner, false, Some(&contract)).await;
+    copy_row(&f.pool, &contract, Owner, &[Manager]).await;
+    let id = item(&f.pool, Owner, Some(c), true, false, &hash, Manager).await;
+    let elsewhere = item(&f.pool, Namer, None, false, false, &hash, Namer).await;
+    assert_eq!(read(&f.app, Anonymous, &hash).await, closed);
+    assert_eq!(upload(&f.app, Owner, id, &bytes).await, StatusCode::OK);
+    assert_eq!(read(&f.app, Anonymous, &hash).await, open);
+    assert_eq!(
+        writers(&f.pool, elsewhere).await,
+        [("model.glb".to_string(), Namer.address())]
+    );
+    assert_eq!(upload(&f.app, Manager, id, &bytes).await, StatusCode::OK);
+    assert_eq!(
+        writers(&f.pool, id).await,
+        [("model.glb".to_string(), Owner.address())],
+        "a name whose wallet holds the bytes never moves"
+    );
+
+    sqlx::query("UPDATE builder.virtual_third_parties SET managers = $2 WHERE id = $1")
+        .bind(PROVIDER_ID)
+        .bind(vec![Provider.address(), Manager.address()])
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let bytes = unique("named by one provider manager, sent by another");
+    let hash = dcl_auth::hash_bytes_v1(&bytes);
+    let c = collection(&f.pool, Provider, true, None).await;
+    let id = item(&f.pool, Owner, Some(c), false, false, &hash, Provider).await;
+    assert_eq!(upload(&f.app, Manager, id, &bytes).await, StatusCode::OK);
+    for caller in [Provider, Manager] {
+        assert_eq!(read(&f.app, caller, &hash).await, open, "{caller:?}");
+    }
+    for caller in [Anonymous, Stranger, Owner, Committee] {
+        assert_eq!(read(&f.app, caller, &hash).await, closed, "{caller:?}");
+    }
+}
+
+/// A video only the item's row names, uploaded by one role holder, reads for
+/// the others, and before submission for nobody else.
+#[tokio::test]
+async fn a_private_video_only_the_items_row_names_reads_for_every_role() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let bytes = unique("private video");
+    let hash = dcl_auth::hash_bytes_v1(&bytes);
+    f.store.store(&hash, bytes.clone().into()).await.unwrap();
+    record(&f.pool, &hash, bytes.len(), Uploader).await;
+    let c = collection(&f.pool, Owner, true, None).await;
+    video_item(&f.pool, Owner, c, &hash, Uploader).await;
+    sqlx::query("UPDATE builder.items SET blockchain_item_id = NULL WHERE collection_id = $1")
+        .bind(c)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&f.app, Provider, &hash).await,
+        [StatusCode::NOT_FOUND; 4],
+        "bytes the videos route didn't take are no video"
+    );
+    video_record(&f.pool, &hash).await;
+    let as_each = async || {
+        let mut answers = Vec::new();
+        for caller in [Provider, Committee, Owner, Anonymous] {
+            let direct = read(&f.app, caller, &hash).await;
+            assert!(direct.iter().all(|s| *s == direct[0]), "{caller:?}");
+            let granted = match caller {
+                Anonymous => direct[0],
+                _ => granted_status(&f, &grant(caller, c), &hash).await,
+            };
+            answers.push((direct[0].as_u16(), granted.as_u16()));
+        }
+        answers
+    };
+    let (open, closed) = ((200, 200), (404, 404));
+    assert_eq!(as_each().await, [open, closed, closed, closed]);
+    let sibling = item(
+        &f.pool,
+        Owner,
+        Some(c),
+        false,
+        false,
+        &dcl_auth::hash_bytes_v1(&unique("sibling")),
+        Owner,
+    )
+    .await;
+    curate(&f.pool, sibling, "pending").await;
+    assert_eq!(as_each().await, [open, open, closed, closed]);
+}
+
+/// The items listing tells a curator an uncurated linked item isn't
+/// published, so a page reads its files signed, and that read opens.
+#[tokio::test]
+async fn a_curator_sees_an_uncurated_linked_item_unpublished_and_reads_its_file() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (hash, _) = file(&f.pool, &f.store, UncuratedInCurated).await;
+    let c = collection_of(&f.pool, &hash).await.unwrap();
+    for caller in [Committee, Provider] {
+        let path = format!("/v1/collections/{c}/items");
+        let (status, body) = call(&f.app, caller.key(), "GET", &path, None).await;
+        assert_eq!(status, 200, "{body}");
+        let listed = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["contents"]["model.glb"] == hash.as_str())
+            .unwrap();
+        assert_eq!(listed["is_published"], false, "{caller:?}");
+        assert_eq!(read(&f.app, caller, &hash).await, [StatusCode::OK; 4]);
+    }
+}
+
+#[tokio::test]
+async fn a_published_collections_public_files_preview_while_the_role_cant_be_told() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (public, _) = file(&f.pool, &f.store, OnChain).await;
+    let (private, _) = file(&f.pool, &f.store, ManagerRecordOnly).await;
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let of = async |hash: &str| collection_of(&f.pool, hash).await.unwrap();
+    let (public_c, private_c, draft_c) = (of(&public).await, of(&private).await, of(&draft).await);
+    fresh_pass(&f.pool, 31).await;
+    for caller in [Owner, Stranger] {
+        assert_eq!(
+            granted_status(&f, &grant(caller, public_c), &public).await,
+            StatusCode::OK,
+            "{caller:?}"
+        );
+        assert_eq!(
+            granted_status(&f, &grant(caller, private_c), &private).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{caller:?}"
+        );
+    }
+    assert_eq!(
+        granted_status(&f, &grant(Owner, draft_c), &draft).await,
+        StatusCode::OK,
+        "an owner's draft needs no fresh copy"
+    );
+}
+
+#[tokio::test]
+async fn a_standard_collections_file_never_waits_for_the_registry() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM shop.chain_cursor WHERE indexer = 'third_party_registry'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let (linked, _) = file(&f.pool, &f.store, ThirdParty).await;
+    for (hash, caller, status) in [
+        (&draft, Owner, StatusCode::OK),
+        (&draft, Stranger, StatusCode::NOT_FOUND),
+        (&linked, Provider, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let c = collection_of(&f.pool, hash).await.unwrap();
+        assert_eq!(read(&f.app, caller, hash).await, [status; 4], "{caller:?}");
+        assert_eq!(
+            granted_status(&f, &grant(caller, c), hash).await,
+            status,
+            "{caller:?}"
+        );
+    }
 }
