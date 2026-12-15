@@ -11,7 +11,7 @@ use clap::Args;
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
@@ -98,7 +98,7 @@ pub struct MarketUpstreamsConfig {
 
 /// The marketplace: the collections and items mirrors, the trade ownership RPCs, the
 /// operator bearer, the catalog cache and the chain indexes.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketplaceConfig {
     // marketplace (src/marketplace, the old catalyrst-market surface): the
     // collections and items mirrors, the ownership RPCs of POST /v1/trades,
@@ -406,7 +406,7 @@ pub struct MarketplaceConfig {
 
 /// The economy (`shop::evm`): the meta-transaction relay, its signers and the NAME custody
 /// chain.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct EconomyConfig {
     // economy (src/shop/evm, the old catalyrst-economy env table): the
     // meta-transaction relay policy, the broadcast paths, its signers and
@@ -549,7 +549,7 @@ pub struct EconomyConfig {
 
 /// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
 /// shop-server fold and the CreditUsed index.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ShopConfig {
     // credits (the old catalyrst-credits): the operator bearer, Stripe,
     // hCaptcha, the maintenance tick and the on-chain authorize signer.
@@ -591,6 +591,24 @@ pub struct ShopConfig {
         default_value = "https://hcaptcha.com/siteverify"
     )]
     pub credits_captcha_verify_url: String,
+
+    /// Shop event dispatch. Shadow measures coverage without posting.
+    #[arg(long, env = "SHOP_SLACK_MODE", default_value = "off", value_parser = ["off","shadow","live"])]
+    pub shop_slack_mode: String,
+    /// UTC Unix seconds. Advance on each explicit live handoff.
+    #[arg(long, env = "SHOP_SLACK_ACTIVATED_AT", default_value_t = 0)]
+    pub shop_slack_activated_at: i64,
+    #[arg(long, env = "SHOP_SLACK_WINDOW_SECS", default_value_t = 300)]
+    pub shop_slack_window_secs: i64,
+    #[arg(long, env = "SHOP_SLACK_ACTIVITY_CHANNEL_ID")]
+    pub shop_slack_activity_channel_id: Option<String>,
+    #[arg(long, env = "SHOP_SLACK_OPS_CHANNEL_ID")]
+    pub shop_slack_ops_channel_id: Option<String>,
+    #[arg(long, env = "SHOP_SLACK_SITES_ORIGIN")]
+    pub shop_slack_sites_origin: Option<String>,
+    /// Read the bot token from the worker's secret mount only.
+    #[arg(long, env = "SHOP_SLACK_BOT_TOKEN", hide_env_values = true)]
+    pub shop_slack_bot_token: Option<String>,
 
     /// The Slack incoming webhook the credits alerts are posted to (or
     /// `_FILE`), a public https URL; unset, each alert is logged at error.
@@ -709,6 +727,38 @@ pub struct ShopConfig {
     /// The EXTERNAL_CALL_SIGNER_ROLE signer of the createCollection call a publication credit pays for (`_FILE` only); unset, the publication authorization answers 503.
     #[arg(long, env = "CREDITS_EXTERNAL_CALL_SIGNER_KEY", hide_env_values = true)]
     pub credits_external_call_signer_key: Option<String>,
+
+    /// The Ethereum address a NAME route sends its leftovers to, and the bridged value when the registration fails; unset, `/v1/names/credit-route` answers 503.
+    #[arg(long, env = "CREDITS_NAME_ROUTE_RECOVERY")]
+    pub credits_name_route_recovery: Option<String>,
+
+    /// The Across API that quotes a NAME route (upstream ACROSS_API_URL); empty (the default outside the mirror posture), NAME routes are off.
+    #[arg(long, env = "CREDITS_NAME_ROUTE_ACROSS_API_URL", default_value = "")]
+    pub credits_name_route_across_api_url: String,
+
+    /// The 2-byte Across integrator id a NAME route's quote carries (upstream ACROSS_INTEGRATOR_ID).
+    #[arg(
+        long,
+        env = "CREDITS_NAME_ROUTE_ACROSS_INTEGRATOR_ID",
+        default_value = "0xdc1d"
+    )]
+    pub credits_name_route_across_integrator_id: String,
+
+    /// The most MANA over the NAME price a route may take from the executor (upstream's buffer cap), 2 to 50.
+    #[arg(
+        long,
+        env = "CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA",
+        default_value_t = 40
+    )]
+    pub credits_name_route_max_overhead_mana: u32,
+
+    /// How far below the NAME price at the MANA/USD feed a route's deposit may be, in basis points.
+    #[arg(
+        long,
+        env = "CREDITS_NAME_ROUTE_RATE_TOLERANCE_BPS",
+        default_value_t = 1000
+    )]
+    pub credits_name_route_rate_tolerance_bps: u32,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
     /// authorizations, the MANA top-up routes refuse, and the node refuses to start with a card

@@ -1,30 +1,27 @@
-import { ShopPaymentMethodStep, type ShopPaymentMethodStepProps } from "@dcl/one-ui";
+import { ShopGlyph, ShopPaymentMethodStep, type ShopPaymentMethodStepProps } from "@dcl/one-ui";
 import type { CartLineDisplay } from "@shop/model/purchase";
-import CategoryFlap from "../../discovery/components/CategoryFlap";
+import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { slotIcon } from "../../discovery/lib/itemIcons";
 
 export type { StepRail, StepRails } from "@dcl/one-ui";
 
-type PaymentMethodStepProps = Omit<ShopPaymentMethodStepProps, "display" | "creator" | "categoryFlap"> & {
+type PaymentMethodStepProps = Omit<ShopPaymentMethodStepProps, "display" | "creator" | "categoryIcon"> & {
   display: CartLineDisplay;
 };
 
+/** Whether an item's thumbnail carries the category flap: a wearable's or an emote's, never a LAND's or a NAME's. */
+const flapped = (category: string | undefined) => category === undefined || category === "wearable" || category === "emote";
+
 export default function PaymentMethodStep({ display, ...props }: PaymentMethodStepProps) {
+  const creator = useCreatorName(display.creator);
+  const glyph = flapped(display.category) ? slotIcon({ category: (display.category ?? "wearable") as CatalogItem["category"], wearableCategory: display.wearableCategory }) : null;
   return (
     <ShopPaymentMethodStep
       {...props}
       display={display}
-      categoryFlap={<CategoryFlap
-        item={{ category: display.category ?? "wearable", wearableCategory: display.wearableCategory, rarity: display.rarity ?? "" }}
-        size="sm"
-        testId="payment-flap"
-      />}
-      creator={display.creator ? <Creator address={display.creator} /> : null}
+      categoryIcon={glyph ? <ShopGlyph name={glyph} size={16} /> : undefined}
+      creator={display.creator ? { name: creator || " " } : undefined}
     />
   );
-}
-
-function Creator({ address }: { address: string }) {
-  const creator = useCreatorName(address);
-  return <div>{creator ? `By ${creator}` : " "}</div>;
 }

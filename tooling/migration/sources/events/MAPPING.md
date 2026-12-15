@@ -15,9 +15,11 @@ way the mirror's upsert does; the `event_moderation` row stays and is inert
 for a local event. A local event this node has edited since (an
 `explore.events_local` row) is never overwritten by a re-run.
 
-With `EVENTS_MIRROR_UPSTREAM` still set after the import, the mirror keeps
+With `EVENTS_MIRROR_UPSTREAM=true` after the import, the mirror keeps
 adding events created upstream later as `'upstream'` rows; the next
-`run events --since last` converts them. Unset it at cutover.
+`run events --since last` converts them. At cutover, set
+`EVENTS_MIRROR_UPSTREAM=false`. Omitting it under `NODE_POSTURE=mirror` restores
+the upstream.
 
 ## Steps
 

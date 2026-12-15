@@ -93,6 +93,9 @@ pub struct Scenario {
     script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
     /// How long one play of the script takes, seconds.
     period: f64,
+    /// The source's client is on a Pulse server that carries the scene-driven animation: its
+    /// scene clips go in its Pulse inputs, and none in the animation packet.
+    pub clips_over_pulse: bool,
 }
 
 /// What the script asks of the body for one frame.
@@ -270,7 +273,19 @@ impl Scenario {
     /// This scenario with its script played `times` over, back to back: each play starts with the
     /// body where and as the one before left it.
     pub fn repeated(&self, times: usize) -> Self {
-        Self::play(self.name, self.period, times, self.script.clone())
+        Self {
+            clips_over_pulse: self.clips_over_pulse,
+            ..Self::play(self.name, self.period, times, self.script.clone())
+        }
+    }
+
+    /// This scenario on a Pulse server that carries the scene-driven animation
+    /// ([`Self::clips_over_pulse`]).
+    pub fn over_pulse(self) -> Self {
+        Self {
+            clips_over_pulse: true,
+            ..self
+        }
     }
 
     /// Run `script`, `period` seconds long, `times` over at the source's frame rate.
@@ -310,6 +325,7 @@ impl Scenario {
             frames,
             script,
             period,
+            clips_over_pulse: false,
         }
     }
 

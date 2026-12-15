@@ -164,10 +164,12 @@ type Network = (typeof networks)[number]['value']
 
 function SingleDropdownDemo({
   initial,
-  variant
+  variant,
+  description
 }: {
   initial: Network | null
   variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
+  description?: string
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -180,6 +182,7 @@ function SingleDropdownDemo({
         value={value}
         onChange={setValue}
         help="Where the purchase is paid."
+        description={description}
       />
     </div>
   )
@@ -333,6 +336,23 @@ function DateRangeDemo() {
   )
 }
 
+function MonthSelectDemo() {
+  const [range, setRange] = useState(sampleDateRange)
+  return (
+    <DateRangeDropdown
+      monthSelect
+      triggerLabel={formatDateRange(range, 'en-US')}
+      value={range}
+      min="2020-01-01"
+      max="2026-10-26"
+      locale="en-US"
+      presets={rangePresets}
+      onApply={setRange}
+      onCancel={() => undefined}
+    />
+  )
+}
+
 function StartingDayDemo() {
   const [value, setValue] = useState('2026-10-26')
   // As Sites' All Events names it: the trigger is an icon on phones, so its name carries the chosen day.
@@ -427,7 +447,10 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
-type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+type PaymentRow = Omit<
+  Extract<PaymentOptionProps, { name: string }>,
+  'name' | 'checked' | 'onSelect'
+>
 
 const paymentRows: PaymentRow[] = [
   {
@@ -782,6 +805,11 @@ export const formEntries: GalleryEntry[] = [
     minHeight: 600,
     examples: [
       { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
+      {
+        id: 'month-select',
+        title: 'Pick an interval years back, with month and year selects',
+        render: () => <MonthSelectDemo />
+      },
       { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
       {
         id: 'parts',
@@ -989,7 +1017,7 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title:
-          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, the field and the multi-line one at the Dropdown control's size, and a bare multi-line one, whose box is its host's",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -1037,6 +1065,15 @@ export const formEntries: GalleryEntry[] = [
               resize="none"
               label="About me"
               placeholder="Write about you"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              multiline
+              variant="bare"
+              resize="none"
+              rows={2}
+              label="New announcement"
+              placeholder="Any Announcement to share with your Community?"
             />
           </div>
         )
@@ -1265,8 +1302,14 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'white',
         title: 'White (the Explorer dropdown-field)',
-        note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
-        render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
+        note: "Figma's dropdown-field (title, description and info) over a White dropdown-trigger, and the White dropdown-panel.",
+        render: () => (
+          <SingleDropdownDemo
+            initial="ethereum"
+            variant="white"
+            description="The network the purchase settles on."
+          />
+        )
       },
       {
         id: 'semi-transparent',
@@ -1277,13 +1320,30 @@ export const formEntries: GalleryEntry[] = [
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
-        title: 'Disabled',
+        title: 'Disabled, nothing chosen and no placeholder',
         render: () => (
           <div className={layout.field}>
             <Dropdown
               label="Network"
               options={networks}
               value={null}
+              onChange={() => {}}
+              disabled
+            />
+          </div>
+        )
+      },
+      {
+        id: 'disabled-chosen',
+        title: 'Disabled, chosen (White)',
+        note: "Figma's White Disabled dropdown-trigger: the chosen value stays visible.",
+        render: () => (
+          <div className={layout.field}>
+            <Dropdown
+              variant="white"
+              label="Network"
+              options={networks}
+              value="ethereum"
               onChange={() => {}}
               disabled
             />

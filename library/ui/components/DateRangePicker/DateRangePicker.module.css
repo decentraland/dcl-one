@@ -152,6 +152,32 @@
     font-weight: 600;
   }
 
+  /* As tall as the arrows beside them and level with them; the days start where they do under a month's name. */
+  .monthSelects {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--dcl-space-8);
+    /* Up to the arrows' inner edges. */
+    margin: calc(-1 * var(--dcl-space-8)) var(--dcl-space-24) 0;
+  }
+
+  .picker[data-compact] .monthSelects {
+    margin-inline: var(--dcl-space-32);
+  }
+
+  /* Never narrower than its longest option: in a font or a language too wide for both, the year goes under the month. */
+  .monthSelects .monthSelect {
+    max-width: 100%;
+    flex: none;
+    min-height: 40px;
+    padding-inline: var(--dcl-space-12);
+  }
+
+  .monthSelects .monthSelect .monthControl {
+    min-height: 36px;
+  }
+
   .days {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -266,6 +292,42 @@
     .month + .month {
       border-inline-start: 0;
       border-block-start: 1px solid var(--dcl-border-subtle);
+    }
+  }
+
+  /* The selects need a wider column than a month's name: below 1024px the presets go above the two months, below 768px
+     the months go one under the other, and below 390px the selects take the row under the arrows. */
+  @media (max-width: 1023px) {
+    .picker[data-month-select]:not([data-compact]):has(.presets) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .picker[data-month-select]:not([data-compact]) .presets {
+      display: flex;
+      flex-wrap: wrap;
+      padding-block: var(--dcl-space-16);
+      border-block-end: 1px solid var(--dcl-border-subtle);
+    }
+
+    .picker[data-month-select]:not([data-compact]) .calendar {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .picker[data-month-select] .calendar {
+      flex-direction: column;
+    }
+
+    .picker[data-month-select] .month + .month {
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--dcl-border-subtle);
+    }
+  }
+
+  @media (max-width: 389px) {
+    .picker[data-month-select] .monthSelects {
+      margin: var(--dcl-space-32) 0 var(--dcl-space-8);
     }
   }
 }

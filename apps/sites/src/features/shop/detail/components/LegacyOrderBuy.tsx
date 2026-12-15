@@ -10,6 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { GeneralVerified } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -28,7 +29,6 @@ import {
   DialogBody,
   DialogButton,
   DialogCtas,
-  DialogHead,
   DialogLinkButton,
   DialogNote,
   DialogShell,
@@ -36,7 +36,7 @@ import {
   ErrorBody,
   PendingBody,
   ProcessingBody,
-  useDialog,
+  useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
@@ -127,7 +127,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const close = () => {
     if (!busy) onClose();
   };
-  const dialog = useDialog(busy, close);
+  useLeaveHold(busy);
 
   async function buy() {
     if (!ready || !provider || busy) return;
@@ -180,8 +180,18 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
   return createPortal(
-    <DialogShell dialog={dialog} label={`Buy ${name}`} testId="legacy-order-buy" busy={busy} onClose={close} tall={busy} phase={phase.kind} status={status}>
-      <DialogHead title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"} balance={balance} busy={busy} onClose={close} testId="legacy-order-buy" />
+    <DialogShell
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
+      subject={name}
+      balance={balance}
+      testId="legacy-order-buy"
+      busy={busy}
+      onClose={close}
+      tall={busy}
+      phase={phase.kind}
+      status={status}
+    >
 
       {phase.kind === "review" ? (
         <DialogBody>
@@ -208,13 +218,16 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -226,12 +239,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" full={!txUrl} onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -245,18 +258,19 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
+          lines={[{ key: "order", display: shown, quantity: 1 }]}
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
-                My items
-              </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 Continue shopping
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
+                Go to my items
               </DialogButton>
             </DialogCtas>
           }
         >
-          <b>Your purchase was successful!</b> {name} is on its way to your wallet.
+          Your purchase was successful! {name} is on its way to your wallet.
         </CompleteBody>
       ) : null}
     </DialogShell>,

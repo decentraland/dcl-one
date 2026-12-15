@@ -458,7 +458,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         };
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
-            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: unset EVENTS_MIRROR_UPSTREAM first"
+            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
         );
     }
     let configured_public_base =
@@ -1274,11 +1274,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         referral_settings(&config),
     ));
     // `client-login` sits behind the social writes switch; so does this credit.
-    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
-        referral.clone()
-    } else {
-        Arc::new(comms::interfaces::NoLoginRecorder)
-    };
+    let logins = config
+        .writes
+        .social_writes_enabled
+        .then(|| referral.clone() as Arc<dyn comms::interfaces::LoginRecorder>);
     let comms_stage = comms_states(
         &config,
         &pool,
@@ -1566,16 +1565,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &config.social.communities_upstream_url,
         "COMMUNITIES_UPSTREAM_URL",
     )? {
-        let thumbnail_base =
-            explore::MirrorSource::checked(&config.social.communities_mirror_thumbnail_url, &local)
-                .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?;
         social.communities.set_mirror_source(upstream.base());
         communities::mirror::spawn_job(
             social.communities.clone(),
             http_client.clone(),
             communities::mirror::MirrorConfig {
                 source: upstream,
-                thumbnail_base,
                 interval: Duration::from_secs(
                     config.social.communities_mirror_interval_secs.max(1),
                 ),

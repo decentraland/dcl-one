@@ -252,7 +252,6 @@ export function ShopFilterSection(
         title: string
         open: boolean
         onToggle: () => void
-        summary?: string
         testId?: string
         children: ReactNode
       }
@@ -264,7 +263,7 @@ export function ShopFilterSection(
   const id = useId()
   // FilterSection takes the props as they are, leaving `variant` aside.
   if (props.variant === 'filterSection') return <FilterSection {...props} />
-  const { title, open, onToggle, summary, testId, children } = props
+  const { title, open, onToggle, testId, children } = props
   return (
     <section className={styles.filter_section}>
       <button
@@ -286,7 +285,6 @@ export function ShopFilterSection(
           }
         />
       </button>
-      {!open && summary ? <p className={styles.filter_summary}>{summary}</p> : null}
       <div
         id={id}
         inert={!open || undefined}

@@ -18,6 +18,10 @@ export type AuthorizedCredit = {
   amount: string;
   availableAmount: string;
   expiresAt: number;
+  /**
+   * The credits signer's signature. Every credit carries one except a NAME's, which the authorization answers unsigned:
+   * it is signed only with its route, which carries it signed (Sites' `NameCreditRoute.credit`, `routeCredit`).
+   */
   signature: string;
   contract: string;
 };
