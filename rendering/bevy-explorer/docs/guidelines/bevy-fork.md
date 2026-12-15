@@ -79,6 +79,7 @@ across workers:
 
 - On web, the glTF loader removes `COPY_DST` from embedded sampled BC7 images eligible
   for sharing (single-level, single-layer, block-aligned 2D images of at least 64 KiB).
+  This is Bevy’s declared usage. wgpu adds COPY_DST internally for the initial upload.
   The loader hashes the pixels before publishing the image. The renderer shares immutable
   storage by dimensions, format and BLAKE3 digest. Views and
   samplers stay per image. The per-world index holds up to 2,048 weak references and
@@ -202,8 +203,8 @@ across workers:
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
-  Run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib sharing_tests`
-  for the immutable upload tests.
+  Run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib`
+  for the renderer suite including BC7 reuse.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so

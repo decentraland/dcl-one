@@ -41,9 +41,27 @@ const WEBSOCKET_FIELDS: &[(&str, &str)] = &[
 
 pub(super) struct SceneDebugPanelPlugin;
 
+use bevy::diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic};
+
+const BC7_HITS: DiagnosticPath = DiagnosticPath::const_new("render/bc7_hits");
+
+fn record_bc7_hits(
+    stats: Res<bevy::render::texture::Bc7UploadStats>,
+    mut diagnostics: Diagnostics,
+    mut previous: Local<Option<usize>>,
+) {
+    let hits = stats.hits();
+    if *previous != Some(hits) {
+        diagnostics.add_measurement(&BC7_HITS, || hits as f64);
+        *previous = Some(hits);
+    }
+}
+
 impl Plugin for SceneDebugPanelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ShowBounds>()
+        app.register_diagnostic(Diagnostic::new(BC7_HITS))
+            .add_systems(Update, record_bc7_hits)
+            .init_resource::<ShowBounds>()
             .add_console_command::<BoundsCommand, _>(set_bounds)
             .add_systems(Update, draw_bounds.run_if(|show: Res<ShowBounds>| show.0))
             .add_console_command::<SceneState, _>(scene_state)
@@ -810,7 +828,7 @@ struct TextureState;
 fn texture_state(
     mut input: ConsoleCommand<TextureState>,
     images: Res<Assets<Image>>,
-    stats: Option<Res<bevy::render::texture::SampledUploadStats>>,
+    stats: Res<bevy::render::texture::Bc7UploadStats>,
 ) {
     if input.take().is_some() {
         let bytes: usize = images
@@ -818,7 +836,7 @@ fn texture_state(
             .filter_map(|(_, image)| image.data.as_ref())
             .map(Vec::len)
             .sum();
-        let hits = stats.map_or(0, |stats| stats.hits());
+        let hits = stats.hits();
         input.reply_ok(json!({"count":images.len(),"bytes":bytes,"bc7Hits":hits}).to_string());
     }
 }

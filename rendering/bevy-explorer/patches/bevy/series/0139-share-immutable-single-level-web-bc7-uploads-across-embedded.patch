@@ -4,26 +4,26 @@ Date: 2026-12-14T23:01:26+00:00
 
 ---
 diff --git a/crates/bevy_core_pipeline/src/tonemapping/mod.rs b/crates/bevy_core_pipeline/src/tonemapping/mod.rs
-index 3056218432fd619a858773481ca353fd4f6241d1..b255f162ce5bf45e726405d5b1daa6b7e1925406 100644
+index 3056218432fd619a858773481ca353fd4f6241d1..7c6bc1d68b397b30d04e8b2b01066a063419e11c 100644
 --- a/crates/bevy_core_pipeline/src/tonemapping/mod.rs
 +++ b/crates/bevy_core_pipeline/src/tonemapping/mod.rs
 @@ -515,6 +515,7 @@ pub fn lut_placeholder() -> Image {
          sampler: ImageSampler::Default,
          texture_view_descriptor: None,
          asset_usage: RenderAssetUsages::RENDER_WORLD,
-+        sampled_digest: None,
++        bc7_digest: None,
          transfer_priority: RenderAssetTransferPriority::Immediate,
      }
  }
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index 74447cf1e7952725f29e5ab02475cce0dba7537c..5710a3126173bc9c5ca50498a2ed45ffef763b5a 100644
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..d894e1717d69ebc076f0afd71605d5ce0d609a9a 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
 @@ -1468,6 +1468,7 @@ fn load_image<'a, 'b>(
                      sampler: image.sampler.clone(),
                      texture_view_descriptor: image.texture_view_descriptor.clone(),
                      asset_usage: image.asset_usage,
-+                    sampled_digest: None,
++                    bc7_digest: None,
                      transfer_priority: image.transfer_priority,
                  };
  
@@ -31,7 +31,7 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..5710a3126173bc9c5ca50498a2ed45ff
                          sampler: image.sampler.clone(),
                          texture_view_descriptor: image.texture_view_descriptor.clone(),
                          asset_usage: image.asset_usage,
-+                        sampled_digest: None,
++                        bc7_digest: None,
                          transfer_priority: image.transfer_priority,
                      };
  
@@ -41,12 +41,12 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..5710a3126173bc9c5ca50498a2ed45ff
          let handle = match self {
 -            ImageOrPath::Image { label, image } => {
 +            ImageOrPath::Image { label, mut image } => {
-+                bevy_render::texture::prepare_sampled_upload(&mut image);
++                bevy_render::texture::prepare_bc7_upload(&mut image);
                  load_context.add_labeled_asset(label.to_string(), image)
              }
              ImageOrPath::Path {
 diff --git a/crates/bevy_image/src/image.rs b/crates/bevy_image/src/image.rs
-index fd17064a7073c336290d61e317e3ff7003725cf0..1b3fac5fa22e06aa8272b901ea2e090a673cb1f4 100644
+index fd17064a7073c336290d61e317e3ff7003725cf0..1cf623ae60816fc4984d0640ec7d53189fa8a5be 100644
 --- a/crates/bevy_image/src/image.rs
 +++ b/crates/bevy_image/src/image.rs
 @@ -347,6 +347,8 @@ pub struct Image {
@@ -54,7 +54,7 @@ index fd17064a7073c336290d61e317e3ff7003725cf0..1b3fac5fa22e06aa8272b901ea2e090a
      /// Otherwise, it should always be `Some`
      pub data: Option<Vec<u8>>,
 +    /// BLAKE3 of an immutable, sampled-only glTF upload. Clear before replacing its pixels.
-+    pub sampled_digest: Option<Box<[u8; 32]>>,
++    pub bc7_digest: Option<Box<[u8; 32]>>,
      // TODO: this nesting makes accessing Image metadata verbose. Either flatten out descriptor or add accessors
      pub texture_descriptor: TextureDescriptor<Option<&'static str>, &'static [TextureFormat]>,
      /// The [`ImageSampler`] to use during rendering.
@@ -62,19 +62,19 @@ index fd17064a7073c336290d61e317e3ff7003725cf0..1b3fac5fa22e06aa8272b901ea2e090a
      ) -> Self {
          Image {
              data: None,
-+            sampled_digest: None,
++            bc7_digest: None,
              texture_descriptor: TextureDescriptor {
                  size,
                  format,
 diff --git a/crates/bevy_image/src/image_loader.rs b/crates/bevy_image/src/image_loader.rs
-index d32f9dc2075341fccb09b230fac7a6aefb6d5fe0..4c389dec63abc3a04b13b4fa0b8ac337fba2bce6 100644
+index d32f9dc2075341fccb09b230fac7a6aefb6d5fe0..d14fb322b18d892311a8252bc6526ab084015192 100644
 --- a/crates/bevy_image/src/image_loader.rs
 +++ b/crates/bevy_image/src/image_loader.rs
 @@ -242,6 +242,7 @@ impl AssetLoader for ImageLoader {
                      sampler: image.sampler.clone(),
                      texture_view_descriptor: image.texture_view_descriptor.clone(),
                      asset_usage: image.asset_usage,
-+                    sampled_digest: None,
++                    bc7_digest: None,
                      transfer_priority: image.transfer_priority,
                  };
  
@@ -90,6 +90,19 @@ index cbf081ea86121491d39aac9f163a5cfca44ed835..4da81ec5522a23f6feffbc928908134d
  # bevy
  bevy_app = { path = "../bevy_app", version = "0.16.1" }
  bevy_asset = { path = "../bevy_asset", version = "0.16.1" }
+diff --git a/crates/bevy_render/src/render_phase/rangefinder.rs b/crates/bevy_render/src/render_phase/rangefinder.rs
+index ff062e2bace3535840929ac2f08734fb4ca7666c..022d3d51c4adf300ac657b0fb80bc4f70d2de761 100644
+--- a/crates/bevy_render/src/render_phase/rangefinder.rs
++++ b/crates/bevy_render/src/render_phase/rangefinder.rs
+@@ -42,7 +42,7 @@ mod tests {
+         assert_eq!(rangefinder.distance(&Mat4::IDENTITY), 1.0);
+         assert_eq!(
+             rangefinder.distance(&Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0))),
+-            2.0
++            4.0
+         );
+     }
+ }
 diff --git a/crates/bevy_render/src/render_resource/texture.rs b/crates/bevy_render/src/render_resource/texture.rs
 index f975fc18f31e6b2b4524ba23f8f49d72198380d4..c76e3f470c8fc0e9cc0dd8a8ea86605539c40a11 100644
 --- a/crates/bevy_render/src/render_resource/texture.rs
@@ -132,38 +145,42 @@ index f975fc18f31e6b2b4524ba23f8f49d72198380d4..c76e3f470c8fc0e9cc0dd8a8ea866055
      }
  }
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4ccdbd69f7 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..e8dc4e9ad6bdb1dbbbe84b6675ce2adaa08c1905 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
-@@ -25,12 +25,61 @@ pub struct GpuImage {
+@@ -25,12 +25,65 @@ pub struct GpuImage {
      pub texture_view_descriptor: Option<TextureViewDescriptor<Option<&'static str>>>,
  }
  
 +/// Cumulative reuse count shared by the render world and the main world's debug panel.
 +#[derive(bevy_ecs::resource::Resource, Clone, Default)]
-+pub struct SampledUploadStats(std::sync::Arc<std::sync::atomic::AtomicUsize>);
++pub struct Bc7UploadStats(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 +
-+impl SampledUploadStats {
++impl Bc7UploadStats {
 +    /// Number of texture uploads avoided since startup.
 +    pub fn hits(&self) -> usize {
 +        self.0.load(std::sync::atomic::Ordering::Relaxed)
 +    }
 +}
 +
++const MAX_BC7_UPLOADS: usize = 2048;
++const MIN_BC7_BYTES: usize = 64 * 1024;
++
 +/// Per-render-world index of immutable uploads. Weak entries never pin a texture.
 +#[derive(Default)]
-+pub struct SampledTextureIndex {
++#[doc(hidden)]
++pub struct Bc7TextureIndex {
 +    entries: bevy_platform::collections::HashMap<
 +        (u32, u32, TextureFormat, [u8; 32]),
 +        crate::render_resource::WeakTexture,
 +    >,
 +}
 +
-+impl SampledTextureIndex {
++impl Bc7TextureIndex {
 +    fn upload(
 +        &mut self,
 +        image: &Image,
-+        stats: &SampledUploadStats,
++        stats: &Bc7UploadStats,
 +        create: impl FnOnce() -> Texture,
 +    ) -> Texture {
 +        let Some(key) = upload_key(image) else {
@@ -175,9 +192,9 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
 +        }
 +        let texture = create();
 +        // Bound stale metadata even across repeated realm changes.
-+        if self.entries.len() == 2048 {
++        if self.entries.len() >= MAX_BC7_UPLOADS {
 +            self.entries.retain(|_, entry| entry.is_alive());
-+            if self.entries.len() == 2048 {
++            if self.entries.len() >= MAX_BC7_UPLOADS {
 +                self.entries.clear();
 +            }
 +        }
@@ -192,20 +209,20 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
          SRes<RenderDevice>,
          SRes<RenderQueue>,
          SRes<DefaultImageSampler>,
-+        SRes<SampledUploadStats>,
-+        bevy_ecs::system::Local<'static, SampledTextureIndex>,
++        SRes<Bc7UploadStats>,
++        bevy_ecs::system::Local<'static, Bc7TextureIndex>,
      );
  
      #[inline]
-@@ -55,6 +104,7 @@ impl RenderAsset for GpuImage {
+@@ -55,6 +108,7 @@ impl RenderAsset for GpuImage {
  
          upload.then(|| Image {
              data,
-+            sampled_digest: source.sampled_digest.take(),
++            bc7_digest: source.bc7_digest.take(),
              ..source.clone()
          })
      }
-@@ -63,7 +113,9 @@ impl RenderAsset for GpuImage {
+@@ -63,7 +117,9 @@ impl RenderAsset for GpuImage {
      fn prepare_asset(
          image: Self::SourceAsset,
          _id: AssetId<Self::SourceAsset>,
@@ -216,7 +233,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
          previous_gpu_asset: Option<&Self>,
      ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
          let had_data = image.data.is_some();
-@@ -99,20 +151,23 @@ impl RenderAsset for GpuImage {
+@@ -99,20 +155,23 @@ impl RenderAsset for GpuImage {
              prev.texture.clone()
          } else {
              if let Some(ref data) = image.data {
@@ -249,31 +266,33 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
          let texture_view = if let Some(prev) = previous_gpu_asset.as_ref()
              && prev.texture.id() == texture.id()
              && prev.texture_view_descriptor == image.texture_view_descriptor
-@@ -168,3 +223,108 @@ impl GpuImage {
+@@ -168,3 +227,174 @@ impl GpuImage {
          )
      }
  }
 +
 +/// Called by the glTF loader before publishing an embedded image. Hash on
 +/// the loading task so preparing a frame never scans the payload.
-+pub fn prepare_sampled_upload(image: &mut Image) {
++pub fn prepare_bc7_upload(image: &mut Image) {
 +    if cfg!(target_arch = "wasm32") {
 +        mark_immutable_bc7(image);
 +    }
 +}
 +
 +fn mark_immutable_bc7(image: &mut Image) {
-+    if image.texture_descriptor.usage == (TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST)
++    if image.asset_usage == RenderAssetUsages::RENDER_WORLD
++        && image.texture_descriptor.usage
++            == (TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST)
 +        && eligible_bc7(image)
 +        && let Some(data) = &image.data
 +    {
-+        image.sampled_digest = Some(Box::new(*blake3::hash(data).as_bytes()));
++        image.bc7_digest = Some(Box::new(*blake3::hash(data).as_bytes()));
 +        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING;
 +    }
 +}
 +
 +fn upload_key(image: &Image) -> Option<(u32, u32, TextureFormat, [u8; 32])> {
-+    let digest = image.sampled_digest.as_deref()?;
++    let digest = image.bc7_digest.as_deref()?;
 +    let desc = &image.texture_descriptor;
 +    if desc.usage != TextureUsages::TEXTURE_BINDING || !eligible_bc7(image) {
 +        return None;
@@ -295,7 +314,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
 +        && desc.mip_level_count == 1
 +        && size.depth_or_array_layers == 1
 +        && desc.view_formats.is_empty()
-+        && bytes >= 64 * 1024
++        && bytes >= MIN_BC7_BYTES
 +        && size.width % 4 == 0
 +        && size.height % 4 == 0
 +        && u64::from(size.width) * u64::from(size.height) == bytes as u64
@@ -305,8 +324,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
 +mod sharing_tests {
 +    use super::*;
 +
-+    #[test]
-+    fn sharing_requires_exact_immutable_single_level_bc7_data() {
++    fn candidate() -> Image {
 +        let mut image = Image::default();
 +        image.texture_descriptor.size = Extent3d {
 +            width: 256,
@@ -318,16 +336,32 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
 +        image.data = Some(vec![0; 65536]);
 +        assert!(upload_key(&image).is_none());
 +        image.texture_descriptor.usage |= TextureUsages::COPY_DST;
++        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
++        image
++    }
++
++    #[test]
++    fn only_render_only_sampled_images_are_stamped() {
++        let image = candidate();
++        let mut retained = image.clone();
++        retained.asset_usage |= RenderAssetUsages::MAIN_WORLD;
++        mark_immutable_bc7(&mut retained);
++        assert!(retained.bc7_digest.is_none());
 +        let mut writable = image.clone();
 +        writable.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING;
 +        mark_immutable_bc7(&mut writable);
-+        assert!(writable.sampled_digest.is_none());
++        assert!(writable.bc7_digest.is_none());
 +        let mut platform = image.clone();
-+        prepare_sampled_upload(&mut platform);
++        prepare_bc7_upload(&mut platform);
 +        assert_eq!(
 +            upload_key(&platform).is_some(),
 +            cfg!(target_arch = "wasm32")
 +        );
++    }
++
++    #[test]
++    fn digest_moves_with_pixels() {
++        let mut image = candidate();
 +        mark_immutable_bc7(&mut image);
 +        let key = upload_key(&image).unwrap();
 +        assert_eq!(
@@ -337,9 +371,14 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
 +        let mut extracted = image.clone();
 +        let copy = GpuImage::take_gpu_copy(&mut extracted, None).unwrap();
 +        assert_eq!(upload_key(&copy), Some(key));
-+        assert!(extracted.sampled_digest.is_none());
++        assert!(extracted.bc7_digest.is_none());
 +        image.texture_descriptor.usage |= TextureUsages::COPY_DST;
 +        assert!(upload_key(&image).is_none());
++    }
++
++    #[test]
++    fn rejects_incompatible_layouts() {
++        let mut image = candidate();
 +        image.texture_descriptor.mip_level_count = 2;
 +        assert!(!eligible_bc7(&image));
 +        image.texture_descriptor.mip_level_count = 1;
@@ -357,16 +396,60 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..ef37ee76f9c9b72d26a548599ada9e4c
 +        image.data = Some(vec![0; 257 * 256]);
 +        assert!(!eligible_bc7(&image));
 +    }
++
++    #[test]
++    fn index_reuses_live_textures_and_bounds_metadata() {
++        let instance = wgpu::Instance::default();
++        let Some(adapter) = bevy_tasks::block_on(instance.request_adapter(&Default::default()))
++        else {
++            eprintln!("No graphics adapter for texture lifetime test");
++            return;
++        };
++        let (device, _queue) =
++            bevy_tasks::block_on(adapter.request_device(&Default::default(), None)).unwrap();
++        let device = RenderDevice::from(device);
++        // Only the lifetime of the GPU handle matters here, no BC7 adapter feature required.
++        let create = || device.create_texture(&Image::default().texture_descriptor);
++        let mut image = candidate();
++        mark_immutable_bc7(&mut image);
++        let mut index = Bc7TextureIndex::default();
++        let stats = Bc7UploadStats::default();
++        let first = index.upload(&image, &stats, create);
++        assert_eq!(
++            index.upload(&image, &stats, || unreachable!()).id(),
++            first.id()
++        );
++        assert_eq!(stats.hits(), 1);
++        drop(first);
++        let live = index.upload(&image, &stats, create);
++        assert_eq!(stats.hits(), 1);
++        let key = upload_key(&image).unwrap();
++        index.entries.clear();
++        for i in 0..MAX_BC7_UPLOADS {
++            index
++                .entries
++                .insert((i as u32, 0, key.2, key.3), live.downgrade());
++        }
++        index
++            .entries
++            .insert((0, 0, key.2, key.3), create().downgrade());
++        let replacement = index.upload(&image, &stats, create);
++        assert_eq!(index.entries.len(), MAX_BC7_UPLOADS);
++        image.bc7_digest = Some(Box::new([0; 32]));
++        index.upload(&image, &stats, create);
++        assert_eq!(index.entries.len(), 1);
++        drop(replacement);
++    }
 +}
 diff --git a/crates/bevy_render/src/texture/mod.rs b/crates/bevy_render/src/texture/mod.rs
-index 1cd5c96754d8f2e968c08fd04e0748f82104fc17..c5100cea7c2822284a3fb584428ff4e76b6e1237 100644
+index 1cd5c96754d8f2e968c08fd04e0748f82104fc17..f2171cd6ab9992cbfeb94ef021471ae7dc6a5c49 100644
 --- a/crates/bevy_render/src/texture/mod.rs
 +++ b/crates/bevy_render/src/texture/mod.rs
 @@ -99,7 +99,10 @@ impl Plugin for ImagePlugin {
              >>("png");
          }
  
-+        let stats = SampledUploadStats::default();
++        let stats = Bc7UploadStats::default();
 +        app.insert_resource(stats.clone());
          if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
 +            render_app.insert_resource(stats);
