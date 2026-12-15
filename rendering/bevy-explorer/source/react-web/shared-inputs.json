@@ -20114,11 +20114,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
-      "sha256": "63c62f65acb7e1ac41604b3d40d14615e64d4c71691888c04d7e9088b8ec3e86"
+      "sha256": "254c65cc0e874f8e9ad018193dca7b3deada8fd06eae44f29fa39b3df5d1c680"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "d3127541ac5285405a71ee17793b791a3608cc926129fe7a1a0d04a92bc8d5b2"
+      "sha256": "fd86b178fcc8dd3ab6342be8e65ad8264c1165b87391d6208087d70c08d36073"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -22046,7 +22046,7 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "06651f234c950da781daf3b3932255e7af6a27af7ea08cbc61b7adc62f266220"
+      "sha256": "345e9fda518f5237e618ddf0e04b16f8e7089da4579ed9e490a6a88ba5f91710"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -71922,6 +71922,21 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/assets/credits-coin.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "test:runtime"
     },
     {
