@@ -1308,4 +1308,149 @@ mod population_routes {
             "no last known total once unavailable"
         );
     }
+
+    #[tokio::test]
+    async fn a_genesis_member_without_a_parcel_is_counted_but_not_listed() {
+        let (state, _, _, bus, _sub) = setup();
+        let producer = uuid::Uuid::new_v4();
+        let unplaced = Member {
+            parcel: None,
+            ..native(1, "main", [0.; 3])
+        };
+        send(
+            &bus,
+            producer,
+            1,
+            Update::Snapshot {
+                revision: 0,
+                state: Snapshot {
+                    members: vec![unplaced, native(2, "foo.dcl.eth", [4., 0., 4.])],
+                    // One island rosters only the unplaced Genesis member, one only a World
+                    // member, one both.
+                    islands: islands(&[
+                        ("I1", &[wallet(1)]),
+                        ("I2", &[wallet(2)]),
+                        ("I3", &[wallet(1), wallet(2)]),
+                    ]),
+                    ..Default::default()
+                },
+            },
+        );
+        let app = http::standalone(state);
+        assert_eq!(ids(&json_of(&app, "/peers").await), Vec::<&str>::new());
+        assert_eq!(
+            json_of(&app, "/islands").await["islands"],
+            json!([]),
+            "a Genesis island whose only members have no parcel is dropped, like a World island"
+        );
+        for id in ["I1", "I2", "I3"] {
+            assert_eq!(
+                request(app.clone(), "GET", &format!("/islands/{id}"), &[])
+                    .await
+                    .0,
+                404,
+                "{id}"
+            );
+        }
+        assert_eq!(
+            request(app.clone(), "GET", &format!("/peers/{}", wallet(1)), &[])
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            request(app.clone(), "GET", "/core-status", &[]).await.2,
+            r#"{"healthy":true,"userCount":2}"#,
+            "the total still counts it"
+        );
+        // Once Pulse places the member, its island appears with it.
+        send(
+            &bus,
+            producer,
+            2,
+            Update::Change {
+                revision: 1,
+                change: Change::Members {
+                    taken_at_ms: 9,
+                    upserts: vec![native(1, "main", [17., 0., 33.])],
+                    removes: vec![],
+                },
+            },
+        );
+        let listed = json_of(&app, "/islands").await;
+        let listed: Vec<&str> = listed["islands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|island| island["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["I1", "I3"]);
+    }
+
+    #[tokio::test]
+    async fn the_population_routes_answer_on_every_mounted_alias() {
+        let (state, _, _, bus, _sub) = setup();
+        let shared = Router::new().route("/status", get(|| async { "content-status" }));
+        let app = http::mount_services(
+            shared,
+            state.clone(),
+            http::standalone(state.clone()),
+            Router::new(),
+        );
+        // Before the first snapshot every people route answers 503, on every alias, while a
+        // route another service owns is untouched.
+        for path in [
+            "/peers",
+            "/comms/peers",
+            "/stats/peers",
+            "/islands",
+            "/stats/islands",
+            "/core-status",
+            "/archipelago-ea-stats/comms/peers",
+            "/archipelago-ea-stats/core-status",
+        ] {
+            assert_eq!(
+                request(app.clone(), "GET", path, &[]).await.0,
+                503,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            request(app.clone(), "GET", "/status", &[]).await.2,
+            "content-status"
+        );
+        publish(
+            &bus,
+            Snapshot {
+                members: vec![native(1, "main", [17., 0., 33.])],
+                islands: islands(&[("I1", &[wallet(1)])]),
+                ..Default::default()
+            },
+        );
+        for path in [
+            "/peers",
+            "/comms/peers",
+            "/stats/peers",
+            "/archipelago-ea-stats/peers",
+            "/archipelago-ea-stats/comms/peers",
+        ] {
+            let (status, _, body) = request(app.clone(), "GET", path, &[]).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(
+                ids(&serde_json::from_str(&body).unwrap()),
+                [wallet(1)],
+                "{path}"
+            );
+        }
+        for path in ["/islands/I1", "/stats/islands/I1", "/comms/islands/I1"] {
+            assert_eq!(ids(&json_of(&app, path).await), [wallet(1)], "{path}");
+        }
+        for path in ["/core-status", "/archipelago-ea-stats/core-status"] {
+            assert_eq!(
+                request(app.clone(), "GET", path, &[]).await.2,
+                r#"{"healthy":true,"userCount":1}"#,
+                "{path}"
+            );
+        }
+    }
 }

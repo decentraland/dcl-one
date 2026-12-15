@@ -330,7 +330,7 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
         .map_err(|reason| anyhow!("the new socket: {reason}"))?;
     pulse.expect_alive()?;
 
-    // what the statistics route says before the new socket has heartbeated is a measurement: the
+    // what the published members say before the new socket has heartbeated is a measurement: the
     // server closes the stale socket and may drop the wallet from the list with it
     let before = statistics(&ctx)?.peers()?;
     ctx.note(
@@ -343,7 +343,7 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
     let statistics = statistics(&ctx)?;
     holds_for_async(
         &ctx,
-        "the statistics route lists the wallet once while its new socket is connected",
+        "the published members list the wallet once while its new socket is connected",
         Duration::from_secs(4),
         Duration::from_millis(500),
         || {
@@ -387,7 +387,7 @@ pub static ASSIGNMENT_ORDER: Scenario = Scenario {
     name: "assignment-order",
     tags: &["connections", "assignment", "races"],
     guards: &["dcl-one #837", "dcl-one #795", "dcl-one #782"],
-    summary: "Bots hop between two distant spots; each bot's assignments carry its own token and the last one matches the island the statistics route lists",
+    summary: "Bots hop between two distant spots; each bot's assignments carry its own token and the last one matches the island the published statistics list",
     needs: MEMBERS,
     hostile: false,
     default_repeat: 2,

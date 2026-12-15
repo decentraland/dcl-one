@@ -315,15 +315,22 @@ impl Statistics {
     /// The islands of the topology Pulse published, each with the members it lists, of every
     /// realm. A wallet in a roster that no member record holds is not listed.
     pub fn islands(&self) -> Result<Vec<Island>> {
+        // The view only says whether the stream is trustworthy: an open gap means the retained
+        // snapshot misses changes, so it is refused like an unavailable view.
         let population = self.reader.population().read();
         if population.state() == ViewState::Unavailable {
             bail!("no statistics snapshot has arrived from the broker lately");
         }
-        let members: BTreeMap<&str, _> = population
-            .members()
-            .map(|member| (&*member.wallet, member))
-            .collect();
+        if population.gap() {
+            bail!("the statistics stream has a gap that no snapshot has repaired yet");
+        }
+        // Members and topology come from the one retained snapshot, so a roster is never
+        // matched against the members of another update.
         let snapshot = self.reader.snapshot();
+        let mut members: BTreeMap<&str, _> = BTreeMap::new();
+        for member in &snapshot.members {
+            members.entry(&*member.wallet).or_insert(member);
+        }
         let topology = IslandStatusMessage::decode(snapshot.islands.as_slice())
             .context("the published island topology")?;
         Ok(topology

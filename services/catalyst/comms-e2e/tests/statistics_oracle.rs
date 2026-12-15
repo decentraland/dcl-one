@@ -1,5 +1,5 @@
 //! The statistics oracle reads the members of a realm that no public route lists. It needs a NATS
-//! server: set `CE2E_NATS_SERVER_BIN` to run it, otherwise it passes without checking.
+//! server: set `PULSE_NATS_SERVER_BIN` (the variable the other NATS-backed tests read) to run it, otherwise it passes without checking.
 
 use std::time::{Duration, Instant};
 
@@ -10,9 +10,18 @@ use catalyst_comms::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snaps
 use catalyst_comms_e2e::oracle::{Statistics, of_wallet};
 use prost::Message as _;
 
+/// The spawned `nats-server`, killed when the test ends, however it ends.
+struct Broker(std::process::Child);
+impl Drop for Broker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[tokio::test]
 async fn members_of_a_run_realm_are_read_from_the_published_stream() {
-    let Ok(binary) = std::env::var("CE2E_NATS_SERVER_BIN") else {
+    let Ok(binary) = std::env::var("PULSE_NATS_SERVER_BIN") else {
         return;
     };
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -20,12 +29,14 @@ async fn members_of_a_run_realm_are_read_from_the_published_stream() {
         .local_addr()
         .unwrap()
         .port();
-    let mut server = std::process::Command::new(binary)
-        .args(["-a", "127.0.0.1", "-p", &port.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("the NATS server starts");
+    let _server = Broker(
+        std::process::Command::new(binary)
+            .args(["-a", "127.0.0.1", "-p", &port.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the NATS server starts"),
+    );
     let url = format!("nats://127.0.0.1:{port}");
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -78,6 +89,4 @@ async fn members_of_a_run_realm_are_read_from_the_published_stream() {
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].island.as_deref(), Some("I7"));
     assert_eq!(held[0].parcel, [1.0, 2.0]);
-    let _ = server.kill();
-    let _ = server.wait();
 }

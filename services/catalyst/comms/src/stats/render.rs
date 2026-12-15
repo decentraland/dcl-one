@@ -317,10 +317,15 @@ pub fn core(snapshot: &Snapshot, now: i64) -> Core {
 /// as heartbeat-shaped records: the lower-cased wallet as id, the member's last write as
 /// `lastPing` and its position. A member Pulse has not placed has no position to report and
 /// is left out. Sorted by wallet so every request sees the same order.
-pub fn genesis_peers(population: &Population) -> Vec<Peer> {
-    let genesis = population.genesis_realm();
-    let mut peers: Vec<Peer> = population
-        .members()
+pub fn genesis_peers<'a>(
+    members: impl IntoIterator<Item = &'a Member>,
+    genesis: &str,
+) -> Vec<Peer> {
+    let mut seen = HashSet::new();
+    let mut peers: Vec<Peer> = members
+        .into_iter()
+        // The first record of a wallet counts, as in the population view.
+        .filter(|member| seen.insert(&member.wallet))
         .filter(|member| {
             member.parcel.is_some()
                 && member

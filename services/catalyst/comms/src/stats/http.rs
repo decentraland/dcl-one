@@ -490,7 +490,8 @@ async fn dispatch_scoped(state: State, request: Request, shared_root: bool) -> R
 /// core status. Production builds it from the population view; see [`Legacy::of`].
 pub(super) struct Legacy {
     snapshot: Snapshot,
-    core: render::Core,
+    /// Only `/core-status` renders it.
+    core: Option<render::Core>,
     /// Requested ids are matched as lower-case wallets, which is how the records are keyed.
     fold_ids: bool,
 }
@@ -498,31 +499,36 @@ impl Legacy {
     #[cfg(test)]
     pub(super) fn heartbeat(snapshot: Snapshot, now: i64) -> Self {
         Self {
-            core: render::core(&snapshot, now),
+            core: Some(render::core(&snapshot, now)),
             snapshot,
             fold_ids: false,
         }
     }
     /// Peers, parcels, hot scenes and the island rosters list Genesis members only: no World
-    /// wallet or position goes to an unauthenticated caller. The island rosters come from
-    /// Pulse's topology bytes, reduced to the islands that keep a listed member. Only what
-    /// the route renders is built.
+    /// wallet or position goes to an unauthenticated caller. Only what the route renders is
+    /// built. The island rosters read the members and the topology from the one retained
+    /// reader snapshot, so a roster is never matched against members of another update; the
+    /// islands that keep no listed member are dropped.
     fn of(state: &State, route: Option<&Route>, population: &Population) -> Self {
         let mut snapshot = Snapshot::default();
+        let mut core = None;
         match route {
             Some(Route::Peers | Route::Peer(_) | Route::Parcels | Route::HotScenes) => {
-                snapshot.peers = render::genesis_peers(population);
+                snapshot.peers =
+                    render::genesis_peers(population.members(), population.genesis_realm());
             }
             Some(Route::Islands | Route::Island(_)) => {
-                snapshot.peers = render::genesis_peers(population);
-                snapshot.islands =
-                    render::islands_of_listed(&state.reader.snapshot().islands, &snapshot.peers);
+                let retained = state.reader.snapshot();
+                snapshot.peers =
+                    render::genesis_peers(&retained.members, population.genesis_realm());
+                snapshot.islands = render::islands_of_listed(&retained.islands, &snapshot.peers);
             }
+            Some(Route::CoreStatus) => core = Some(render::population_core(population)),
             _ => {}
         }
         Self {
             snapshot,
-            core: render::population_core(population),
+            core,
             fold_ids: true,
         }
     }
@@ -591,7 +597,15 @@ async fn handle(
         Some(Route::Islands) => Reply::json(200, render::islands(snapshot)),
         Some(Route::Island(id)) => render::island(snapshot, id)
             .map_or_else(|| Reply::empty(404), |body| Reply::json(200, body)),
-        Some(Route::CoreStatus) => Reply::json(200, render::json(&legacy.core)),
+        Some(Route::CoreStatus) => Reply::json(
+            200,
+            render::json(
+                legacy
+                    .core
+                    .as_ref()
+                    .expect("core is built for /core-status"),
+            ),
+        ),
         Some(Route::HotScenes) => {
             let tiles = render::tiles(snapshot);
             let scenes = content::tile_documents(state.content.as_ref(), &tiles).await?;

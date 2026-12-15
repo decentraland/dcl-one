@@ -239,7 +239,9 @@ pub async fn expect_clients_meet(
 }
 
 /// The members and islands Pulse publishes, read from the broker the stack file names. The bots
-/// of a run stand in a realm of their own, which no public route lists.
+/// of a run stand in a realm of their own, which no public route lists. One stack and one runtime
+/// per process: the first call connects and every later call, whatever its context, gets that
+/// same source.
 pub fn statistics(ctx: &Ctx) -> Result<std::sync::Arc<oracle::Statistics>> {
     static SOURCE: std::sync::OnceLock<std::sync::Arc<oracle::Statistics>> =
         std::sync::OnceLock::new();
