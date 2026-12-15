@@ -1037,3 +1037,135 @@ describe('when the first focus is quiet', () => {
     expect(focus.mock.calls.at(-1)).toEqual([])
   })
 })
+
+describe('when a titled or purchase Modal stacks its actions on a phone', () => {
+  // A matchMedia whose phone query can change, telling its listeners as a resize does.
+  function viewport(initiallyPhone: boolean) {
+    let phone = initiallyPhone
+    const listeners = new Set<() => void>()
+    const native = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      get matches() {
+        return query === '(max-width: 767px)' ? phone : false
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
+    })) as unknown as typeof window.matchMedia
+    return {
+      resize(toPhone: boolean) {
+        phone = toPhone
+        act(() => listeners.forEach((listener) => listener()))
+      },
+      restore() {
+        window.matchMedia = native
+      }
+    }
+  }
+
+  const actionNames = () =>
+    within(screen.getByRole('dialog'))
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+      .filter((name) => name === 'My offers' || name === 'Continue shopping')
+
+  function Sent({ layout = 'titled' as 'titled' | 'purchase' | 'message' }) {
+    return (
+      <Modal
+        layout={layout}
+        title="Offer sent!"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={
+          <>
+            <button type="button">My offers</button>
+            <button type="button">Continue shopping</button>
+          </>
+        }
+      />
+    )
+  }
+
+  it('should put the main action first in the document on a phone, and last side by side', () => {
+    const screenSize = viewport(true)
+    try {
+      const { unmount } = render(<Sent />)
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+      unmount()
+      screenSize.resize(false)
+      render(<Sent layout="purchase" />)
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should reorder the actions through a resize, keeping the focused one', () => {
+    const screenSize = viewport(false)
+    try {
+      render(<Sent />)
+      const main = screen.getByRole('button', { name: 'Continue shopping' })
+      main.focus()
+      screenSize.resize(true)
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+      expect(screen.getByRole('button', { name: 'Continue shopping' })).toBe(main)
+      expect(main).toHaveFocus()
+      screenSize.resize(false)
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+      expect(main).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should let Tab and Shift+Tab follow the order on screen at both widths', async () => {
+    const user = userEvent.setup()
+    const screenSize = viewport(true)
+    try {
+      render(<Sent />)
+      const main = screen.getByRole('button', { name: 'Continue shopping' })
+      const other = screen.getByRole('button', { name: 'My offers' })
+      main.focus()
+      await user.tab()
+      expect(other).toHaveFocus()
+      await user.tab({ shift: true })
+      expect(main).toHaveFocus()
+      screenSize.resize(false)
+      other.focus()
+      await user.tab()
+      expect(main).toHaveFocus()
+      await user.tab({ shift: true })
+      expect(other).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should leave the other layouts and the default row as they are', () => {
+    const screenSize = viewport(true)
+    try {
+      const { unmount } = render(<Sent layout="message" />)
+      expect(screen.getByRole('dialog')).not.toHaveAttribute('data-actions-layout')
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+      unmount()
+      render(
+        <Modal
+          layout="titled"
+          title="Offer sent!"
+          onClose={vi.fn()}
+          actions={
+            <>
+              <button type="button">My offers</button>
+              <button type="button">Continue shopping</button>
+            </>
+          }
+        />
+      )
+      expect(screen.getByRole('dialog')).not.toHaveAttribute('data-actions-layout')
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+})

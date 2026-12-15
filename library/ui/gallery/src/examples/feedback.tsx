@@ -866,6 +866,28 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'purchase-stacked',
+        title:
+          'Purchase layout with actionsLayout="stack-on-phone": long labels stack on a phone, the main one on top',
+        note: 'Under 768px the actions take a row each at full width, and the main one comes first in the document too, so Tab follows the order on screen.',
+        render: () => (
+          <ModalDemo
+            trigger="Open stacked purchase dialog"
+            layout="purchase"
+            title="Offer sent!"
+            titleIcon={<GeneralVerified size={32} />}
+            actionsLayout="stack-on-phone"
+            actionSize="lg"
+            secondaryVariant="secondary"
+            actions={['My offers', 'Continue shopping']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Your offer has been sent successfully! You can find your bid in your offers.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
         id: 'purchase-busy',
         title: 'Purchase layout without actions: 32px under the content',
         render: () => (

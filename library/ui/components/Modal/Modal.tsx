@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useMobileDialogMotion } from './useMobileDialogMotion'
 import styles from './Modal.module.css'
 import {
@@ -105,6 +106,13 @@ type FramedProps = {
   checkbox?: CheckboxLabelProps
   /** One or two actions, such as Buttons, the main one last. */
   actions?: ReactNode
+  /**
+   * `titled` and `purchase` only. `stack-on-phone`: on a phone the actions stack at full width with the main one on top,
+   * as the shop modals' frames draw a pair whose labels don't fit side by side ("Continue shopping", "Assign to
+   * avatar"). The main one also comes first in the document there, so the keyboard reaches them in the order they show;
+   * side by side it stays last. `row` (default) keeps them side by side at every width.
+   */
+  actionsLayout?: 'row' | 'stack-on-phone'
   divider?: boolean
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
@@ -141,6 +149,7 @@ type BareProps = {
   image?: never
   checkbox?: never
   actions?: never
+  actionsLayout?: never
   divider?: never
   closeButton?: never
   closeLabel?: never
@@ -155,6 +164,8 @@ export type ModalProps = ModalCommonProps & (FramedProps | BareProps)
 // repeats it for the in-page and pre-hydration styles; change the three together.
 const PAGE_ON_PHONE = '(max-width: 599.95px)'
 const DETAIL_DESKTOP = '(min-width: 768px)'
+/** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked actions follow. */
+const PHONE = '(max-width: 767px)'
 const nativeDialogs = new Set<HTMLDialogElement>()
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
@@ -208,6 +219,7 @@ export function Modal({
   image,
   checkbox,
   actions,
+  actionsLayout = 'row',
   divider = false,
   onClose,
   dismissible = true,
@@ -251,12 +263,22 @@ export function Modal({
   const titled = layout === 'titled'
   const bare = layout === 'bare'
   const purchase = layout === 'purchase'
+  // Stacked on a phone, the main action (the last) goes first in the document as it does on screen, so the keyboard
+  // and the eye agree at every width. The same keys in either order let a resize reorder the actions, not remount them.
+  const stacksOnPhone = actionsLayout === 'stack-on-phone' && (titled || purchase)
+  const phone = useMediaQuery(PHONE, false, stacksOnPhone)
+  const actionList = Children.toArray(
+    isValidElement<{ children?: ReactNode }>(actions) && actions.type === Fragment
+      ? actions.props.children
+      : actions
+  )
+  const orderedActions = stacksOnPhone && phone ? [...actionList].reverse() : actionList
   // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
   const actionRow =
     actions != null ? (
       <div className={styles.actions}>
         {divider ? <hr className={styles.divider} /> : null}
-        <div className={styles.buttons}>{actions}</div>
+        <div className={styles.buttons}>{orderedActions}</div>
       </div>
     ) : null
   // A page's own card names the page too, so its title is the page's main heading.
@@ -387,6 +409,7 @@ export function Modal({
       data-mobile-navigation={(layout === 'detail' && Boolean(mobileBackLabel)) || undefined}
       // The purchase card ends 16px under its actions and 32px under its children without them.
       data-actions={(purchase && actions != null) || undefined}
+      data-actions-layout={stacksOnPhone ? 'stack-on-phone' : undefined}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
       open={(open && serverOpen) || undefined}
       aria-labelledby={titleId}
