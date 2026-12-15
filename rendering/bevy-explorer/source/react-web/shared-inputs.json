@@ -14055,7 +14055,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "7e784fd2b8fd206f814e4e45cecf2dc169a54bdcb0ae21ca652166d3f9f18e3b"
+      "sha256": "e76f4eb386e5bd475b05d2fba14774163b46efae3e637e7a37da4287c7c39aba"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
