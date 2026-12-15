@@ -3,9 +3,7 @@
 // from the buy flows. Each view's `shows` are texts only its own state draws, read inside the dialog. The runner matches
 // them as substrings of its innerText with case and whitespace normalized, screen-reader text included: an amount's
 // currency comes from its unit for screen readers, so a view proves the currency but not visible casing or lettering.
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router";
 import type { CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts";
 import { manaFromWhole, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -38,7 +36,7 @@ function Shell({ children }: { children: ReactNode }) {
 const head = (balance: DialogBalance) => () => <DialogHead title="Buy Item" balance={balance} busy={false} onClose={close} testId="kit" />;
 const asset = (props: Omit<Parameters<typeof DialogAsset>[0], "display">) => () => (
   <DialogBody>
-    <DialogAsset display={HAT} {...props} />
+    <DialogAsset display={HAT} priceTestId="kit-price" {...props} />
   </DialogBody>
 );
 
@@ -52,6 +50,20 @@ const VIEWS: readonly { id: string; title: string; shows: readonly string[]; wit
     shows: ["My MANA Balance: 12.5"],
     within: withMark("ethereum"),
     node: head({ mana: ((125n * 10n ** 18n) / 10n) as ManaWei, network: "ethereum" }),
+  },
+  {
+    id: "head-mana-polygon",
+    title: "The head with a MANA balance on Polygon",
+    shows: ["My MANA Balance: 12.5"],
+    within: withMark("polygon"),
+    node: head({ mana: ((125n * 10n ** 18n) / 10n) as ManaWei, network: "polygon" }),
+  },
+  {
+    id: "head-mana-unavailable",
+    title: "The head when the MANA balance can't be read",
+    shows: ["My MANA Balance: —"],
+    within: withMark("ethereum"),
+    node: head({ mana: null, network: "ethereum" }),
   },
   { id: "asset-credits", title: "An item priced in Credits", shows: ["Nacho Hat", "1,250 Credits"], node: asset({ priceCredits: 1250 }) },
   {
@@ -87,11 +99,5 @@ export const KIT: CaptureFlowInfo[] = VIEWS.map(({ id, title, shows, within = DI
 export function kitNode(id: string): ReactNode {
   const view = VIEWS.find((candidate) => `shop/kit/${candidate.id}` === id);
   if (!view) throw new Error(`No kit view ${id}`);
-  return (
-    <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter>
-        <Shell>{view.node()}</Shell>
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
+  return <Shell>{view.node()}</Shell>;
 }
