@@ -587,6 +587,8 @@ async function resolveOutfit(o) {
   // looked up first, added after the profile, which replaces the outfit's wearables
   const item = o.contractAddress && (o.itemId || o.tokenId) ? await fetchItem(o) : null;
   const urns = [...(item ? [item.urn] : []), ...(o.urns || [])];
+  // Only hosts that explicitly request marketplace mode opt into the stable
+  // guest pick and earlier framing. Embeds without a mode keep their defaults.
   const marketplace = o.mode === 'marketplace';
   if (marketplace) outfit.marketplace = true;
   const [avatar, described] = await Promise.all([

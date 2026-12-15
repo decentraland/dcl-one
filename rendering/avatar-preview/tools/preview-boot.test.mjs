@@ -158,6 +158,7 @@ test('blocked storage keeps timings off unless the preview URL enables them', as
     };
     const page = await preview('webgl2', false, null, undefined, enabled ? '&flags=timings' : '', null, {}, engine);
     await page.boot();
+    assert.equal(page.started(), true);
     assert.equal(marks.includes('avatar-preview:boot'), enabled);
   }
 });
@@ -1673,6 +1674,17 @@ test('spring bone params reach a draft sent in blobs', async () => {
   page.request('physics', 'setSpringBonesParams', ['d-hair', { Hair_springBone_1: { stiffness: 1, gravityPower: 1, gravityDir: [0, -1, 0], drag: 0.5, isRoot: true } }]);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(page.commands.slice(from).filter((command) => command.op === 'springBones').map((command) => command.urn), [draftUrn('d-hair')]);
+});
+
+test('a host without a mode keeps its random guest picks and normal framing', async () => {
+  let picks = 0;
+  const page = await preview('webgpu', false, null, undefined,
+    '&profile=default&disableDefaultEmotes=true', profileFetch(notFound), {},
+    { random: () => picks++ / 159 });
+  await page.boot();
+  await page.update({ profile: 'default' });
+  assert.deepEqual(stockRequests(page).map(url => url.split('/').pop()), ['default1', 'default2']);
+  assert.ok(outfitOf(page.commands).every(c => !c.marketplace));
 });
 
 test('one marketplace frame keeps its guest pick across items and reads the current shopper outfit', async () => {

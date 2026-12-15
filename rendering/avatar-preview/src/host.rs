@@ -52,6 +52,12 @@ pub fn set_event_callback(callback: js_sys::Function) {
     ON_EVENT.with(|slot| *slot.borrow_mut() = Some(callback));
 }
 
+fn timing(flags: &crate::StageFlags, name: &'static str) {
+    if flags.timings {
+        emit(&Event::Timing { name });
+    }
+}
+
 /// Hands an event to the page.
 pub fn emit(event: &Event) {
     let json = match serde_json::to_string(event) {
@@ -966,9 +972,7 @@ fn apply_commands(
                 hide_face,
                 requested,
             } => {
-                if flags.timings {
-                    emit(&Event::Timing { name: "outfit" });
-                }
+                timing(&flags, "outfit");
                 face.0 = hide_face;
                 gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
@@ -1738,19 +1742,16 @@ fn fit_to_bounds(
         // now (a registration of a worn item with other files does bring one)
         if outfit_already_built(&built, &gate, &selection.shape.0) {
             state.loaded = Some(now - 1.0);
-            if flags.timings {
-                emit(&Event::Timing {
-                    name: "avatar-reused",
-                });
-            }
+            timing(&flags, "avatar-reused");
             // a requested item whose model failed before is still left out
             note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     for report in reports.read() {
         if report.owner == root {
-            if flags.timings {
-                let name = match report.stage {
+            timing(
+                &flags,
+                match report.stage {
                     AvatarLoadStage::Resolving => "avatar-resolving",
                     AvatarLoadStage::Loading { .. } => "avatar-building",
                     AvatarLoadStage::Finished { .. } => "avatar-built",
@@ -1758,9 +1759,8 @@ fn fit_to_bounds(
                     AvatarLoadStage::Unchanged => "avatar-unchanged",
                     AvatarLoadStage::Retry { .. } => "avatar-retry",
                     AvatarLoadStage::Cancelled => "avatar-cancelled",
-                };
-                emit(&Event::Timing { name });
-            }
+                },
+            );
             // `loaded` and `failed`; the timing-only stages change nothing
             state.observe_load(report, now);
             match report.scene_state() {
@@ -1836,9 +1836,7 @@ fn fit_to_bounds(
         if (!settled || blending) && now - state.changed_at < 10.0 {
             return;
         }
-        if flags.timings {
-            emit(&Event::Timing { name: "sampling" });
-        }
+        timing(&flags, "sampling");
         // hold the clip and its sound while the pose is stepped through it
         state.restore = Some((control.paused, sound.held));
         sound.held = true;
@@ -1885,9 +1883,7 @@ fn fit_to_bounds(
     control.seek = Some(0.0);
     sound.held = held;
     gate.avatar_framed = true;
-    if flags.timings {
-        emit(&Event::Timing { name: "sampled" });
-    }
+    timing(&flags, "sampled");
     gate.avatar_failed = state.failed;
     let Some((min, max)) = state.seen else {
         return;
@@ -2151,9 +2147,7 @@ fn fit_item(
     }
     state.done = true;
     gate.item_framed = true;
-    if flags.timings {
-        emit(&Event::Timing { name: "item-fit" });
-    }
+    timing(&flags, "item-fit");
     let mut seen: Option<(Vec3, Vec3)> = None;
     surfaces.measure(item, false, &mut |point: Vec3| {
         let (min, max) = seen.get_or_insert((point, point));
@@ -2468,6 +2462,7 @@ fn blend(matrices: &[Mat4], index: &[u16; 4], weight: &[f32; 4]) -> Mat4 {
 struct FitState {
     changed_at: f32,
     loaded: Option<f32>,
+    expected_build: Option<Entity>,
     finished_build: Option<Entity>,
     failed: bool,
     emote_wanted: bool,
@@ -2536,16 +2531,20 @@ impl FitState {
 
     fn observe_load(&mut self, report: &AvatarLoadReport, now: f32) {
         match report.stage {
-            AvatarLoadStage::Loading { .. } => {
+            AvatarLoadStage::Loading { build, .. } => {
+                self.expected_build = Some(build);
                 self.loaded = None;
                 self.finished_build = None;
             }
             AvatarLoadStage::Finished { build, .. } => {
                 self.loaded = Some(now);
-                self.finished_build = Some(build);
+                // An earlier outfit can finish just as the host changes the selection.
+                // Only a build started for this outfit can bypass the settling interval.
+                self.finished_build = self.expected_build.filter(|id| *id == build);
             }
             // the error is the host's answer; the fit still frames what did load
             AvatarLoadStage::Failed { .. } => {
+                self.expected_build = None;
                 self.finished_build = None;
                 self.loaded = Some(now);
                 self.failed = true;
@@ -3344,6 +3343,61 @@ mod tests {
         );
     }
 
+    fn loading_report(build: Entity) -> AvatarLoadReport {
+        AvatarLoadReport::now(
+            Entity::from_raw(1),
+            AvatarLoadStage::Loading {
+                build,
+                outfit_key: None,
+                body_shape: String::new(),
+                wearables_count: 0,
+                visible_wearables_count: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn only_a_matching_build_for_this_outfit_can_skip_settling() {
+        let old = Entity::from_raw(2);
+        let new = Entity::from_raw(3);
+        let finished = |build| {
+            AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: String::new(),
+                },
+            )
+        };
+        let mut state = FitState::default();
+        state.observe_load(&loading_report(old), 0.0);
+        state.outfit_changed(1.0, None, &mut false);
+        state.observe_load(&finished(old), 1.0);
+        assert_eq!(state.finished_build, None);
+        assert_eq!(state.loaded, Some(1.0));
+        state.observe_load(&loading_report(new), 1.1);
+        assert_eq!(state.loaded, None);
+        state.observe_load(&finished(old), 1.2);
+        assert_eq!(state.finished_build, None);
+        state.observe_load(&finished(new), 1.4);
+        assert_eq!(state.finished_build, Some(new));
+        state.observe_load(&loading_report(old), 1.5);
+        assert_eq!(state.finished_build, None);
+        assert_eq!(state.loaded, None);
+        state.observe_load(
+            &AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Failed {
+                    body_shape: String::new(),
+                },
+            ),
+            1.6,
+        );
+        assert!(state.failed);
+        assert_eq!(state.expected_build, None);
+        assert_eq!(state.finished_build, None);
+    }
+
     #[test]
     fn marketplace_fit_waits_for_the_finished_build_and_requested_clip() {
         let shape = PbAvatarShape::default();
@@ -3355,6 +3409,7 @@ mod tests {
         let mut state = FitState::default();
         let build = Entity::from_raw(2);
         assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.0, true));
+        state.observe_load(&loading_report(build), 0.9);
         state.observe_load(
             &AvatarLoadReport::now(
                 Entity::from_raw(1),

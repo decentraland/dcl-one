@@ -97,6 +97,10 @@ On first open, `boot` to `module` covers module preparation and `started` marks 
 frame. Metadata can load in parallel. On a reused frame, measure from the click to `update`,
 then to `metadata` (profile and item descriptions), `dispatch` (outfit command sent) and `outfit`
 (command processed). Compare the avatar stages with resource requests and main thread samples.
+`avatar-resolving`, `avatar-building` and `avatar-built` track a new outfit. `avatar-reused`
+means the requested outfit matches the last build. `avatar-unchanged` means the renderer
+resolved the same visible outfit. Watch for `avatar-retry`, `avatar-cancelled` and
+`avatar-failed` when a load does not complete.
 `sampling` to `sampled` covers pose sampling for framing. The marketplace can start sampling
 once the completed build is visible and the requested clip is playing at full weight.
 The isolated wearable is framed in parallel (`item-fit`). `load` precedes the Shop hiding its loader.
