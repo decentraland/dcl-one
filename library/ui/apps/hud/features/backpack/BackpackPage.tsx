@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmoteSlot, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -810,6 +810,11 @@ export function BackpackPage({
                         value={color}
                         presets={COLOR_PRESETS[colorTarget]}
                         onChange={(hex) => backpack.setColor(colorTarget, hex)}
+                        trigger={(button) => (
+                          <Button iconOnly square="md" variant="translucent" {...button}>
+                            <GeneralColorPalette />
+                          </Button>
+                        )}
                       />
                     )}
                   </div>}
