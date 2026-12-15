@@ -54,7 +54,9 @@ pub(crate) async fn solo<T>(
             // allocation or wakeup per RPC, even on single-call fallback.
             let wake = PROGRESS.with(Cell::get).expires.min(stop);
             tokio::select! {
+                // Match timeout(): an already-ready verdict wins a tie.
                 biased;
+                result = &mut gate => return result,
                 _ = sleep_until(wake) => {
                     let now = Instant::now();
                     let Progress { expires, last, .. } = PROGRESS.with(Cell::get);
@@ -65,7 +67,6 @@ pub(crate) async fn solo<T>(
                         anyhow::bail!("solo gate made no progress for {idle:?}; last completed: {last}");
                     }
                 }
-                result = &mut gate => return result,
             }
         }
     }).await
@@ -77,6 +78,16 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_verdict_wins_a_tie_with_the_idle_deadline() {
+        solo(IDLE, async {
+            sleep(IDLE).await;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn progress_buys_time_only_for_the_reporting_gate() {
