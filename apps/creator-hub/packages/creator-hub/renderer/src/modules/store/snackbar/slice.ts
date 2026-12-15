@@ -69,6 +69,12 @@ function createSmartItemsNotification(
         requestId,
         scene: path,
       });
+    case 'half-updated':
+      return createGenericNotification('error', t('snackbar.generic.smart_items_half_updated'), {
+        duration: 0,
+        requestId,
+        scene: path,
+      });
   }
 }
 

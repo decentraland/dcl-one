@@ -30,7 +30,7 @@ type Source = { asset: Asset; folder: string; recorded: boolean };
 const ASSET_PACKS_DIR = `${withAssetDir(DIRECTORY.ASSET_PACKS)}/`;
 
 /** The catalog items with a version that a scene can fall behind on. */
-function getUpdatableAssets(catalog: readonly AssetPack[]): Asset[] {
+function getUpdatableAssets(catalog: readonly Pick<AssetPack, 'assets'>[]): Asset[] {
   return catalog
     .flatMap(pack => pack.assets)
     .filter(asset => (asset.version ?? UNRECORDED_VERSION) > UNRECORDED_VERSION);
@@ -149,7 +149,7 @@ function walkScene(engine: IEngine): Entity[] {
 export async function findOutdatedItems(
   engine: IEngine,
   dataLayer: Pick<DataLayerRpcClient, 'getFile'>,
-  catalog: readonly AssetPack[],
+  catalog: readonly Pick<AssetPack, 'assets'>[],
 ): Promise<PlacedItem[]> {
   const assets = getUpdatableAssets(catalog);
   if (!assets.length) return [];
@@ -199,6 +199,5 @@ export async function hasOutdatedCopies(
   dataLayer: Pick<DataLayerRpcClient, 'getFile'>,
   asset: Asset,
 ): Promise<boolean> {
-  const pack = { assets: [asset] } as unknown as AssetPack;
-  return (await findOutdatedItems(engine, dataLayer, [pack])).length > 0;
+  return (await findOutdatedItems(engine, dataLayer, [{ assets: [asset] }])).length > 0;
 }

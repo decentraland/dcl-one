@@ -45,9 +45,9 @@ class SmartItemVersionCheck(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
 
-    def item(self, name, version=None, label=None, indent=2, components=()):
+    def item(self, name, version=None, label=None, indent=2, components=(), id=None):
         numbered = {} if version is None else {'version': version}
-        self.write(f'{name}/data.json', json.dumps({'name': label or name, **numbered}, indent=indent))
+        self.write(f'{name}/data.json', json.dumps({'id': id or name, 'name': label or name, **numbered}, indent=indent))
         self.write(f'{name}/composite.json',
                    json.dumps({'version': version or 1, 'components': list(components)}, indent=indent))
 
@@ -113,12 +113,19 @@ class SmartItemVersionCheck(unittest.TestCase):
         self.git('rm', '-rq', f'{check.ITEMS}/door')
         self.assertEqual(self.problems(), [])
 
+    def test_a_renamed_item_needs_a_higher_version(self):
+        self.git('mv', f'{check.ITEMS}/bell', f'{check.ITEMS}/gong')
+        self.item('gong', version=2, label='bell', id='bell')
+        self.assert_only('gong', 'Bell.ts changed', 'Set "version": 3')
+        self.item('gong', version=3, label='bell', id='bell')
+        self.assertEqual(self.problems(), [])
+
     def test_a_change_outside_the_smart_items_passes(self):
         (self.root / 'README.md').write_text('hello\n')
         self.commit('docs')
         self.assertEqual(self.problems(), [])
 
-    def test_two_branches_that_raise_an_item_to_the_same_version_do_not_both_pass(self):
+    def test_a_version_that_the_target_branch_already_has_fails(self):
         self.item('bell', version=3)
         self.write('bell/Bell.ts', 'ring(2);\n')
         self.commit('first')

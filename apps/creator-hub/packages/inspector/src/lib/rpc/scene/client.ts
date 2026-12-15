@@ -64,8 +64,9 @@ export type SceneMetadataNotice = {
 
 // The scene's smart items that are behind the catalog, and how updating them goes. `count` is of
 // different items, not of their copies; `failed` is how many of them were left as they were.
+// `half-updated` is a failure that left some files changed, unlike `failed`.
 export type SmartItemsNotice = {
-  status: 'outdated' | 'updating' | 'updated' | 'failed';
+  status: 'outdated' | 'updating' | 'updated' | 'failed' | 'half-updated';
   count: number;
   failed?: number;
 };

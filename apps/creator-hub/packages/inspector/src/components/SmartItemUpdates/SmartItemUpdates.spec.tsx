@@ -7,7 +7,8 @@ import { SmartItemUpdates } from '.';
 const mocks = vi.hoisted(() => ({
   findUpdatableItems: vi.fn(),
   findEditedScripts: vi.fn(),
-  planUpdate: vi.fn(),
+  findNotices: vi.fn(),
+  HalfUpdatedError: class extends Error {},
   updateItems: vi.fn(),
   notifySmartItems: vi.fn(),
   dispatch: vi.fn(),
@@ -39,7 +40,8 @@ vi.mock('../../lib/sdk/smart-item-updates', () => ({
     { name: 'Red Button', copies: 2 },
     { name: 'Arrow', copies: 1 },
   ],
-  planUpdate: mocks.planUpdate,
+  findNotices: mocks.findNotices,
+  HalfUpdatedError: mocks.HalfUpdatedError,
   updateItems: mocks.updateItems,
 }));
 
@@ -63,7 +65,7 @@ describe('SmartItemUpdates', () => {
     mocks.notifySmartItems.mockResolvedValue(undefined);
     mocks.findUpdatableItems.mockResolvedValue(ITEMS);
     mocks.updateItems.mockImplementation(async (_sdk, _dataLayer, items) => items);
-    mocks.planUpdate.mockReturnValue([{ notices: [] }]);
+    mocks.findNotices.mockResolvedValue([]);
     mocks.findEditedScripts.mockResolvedValue([]);
   });
 
@@ -139,6 +141,15 @@ describe('SmartItemUpdates', () => {
     await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'failed' }));
   });
 
+  it('should say that files were left changed when they could not be put back', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.updateItems.mockRejectedValue(new mocks.HalfUpdatedError());
+    await askForUpdate();
+    confirm();
+
+    await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'half-updated' }));
+  });
+
   it('should leave the scene as it is on Cancel', async () => {
     await askForUpdate();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -158,18 +169,16 @@ describe('SmartItemUpdates', () => {
   });
 
   it('should warn about what may have to be set up again', async () => {
-    mocks.planUpdate.mockReturnValue([
-      {
-        notices: [
-          { kind: 'admin-tools', entity: 1 },
-          { kind: 'lost-action', from: 2, to: 1, action: 'Hide' },
-        ],
-      },
+    mocks.findNotices.mockResolvedValue([
+      { kind: 'admin-tools', entity: 1 },
+      { kind: 'lost-action', from: 2, to: 1, action: 'Hide' },
+      { kind: 'lost-setting', entity: 1, setting: 'onOpen' },
     ]);
     const dialog = await askForUpdate();
 
     expect(dialog.textContent).toMatch(/Admin Tools.*configure it again/);
     expect(dialog.textContent).toContain('Item 2 runs "Hide" on Item 1');
+    expect(dialog.textContent).toMatch(/You changed these settings.*Item 1: On Open/);
     expect(dialog.textContent).not.toContain('Your settings and placement stay the same.');
   });
 });

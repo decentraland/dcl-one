@@ -11,9 +11,10 @@ import type { SdkContextValue } from '../../lib/sdk/context';
 import {
   countItems,
   findEditedScripts,
+  findNotices,
   findUpdatableItems,
   groupItems,
-  planUpdate,
+  HalfUpdatedError,
   updateItems,
   type PlacedItem,
   type UpdateNotice,
@@ -21,6 +22,7 @@ import {
 import { ROOT } from '../../lib/sdk/tree';
 import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
 import { useAppDispatch } from '../../redux/hooks';
+import { formatLabel } from '../EntityInspector/ScriptInspector/ScriptParamField/labels';
 import { SmartItemUpdateModal, type Warnings } from './SmartItemUpdateModal';
 
 type Pending = { items: PlacedItem[]; warnings: Warnings };
@@ -47,6 +49,11 @@ function toWarnings(
   return {
     adminTools: notices.some(({ kind }) => kind === 'admin-tools'),
     editedScripts,
+    lostSettings: notices.flatMap(notice =>
+      notice.kind === 'lost-setting'
+        ? [{ item: nameOf(notice.entity), setting: formatLabel(notice.setting) }]
+        : [],
+    ),
     lostActions: notices.flatMap(notice =>
       notice.kind === 'lost-action'
         ? [{ from: nameOf(notice.from), to: nameOf(notice.to), action: notice.action }]
@@ -100,7 +107,8 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
       await task();
     } catch (error) {
       console.error('Failed to update the smart items:', error);
-      notify({ status: 'failed', count: 0 });
+      const isHalfDone = error instanceof HalfUpdatedError;
+      notify({ status: isHalfDone ? 'half-updated' : 'failed', count: 0 });
     } finally {
       isBusy.current = false;
     }
@@ -113,8 +121,10 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
         const items = await findItems(sdk);
         const dataLayer = getDataLayerInterface();
         if (!items.length || !dataLayer) return;
-        const notices = planUpdate(sdk.engine, items).flatMap(plan => plan.notices);
-        const editedScripts = await findEditedScripts(dataLayer, items);
+        const [notices, editedScripts] = await Promise.all([
+          findNotices(sdk.engine, items),
+          findEditedScripts(dataLayer, items),
+        ]);
         setPending({ items, warnings: toWarnings(sdk, notices, editedScripts) });
       }),
     );

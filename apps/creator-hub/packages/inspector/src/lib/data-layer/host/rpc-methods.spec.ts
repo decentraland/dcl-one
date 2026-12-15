@@ -125,6 +125,33 @@ describe('Init RPC Methods', () => {
     });
   });
 
+  describe('importAsset', () => {
+    it('should undo the files it wrote before one of them failed', async () => {
+      const mocked = await mockedRpcInit();
+      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+      await mocked.fs.writeFile('assets/Batch/a.glb', Buffer.from([1]));
+      const writeFile = mocked.fs.writeFile;
+      mocked.fs.writeFile = async (path, content) => {
+        if (path.endsWith('b.glb')) throw new Error('disk full');
+        return writeFile(path, content);
+      };
+      const content = new Map<string, Uint8Array>([
+        ['Batch/a.glb', new Uint8Array([2])],
+        ['Batch/b.glb', new Uint8Array([2])],
+      ]);
+
+      await expect(
+        methods.importAsset({ content, basePath: 'assets', assetPackageName: '' }),
+      ).rejects.toThrow('disk full');
+      expect([...(await mocked.fs.readFile('assets/Batch/a.glb'))]).toEqual([2]);
+
+      // file undo entries are committed after a short window (undo-redo-provider deferred mode)
+      await new Promise(resolve => setTimeout(resolve, 150));
+      await methods.undo({});
+      expect([...(await mocked.fs.readFile('assets/Batch/a.glb'))]).toEqual([1]);
+    });
+  });
+
   describe('removeAssets', () => {
     // file undo entries are committed after a short window (undo-redo-provider deferred mode)
     const settle = () => new Promise(resolve => setTimeout(resolve, 150));

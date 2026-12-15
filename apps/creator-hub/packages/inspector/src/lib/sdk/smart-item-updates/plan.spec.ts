@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { CoreComponents, EditorComponentNames } from '../components';
 import {
   childOf,
+  composite,
+  createAsset,
   createScene,
   NEW_ADMIN_TOOLS,
   NEW_ARROW,
@@ -13,12 +15,15 @@ import {
   OLD_ARROW,
   OLD_BUTTON,
   OLD_SIGN,
+  script,
 } from './test-utils';
 
 const { Actions, AdminTools, Script, SmartItem, Triggers } = EditorComponentNames;
 
 type ActionsValue = { id: number; value: { name: string; type: string; jsonPayload: string }[] };
 type TriggersValue = { value: { type: string; actions: { id?: number; name?: string }[] }[] };
+
+const model = { src: '{assetPath}/model.glb' };
 
 describe('updating placed smart items', () => {
   let scene: ReturnType<typeof createScene>;
@@ -94,6 +99,123 @@ describe('updating placed smart items', () => {
 
     expect(scene.get(text, CoreComponents.SYNC_COMPONENTS)).toEqual({
       componentIds: [...componentIds, added],
+    });
+  });
+
+  it('should keep the sync of an item that the creator gave an action', async () => {
+    const root = scene.place(NEW_SIGN, OLD_SIGN);
+    const text = childOf(scene.engine, root);
+    const sync = structuredClone(scene.get(text, CoreComponents.SYNC_COMPONENTS));
+    scene.set(text, Actions, {
+      id: 50,
+      value: [{ name: 'Change', type: 'change_text', jsonPayload: '{"text":"Open"}' }],
+    });
+    await scene.update(NEW_SIGN);
+
+    expect(scene.get(text, CoreComponents.SYNC_COMPONENTS)).toEqual(sync);
+    expect(scene.get(text, CoreComponents.NETWORK_ENTITY)).not.toBeNull();
+  });
+
+  it('should set up the network of an item that gets synced', async () => {
+    const unsynced = composite(1, { 'core::GltfContainer': { 0: model } });
+    const synced = createAsset(
+      'Scoreboard',
+      composite(2, {
+        'core::GltfContainer': { 0: model },
+        'core-schema::Sync-Components': { 0: { value: ['core::GltfContainer'] } },
+      }),
+    );
+    const root = scene.place(synced, unsynced);
+    await scene.update(synced);
+
+    expect(scene.get(root, CoreComponents.SYNC_COMPONENTS)).not.toBeNull();
+    expect(scene.get(root, CoreComponents.NETWORK_ENTITY)).toMatchObject({
+      entityId: expect.any(Number),
+    });
+  });
+
+  it('should add the part that only the new version has, beside renumbered ones', async () => {
+    const part = (parent: number) => ({
+      parent,
+      position: { x: 0, y: 1, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+    });
+    const lamp = createAsset(
+      'Lamp',
+      composite(2, {
+        'core::Transform': { 513: part(0), 514: part(0) },
+        'core::GltfContainer': { 0: model },
+        'core::TextShape': { 513: { text: 'New' }, 514: { text: 'Old', fontSize: 5 } },
+        'core-schema::Name': {
+          0: { value: 'Lamp' },
+          513: { value: 'Switch' },
+          514: { value: 'Label' },
+        },
+      }),
+    );
+    const root = scene.place(
+      lamp,
+      composite(1, {
+        'core::Transform': { 513: part(0) },
+        'core::GltfContainer': { 0: model },
+        'core::TextShape': { 513: { text: 'Old', fontSize: 2 } },
+        'core-schema::Name': { 0: { value: 'Lamp' }, 513: { value: 'Label' } },
+      }),
+    );
+    const label = childOf(scene.engine, root);
+    await scene.update(lamp);
+
+    expect(scene.get(label, CoreComponents.TEXT_SHAPE)).toMatchObject({ text: 'Old', fontSize: 5 });
+    expect(scene.childrenOf(root)).toHaveLength(2);
+  });
+
+  it('should update an item whose old composite is gone', async () => {
+    const root = scene.place(NEW_SIGN, OLD_SIGN);
+    const text = childOf(scene.engine, root);
+    scene.files.clear();
+    scene.set(text, CoreComponents.TEXT_SHAPE, { text: 'Welcome', fontSize: 2 });
+    await scene.update(NEW_SIGN);
+
+    expect(scene.get(text, CoreComponents.TEXT_SHAPE)).toMatchObject({
+      text: 'Welcome',
+      fontSize: 2,
+    });
+    expect(scene.get(root, SmartItem)).toMatchObject({ version: 2 });
+  });
+
+  describe('when the new version has no place for some settings', () => {
+    const action = { type: 'action', optional: true, value: { entity: 0, action: '' } };
+    const settings = { sound: { type: 'string', value: 'click.mp3' }, onOpen: action };
+    const OLD_OPEN_SIGN = composite(1, { [Script]: { 0: script('Sign.ts', settings) } });
+    const openTheDoor = (root: Entity) => {
+      const scripts = structuredClone(scene.get<{ value: { layout: string }[] }>(root, Script)!);
+      const layout = JSON.parse(scripts.value[0].layout);
+      layout.params.onOpen.value = { entity: 600, action: 'Open' };
+      scripts.value[0].layout = JSON.stringify(layout);
+      scene.set(root, Script, scripts);
+    };
+
+    it.each([
+      ['script', composite(2, { 'core::VisibilityComponent': { 0: { visible: true } } })],
+      ['setting', composite(2, { [Script]: { 0: script('Sign.ts', { sound: settings.sound }) } })],
+    ])('should tell which ones the creator changed when the %s is gone', async (_name, current) => {
+      const sign = createAsset('Open Sign', current);
+      const root = scene.place(sign, OLD_OPEN_SIGN);
+      openTheDoor(root);
+
+      expect(await scene.update(sign)).toEqual([
+        { kind: 'lost-setting', entity: root, setting: 'onOpen' },
+      ]);
+    });
+
+    it('should say nothing about settings left at their default', async () => {
+      const sign = createAsset(
+        'Open Sign',
+        composite(2, { [Script]: { 0: script('Sign.ts', {}) } }),
+      );
+      scene.place(sign, OLD_OPEN_SIGN);
+
+      expect(await scene.update(sign)).toEqual([]);
     });
   });
 

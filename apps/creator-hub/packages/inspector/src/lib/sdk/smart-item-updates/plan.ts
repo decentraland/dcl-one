@@ -1,10 +1,11 @@
-import type { Entity, IEngine } from '@dcl/ecs';
+import type { Entity, IEngine, TransformType } from '@dcl/ecs';
 import type { AssetComposite } from '@dcl/asset-packs';
 import { ActionType, getNextId } from '@dcl/asset-packs';
 
 import type { EditorComponents, SdkComponents } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
 import { mergeLayout, type ScriptLayout, type ScriptParamUnion } from '../script-params';
+import { createEnumEntityId } from '../enum-entity';
 import { addChild } from '../operations/add-child';
 import type { ActionReference } from './action-refs';
 import { collectActionReferences } from './action-refs';
@@ -26,7 +27,12 @@ export type UpdateNotice =
   /** Admin Tools moved its settings to a script. */
   | { kind: 'admin-tools'; entity: Entity }
   /** `from` runs an action of `to` that the new version no longer has. */
-  | { kind: 'lost-action'; from: Entity; to: Entity; action: string };
+  | { kind: 'lost-action'; from: Entity; to: Entity; action: string }
+  /** The creator changed a setting of `entity` that the new version no longer has. */
+  | { kind: 'lost-setting'; entity: Entity; setting: string };
+
+/** The methods of each item's new scripts, by asset id and then by file. */
+export type NewMethods = ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
 
 type NewChild = { id: number; parent: number; name: string };
 
@@ -75,18 +81,31 @@ function mergeScriptLayout(
   return mergeLayout(theirs, { ...mine, params });
 }
 
+/** The settings the creator changed that the new script, if there is one, has no place for. */
+function findLostSettings(
+  base: Script | undefined,
+  mine: Script,
+  theirs: Script | undefined,
+): string[] {
+  const [before, fresh] = [layoutOf(base)?.params, layoutOf(theirs)?.params];
+  return Object.entries(layoutOf(mine)?.params ?? {}).flatMap(([name, { type, value }]) =>
+    fresh?.[name]?.type === type || isEqual(value, before?.[name]?.value) ? [] : [name],
+  );
+}
+
 function mergeScripts(
   base: EntityValues | null,
   mine: EntityValues,
   theirs: EntityValues,
   folder: string,
-): Script[] {
+): { scripts: Script[]; lostSettings: string[] } {
   const [before, own, fresh] = [base, mine, theirs].map(values =>
     listOf<Script>(values, EditorComponentNames.Script),
   );
   const find = (scripts: Script[], path: string) =>
     scripts.find(script => fileName(script.path) === fileName(path));
   const replaced = new Set<Script>();
+  const lostSettings: string[] = [];
 
   const merged = fresh.flatMap(script => {
     const from =
@@ -96,6 +115,7 @@ function mergeScripts(
     const current = find(own, from?.path ?? script.path);
     if (!current) return from ? [] : [script];
     replaced.add(current);
+    lostSettings.push(...findLostSettings(from, current, script));
     return [
       {
         ...script,
@@ -105,10 +125,15 @@ function mergeScripts(
     ];
   });
   // The scripts of the item that the new version dropped go; the ones the creator added stay.
-  const added = own.filter(
-    script => !replaced.has(script) && !script.path.startsWith(`${folder}/`),
+  const [dropped, added] = [true, false].map(isInFolder =>
+    own.filter(
+      script => !replaced.has(script) && script.path.startsWith(`${folder}/`) === isInFolder,
+    ),
   );
-  return [...merged, ...added];
+  for (const script of dropped) {
+    lostSettings.push(...findLostSettings(find(before, script.path), script, undefined));
+  }
+  return { scripts: [...merged, ...added], lostSettings };
 }
 
 function withSettings(script: Script, settings: Record<string, unknown>): Script {
@@ -149,6 +174,7 @@ type EntityContext = {
   folder: string;
   assetId: string;
   references: ActionReference[];
+  methods: ReadonlyMap<string, readonly string[]> | undefined;
   ownerOf: (id: number) => Entity | undefined;
 };
 
@@ -157,7 +183,7 @@ function mergeEntity(
   base: EntityValues | null,
   mine: EntityValues,
   theirs: EntityValues,
-  { id, entity, folder, assetId, references, ownerOf }: EntityContext,
+  { id, entity, folder, assetId, references, methods, ownerOf }: EntityContext,
 ): { values: EntityValues; notices: UpdateNotice[] } {
   const { Actions, AdminTools, Config, Script, Triggers } = EditorComponentNames;
   const values: EntityValues = new Map();
@@ -183,9 +209,16 @@ function mergeEntity(
   const ownSync = mine.get(CoreComponents.SYNC_COMPONENTS) as { components: string[] } | undefined;
   if (ownSync && !theirs.has(CoreComponents.SYNC_COMPONENTS)) {
     const before = base?.get(CoreComponents.SYNC_COMPONENTS) as typeof ownSync;
-    const addedByCreator =
-      base && ownSync.components.some(name => !before?.components.includes(name));
-    if (!addedByCreator) values.delete(CoreComponents.SYNC_COMPONENTS);
+    // An action the creator gave the item, such as one that hides a wall, changes it in play, and
+    // without the sync only the player who runs it would see that.
+    const isInUse =
+      base &&
+      (ownSync.components.some(name => !before?.components.includes(name)) ||
+        listOf<Action>(mine, Actions).some(
+          ({ name }) => !listOf<Action>(base, Actions).some(action => action.name === name),
+        ));
+    if (isInUse) values.set(CoreComponents.SYNC_COMPONENTS, ownSync);
+    else values.delete(CoreComponents.SYNC_COMPONENTS);
   }
 
   if (theirs.has(Config) ? mine.has(Config) || !base?.has(Config) : false) {
@@ -197,7 +230,7 @@ function mergeEntity(
     values.delete(Config);
   }
 
-  const scripts = mergeScripts(base, mine, theirs, folder);
+  const { scripts, lostSettings } = mergeScripts(base, mine, theirs, folder);
   const inFolder = (script: Script) => script.path.startsWith(`${folder}/`);
   const isNewScript =
     scripts.some(inFolder) &&
@@ -239,14 +272,18 @@ function mergeEntity(
   }
   if (scripts.length) values.set(Script, { value: scripts });
   else values.delete(Script);
+  for (const setting of lostSettings) notices.push({ kind: 'lost-setting', entity, setting });
 
-  const methods = scripts.flatMap(script =>
-    (layoutOf(script)?.actions ?? []).map(({ methodName }) => methodName),
-  );
   const stillWorks = ({ type, jsonPayload }: Action) => {
     if (type !== ActionType.CALL_SCRIPT_METHOD) return true;
     const { scriptPath, methodName } = jsonPayload as { scriptPath: string; methodName: string };
-    return !scriptPath?.startsWith(`${folder}/`) || methods.includes(methodName);
+    if (!scriptPath?.startsWith(`${folder}/`)) return true;
+    const script = scripts.find(({ path }) => path === scriptPath);
+    if (!script) return false;
+    return (
+      !!layoutOf(script)?.actions?.some(action => action.methodName === methodName) ||
+      !!methods?.get(scriptPath.slice(folder.length + 1))?.includes(methodName)
+    );
   };
   const ownActions = listOf<Action>(mine, Actions);
   const merged = (
@@ -303,7 +340,12 @@ function alignIds(
 const mapKeys = (entities: ItemEntities, map: (id: number) => number): ItemEntities =>
   new Map([...entities].map(([id, entity]) => [map(id), entity]));
 
-function planItem(engine: IEngine, item: PlacedItem, references: ActionReference[]): ItemPlan {
+function planItem(
+  engine: IEngine,
+  item: PlacedItem,
+  references: ActionReference[],
+  newMethods: NewMethods,
+): ItemPlan {
   const { asset, folder, root, placedFrom } = item;
   const composite = cleanComposite(asset.composite);
   const [rootEntry, ...childEntries] = readEntities(composite);
@@ -352,6 +394,7 @@ function planItem(engine: IEngine, item: PlacedItem, references: ActionReference
         folder,
         assetId: asset.id,
         references: references.filter(({ to }) => to === entity),
+        methods: newMethods.get(asset.id),
         ownerOf: own => owners.get(own),
       },
     );
@@ -380,13 +423,34 @@ function planItem(engine: IEngine, item: PlacedItem, references: ActionReference
 }
 
 /** Works out every change of an update. Nothing is written. */
-export function planUpdate(engine: IEngine, items: readonly PlacedItem[]): ItemPlan[] {
+export function planUpdate(
+  engine: IEngine,
+  items: readonly PlacedItem[],
+  newMethods: NewMethods = new Map(),
+): ItemPlan[] {
   const references = collectActionReferences(engine);
-  return items.map(item => planItem(engine, item, references));
+  return items.map(item => planItem(engine, item, references, newMethods));
 }
 
-/** Writes the planned changes to the scene, for the caller to dispatch as one step. */
-export function applyUpdate(engine: IEngine, plans: readonly ItemPlan[]): void {
+/**
+ * Writes the planned changes to the scene, for the caller to dispatch as one step. Returns what
+ * takes them back, which it does itself when one of them fails.
+ */
+export function applyUpdate(engine: IEngine, plans: readonly ItemPlan[]): () => void {
+  const reverts: (() => void)[] = [];
+  const revert = () => {
+    for (const step of reverts.splice(0).reverse()) step();
+  };
+  try {
+    writeUpdate(engine, plans, reverts);
+  } catch (error) {
+    revert();
+    throw error;
+  }
+  return revert;
+}
+
+function writeUpdate(engine: IEngine, plans: readonly ItemPlan[], reverts: (() => void)[]): void {
   const Transform = engine.getComponent(CoreComponents.TRANSFORM) as SdkComponents['Transform'];
   const NetworkEntity = engine.getComponent(
     CoreComponents.NETWORK_ENTITY,
@@ -394,17 +458,33 @@ export function applyUpdate(engine: IEngine, plans: readonly ItemPlan[]): void {
   const SmartItem = engine.getComponent(
     EditorComponentNames.SmartItem,
   ) as EditorComponents['SmartItem'];
+  const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
+  const enumEntity = createEnumEntityId(engine);
+  const remember = (component: { componentName: string }, entity: Entity) => {
+    const definition = engine.getComponent(component.componentName) as SdkComponents['Transform'];
+    const value = structuredClone(definition.getOrNull(entity));
+    reverts.push(() => {
+      if (value) definition.createOrReplace(entity, value as TransformType);
+      else definition.deleteFrom(entity);
+    });
+  };
 
   for (const { item, entities, newChildren, changes } of plans) {
     for (const { id, parent, name } of newChildren) {
       const parentEntity = entities.get(parent);
-      if (parentEntity !== undefined) entities.set(id, addChild(engine)(parentEntity, name));
+      if (parentEntity === undefined) continue;
+      remember(Nodes, engine.RootEntity);
+      const child = addChild(engine)(parentEntity, name);
+      reverts.push(() => engine.removeEntity(child));
+      entities.set(id, child);
     }
     const tokens = createTokens(engine, entities, () => getNextId(engine));
     for (const { id, component: name, value } of changes) {
       const entity = entities.get(id);
       if (entity === undefined) continue;
       const component = engine.getComponent(name) as SdkComponents['GltfContainer'];
+      remember(component, entity);
+      if (name === CoreComponents.SYNC_COMPONENTS) remember(NetworkEntity, entity);
       if (value === null) {
         component.deleteFrom(entity);
         if (name === CoreComponents.SYNC_COMPONENTS) NetworkEntity.deleteFrom(entity);
@@ -412,8 +492,15 @@ export function applyUpdate(engine: IEngine, plans: readonly ItemPlan[]): void {
         Object.assign(Transform.getMutable(entity), value);
       } else {
         component.createOrReplace(entity, tokens.write(name, value) as { src: string });
+        if (name === CoreComponents.SYNC_COMPONENTS && !NetworkEntity.has(entity)) {
+          NetworkEntity.create(entity, {
+            entityId: enumEntity.getNextEnumEntityId(),
+            networkId: 0,
+          });
+        }
       }
     }
+    remember(SmartItem, item.root);
     SmartItem.createOrReplace(item.root, {
       assetId: item.asset.id,
       version: item.asset.version!,

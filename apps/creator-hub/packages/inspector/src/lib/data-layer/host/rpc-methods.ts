@@ -248,18 +248,19 @@ export async function initRpcMethods(
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
 
-        for (const [relativePath, fileContent] of content) {
-          const importName = assetPackageName
-            ? `${assetPackageName}/${relativePath}`
-            : relativePath;
-          const filePath = (baseFolder + importName).replaceAll('//', '/');
-          const prevValue = (await fs.existFile(filePath)) ? await fs.readFile(filePath) : null;
-          undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
-          await upsertAsset(fs, filePath, fileContent);
-        }
-
-        if (undoAcc.length > 0) {
-          undoRedoProvider.addUndoFile(undoAcc);
+        try {
+          for (const [relativePath, fileContent] of content) {
+            const importName = assetPackageName
+              ? `${assetPackageName}/${relativePath}`
+              : relativePath;
+            const filePath = (baseFolder + importName).replaceAll('//', '/');
+            const prevValue = (await fs.existFile(filePath)) ? await fs.readFile(filePath) : null;
+            undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
+            await upsertAsset(fs, filePath, fileContent);
+          }
+        } finally {
+          // Also when a write fails, so the files before it can be brought back.
+          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc);
         }
         return {};
       });

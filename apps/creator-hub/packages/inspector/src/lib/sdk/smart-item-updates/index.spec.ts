@@ -2,8 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SdkContextValue } from '../context';
 import { EditorComponentNames } from '../components';
-import { countItems, findUpdatableItems, groupItems, updateItems } from './index';
-import { createScene, NEW_BUTTON, NEW_SIGN, OLD_BUTTON, OLD_SIGN, toCatalog } from './test-utils';
+import {
+  countItems,
+  findNotices,
+  findUpdatableItems,
+  groupItems,
+  HalfUpdatedError,
+  updateItems,
+} from './index';
+import {
+  createScene,
+  NEW_ARROW,
+  NEW_BUTTON,
+  NEW_SIGN,
+  OLD_ARROW,
+  OLD_BUTTON,
+  OLD_SIGN,
+  script,
+  toCatalog,
+} from './test-utils';
 
 const host = vi.hoisted(() => ({ getSdkVersion: vi.fn() }));
 vi.mock('../../rpc/scene', () => ({ getSceneClient: () => host }));
@@ -11,12 +28,29 @@ vi.mock('../../logic/config', () => ({
   getConfig: () => ({ contentUrl: 'https://content.example' }),
 }));
 
+const BUTTON_COMPOSITE = 'assets/asset-packs/big_button/composite.json';
+
 type ImportRequest = { content: Map<string, Uint8Array>; basePath: string };
 
 describe('smart item updates', () => {
   let scene: ReturnType<typeof createScene>;
   let importAsset: ReturnType<typeof vi.fn<(request: ImportRequest) => Promise<object>>>;
   let dispatch: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  const removeAsset = vi.fn<(request: { path: string }) => Promise<object>>();
+  // What the host has on disk: only the composite of the button before the update.
+  const disk = new Map<string, Uint8Array>();
+  const getFilesList = async ({ paths }: { paths: string[] }) => ({
+    files: paths.map(path => ({
+      path,
+      success: disk.has(path),
+      content: disk.get(path) ?? new Uint8Array(),
+    })),
+  });
+  const write = async ({ basePath, content }: ImportRequest) => {
+    for (const [path, file] of content) disk.set(basePath ? `${basePath}/${path}` : path, file);
+    return {};
+  };
+  const dataLayer = () => ({ importAsset, removeAsset, getFilesList });
   const fetchMock = vi.fn<(url: string) => Promise<Response>>();
 
   const sdk = () =>
@@ -26,7 +60,13 @@ describe('smart item updates', () => {
 
   beforeEach(() => {
     scene = createScene();
-    importAsset = vi.fn<(request: ImportRequest) => Promise<object>>().mockResolvedValue({});
+    disk.clear();
+    disk.set(BUTTON_COMPOSITE, new Uint8Array([7]));
+    importAsset = vi.fn<(request: ImportRequest) => Promise<object>>().mockImplementation(write);
+    removeAsset.mockImplementation(async ({ path }) => {
+      disk.delete(path);
+      return {};
+    });
     dispatch = vi.fn<() => Promise<void>>().mockResolvedValue();
     fetchMock.mockResolvedValue(respond(true));
     vi.stubGlobal('fetch', fetchMock);
@@ -37,6 +77,7 @@ describe('smart item updates', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     fetchMock.mockReset();
+    removeAsset.mockReset();
     host.getSdkVersion.mockReset();
   });
 
@@ -65,7 +106,7 @@ describe('smart item updates', () => {
   it('should write the files of every item in one request and update the items', async () => {
     const button = scene.place(NEW_BUTTON, OLD_BUTTON);
     scene.place(NEW_SIGN, OLD_SIGN);
-    await updateItems(sdk(), { importAsset }, await scene.find(NEW_BUTTON, NEW_SIGN));
+    await updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON, NEW_SIGN));
 
     expect(importAsset).toHaveBeenCalledTimes(1);
     const { basePath, content } = importAsset.mock.calls[0][0];
@@ -83,10 +124,106 @@ describe('smart item updates', () => {
   it('should leave an item as it is when one of its files fails to download', async () => {
     const button = scene.place(NEW_BUTTON, OLD_BUTTON);
     fetchMock.mockImplementation(async url => respond(!url.includes('hash-model')));
-    const updated = await updateItems(sdk(), { importAsset }, await scene.find(NEW_BUTTON));
+    const updated = await updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON));
 
     expect(updated).toEqual([]);
     expect(importAsset).not.toHaveBeenCalled();
     expect(scene.get(button, EditorComponentNames.Script)).toBeNull();
+  });
+
+  it('should have nothing to do the second time', async () => {
+    scene.place(NEW_BUTTON, OLD_BUTTON);
+    await updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON));
+
+    expect(await scene.find(NEW_BUTTON)).toEqual([]);
+  });
+
+  const failPartway = async ({ basePath, content }: ImportRequest) => {
+    await write({ basePath, content: new Map([...content].slice(0, 1)) });
+    throw new Error('disk full');
+  };
+
+  it.each([
+    ['one of the files', () => importAsset.mockImplementationOnce(failPartway)],
+    ['the scene', () => dispatch.mockRejectedValueOnce(new Error('no host'))],
+  ])('should leave everything as it was when %s can not be written', async (_name, fail) => {
+    const button = scene.place(NEW_BUTTON, OLD_BUTTON);
+    const before = structuredClone(scene.get(button, EditorComponentNames.Triggers));
+    const diskBefore = new Map(disk);
+    fail();
+
+    await expect(
+      updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON)),
+    ).rejects.not.toBeInstanceOf(HalfUpdatedError);
+    expect(disk).toEqual(diskBefore);
+    expect(scene.get(button, EditorComponentNames.Triggers)).toEqual(before);
+    expect(scene.get(button, EditorComponentNames.Script)).toBeNull();
+    expect(scene.get(button, EditorComponentNames.SmartItem)).toBeNull();
+  });
+
+  it('should not write the files that did not change when it puts the others back', async () => {
+    scene.place(NEW_BUTTON, OLD_BUTTON);
+    importAsset.mockRejectedValue(new Error('locked'));
+
+    await expect(
+      updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON)),
+    ).rejects.not.toBeInstanceOf(HalfUpdatedError);
+    expect(importAsset).toHaveBeenCalledTimes(1);
+  });
+
+  it('should say so when the files can not be put back either', async () => {
+    scene.place(NEW_BUTTON, OLD_BUTTON);
+    dispatch.mockRejectedValue(new Error('no host'));
+    importAsset.mockImplementationOnce(write).mockRejectedValue(new Error('disk full'));
+
+    await expect(
+      updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON)),
+    ).rejects.toBeInstanceOf(HalfUpdatedError);
+  });
+
+  describe('when the new script still has a method that is no action anymore', () => {
+    const arrow = {
+      ...NEW_ARROW,
+      contents: { ...NEW_ARROW.contents, 'Showable.ts': 'hash-script' },
+      composite: {
+        ...NEW_ARROW.composite,
+        components: [
+          ...NEW_ARROW.composite.components,
+          { name: EditorComponentNames.Script, data: { 0: { json: script('Showable.ts', {}) } } },
+        ],
+      },
+    } as typeof NEW_ARROW;
+    const runHide = async (source: string) => {
+      const root = scene.place(arrow, OLD_ARROW);
+      const actions = scene.get<{ id: number }>(root, EditorComponentNames.Actions)!;
+      scene.set(scene.engine.addEntity(), EditorComponentNames.Triggers, {
+        value: [{ type: 'on_spawn', actions: [{ id: actions.id, name: 'Hide' }] }],
+      });
+      fetchMock.mockResolvedValue({
+        ok: true,
+        arrayBuffer: async () => new TextEncoder().encode(source).buffer,
+      } as Response);
+      const items = await scene.find(arrow);
+      const notices = await findNotices(scene.engine, items);
+      await updateItems(sdk(), dataLayer(), items);
+      return {
+        notices,
+        actions: scene.get<{ value: object[] }>(root, EditorComponentNames.Actions),
+      };
+    };
+
+    it('should keep the action that calls it', async () => {
+      const { notices, actions } = await runHide('export class Showable { public hide() {} }');
+
+      expect(notices).toEqual([]);
+      expect(actions?.value).toMatchObject([{ name: 'Hide' }]);
+    });
+
+    it('should tell about the action when the method is gone', async () => {
+      const { notices, actions } = await runHide('export class Showable { private hide() {} }');
+
+      expect(notices).toMatchObject([{ kind: 'lost-action', action: 'Hide' }]);
+      expect(actions).toBeNull();
+    });
   });
 });

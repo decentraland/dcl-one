@@ -19,7 +19,8 @@ export type CustomNotificationType =
 
 /** What the editor tells about the scene's smart items that are behind the catalog. */
 export type SmartItemsNotice = {
-  status: 'outdated' | 'updating' | 'updated' | 'failed';
+  /** `half-updated`: it failed with some files changed, unlike `failed`. */
+  status: 'outdated' | 'updating' | 'updated' | 'failed' | 'half-updated';
   count: number;
   /** How many of the items an update left as they were. */
   failed?: number;

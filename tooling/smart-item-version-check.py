@@ -5,12 +5,13 @@ A smart item is a folder of apps/creator-hub/packages/asset-packs/packs/smart_it
 version is `version` in data.json; composite.json carries the same number, which the asset-packs
 tests check. Any other difference in the folder from the base (a script, a model, a thumbnail, a
 field of either JSON file) needs a higher version than the base has. The version alone and the
-layout of the JSON files are no change; a new item may start at any version.
+layout of the JSON files are no change; a new item may start at any version. An item is known by its
+`id`, so one whose folder was renamed is compared with the folder it had.
 
 The base is the merge base of HEAD with --base, and the working tree is compared, so the check
 also sees changes that are not committed. CI runs it on the pull request's merge commit with
---base HEAD^1, the tip of the target branch: two pull requests that raise one item to the same
-version do not both pass.
+--base HEAD^1, the tip of the target branch, so a pull request fails once another one that raised the
+item to the same version is merged. GitHub does not run the check again by itself after that merge.
 
   tooling/smart-item-version-check.py                 check against origin/main
   tooling/smart-item-version-check.py --base <ref>    check against another ref
@@ -64,9 +65,20 @@ def without_version(document):
 def problems(root, ref):
     base = git(root, 'merge-base', 'HEAD', ref).strip()
     out = []
-    for item, files in sorted(changed_items(root, base).items()):
+    items = changed_items(root, base)
+    gone = {}
+    for item in items:
+        if not (root / ITEMS / item / 'data.json').is_file():
+            data = base_json(root, base, f'{ITEMS}/{item}/data.json') or {}
+            gone[data.get('id')] = item
+    for item, files in sorted(items.items()):
         folder = f'{ITEMS}/{item}'
         before = {name: base_json(root, base, f'{folder}/{name}') for name in VERSIONED}
+        if before['data.json'] is None:
+            data = current_json(root, f'{folder}/data.json') or {}
+            renamed = gone.get(data.get('id')) if data.get('id') else None
+            if renamed:
+                before = {name: base_json(root, base, f'{ITEMS}/{renamed}/{name}') for name in VERSIONED}
         after = {name: current_json(root, f'{folder}/{name}') for name in VERSIONED}
         if before['data.json'] is None or after['data.json'] is None:
             continue  # a new item, or a removed one

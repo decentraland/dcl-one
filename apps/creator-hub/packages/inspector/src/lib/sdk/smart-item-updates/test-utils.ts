@@ -116,7 +116,7 @@ export const OLD_SIGN = composite(1, {
   },
   'core::GltfContainer': { 0: model },
   'core::TextShape': { 513: { text: 'Hello', fontSize: 2 } },
-  'core-schema::Name': { 0: 'Sign', 513: 'Text' },
+  'core-schema::Name': { 0: { value: 'Sign' }, 513: { value: 'Text' } },
   'core-schema::Sync-Components': { 513: { value: ['core::TextShape'] } },
 });
 export const NEW_SIGN = createAsset(
@@ -127,7 +127,7 @@ export const NEW_SIGN = createAsset(
     },
     'core::GltfContainer': { 0: model },
     'core::TextShape': { 513: { text: 'Hello', fontSize: 3 } },
-    'core-schema::Name': { 0: 'Sign', 513: 'Text' },
+    'core-schema::Name': { 0: { value: 'Sign' }, 513: { value: 'Text' } },
   }),
 );
 
@@ -258,6 +258,10 @@ export function createScene() {
       if (!recorded) remove(entity, EditorComponentNames.SmartItem);
       return entity;
     },
+    childrenOf: (parent: Entity) =>
+      [...engine.getEntitiesWith(engine.getComponent('core::Transform'))].filter(
+        ([entity]) => get<{ parent?: Entity }>(entity, 'core::Transform')?.parent === parent,
+      ),
     params(entity: Entity): Record<string, unknown> {
       const [{ layout }] = get<{ value: { layout: string }[] }>(entity, Script)!.value;
       return Object.fromEntries(

@@ -484,6 +484,7 @@ describe('snackbar slice', () => {
       [{ status: 'updated', count: 3 }, 'success'],
       [{ status: 'updated', count: 2, failed: 1 }, 'warning'],
       [{ status: 'failed', count: 3 }, 'error'],
+      [{ status: 'half-updated', count: 0 }, 'error'],
     ] as const)('should show only the latest notice: %o', (notice, severity) => {
       tell(notice);
 

@@ -7,7 +7,7 @@ import type { PlacedItem } from './find';
 /** A script in the folder of an item that isn't as any version of the item had it. */
 export type EditedScript = { item: string; file: string };
 
-const IS_SCRIPT = /\.tsx?$/;
+export const isScript = (path: string) => /\.tsx?$/.test(path);
 
 /** The scripts of the new version, and those of the old one that it may have dropped. */
 function getScripts({ asset, placedFrom }: PlacedItem): string[] {
@@ -20,7 +20,7 @@ function getScripts({ asset, placedFrom }: PlacedItem): string[] {
       ...Object.keys(asset.contents),
       ...placed.map(({ path }) => path.replace('{assetPath}/', '')),
     ]),
-  ].filter(path => IS_SCRIPT.test(path));
+  ].filter(isScript);
 }
 
 /** Whether the catalog ever had this file. It keeps the files of every version, by their hash. */

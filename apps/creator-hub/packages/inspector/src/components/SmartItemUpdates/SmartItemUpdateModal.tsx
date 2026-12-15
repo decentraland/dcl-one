@@ -11,6 +11,7 @@ import styles from './SmartItemUpdateModal.module.css';
 export type Warnings = {
   adminTools: boolean;
   editedScripts: EditedScript[];
+  lostSettings: { item: string; setting: string }[];
   lostActions: { from: string; to: string; action: string }[];
 };
 
@@ -23,8 +24,9 @@ type Props = {
 
 /** What an update is of, and what the creator may lose or have to set up again with it. */
 export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose, onConfirm }) => {
-  const { adminTools, editedScripts, lostActions } = warnings;
-  const hasWarnings = adminTools || editedScripts.length > 0 || lostActions.length > 0;
+  const { adminTools, editedScripts, lostSettings, lostActions } = warnings;
+  const hasWarnings =
+    adminTools || [editedScripts, lostSettings, lostActions].some(list => list.length > 0);
   return (
     <Modal
       isOpen
@@ -74,6 +76,18 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose
             <strong>Admin Tools</strong> works differently in its new version. Your settings are
             copied over, but you may need to configure it again. Check it after the update.
           </p>
+        )}
+        {lostSettings.length > 0 && (
+          <>
+            <p>You changed these settings, and the new versions don&apos;t have them:</p>
+            <ul>
+              {lostSettings.map(({ item, setting }, index) => (
+                <li key={index}>
+                  <strong>{item}</strong>: {setting}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
         {lostActions.length > 0 && (
           <>
