@@ -123,6 +123,14 @@ beforeEach(() => {
 });
 afterEach(() => undoSplit());
 
+
+/** Whether leaving the page now would make the browser ask first (a cancelable beforeunload, cancelled). */
+const leaving = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
 describe("Buy now's dialog", () => {
   it("the offer the page showed moments ago shows the price at once; Buy waits for the check", async () => {
     const check = heldOffers();
@@ -306,6 +314,26 @@ describe("Buy now's dialog", () => {
       expect(demo.relay.posts).toHaveLength(0);
       expect(demo.wallet.sent).toHaveLength(0);
       expect(authorizations(demo)).toHaveLength(0);
+    });
+
+    it("holds a leave question while the MANA approval drawn in its place runs, and lets go once it is cancelled and the dialog goes", async () => {
+      const { unmount } = renderBuy({ session: "web3" }, { tweak: holdMana(10n ** 21n) });
+      const dialog = await settledDialog();
+      // Choosing how to pay asks nothing of a page being left.
+      expect(leaving()).toBe(false);
+      const step = await within(dialog).findByTestId("payment-method-step");
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Credits/ }));
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
+      const confirm = within(step).getByRole("button", { name: "Buy" });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      await act(async () => fireEvent.click(confirm));
+      await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      expect(leaving()).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+      await screen.findByTestId("buy-error", undefined, { timeout: 5000 });
+      expect(leaving()).toBe(false);
+      unmount();
+      expect(leaving()).toBe(false);
     });
 
     /** Waits until the wallet has been asked to sign or send, its prompt held open (`next: "hold"`). */
@@ -1280,7 +1308,8 @@ describe("Buy now's dialog", () => {
     const dialog = await settledDialog();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     fireEvent.keyDown(dialog, { key: "Escape" });
-    // A press on the backdrop: on the dialog element, outside its card.
+    // A press Modal reads as outside the card. jsdom has no layout, so this checks the handling alone; the backdrop's
+    // geometry is CheckoutDialog.browser.test.ts's.
     fireEvent.pointerDown(dialog, { clientX: 10, clientY: 10 });
     fireEvent.click(dialog, { clientX: 10, clientY: 10 });
     expect(closed()).toBe(3);

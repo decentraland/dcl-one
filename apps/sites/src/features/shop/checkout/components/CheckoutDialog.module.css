@@ -12,7 +12,6 @@
 /* The dialog is `Modal`'s purchase layout (its card, header, close button and backdrop). Its content and the screens
    below carry the kit's own colours, read from the Shop's tokens (`data-shop-tokens` on the dialog). */
 .content {
-  --ckm-accent: var(--shop-accent, #691fa9);
   --ckm-soft-white: var(--shop-soft-white, #fcfcfc);
   --ckm-gray4: var(--shop-gray-4, #cfcdd4);
   --ckm-glass: var(--shop-glass, rgba(255, 255, 255, 0.2));
@@ -21,7 +20,6 @@
   --ckm-modal-tile: var(--shop-modal-tile, #3f1365);
   --ckm-red: var(--shop-dcl-red, #ff2d55);
   --ckm-buy: var(--shop-buy-btn, linear-gradient(180.93deg, #ff7439 2.82%, #ff2d55 97.47%));
-  --ckm-white: var(--shop-white, #ffffff);
   --ckm-progress: linear-gradient(90deg, var(--ckm-red) 0%, var(--shop-flare-amber, #ffbc5b) 100%);
   position: relative;
   display: flex;
@@ -39,6 +37,12 @@
 .content[data-tall] {
   min-height: 243px;
   justify-content: center;
+}
+
+/* A card whose screen ends in buttons (the payment method step's included) is 16px deep under them, as `Modal`'s own
+   actions are; 32px under a body without. */
+.shell:has(.ctas, .content[data-method]) {
+  padding-bottom: 16px;
 }
 
 /* Figma `shop-purchase-modal` item no-funds: the card widens to 791px for the four credit packs in one row. */
@@ -168,33 +172,11 @@
 }
 
 /* The insufficient-funds banner: warm peach fill with the warning glyph. */
-.warning {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  background: var(--shop-warning-wash, rgba(255, 162, 90, 0.3));
-  border-radius: 8px;
-  padding: 16px;
-}
-.warning > svg {
-  flex-shrink: 0;
-}
-.warningText {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.334;
-  color: var(--ckm-soft-white);
-}
-.warningText b {
-  font-weight: 700;
-}
+/* Learn More, ending the warning's text in its own size. */
 .warningLink {
-  display: inline-block;
-  margin-top: 4px;
-  font-size: 14px;
+  font: inherit;
   font-weight: 600;
-  line-height: 1.334;
-  color: var(--ckm-soft-white);
+  color: inherit;
   text-decoration: underline;
 }
 .warningLink:hover {
@@ -282,64 +264,16 @@
   color: var(--ckm-soft-white);
 }
 
+/* Figma `shop-purchase-modal`'s Buttons: 32px under the body (its 24px gap and 8px more), side by side at the same
+   width, 12px apart. The card ends 16px under them (`.shell` below). */
 .ctas {
-  position: sticky;
-  bottom: 0;
   display: flex;
   gap: 12px;
-  margin-top: -8px;
-  padding-top: 8px;
-  background: var(--ckm-accent);
+  margin-top: 8px;
 }
-.btn {
-  flex: 1;
+.ctas > * {
+  flex: 1 1 0;
   min-width: 0;
-  height: 46px;
-  border-radius: 12px;
-  border: 0;
-  cursor: pointer;
-  font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-.btn[data-full] {
-  width: 100%;
-}
-.btn[data-variant="gradient"] {
-  background: var(--ckm-buy);
-  color: var(--ckm-soft-white);
-}
-.btn[data-variant="gradient"]:hover:not(:disabled),
-.btn[data-variant="gradient"]:active:not(:disabled) {
-  background-image: linear-gradient(var(--ckm-red), var(--ckm-red));
-}
-/* On the dark modal the dismissing CTA is the translucent white secondary. */
-.btn[data-variant="outline"] {
-  background: var(--ckm-glass);
-  color: var(--ckm-soft-white);
-}
-.btn[data-variant="outline"]:hover:not(:disabled) {
-  background: var(--ckm-glass-strong);
-}
-.btn[data-variant="ruby"] {
-  background: var(--ckm-red);
-  color: var(--ckm-soft-white);
-}
-@media (hover: hover) {
-  .btn[data-variant="ruby"]:hover:not(:disabled) {
-    filter: brightness(1.08);
-  }
-}
-.btn:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 @keyframes spin {
@@ -521,11 +455,6 @@
   .name {
     font-size: 16px;
   }
-  .warning {
-    align-items: center;
-    gap: 8px;
-    padding: 12px 8px;
-  }
   /* Phones get a fixed 2x2: wrapping by content width could leave three rows. */
   .packs {
     display: grid;
@@ -556,9 +485,4 @@
   .progressFill {
     animation: none;
   }
-}
-
-/* The warning glyph, in the Shop's own colour. */
-.warningMark {
-  fill: var(--shop-warning, #f48221);
 }
