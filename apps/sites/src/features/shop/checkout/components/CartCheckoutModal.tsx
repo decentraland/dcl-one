@@ -65,7 +65,7 @@ export default function CartCheckoutModal(props: {
           items={
             <DialogAssetList>
               {props.lines.map((l) => (
-                <DialogAsset key={l.id} display={l.display} priceCredits={l.priceCredits} quantity={l.quantity} flapTestId="cart-checkout-flap" />
+                <DialogAsset key={l.id} display={l.display} priceCredits={l.priceCredits} quantity={l.quantity} />
               ))}
             </DialogAssetList>
           }

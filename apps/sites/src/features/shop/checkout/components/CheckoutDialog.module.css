@@ -85,77 +85,27 @@
   padding: 24px 0;
 }
 
-/* The item: a tile of its own, artwork flush against its left edge. */
-.asset {
-  display: flex;
-  gap: 12px;
-  align-items: stretch;
-  background: var(--ckm-overlay);
-  border-radius: 16px;
-  overflow: hidden;
-}
-/* `--buy-tile`: the item's rarity colour, known only at runtime. */
+/* The item is the design system's CartItem (Figma `cart-item`); its item-card (ItemThumb) fills the row's 137px slot to
+   the row's height, in the card's radius/lg, and the name gives way to the units. */
 .thumb {
-  position: relative;
-  flex-shrink: 0;
-  width: 176px;
-  height: 179px;
-  background: var(--buy-tile, var(--ckm-modal-tile));
-  border: 1.5px solid transparent;
-  border-radius: 16px;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--dcl-radius-lg);
 }
-.thumb img {
-  width: 83%;
-  height: 83%;
-  object-fit: contain;
-  filter: drop-shadow(0.7px 2.9px 3.7px rgba(0, 0, 0, 0.1));
-}
-.info {
-  flex: 1;
-  min-width: 0;
+.nameRow {
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 24px 16px 24px 8px;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
 }
 .name {
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--ckm-soft-white);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.creator {
-  margin-top: 12px;
-  font-size: 14px;
-  line-height: 1.43;
-  color: var(--ckm-soft-white);
-}
-.price {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-.price span {
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--ckm-soft-white);
-}
-/* The shared amount inside: its mark 6px from the figure, as the price row spaces them. */
-.price > span {
-  gap: 6px;
-}
-.priceIco {
-  width: 20px;
-  height: 20px;
-}
-
 
 /* DialogNote: Figma body/md (16/24) in the secondary text colour, centred under the item. */
 .note {
@@ -286,10 +236,10 @@
   border-radius: var(--shop-radius-btn, 8px);
 }
 .qty {
-  margin-left: 8px;
-  font-size: 13px;
+  flex: none;
+  font-size: var(--dcl-font-size-body-sm-strong);
   font-weight: 600;
-  color: var(--ckm-gray4);
+  color: var(--dcl-text-secondary-on-brand);
 }
 
 .error {
@@ -383,13 +333,6 @@
 }
 
 @media (max-width: 768px) {
-  .thumb {
-    width: 120px;
-    height: 120px;
-  }
-  .name {
-    font-size: 16px;
-  }
   /* Phones get a fixed 2x2 of the 64px packs (Figma credits-pack viewport=mobile). */
   .packs {
     grid-template-columns: repeat(2, minmax(0, 1fr));

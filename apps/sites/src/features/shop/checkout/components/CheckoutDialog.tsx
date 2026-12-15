@@ -19,7 +19,6 @@ import {
   useState,
   type AnchorHTMLAttributes,
   type ButtonHTMLAttributes,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -32,11 +31,11 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import CategoryFlap from "../../discovery/components/CategoryFlap";
-import { Alert, Button, CreditsPack, CurrencyTip, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, shopCreditsCoinUrl } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, ItemThumb, Modal, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopGlyph, ShopManaMark, shopCreditsCoinUrl, type RarityTagRarity } from "@dcl/one-ui";
+import { slotIcon } from "../../discovery/lib/itemIcons";
+import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
-import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
 import buyErrorArt from "../assets/buy-error.png?url";
@@ -272,16 +271,23 @@ export function DialogTextButton({ onClick, children }: { onClick(): void; child
   );
 }
 
-/** Whether an item's tile carries the rarity flap: a wearable's or an emote's. */
+/** Whether an item's thumbnail carries the category flap: a wearable's or an emote's, never a LAND's or a NAME's. */
 function flapped(category: string | undefined): boolean {
   return category === undefined || category === "wearable" || category === "emote";
 }
 
-/**
- * An item: its artwork on its rarity's tile with the category flap, its name (and units), its creator and its price, in
- * Credits, or in MANA on its network (`priceMana`) for a purchase paid only in MANA.
- */
+/** The rarities the item-card draws a glow for; any other is the base gray. */
+const CARD_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
+const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
+  const key = rarity?.toLowerCase();
+  return key && CARD_RARITIES.has(key) ? (key as RarityTagRarity) : undefined;
+};
 
+/**
+ * An item (Figma `cart-item` in the purchase modals): its item-card on its rarity's glow with the category flap, its name
+ * (and units), its creator and its price, in Credits, or in MANA on its network (`priceMana`) for a purchase paid only in
+ * MANA.
+ */
 export function DialogAsset({
   display,
   priceCredits,
@@ -289,7 +295,6 @@ export function DialogAsset({
   quantity = 1,
   testId,
   priceTestId,
-  flapTestId = "dialog-flap",
 }: {
   display: CartLineDisplay;
   priceCredits: number;
@@ -298,37 +303,31 @@ export function DialogAsset({
   /** The price's test id, where a dialog reads it: on the MANA or the Credits amount, whichever the row draws. */
   priceTestId?: string;
   testId?: string;
-  /** The category flap's test id: each dialog names its own. */
-  flapTestId?: string;
 }) {
   const creator = useCreatorName(display.creator);
-  const tile = { "--buy-tile": rarityCardPalette(display.rarity).background } as CSSProperties;
+  const glyph = flapped(display.category) ? slotIcon({ category: (display.category ?? "wearable") as CatalogItem["category"], wearableCategory: display.wearableCategory }) : null;
   return (
-    <div className={styles.asset} data-testid={testId}>
-      <div className={styles.thumb} style={tile}>
-        {/* The rarity flap is a wearable's or an emote's: a LAND or a NAME has no rarity to show. */}
-        {flapped(display.category) ? <CategoryFlap item={{ category: display.category ?? "wearable", wearableCategory: display.wearableCategory, rarity: display.rarity ?? "" }} size="sm" testId={flapTestId} /> : null}
-        {display.thumbnail ? <img src={display.thumbnail} alt="" /> : null}
-      </div>
-      <div className={styles.info}>
-        <div>
-          <div className={styles.name} title={display.name}>
+    <CartItem
+      data-testid={testId}
+      art={<ItemThumb image={display.thumbnail ?? undefined} rarity={cardRarity(display.rarity)} categoryIcon={glyph ? <ShopGlyph name={glyph} size={16} /> : undefined} className={styles.thumb} />}
+      title={
+        // The name gives way to the units, never the other way round.
+        <span className={styles.nameRow}>
+          <span className={styles.name} title={display.name}>
             {display.name || TEXT.itemFallback}
-            {quantity > 1 ? <span className={styles.qty}>{`× ${quantity}`}</span> : null}
-          </div>
-          {display.creator ? <div className={styles.creator}>{creator ? `By ${creator}` : " "}</div> : null}
-        </div>
-        {priceMana ? (
-          <div className={styles.price}>
-            <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" testId={priceTestId} />
-          </div>
+          </span>
+          {quantity > 1 ? <span className={styles.qty}>{`× ${quantity}`}</span> : null}
+        </span>
+      }
+      creator={display.creator ? { name: creator || "\u00a0" } : undefined}
+      price={
+        priceMana ? (
+          <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" testId={priceTestId} />
         ) : (
-          <div className={styles.price}>
-            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} testId={priceTestId} />
-          </div>
-        )}
-      </div>
-    </div>
+          <ShopCatalogueCreditsAmount credits={priceCredits * quantity} size="lg" colour full testId={priceTestId} />
+        )
+      }
+    />
   );
 }
 

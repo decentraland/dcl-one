@@ -481,7 +481,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           <NoFundsBody
             testId="buy-modal"
             units={1}
-            items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" flapTestId="buy-modal-flap" />}
+            items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />}
             shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (co.balance?.credits ?? 0)))}
             // A listing the page has moved from buys no pack: the button stays off, and no checkout is created.
             checking={!checked || changed}
@@ -527,7 +527,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                 {TEXT.priceChanged}
               </DialogWarning>
             ) : null}
-            <DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" flapTestId="buy-modal-flap" />
+            <DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />
             {held ? (
               <DialogWarning status testId="buy-modal-held">
                 <HeldText block={held} wallet={co.wallet} web3={co.session.kind === "web3"} />

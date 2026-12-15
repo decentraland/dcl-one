@@ -12,7 +12,8 @@
 //   - `labels=switch`, `labels=switching` or `labels=tx`: the resale dialogs' rows whose label is too long to share a
 //     phone's row (LegacyOrderBuy.tsx, LandTradeBuy.tsx): Cancel with Switch to Ethereum, Cancel with the switch's
 //     disabled "Confirm in your wallet…", and Close with the View transaction link; `labels=credits`, the no-funds
-//     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card.
+//     screen's Cancel with Buy Credits, side by side; `labels=packs`, its four Credits packs in the wide card;
+//     `labels=asset`, an item row whose name is too long for one line, bought three times.
 // The page writes the state on <html> once drawn, and counts on <html> each time the dialog asks to close.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -22,7 +23,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CreditsPack, Modal } from "@dcl/one-ui";
-import { DialogButton, DialogCtas, DialogLinkButton, DialogShell } from "./CheckoutDialog";
+import { DialogAsset, DialogButton, DialogCtas, DialogLinkButton, DialogShell } from "./CheckoutDialog";
 import styles from "./CheckoutDialog.module.css";
 
 document.body.style.margin = "0";
@@ -54,6 +55,15 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
           View transaction
         </DialogLinkButton>
       </DialogCtas>
+    );
+  if (labels === "asset")
+    return (
+      <DialogAsset
+        display={{ name: "A very long wearable name that never fits on one line of the dialog", category: "wearable", wearableCategory: "hat", rarity: "epic" }}
+        priceCredits={12}
+        quantity={3}
+        testId="asset"
+      />
     );
   if (labels === "packs")
     return (

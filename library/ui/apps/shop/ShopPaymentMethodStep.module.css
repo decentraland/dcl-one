@@ -62,77 +62,31 @@
     height: 20px;
   }
 
-  /* The item: its artwork on its rarity's tile, flush with the card's left edge. */
-  .asset {
-    display: flex;
-    align-items: stretch;
-    gap: 12px;
-    background: var(--pms-overlay);
-    border-radius: var(--dcl-radius-lg);
-    overflow: hidden;
-  }
+  /* The item-card fills the row's 137px slot to its height, in the card's radius. */
   .thumb {
-    position: relative;
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 180.465px;
-    height: 179.763px;
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
     border-radius: var(--dcl-radius-lg);
-    /* `--pms-tile`: the item's rarity colour, known only at runtime. */
-    background: var(--pms-tile, var(--shop-media, #ecebed));
-    border: 1.5px solid transparent;
-    overflow: hidden;
   }
-  .thumb img {
-    width: 149.568px;
-    height: 148.866px;
-    object-fit: contain;
-    filter: drop-shadow(0.736px 2.945px 3.682px rgba(0, 0, 0, 0.1));
-  }
-  @media (max-width: 768px) {
-    .thumb {
-      width: 120px;
-      height: 120px;
-    }
-  }
-  .info {
-    flex: 1 1 0;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 32px;
-    padding: 8px;
-  }
-  .name {
-    margin: 0;
-    font-weight: 600;
-    font-size: 20px;
-    line-height: 1.57;
-    color: var(--pms-soft-white);
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .creator > div {
-    font-size: 14px;
-    line-height: 1.43;
-    color: var(--pms-soft-white);
-  }
+  /* Figma `cart-item`'s price: the 20px Credits coin 4px before the heading/4 figure. */
   .assetPrice {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--dcl-space-4);
   }
   .step .assetPriceIco {
     display: block;
     flex: none;
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
   }
   .assetPrice span:not(.assetPriceIco) {
     font-weight: 600;
-    font-size: 24px;
-    color: var(--pms-soft-white);
+    font-size: var(--dcl-font-size-heading-4);
+    line-height: 1.25;
+    color: var(--dcl-text-primary);
   }
 
   .options {

@@ -1265,7 +1265,8 @@ describe("the cart page", () => {
     expect(within(dialog).getByTestId("cart-checkout-balance")).toHaveTextContent("My Credits Balance:3");
     expect(within(dialog).getByTestId("cart-checkout-insufficient")).toHaveTextContent(/^Insufficient Funds\. You will need to buy 57 Credits to purchase these items\.$/);
     // The line, its units and what they cost: 5 at 12 Credits.
-    expect(within(within(dialog).getByTestId("dialog-lines")).getByText("Rainbow Hat").textContent).toBe("Rainbow Hat× 5");
+    // The name and its units on one line, the units kept whole when the name is cut.
+    expect(within(within(dialog).getByTestId("dialog-lines")).getByText("Rainbow Hat").parentElement!.textContent).toBe("Rainbow Hat× 5");
     expect(within(dialog).getByTestId("dialog-lines")).toHaveTextContent("60");
     const packs = within(within(dialog).getByTestId("credit-packs")).getAllByRole("radio");
     expect(packs).toHaveLength(3);

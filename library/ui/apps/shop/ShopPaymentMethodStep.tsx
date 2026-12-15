@@ -13,14 +13,16 @@
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
 import { Button } from '../../components/Button/Button'
+import { CartItem, type CartItemCreator } from '../../components/CartItem/CartItem'
+import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
+import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { CurrencyTip } from '../../components/CurrencyTip/CurrencyTip'
 import { PaymentOption } from '../../components/PaymentOption/PaymentOption'
 import { GeneralClose } from '../../foundations/icons/general'
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
 import { t } from '../../../shop/discovery/intl'
-import { rarityCardPalette } from '../../../shop/discovery/lib/rarity'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
 import type { MixedPayment } from '../../../shop/payment/presentation'
 // The Credits coin in full colour, as the navbar and the item page draw it (Figma shop/credits-coin).
@@ -86,10 +88,29 @@ function seed(
   return new Set<Ticked>()
 }
 
+/** The rarities the item-card draws a glow for; any other is the base gray. */
+const CARD_RARITIES = new Set<string>([
+  'base',
+  'common',
+  'uncommon',
+  'rare',
+  'epic',
+  'legendary',
+  'exotic',
+  'mythic',
+  'unique'
+])
+const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
+  const key = rarity?.toLowerCase()
+  return key && CARD_RARITIES.has(key) ? (key as RarityTagRarity) : undefined
+}
+
 export type ShopPaymentMethodStepProps = {
   display: { name: string; thumbnail?: string; rarity?: string }
-  categoryFlap?: ReactNode
-  creator?: ReactNode
+  /** The category flap's decorative 16px glyph: a wearable's or an emote's, none for a LAND or a NAME. */
+  categoryIcon?: ReactNode
+  /** Who made it: the name, and a 20px picture before it. */
+  creator?: CartItemCreator
   /** The item's price in whole Credits. */
   priceCredits: number
   rails: StepRails
@@ -188,7 +209,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         : TEXT.manaAlone
       : null
 
-  const tile = { '--pms-tile': rarityCardPalette(display.rarity).background } as CSSProperties
   const hasC = picked.has('credits')
   const hasM = picked.has('mana')
   return (
@@ -212,30 +232,42 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         </div>
       )}
 
-      <div className={styles.asset} data-testid="payment-method-asset">
-        <div className={styles.thumb} style={tile}>
-          {props.categoryFlap}
-          {display.thumbnail ? <img src={display.thumbnail} alt="" /> : null}
-        </div>
-        <div className={styles.info}>
-          <div>
-            <p className={styles.name} title={display.name}>
-              {display.name || TEXT.itemFallback}
-            </p>
-            {props.creator ? <div className={styles.creator}>{props.creator}</div> : null}
-          </div>
-          <div className={styles.assetPrice} data-testid="asset-price">
+      {/* Figma `cart-item`: the item-card on its rarity's glow, the name, the creator and the price. */}
+      <CartItem
+        data-testid="payment-method-asset"
+        art={
+          <ItemThumb
+            image={display.thumbnail}
+            rarity={cardRarity(display.rarity)}
+            categoryIcon={props.categoryIcon}
+            className={styles.thumb}
+          />
+        }
+        title={<span title={display.name}>{display.name || TEXT.itemFallback}</span>}
+        creator={props.creator}
+        price={
+          <span className={styles.assetPrice} data-testid="asset-price">
             <CurrencyTip currency="credits">
-              {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.assetPriceIco} />}
+              {(ref) => (
+                <img
+                  ref={ref}
+                  src={creditsMark}
+                  alt=""
+                  aria-hidden="true"
+                  className={styles.assetPriceIco}
+                />
+              )}
             </CurrencyTip>
             <span title={formatCreditsFull(props.priceCredits)} aria-hidden="true">
               {formatCredits(props.priceCredits)}
             </span>
             {/* The exact price with its unit, for assistive technology: the coin beside it is decorative. */}
-            <span className={styles.srOnly}>{t('assetCard.credits', { count: props.priceCredits })}</span>
-          </div>
-        </div>
-      </div>
+            <span className={styles.srOnly}>
+              {t('assetCard.credits', { count: props.priceCredits })}
+            </span>
+          </span>
+        }
+      />
 
       {/* Figma `payment-option` rows, which the buyer can tick together: the Credits and MANA paying one price. */}
       <div className={styles.options} role="group" aria-label={TEXT.method}>

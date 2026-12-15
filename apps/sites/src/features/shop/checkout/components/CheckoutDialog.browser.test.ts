@@ -279,6 +279,33 @@ describe("the no-funds screen's Credits packs", () => {
   }, 30_000);
 });
 
+describe("an item row with a long name", () => {
+  it.each([360, 390, 1440])("at %i px cuts the name, never its units, and fills the row's height with the item-card", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=asset");
+      const row = await page.evaluate<{ cut: boolean; units: string; unitsInside: boolean; card: { w: number; h: number; row: number } }>(`(() => {
+        const asset = document.querySelector("[data-testid=asset]");
+        const name = [...asset.querySelectorAll("span")].find((s) => s.title.startsWith("A very long"));
+        const units = name.nextElementSibling;
+        const box = asset.getBoundingClientRect();
+        const u = units.getBoundingClientRect();
+        const card = asset.firstElementChild.getBoundingClientRect();
+        return {
+          cut: name.scrollWidth > name.clientWidth,
+          units: units.textContent,
+          unitsInside: u.right <= box.right + 0.5 && u.width > 0 && units.scrollWidth <= units.clientWidth + 0.5,
+          card: { w: Math.round(card.width), h: Math.round(card.height), row: Math.round(box.height) },
+        };
+      })()`);
+      expect(row).toEqual({ cut: true, units: "× 3", unitsInside: true, card: { w: 137, h: row.card.row, row: row.card.row } });
+      expect(row.card.row).toBeGreaterThanOrEqual(139);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
 describe("the checkout dialog's closing", () => {
   it("closes on Escape and gives the focus back to Buy now", async () => {
     await open();
