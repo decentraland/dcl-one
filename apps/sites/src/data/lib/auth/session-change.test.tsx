@@ -171,16 +171,15 @@ describe("session change", () => {
 
   it("keeps the change when root's own reload fails, and applies it on the next one that succeeds", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    let failRoot = false;
+    const reload = vi.fn(() => ({ at: 1 })).mockImplementationOnce(() => {
+      throw new Error("root failed");
+    });
     const router = createMemoryRouter(
       [
         {
           id: "root",
           path: "/",
-          loader: () => {
-            if (failRoot) throw new Error("root failed");
-            return { at: Date.now() };
-          },
+          loader: reload,
           shouldRevalidate: () => sessionChangePending(),
           Component: Root,
           ErrorBoundary: () => <p>error page</p>,
@@ -188,20 +187,21 @@ describe("session change", () => {
           children: [{ path: "*", Component: () => null }],
         },
       ],
-      { initialEntries: ["/events"] },
+      // Mount with data so the initial effects finish before navigation requests the change.
+      { initialEntries: ["/events"], hydrationData: { loaderData: { root: { at: 0 } } } },
     );
     const view = render(<RouterProvider router={router} />);
-    await view.findByText("mounted");
+    view.getByText("mounted");
 
     act(() => markSessionChanged());
-    failRoot = true;
     await act(() => router.navigate("/places"));
     await view.findByText("error page");
+    expect(reload).toHaveBeenCalledOnce();
     expect(sessionChangePending()).toBe(true);
 
-    failRoot = false;
     await act(() => router.navigate("/help"));
     await view.findByText("mounted");
+    expect(reload).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(sessionChangePending()).toBe(false));
     router.dispose();
     vi.mocked(console.error).mockRestore();
