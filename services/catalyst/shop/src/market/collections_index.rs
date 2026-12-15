@@ -6780,6 +6780,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serial_factory_reads_report_progress_to_the_enclosing_solo_gate() {
+        let to = FACTORIES[0].0;
+        let calls = HashMap::from([(call_key(to, nth(0), "latest"), addr(to))]);
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Refused,
+            Arc::default(),
+        )
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
+            let results = eth_calls(&rpc, &[(to.to_owned(), nth(0))], &json!("latest")).await?;
+            assert!(matches!(results.as_slice(), [Ok(Some(_))]));
+            assert_eq!(super::super::chain_jobs::gate::last_step(), "single RPC");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn fallback_flushes_resume_in_order_without_reprobing_the_batch() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let to = FACTORIES[0].0;
