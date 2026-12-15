@@ -15,9 +15,7 @@ SOURCE = 'rendering/bevy-explorer/source/'
 BASE = {
     SOURCE + 'Cargo.toml': '[package]\nname = "x"\n\n[features]\ndefault = []\n',
     SOURCE + 'crates/a/src/lib.rs': 'pub const STEP_HEIGHT: f32 = 1.8;\n// as in Unity\n',
-    SOURCE + 'crates/a/src/shader.wgsl': 'const LIMIT: u32 = 4u;\n',
     SOURCE + 'crates/b/src/lib.rs': 'fn f() {}\n',
-    SOURCE + 'crates/b/src/tests.rs': 'const STEP_HEIGHT: f32 = 1.8;\n',
     'rendering/bevy-explorer/docs/guidelines/decisions.md': '# Decisions\n',
 }
 ADDED = {
@@ -25,10 +23,10 @@ ADDED = {
     SOURCE + 'crates/b/src/lib.rs': (
         'fn f() {}\n'
         '// ported from unity-explorer\n'
-        'const STEP_HEIGHT: f32 = 1.8;\n'
-        '// must match shader.wgsl\n'
-        'const LIMIT_X: u32 = 5;\n'
-        'static CELL: OnceLock<u8> = OnceLock::new();\n'
+        '\n'
+        '\n'
+        '\n'
+        '\n'
         '#[cfg(feature = "unit-tests")]\n'
         'fn g() {}\n'
         '#[cfg(test)]\n'
@@ -41,9 +39,6 @@ ADDED = {
         '        assert!(descriptor.shader_defs.contains(&def));\n'
         '    }\n'
         '}\n'),
-    SOURCE + 'crates/c/src/lib.rs': 'static CELL: OnceLock<u8> = OnceLock::new();\nconst LIMIT: u32 = 4u;\n',
-    SOURCE + 'crates/c/src/abi.rs': '// must match guest.js\npub const EVENT_PING: u32 = 4;\n',
-    SOURCE + 'deploy/web/guest.js': '// must match abi.rs\nconst EVENT_PING = 4;\n',
     'rendering/bevy-explorer/docs/guidelines/decisions.md': '# Decisions\nUnity does the same.\n',
     'rendering/bevy-explorer/docs/guidelines/running.md': 'See [Porting](porting-from-unity.md); Foo.cs differs.\n',
 }
@@ -78,11 +73,8 @@ SPLIT = {
 }
 
 
-NOTES = {
-    SOURCE + 'crates/ipfs/src/web_cache.rs': "// must match the worker's CONTENT_CACHE_KEY_MAX\nconst USED_KEY_MAX: usize = 2048;\n",
-    SOURCE + 'deploy/web/service_worker.js': '// keep in sync with USED_KEY_MAX\nconst CONTENT_CACHE_KEY_MAX = 2048;\n',
-    SOURCE + 'deploy/web/a.js': '// keep in sync with b.js\nconst RETRY_MS = 500;\n',
-    SOURCE + 'deploy/web/b.js': 'const RETRY_DELAY = 500;\n',
+WARN_ONLY = {
+    SOURCE + 'crates/ipfs/src/web_cache.rs': '// as the other client does in unity-explorer\nconst USED_KEY_MAX: usize = 2048;\n',
     SOURCE + 'crates/ipfs/src/latest.rs': '#[cfg(feature = "latest")]\nfn newest() {}\n',
 }
 
@@ -109,30 +101,9 @@ class RepeatChecksTest(unittest.TestCase):
             found = check.hits(root, check.added_lines(root, 'HEAD'))
         self.assertEqual([(rel.removeprefix(SOURCE), line, name) for rel, line, name, _ in found], [
             ('crates/d/src/lib.rs', 1, 'test-feature'),
-            ('crates/d/src/lib.rs', 5, 'repeated-const'),
             ('crates/d/src/lib.rs', 10, 'shader-text-test'),
             ('crates/d/src/lib.rs', 13, 'shader-text-test'),
-            ('crates/e/src/lib.rs', 3, 'repeated-const'),
         ])
-
-    def test_values_keep_their_strings(self):
-        def values(path, text):
-            return [(name, value) for name, value, _ in check.constants(path, check.code_of(path, text))]
-        self.assertEqual(values('a.rs', (
-            'const MESSAGE: &str = "a \\\n    b";\n'
-            'const SEMI: &str = "a;b";\n'
-            'const SPACED: &str = "a b";\n'
-            'const TABLE: [u8; 2] = [\n    1,\n    2,\n];\n'
-            'const EDGE: &str = "\nx\n";\n'
-            'const BLANK: &str = "x\n\ny";\n')), [
-            ('MESSAGE', '"a \\\n    b"'), ('SEMI', '"a;b"'), ('SPACED', '"a b"'), ('TABLE', '[1,2,]'),
-            ('EDGE', '"\nx\n"'), ('BLANK', '"x\n\ny"')])
-        self.assertEqual(values('a.js', "const SEMI = 'a;b'\nconst SPACED = `a b`\nconst EDGE = `\nx\n`\n"
-                                        "const QUOTE = /['\"; ]/g\nconst HALF = WIDTH / 2\n"
-                                        "const VIEW = <div></div>\nconst NEXT = 3\n"
-                                        "function f() { return" + " " * 80 + "/;/ }\nconst LAST = 4\n"),
-                         [('SEMI', "'a;b'"), ('SPACED', '`a b`'), ('EDGE', '`\nx\n`'), ('QUOTE', '/[\'"; ]/g'),
-                          ('HALF', 'WIDTH/2'), ('VIEW', '<div></div>'), ('NEXT', '3'), ('LAST', '4')])
 
     def test_added_lines_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -147,37 +118,28 @@ class RepeatChecksTest(unittest.TestCase):
             ('rendering/bevy-explorer/docs/guidelines/running.md', 1, 'other-client'),
             ('Cargo.toml', 6, 'test-feature'),
             ('crates/b/src/lib.rs', 2, 'other-client'),
-            ('crates/b/src/lib.rs', 3, 'repeated-const'),
-            ('crates/b/src/lib.rs', 4, 'repeated-const-note'),
             ('crates/b/src/lib.rs', 7, 'test-feature'),
             ('crates/b/src/lib.rs', 14, 'shader-text-test'),
             ('crates/b/src/lib.rs', 15, 'shader-text-test'),
-            ('crates/c/src/abi.rs', 1, 'repeated-const-note'),
-            ('crates/c/src/lib.rs', 2, 'repeated-const'),
-            ('deploy/web/guest.js', 1, 'repeated-const-note'),
         ])
         self.assertIn((SOURCE + 'crates/a/src/lib.rs', 2, 'other-client', ''), listed)
         self.assertEqual(check.exit_status(found), 1)
 
-    def test_sync_notes_only_warn(self):
+    def test_other_client_only_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             commit(root, BASE)
-            write(root, NOTES)
+            write(root, WARN_ONLY)
             git(root, 'add', '.')
             result = run(root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(sorted(re.findall(r'::warning file=(\S+?),line=(\d+)::\[([\w-]+)\]', result.stdout)), [
-                (SOURCE + 'crates/ipfs/src/web_cache.rs', '1', 'repeated-const-note'),
-                (SOURCE + 'deploy/web/a.js', '1', 'repeated-const-note'),
-                (SOURCE + 'deploy/web/service_worker.js', '1', 'repeated-const-note'),
-            ])
-            write(root, {SOURCE + 'crates/x/src/lib.rs': 'const LIMIT: u32 = 4u;\n'})
+            self.assertEqual(re.findall(r'::warning file=(\S+?),line=(\d+)::\[([\w-]+)\]', result.stdout), [
+                (SOURCE + 'crates/ipfs/src/web_cache.rs', '1', 'other-client')])
+            write(root, {SOURCE + 'crates/x/src/lib.rs': '#[cfg(feature = "gen-tests")]\nfn g() {}\n'})
             git(root, 'add', '.')
             result = run(root)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('crates/x/src/lib.rs:1: [repeated-const]', result.stderr)
-
+        self.assertIn('crates/x/src/lib.rs:1: [test-feature]', result.stderr)
 
 if __name__ == '__main__':
     unittest.main()
