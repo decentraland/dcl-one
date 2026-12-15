@@ -9413,7 +9413,8 @@ identify when the receipt was recorded. Exact decimal strings preserve the
 contract's 256-bit counts. Postgres stores no NUL character in text or
 `jsonb`, so the walk drops NULs from metadata and resolver strings and skips
 an event whose provider id holds one: stripped, such an id would overwrite
-the provider it imitates, and a refused row would stop the walk.
+the provider it imitates, and a refused row would stop the walk. Its strings
+decode as lossy UTF-8, since Solidity accepts any bytes in a `string`.
 
 The registry has a small provider catalogue and far more reads than writes.
 The primary key supports rewind by block and the provider version index

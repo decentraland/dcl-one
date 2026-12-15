@@ -228,9 +228,11 @@ fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
             .strip_prefix("0x")
             .context("registry log has no data prefix")?,
     )?;
+    // Strings decode lossily: Solidity accepts any bytes in a `string`, and a log refused for
+    // invalid UTF-8 would stop the walk for good.
     let (id, change) = match *topics.first().context("registry log has no topic")? {
         Registry::ThirdPartyAdded::SIGNATURE_HASH => {
-            let event = Registry::ThirdPartyAdded::decode_raw_log_validate(&topics, &data)?;
+            let event = Registry::ThirdPartyAdded::decode_raw_log(&topics, &data)?;
             (
                 event.id,
                 Change::Added {
@@ -244,7 +246,7 @@ fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
             )
         }
         LegacyRegistry::ThirdPartyAdded::SIGNATURE_HASH => {
-            let event = LegacyRegistry::ThirdPartyAdded::decode_raw_log_validate(&topics, &data)?;
+            let event = LegacyRegistry::ThirdPartyAdded::decode_raw_log(&topics, &data)?;
             (
                 event.id,
                 Change::Added {
@@ -258,16 +260,15 @@ fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
             )
         }
         Registry::ThirdPartyUpdated::SIGNATURE_HASH => {
-            let event = Registry::ThirdPartyUpdated::decode_raw_log_validate(&topics, &data)?;
+            let event = Registry::ThirdPartyUpdated::decode_raw_log(&topics, &data)?;
             (event.id.clone(), Change::Updated(event))
         }
         Registry::ThirdPartyItemSlotsBought::SIGNATURE_HASH => {
-            let event =
-                Registry::ThirdPartyItemSlotsBought::decode_raw_log_validate(&topics, &data)?;
+            let event = Registry::ThirdPartyItemSlotsBought::decode_raw_log(&topics, &data)?;
             (event.id, Change::Bought(event.slots))
         }
         Registry::ThirdPartyReviewed::SIGNATURE_HASH => {
-            let event = Registry::ThirdPartyReviewed::decode_raw_log_validate(&topics, &data)?;
+            let event = Registry::ThirdPartyReviewed::decode_raw_log(&topics, &data)?;
             (
                 event.id,
                 Change::Reviewed {
@@ -277,8 +278,7 @@ fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
             )
         }
         Registry::ThirdPartyReviewedWithRoot::SIGNATURE_HASH => {
-            let event =
-                Registry::ThirdPartyReviewedWithRoot::decode_raw_log_validate(&topics, &data)?;
+            let event = Registry::ThirdPartyReviewedWithRoot::decode_raw_log(&topics, &data)?;
             (
                 event.id,
                 Change::Reviewed {
@@ -288,7 +288,7 @@ fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
             )
         }
         Registry::ItemSlotsConsumed::SIGNATURE_HASH => {
-            let event = Registry::ItemSlotsConsumed::decode_raw_log_validate(&topics, &data)?;
+            let event = Registry::ItemSlotsConsumed::decode_raw_log(&topics, &data)?;
             (event.id.clone(), Change::Consumed(event))
         }
         _ => anyhow::bail!("unknown registry event"),
@@ -1392,6 +1392,75 @@ mod tests {
         );
         assert_eq!(body["error"], FETCHER_ERROR);
         db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn the_walk_stores_no_nul_and_passes_invalid_utf8() {
+        let Some(db) = OwnDb::create("tpr_bad_strings").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let added = |id: String, metadata: &str, approved: bool, index: i32| {
+            log(
+                Registry::ThirdPartyAdded {
+                    id,
+                    metadata: metadata.into(),
+                    resolver: String::new(),
+                    approved,
+                    managers: vec![MANAGER],
+                    slots: U256::from(1),
+                    programmatic: false,
+                    sender: MANAGER,
+                },
+                START,
+                index,
+            )
+        };
+        let updated = |metadata: &str, index: i32| {
+            log(
+                Registry::ThirdPartyUpdated {
+                    id: ID.into(),
+                    metadata: metadata.into(),
+                    resolver: String::new(),
+                    managers: vec![],
+                    managerValues: vec![],
+                    slots: U256::ZERO,
+                    sender: MANAGER,
+                },
+                START + 1,
+                index,
+            )
+        };
+        let mut invalid_utf8 = updated("tp:1:Bad:#", 1);
+        invalid_utf8.data = invalid_utf8
+            .data
+            .replace(&hex::encode("Bad:#"), &hex::encode(b"Bad:\xff"));
+        let logs = [
+            added(ID.into(), "tp:1:Real:Kept", true, 0),
+            added(format!("{ID}\0"), "tp:1:Imitation:Taken", false, 1),
+            updated("tp:1:Nul\0:Name", 0),
+            invalid_utf8,
+        ];
+        let times = HashMap::from([(START, 1234), (START + 1, 1235)]);
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(POLYGON.write(&mut tx, &logs, &times).await.unwrap(), 3);
+        let states: Vec<SqlJson<Provider>> = sqlx::query_scalar(
+            "SELECT state FROM shop.third_party_registry_event ORDER BY block_number, log_index",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let names: Vec<_> = states
+            .iter()
+            .map(|state| {
+                assert_eq!(state.0.id, ID);
+                assert!(state.0.approved, "the imitation never touched the provider");
+                state.0.metadata.as_ref().unwrap().name.clone()
+            })
+            .collect();
+        assert_eq!(names, ["Real", "Nul", "Bad"]);
+        assert_eq!(states[2].0.raw_metadata, "tp:1:Bad:\u{fffd}");
+        tx.rollback().await.unwrap();
     }
 
     #[tokio::test]
