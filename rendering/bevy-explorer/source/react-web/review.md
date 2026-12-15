@@ -982,6 +982,35 @@ state but a waiting one on the local user's message and in a conversation that t
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
 
+## User menu
+
+The menu on another player: the profile card (`features/chat/ProfileCardPresentation.tsx`, opened by
+`openProfileCard` from chat names and mentions, the chat's member list, nametags and the Friends
+panel's rows), the community member menu (`features/communities/MemberMenu.tsx`) and the passport's
+options (`features/profile/ProfilePassport.tsx`). Each is the shared `ContextMenu` on its `user`
+surface with the `profile` header: the picture (none in the member menu), the name and the wallet,
+each a row that copies itself, and the friendship button, the shared `FriendCTA` built by
+`features/profileCard/userMenu.tsx` (none in the passport's options, whose header row has its own).
+The card stays a `dialog` named "Profile" around a `menu` named "Options for <name>"; its rows are
+`menuitem`s, the friendship button a `button`.
+
+- The card's rows keep this order: Mention, View Profile, Chat, Call, Hush or Hear, Gift, Jump to
+  Location, Invite to Community, a separator, Report, Block. A request's menu is View Profile, a
+  separator, Block, Report; a blocked user's is View Profile; the user's own card is the header alone.
+- The friendship button reads Add Friend, Accept Friend, Request Sent (Cancel Request under the
+  pointer or the focus) or Friend (Remove Friend), and a blocked user gets none. Pressing it closes
+  the card.
+- Up, Down, Home and End move between the rows and the header's copy rows; Right opens the Invite to
+  Community list; Cancel closes that list first, then the card. The engine hears none of these keys.
+- A change to a row's icon uses the shared `Menus*` set at `USER_MENU_ICON` (22px).
+
+Tests: `library/ui/apps/hud/test/profileCard.test.tsx` (order, friendship, keys),
+`hosted/profileCardContainer.test.tsx`, `hosted/communities.memberMenu.test.tsx`,
+`hosted/communities.requestMenu.test.tsx`, `profile.passport.test.tsx`, and the shared
+`library/ui/components/ContextMenu/*.test.tsx`. jsdom has no layout: after a change to the surface or
+the header, open each of the three in `?mock=1` at two window sizes, near the right and bottom edges,
+and check the Invite to Community list beside its row.
+
 ## UI sounds
 
 The HUD's controls and surfaces sound through one place each, and the page only names a sound
@@ -1190,7 +1219,7 @@ draws the picker and names a token and a recipient (`features/gifting`); the she
 confirm them in its own overlay, draws the transfer and signs (`apps/bevy-explorer/src/play/shell/gift`, [ADR](../../../../docs/adr/2026-11-16-play-shell-signs-gifts.md)).
 Expectations:
 
-- **Where it shows:** the profile card of chat names, nametags and the friend row (after View Profile), the
+- **Where it shows:** the profile card of chat names, nametags and the friend row (after Hush or Hear), the
   community card's member menu (after Call; greyed for a blocked member, either way), and another player's
   passport options (before Block). Not in the voice-stream panel's menu, not on your own card, not for a guest sender. A guest recipient is offered it, as in unity-explorer.
   Whether the session may gift is asked as each of those surfaces opens, as Donate's host is asked (`useGiftingAvailable`); nothing is cached.

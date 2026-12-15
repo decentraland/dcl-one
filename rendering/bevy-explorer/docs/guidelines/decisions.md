@@ -865,6 +865,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   restart on either side. A listener refused at the handshake backs off from 10 s to one attempt a
   minute; one accepted and then refused on an update retries every 10 s, since the acceptance
   resets the backoff.
+- **A landing on a spawn point faces its `cameraTarget`, with two cases kept apart from
+  unity-explorer.** The avatar, level with the ground, and the camera turn to the target, which is
+  relative to the scene's base parcel as the spawn position is. A `--bounds` landing that gives
+  the spawn point way drops its target, where unity-explorer keeps the target of a landing it
+  moves. A target at the landing spot turns nothing, and one straight above or below it turns only
+  the camera, where unity-explorer looks north. A reload hold keeps the facing.
 - **Teleports and emotes are paced.** The client lets out 10 a second with a burst of 8, half of
   what both servers allow for them, and keeps only the latest teleport and the latest emote command
   while that is spent. Overrunning the servers' budget ends the session for good, and a scene that
@@ -1248,8 +1254,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   sent.
 - **The slow-transfer link opens `/shop`'s Activity page.** unity-explorer links the Marketplace's
   activity; here the Shop's Activity page is that page.
+- **The menus on another player share one surface and head.** The profile card, the community
+  member menu and the passport's options draw unity-explorer's user menu
+  (`d9096c099187f170538490b1c661c16486bfd453`): 250px wide with no rim (the member menu keeps
+  its 1px rim, as there), the head (the 60px picture, the name, the wallet, the friendship
+  button), and the card's rows in its order: Mention, View Profile, Chat, Call, Hush or Hear,
+  Gift, Jump to Location, Invite to Community, then Report and Block past a separator. The
+  differences:
+  - unity-explorer blends in linear light, so its translucent whites are restated for the
+    browser: its white 5% separator is white 20% here, its white 30% tag and wallet white 50%
+    and its white 10% copy icons white 30%.
+  - The friendship button is the shared `FriendCTA`: a 2px ring that turns the primary colour
+    under the pointer and a 700 label, where unity-explorer draws 1px, pure red and 600.
+  - A copied name or wallet says so in its own line; unity-explorer shows a notice over the
+    menu.
+  - The list Invite to Community opens keeps the default menu surface.
+  - The head shows no DCL Foundation mark: the card's data does not say whose wallet is official.
+  - Which rows each list's menu offers is unchanged (a request's: View Profile, Block, Report;
+    a blocked user's: View Profile), and so is where the menu opens.
 - **Where Gift is offered.** The profile card of chat names, nametags and the friend row (after
-  View Profile), the community member menu (after Call; greyed for a blocked member either way),
+  Hush or Hear), the community member menu (after Call; greyed for a blocked member either way),
   and another player's passport options (before Block; the picker replaces the passport). The
   voice-stream panel's menu has none, as in unity-explorer. As there, a guest recipient is offered
   Gift too. A picker error is a toast and the
@@ -1566,8 +1590,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   closes when its header button is clicked, whatever the jump finds, and stays open after the same
   entry of its options menu; here both close it once the friend's parcel or World is
   known, as a photo's teleport does. A friend found nowhere leaves it open, and
-  nothing is shown, as there. The profile card offers the jump after View Profile, since its rows
-  already follow a different order from unity-explorer's user menu.
+  nothing is shown, as there. The profile card offers the jump after Gift, where
+  unity-explorer's user menu has it.
 - **The passport offers no Call to a blocked user.** unity-explorer's passport shows Call
   whatever the block state; here Call follows Chat, hidden for a user you blocked and for one who
   blocked you.
@@ -1599,6 +1623,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
+- **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
+  keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
+  its 3D textures on a plane under one point light, floats and turns in the idle loop while
+  unlocked, rests while locked (and with reduced motion), and holds a spinner while its textures
+  load, a tiered badge's until its tiers arrive. It is a WebGL2 canvas in the HUD, not an engine
+  render as the passport's avatar is: one lit plane needs no scene, camera or cut-out of the
+  engine's, and the hero stays a plain part of the page on every host. The cost is the desktop
+  app, whose HUD browser runs with the GPU off and so always shows the flat picture. Three things
+  differ. unity-explorer's preview takes
+  its ambient light and reflections from the world it renders in; here they are a fixed soft
+  gradient, so a metallic badge can read brighter or darker. A locked badge there is its image at
+  20% alpha; here it keeps the passport's locked style (grayscale, dimmed), so the hero matches the
+  grid's locked cards. The colour is written straight out, with no tonemapping or other
+  post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
+  the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
 - **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
   an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
   its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
@@ -1942,9 +1981,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own velocity choice). Remote avatars get this exit only when the animation reaches them
   before the emote's stop. The sender ends a
   looping emote with an explicit stop over Pulse within a frame or two, which the receiver
-  applies at once, while the receiver holds a scene animation about one packet interval so it
-  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
-  the transition of the clip the avatar already holds.
+  applies at once, while the receiver holds a scene animation back so it lands with the
+  interpolated body: where the Pulse server carries the animation it plays at its server time, the
+  playback delay behind, and otherwise about one packet interval after it arrives. When the stop
+  arrives first, the remote
+  emote fades out over the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

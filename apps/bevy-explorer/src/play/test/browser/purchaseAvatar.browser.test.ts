@@ -4,6 +4,8 @@
 // A drag there turns the avatar and the wheel zooms it, passed to the app from the dialog; until then a hint says so, and a
 // drag that starts on it turns the avatar too. STOP and the hint are painted above the cut: their pills alone, with the
 // page (here; the engine's avatar in-world) showing around them, at any HUD scale.
+// In the same dialog, the message steps: two buttons share their row equally, and an illustration sits where the design
+// places it.
 // jsdom has no layout or hit-testing, so this drives Chrome or Chromium.
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -489,5 +491,50 @@ describe("the purchase dialog with its payment options", () => {
     expect(long.panel).toBe(504);
     expect(long.price).toBe(false);
     expect(long.balance).toBe(false);
+  });
+});
+
+describe("the purchase dialog's message steps", () => {
+  /** Shows a step and waits for its title. */
+  const step = async (view: object, title: string) => {
+    await evaluate(`window.showStep(${JSON.stringify(view)})`);
+    await until(`document.querySelector('[role=dialog] h2')?.textContent === ${JSON.stringify(title)}`);
+  };
+
+  it("gives Confirm in your wallet's CANCEL and its loading button equal halves of the row, as any two buttons", async () => {
+    await step({ step: "wallet", close: "Cancel" }, "Confirm in your wallet");
+    const at = await evaluate<{ cancel: number; waiting: number; row: number }>(`(() => {
+      const actions = document.querySelector('[role=dialog] [data-dialog-actions]');
+      const w = (el) => el.getBoundingClientRect().width;
+      return {
+        cancel: w([...actions.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')),
+        waiting: w(actions.querySelector('[role=status]')),
+        row: w(actions),
+      };
+    })()`);
+    expect(at.row).toBe(472);
+    expect(at.cancel).toBe(224);
+    expect(at.waiting).toBe(224);
+  });
+
+  it("draws Purchase in progress's and Sign in to buy's illustrations in the 60px slot above the title, where the design places them", async () => {
+    const illustration = () =>
+      evaluate<{ loaded: boolean; slot: [number, number]; at: [number, number, number, number] }>(`(() => {
+        const img = document.querySelector('[role=dialog] [aria-hidden=true] > img');
+        const s = img.parentElement.getBoundingClientRect();
+        const r = img.getBoundingClientRect();
+        return { loaded: img.complete && img.naturalWidth > 0, slot: [s.width, s.height], at: [r.x - s.x, r.y - s.y, r.width, r.height] };
+      })()`);
+    for (const [view, title, at] of [
+      [{ step: "pending" }, "Purchase in progress", [0, 0, 60, 60]],
+      [{ step: "signIn" }, "Sign in to buy", [1, 0, 59, 61]],
+    ] as const) {
+      await step(view, title);
+      await until("document.querySelector('[role=dialog] [aria-hidden=true] > img')?.complete");
+      const drawn = await illustration();
+      expect(drawn.loaded).toBe(true);
+      expect(drawn.slot).toEqual([60, 60]);
+      expect(drawn.at).toEqual(at);
+    }
   });
 });

@@ -13,11 +13,14 @@
 //!   * the parcel grid ([`PulseParcelGrid`]) — the server's `ParcelEncoder` config, which maps a
 //!     `parcel_index` + in-parcel local position back to world coordinates.
 //!
-//! The animation rider that today rides on LiveKit `Movement` packets has no Pulse equivalent, so
-//! the synthesized `Movement` carries `scene_driven_animation = None`; the real rider keeps
-//! arriving over LiveKit and converges on the same wallet `Address`.
+//! A subject's scene-driven animation rides its Pulse state. The synthesized `Movement` carries it as
+//! `scene_driven_animation`, only on the update that changed it. A delta lists every change since
+//! its baseline with the server tick and pose of each, and each becomes a movement of its own, so
+//! a clip lands at the time and place it was played at. Clips and sounds are scene files, named on
+//! the wire by a key in place of their hashes: an index this client registers on the way up
+//! ([`SceneContentIndices`]), an id the server names on the way down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -175,6 +178,9 @@ pub enum PulseEvent {
     Connected {
         success: bool,
         error: Option<String>,
+        /// The capabilities the server states (`HandshakeResponse.protocol_features`): 0 from a
+        /// server that states none.
+        features: u32,
     },
     /// Reconstructed full movement state for a subject, ready to push through the rfc4 pipeline.
     /// `teleport` marks a discontinuous reposition, not travel — a `TeleportPerformed`, a replay,
@@ -255,6 +261,9 @@ pub enum PulseSampleKind {
     /// A held delta applied once a full state or a resync reply supplied its baseline: its tick
     /// is older than its arrival.
     Replay,
+    /// The state of a scene-animation change a delta lists: stamped when the change was made,
+    /// before the message that brought it, which is that delta or the key its clip waited for.
+    Change,
 }
 
 /// How and when a Pulse movement state came in, for the receiver's playback clock. Kept beside
@@ -303,7 +312,119 @@ pub struct PulseCtx<'a> {
     pub grid: &'a PulseParcelGrid,
     pub last_state: &'a mut Option<pulse::PlayerState>,
     pub local_emote: &'a mut Option<LocalEmote>,
+    /// The scene files this connection has registered, for an input to name by index.
+    pub(crate) scene_content: &'a mut SceneContentIndices,
     pub now: f64,
+}
+
+/// The handshake's `protocol_features` bit that asks the server for the scene-driven animation of
+/// the subjects this client observes (dcl-one `FEATURE_SCENE_ANIMATION`).
+pub(crate) const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
+
+/// The scene files, clips and sounds, this connection has registered with the server
+/// (`SceneContentRegistration`), so that an input names each by an index in place of its hashes.
+///
+/// An index is used once: each new file takes the next one. The server holds the latest
+/// [`Self::CAPACITY`] of a connection, so a file whose index is about to fall behind that is
+/// registered again under a new one. The server drops a registration over its budget (dcl-one
+/// `hardening.rs`: 20 a second, 64 held), and the inputs that name its index would then keep the
+/// wrong clip for good, so registrations are paced well inside it: a file that finds the bucket
+/// empty is not named on this input, and is registered on a later one.
+///
+/// A pure object: the caller sends what [`Self::take_unsent`] returns, reliably and ahead of the
+/// input that names it, or hands it back to [`Self::forget`].
+pub struct SceneContentIndices {
+    by_file: HashMap<(String, String), u32>,
+    last: u32,
+    unsent: Vec<pulse::SceneContentRegistration>,
+    budget: common::token_bucket::TokenBucket,
+}
+
+impl Default for SceneContentIndices {
+    fn default() -> Self {
+        Self {
+            by_file: HashMap::new(),
+            last: 0,
+            unsent: Vec::new(),
+            budget: common::token_bucket::TokenBucket::new(
+                Self::REGISTRATIONS_PER_SECOND,
+                Self::REGISTRATION_BURST,
+            ),
+        }
+    }
+}
+
+impl SceneContentIndices {
+    pub(crate) const CAPACITY: u32 = 256;
+    /// An index this close to retiring is not named any more: the registrations one input makes
+    /// (a clip and its sounds) must not retire an index the same input names.
+    const RETIRING: u32 = 16;
+    /// The longest hash the server accepts in a registration (dcl-one
+    /// `MAX_SCENE_CONTENT_HASH_BYTES`); it disconnects the sender of a longer or an empty one.
+    const MAX_HASH_BYTES: usize = 512;
+    const REGISTRATIONS_PER_SECOND: f64 = 10.0;
+    const REGISTRATION_BURST: f64 = 16.0;
+
+    /// Whether the server accepts a registration of this file at all.
+    pub(crate) fn can_register(scene_hash: &str, content_hash: &str) -> bool {
+        let ok = |hash: &str| !hash.is_empty() && hash.len() <= Self::MAX_HASH_BYTES;
+        ok(scene_hash) && ok(content_hash)
+    }
+
+    /// The index of a scene's file, registering the file at `now` if the server does not hold
+    /// it. `None` for a file that cannot be named on this input: one the server would refuse, or
+    /// a new one while the registration budget is spent.
+    pub(crate) fn index_of(
+        &mut self,
+        scene_hash: &str,
+        content_hash: &str,
+        now: f64,
+    ) -> Option<u32> {
+        if !Self::can_register(scene_hash, content_hash) {
+            return None;
+        }
+        let file = (scene_hash.to_owned(), content_hash.to_owned());
+        let held = self
+            .by_file
+            .get(&file)
+            .copied()
+            .filter(|index| self.last - index < Self::CAPACITY);
+        if let Some(index) =
+            held.filter(|index| self.last - index < Self::CAPACITY - Self::RETIRING)
+        {
+            return Some(index);
+        }
+        if !self.budget.try_spend(now) {
+            // An index that is about to retire is still held.
+            return held;
+        }
+        self.last += 1;
+        let last = self.last;
+        if self.by_file.len() >= 2 * Self::CAPACITY as usize {
+            self.by_file
+                .retain(|_, index| last - *index < Self::CAPACITY);
+        }
+        self.unsent.push(pulse::SceneContentRegistration {
+            index: last,
+            scene_hash: file.0.clone(),
+            content_hash: file.1.clone(),
+        });
+        self.by_file.insert(file, last);
+        Some(last)
+    }
+
+    /// The registrations made since the last call, in order.
+    pub fn take_unsent(&mut self) -> Vec<pulse::SceneContentRegistration> {
+        std::mem::take(&mut self.unsent)
+    }
+
+    /// Registrations that were not sent: their files are registered afresh when next named.
+    pub(crate) fn forget(&mut self, unsent: Vec<pulse::SceneContentRegistration>) {
+        for registration in unsent {
+            self.by_file
+                .remove(&(registration.scene_hash, registration.content_hash));
+        }
+    }
 }
 
 /// Per-subject baseline. Pulse sends field-masked deltas against the last sequence we acked, so we
@@ -324,6 +445,12 @@ struct Subject {
     /// Raw server tick of the state in `baseline`, so a replay can stamp it honestly.
     last_tick: u32,
     baseline: SubjectState,
+    /// The clip a scene plays on the subject, as the server last stated it: the clip fields of a
+    /// `SceneAnimation`, without its seek, sounds or counts. `None` while no clip plays.
+    animation: Option<pulse::SceneAnimation>,
+    /// What the updates taken in since the last emitted movement changed in the animation, oldest
+    /// first, for the movements emitted next to carry.
+    animation_news: Vec<AnimationNews>,
     emote: EmoteTrack,
     /// One missing link per live subject. Prefer the closest future baseline, then the newest
     /// update for that baseline, so later gaps cannot displace the first one we can bridge.
@@ -367,8 +494,35 @@ struct ResyncRetry {
 impl Subject {
     fn apply_delta(&mut self, delta: &pulse::PlayerStateDeltaTier0) {
         self.baseline.apply_delta(delta);
+        for change in &delta.scene_animation_changes {
+            let Some(animation) = &change.animation else {
+                continue;
+            };
+            let rider = apply_animation_delta(&mut self.animation, animation);
+            self.animation_news.push(AnimationNews {
+                tick: delta
+                    .server_tick
+                    .wrapping_sub(change.age_ms.min(MAX_CHANGE_AGE_MS)),
+                pose: ChangePose::of(change, &self.baseline),
+                rider,
+            });
+        }
         self.last_seq = delta.new_seq;
         self.last_tick = delta.server_tick;
+    }
+
+    /// Take in the animation of a full state; it is news only when the clip differs. A full state's
+    /// seek and sounds are never news: one the deltas have not brought is already late.
+    fn apply_full_animation(&mut self, full: Option<&pulse::SceneAnimation>, tick: u32) {
+        let clip = full.map(clip_of);
+        if clip != self.animation {
+            self.animation = clip;
+            self.animation_news.push(AnimationNews {
+                tick,
+                pose: None,
+                rider: NewsRider::clip(self.animation.clone()),
+            });
+        }
     }
 
     /// A full state or delta may supply the missing baseline. Take in the held update before
@@ -383,6 +537,13 @@ impl Subject {
         }
         if delta.baseline_seq != self.last_seq {
             return false;
+        }
+        // A change that came with the state before the held delta is no longer the newest
+        // state's: it keeps that state's pose. After a delta it goes out as a movement of its
+        // own; after a full state, which emits one movement, it rides that one.
+        let here = ChangePose::of_state(&self.baseline);
+        for news in &mut self.animation_news {
+            news.pose.get_or_insert(here);
         }
         self.apply_delta(&delta);
         true
@@ -544,6 +705,185 @@ impl SubjectState {
     }
 }
 
+/// Two animation updates as one rider: the later clip, with both updates' sounds and the later
+/// seek, or the earlier one when the later has none and plays the same clip.
+fn merge_riders(
+    held: rfc4::SceneDrivenAnimation,
+    mut news: rfc4::SceneDrivenAnimation,
+) -> rfc4::SceneDrivenAnimation {
+    if held.scene_hash == news.scene_hash && held.content_hash == news.content_hash {
+        news.playback_time = news.playback_time.or(held.playback_time);
+    }
+    let mut sounds = held.sound_content_hashes;
+    sounds.append(&mut news.sound_content_hashes);
+    news.sound_content_hashes = sounds;
+    news
+}
+
+/// The oldest an animation change is taken to be, so that no age can step a tick past the
+/// rollover of the server's clock.
+const MAX_CHANGE_AGE_MS: u32 = 60_000;
+
+/// The most scene file keys held in the order the server sent them (dcl-one
+/// `MAX_SCENE_CONTENT_TOLD`): the server sends an older one again before a state names it.
+const MAX_SCENE_CONTENT_TOLD: usize = 1024;
+
+/// The most animation changes one subject holds while the key of a scene file is on its way.
+const MAX_HELD_ANIMATION_NEWS: usize = 32;
+
+/// One change of a subject's animation, waiting for the movement that carries it.
+#[derive(Debug, Clone)]
+struct AnimationNews {
+    /// Raw server tick the subject made the change at.
+    tick: u32,
+    /// Where the subject was then, when that is not the state the update led to.
+    pose: Option<ChangePose>,
+    rider: NewsRider,
+}
+
+/// What one change leaves a subject playing, as the server states it: scene files by id.
+#[derive(Debug, Clone)]
+struct NewsRider {
+    /// The whole clip after the change; `None` when no clip plays.
+    clip: Option<pulse::SceneAnimation>,
+    /// A seek and sounds the change brought.
+    seek: Option<f32>,
+    sounds: Vec<u32>,
+}
+
+impl NewsRider {
+    fn clip(clip: Option<pulse::SceneAnimation>) -> Self {
+        Self {
+            clip,
+            seek: None,
+            sounds: Vec::new(),
+        }
+    }
+
+    /// The rfc4 rider, with the hashes of the files it names: an empty `scene_hash` when no clip
+    /// plays. `None` while the server's key for one of the files has not arrived.
+    fn resolve(
+        &self,
+        content: &HashMap<u32, (String, String)>,
+    ) -> Option<rfc4::SceneDrivenAnimation> {
+        let Some(clip) = &self.clip else {
+            return Some(rfc4::SceneDrivenAnimation {
+                scene_hash: Some(String::new()),
+                ..Default::default()
+            });
+        };
+        let (scene_hash, content_hash) = content.get(&clip.clip?)?;
+        let sounds = self
+            .sounds
+            .iter()
+            .map(|id| content.get(id).map(|(_, sound)| sound.clone()))
+            .collect::<Option<Vec<_>>>()?;
+        let flags = clip.flags.unwrap_or(0);
+        Some(rfc4::SceneDrivenAnimation {
+            scene_hash: Some(scene_hash.clone()),
+            content_hash: Some(content_hash.clone()),
+            speed: clip.speed_dequantized(),
+            transition_seconds: clip.transition_seconds_dequantized(),
+            r#loop: Some(flags & pulse::SceneAnimationFlags::SafLoop as u32 != 0),
+            idle: Some(flags & pulse::SceneAnimationFlags::SafIdle as u32 != 0),
+            tilt_pitch: clip.tilt_pitch_dequantized(),
+            tilt_roll: clip.tilt_roll_dequantized(),
+            playback_time: self.seek,
+            sound_content_hashes: sounds,
+            ..Default::default()
+        })
+    }
+}
+
+/// The pose a `SceneAnimationChange` carries, in the baseline's units.
+#[derive(Debug, Clone, Copy)]
+struct ChangePose {
+    parcel_index: i32,
+    position: Vec3,
+    velocity: Vec3,
+    rotation_y: f32,
+}
+
+impl ChangePose {
+    /// The pose of a state itself.
+    fn of_state(state: &SubjectState) -> Self {
+        Self {
+            parcel_index: state.parcel_index,
+            position: state.position,
+            velocity: state.velocity,
+            rotation_y: state.rotation_y,
+        }
+    }
+
+    /// `None` for a change that carries no position: its pose is the delta's. A field the change
+    /// leaves out reads as `state`'s.
+    fn of(change: &pulse::SceneAnimationChange, state: &SubjectState) -> Option<Self> {
+        change.position_x?;
+        Some(Self {
+            parcel_index: change.parcel_index.unwrap_or(state.parcel_index),
+            position: Vec3::new(
+                change.position_x_dequantized().unwrap_or(state.position.x),
+                change.position_y_dequantized().unwrap_or(state.position.y),
+                change.position_z_dequantized().unwrap_or(state.position.z),
+            ),
+            velocity: Vec3::new(
+                change.velocity_x_dequantized().unwrap_or(state.velocity.x),
+                change.velocity_y_dequantized().unwrap_or(state.velocity.y),
+                change.velocity_z_dequantized().unwrap_or(state.velocity.z),
+            ),
+            rotation_y: change.rotation_y_dequantized().unwrap_or(state.rotation_y),
+        })
+    }
+}
+
+/// The clip fields of a `SceneAnimation`: what a subject plays, without a seek, sounds or counts.
+fn clip_of(animation: &pulse::SceneAnimation) -> pulse::SceneAnimation {
+    pulse::SceneAnimation {
+        playback_time: None,
+        seek_count: None,
+        sounds: Vec::new(),
+        sound_count: None,
+        ..animation.clone()
+    }
+}
+
+/// Overlay a delta's animation onto the held clip (`clip` 0 ends it) and return the whole clip
+/// with the delta's seek and sounds, which a delta carries only when they are new.
+fn apply_animation_delta(
+    clip: &mut Option<pulse::SceneAnimation>,
+    change: &pulse::SceneAnimation,
+) -> NewsRider {
+    if change.clip == Some(0) {
+        *clip = None;
+        return NewsRider::clip(None);
+    }
+    let held = clip.get_or_insert_with(Default::default);
+    macro_rules! overlay {
+        ($($field:ident),*) => {$(
+            if change.$field.is_some() {
+                held.$field = change.$field;
+            }
+        )*};
+    }
+    overlay!(
+        clip,
+        speed,
+        transition_seconds,
+        flags,
+        tilt_pitch,
+        tilt_roll
+    );
+    NewsRider {
+        clip: Some(held.clone()),
+        seek: change.seek_count.and(change.playback_time),
+        sounds: if change.sound_count.is_some() {
+            change.sounds.clone()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
 /// The message a full state came in. It decides what the state may replace, and what it announces.
 enum FullKind {
     /// A `PlayerStateFull`. Replaces a state of a lower sequence.
@@ -586,6 +926,14 @@ pub struct PulseDecoder {
     /// add to it (a multiple of 2^32) to keep the emitted timestamps monotonic across rollovers.
     newest_tick: Option<u32>,
     tick_epoch_ms: u64,
+    /// The scene and content hash of each scene file the server has named by id
+    /// (`SceneContentKey`). An id names one file for the whole connection.
+    scene_content: HashMap<u32, (String, String)>,
+    /// The latest [`MAX_SCENE_CONTENT_TOLD`] ids of `scene_content`, in the order the server
+    /// named them: the ones it counts this client as holding.
+    scene_content_told: VecDeque<u32>,
+    /// Ids older than those, held only while a subject plays or waits for their file.
+    scene_content_kept: Vec<u32>,
     /// Bumped by [`Self::reset`], which every new connection follows; the session keeps this
     /// decoder across them all, so a server change is a new connection too.
     clock_epoch: u32,
@@ -604,6 +952,9 @@ impl PulseDecoder {
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
+            scene_content: HashMap::new(),
+            scene_content_told: VecDeque::new(),
+            scene_content_kept: Vec::new(),
             clock_epoch: 0,
         }
     }
@@ -644,6 +995,7 @@ impl PulseDecoder {
             Message::Handshake(h) => vec![PulseEvent::Connected {
                 success: h.success,
                 error: h.error,
+                features: h.protocol_features,
             }],
             Message::PlayerJoined(j) => self.on_joined(j),
             Message::PlayerLeft(l) => self.on_left(l.subject_id),
@@ -674,6 +1026,7 @@ impl PulseDecoder {
             Message::EmoteStopped(e) => self.on_emote_stopped(e),
             Message::PlayerStateDelta(d) => self.on_delta(d),
             Message::PlayerProfileVersionAnnounced(p) => self.on_profile(p.subject_id, p.version),
+            Message::SceneContentKey(key) => self.on_scene_content_key(key),
             // The server's v4 handshake, batched deltas and application relay are not on this
             // client's wire yet; they are ignored rather than failing the stream.
             Message::PlayerStateDeltaBatch(_)
@@ -718,7 +1071,23 @@ impl PulseDecoder {
         };
 
         let baseline = SubjectState::from_player_state(&state);
-        let movement = self.to_movement(&baseline);
+        let animation = state.scene_animation.as_ref().map(clip_of);
+        let mut movement = self.to_movement(&baseline);
+        // Stated whole, a clear included: the avatar may be one a room kept, still playing the
+        // clip of the wallet's previous subject.
+        let rider = NewsRider::clip(animation.clone());
+        movement.scene_driven_animation = rider.resolve(&self.scene_content);
+        // The key of the clip goes ahead of the state that names it; one that has not arrived
+        // leaves the clip waiting for it.
+        let animation_news = if movement.scene_driven_animation.is_none() {
+            vec![AnimationNews {
+                tick: full.server_tick,
+                pose: Some(ChangePose::of_state(&baseline)),
+                rider,
+            }]
+        } else {
+            Vec::new()
+        };
         let joined_at = self.tick_secs(full.server_tick);
         let realm: Arc<str> = Arc::from(joined.realm.as_str());
         // A newcomer in another realm: the wallet leaves the replaced subject's, and its emote
@@ -739,6 +1108,8 @@ impl PulseDecoder {
                 last_seq: full.sequence,
                 last_tick: full.server_tick,
                 baseline,
+                animation,
+                animation_news,
                 emote: EmoteTrack::default(),
                 pending_delta: None,
                 latest_pending_seq: full.sequence,
@@ -836,6 +1207,7 @@ impl PulseDecoder {
         }
 
         subject.baseline = SubjectState::from_player_state(&state);
+        subject.apply_full_animation(state.scene_animation.as_ref(), server_tick);
         subject.last_seq = sequence;
         subject.last_tick = server_tick;
         subject.heard_at = self.received_at;
@@ -856,7 +1228,7 @@ impl PulseDecoder {
         if subject.last_seq > previous_seq {
             self.pending_resync.remove(&subject_id);
         }
-        let movement = self.to_movement_for(subject_id);
+        let movement = self.movement_for(subject_id);
         // A teleport stays one when a held delta lands on it: the discontinuity matters more
         // than the age of the delta's tick.
         let sample_kind = match (teleport, replayed) {
@@ -995,15 +1367,17 @@ impl PulseDecoder {
         let seq = subject.last_seq;
         let address = subject.wallet;
         let realm = subject.realm.clone();
-        let movement = self.to_movement_for(delta.subject_id);
-        let mut events = vec![PulseEvent::Movement {
+        let (mut events, rider) = self.take_animation_news(delta.subject_id, true);
+        let mut movement = self.movement_for(delta.subject_id);
+        movement.scene_driven_animation = rider;
+        events.push(PulseEvent::Movement {
             address,
             movement: Box::new(movement),
             realm,
             teleport: false,
             timestamp: self.tick_secs(tick),
             receipt: self.receipt(sample_kind, seq, self.received_at),
-        }];
+        });
         events.extend(self.resync_buffered_delta(delta.subject_id));
         events
     }
@@ -1180,6 +1554,9 @@ impl PulseDecoder {
     pub fn reset(&mut self) -> Vec<Address> {
         self.subjects.clear();
         self.pending_resync.clear();
+        self.scene_content.clear();
+        self.scene_content_told.clear();
+        self.scene_content_kept.clear();
         self.clock_epoch = self.clock_epoch.wrapping_add(1);
         let mut wallets: Vec<Address> = self.wallets.drain().map(|(wallet, _)| wallet).collect();
         wallets.sort_unstable();
@@ -1213,7 +1590,9 @@ impl PulseDecoder {
             let realm = subject.realm.clone();
             let last_tick = subject.last_tick;
             let seq = subject.last_seq;
-            let movement = self.to_movement(&subject.baseline);
+            let mut movement = self.to_movement(&subject.baseline);
+            movement.scene_driven_animation =
+                NewsRider::clip(subject.animation.clone()).resolve(&self.scene_content);
             events.push(self.joined_event(id, &movement));
             events.push(PulseEvent::Movement {
                 address,
@@ -1244,9 +1623,164 @@ impl PulseDecoder {
         }
     }
 
-    /// Convenience: convert an already-stored subject baseline.
-    fn to_movement_for(&self, subject_id: u32) -> rfc4::Movement {
-        self.to_movement(&self.subjects[&subject_id].baseline)
+    /// The animation news of a subject that can go out: the changes, oldest first, whose scene
+    /// files the server has named. Those after the last of them that still wait for a key stay,
+    /// each given the pose it was made at, to go out as movements of their own once the key
+    /// arrives ([`Self::on_scene_content_key`]).
+    ///
+    /// With `own_movements`, a change made before the subject reached its stored baseline becomes
+    /// a movement: the baseline at the pose and the server tick of the change, carrying it. The
+    /// changes made with the baseline itself are returned as one rider, for its movement.
+    fn take_animation_news(
+        &mut self,
+        subject_id: u32,
+        own_movements: bool,
+    ) -> (Vec<PulseEvent>, Option<rfc4::SceneDrivenAnimation>) {
+        let Some(subject) = self.subjects.get_mut(&subject_id) else {
+            return Default::default();
+        };
+        let news = std::mem::take(&mut subject.animation_news);
+        let riders: Vec<_> = news
+            .iter()
+            .map(|one| one.rider.resolve(&self.scene_content))
+            .collect();
+        // A change states the whole clip, so one that can go out supersedes those before it that
+        // still wait for a key.
+        let last_ready = riders.iter().rposition(Option::is_some);
+        let mut ready = Vec::new();
+        for (at, (one, rider)) in news.into_iter().zip(riders).enumerate() {
+            match rider {
+                Some(rider) => ready.push((one.tick, one.pose, rider)),
+                None if last_ready.is_some_and(|last| at < last) => {}
+                None => subject.animation_news.push(one),
+            }
+        }
+        // A key that never comes must not hold every later change: the oldest give way.
+        let excess = subject
+            .animation_news
+            .len()
+            .saturating_sub(MAX_HELD_ANIMATION_NEWS);
+        subject.animation_news.drain(..excess);
+        let here = ChangePose::of_state(&subject.baseline);
+        for held in &mut subject.animation_news {
+            held.pose.get_or_insert(here);
+        }
+        let (address, realm) = (subject.wallet, subject.realm.clone());
+        let seq = subject.last_seq;
+        let baseline = subject.baseline.clone();
+
+        let posed = if own_movements {
+            ready
+                .iter()
+                .rposition(|(_, pose, _)| pose.is_some())
+                .map_or(0, |last| last + 1)
+        } else {
+            0
+        };
+        let rest = ready.split_off(posed);
+        let mut events = Vec::with_capacity(ready.len());
+        // A change without a pose ahead of one with a pose rides the next movement.
+        let mut carried: Option<rfc4::SceneDrivenAnimation> = None;
+        for (tick, pose, rider) in ready {
+            let rider = match carried.take() {
+                Some(held) => merge_riders(held, rider),
+                None => rider,
+            };
+            let Some(pose) = pose else {
+                carried = Some(rider);
+                continue;
+            };
+            let mut movement = self.to_movement(&SubjectState {
+                parcel_index: pose.parcel_index,
+                position: pose.position,
+                velocity: pose.velocity,
+                rotation_y: pose.rotation_y,
+                ..baseline.clone()
+            });
+            movement.scene_driven_animation = Some(rider);
+            events.push(PulseEvent::Movement {
+                address,
+                movement: Box::new(movement),
+                realm: realm.clone(),
+                teleport: false,
+                timestamp: self.tick_secs(tick),
+                receipt: self.receipt(PulseSampleKind::Change, seq, self.received_at),
+            });
+        }
+        let rider = rest
+            .into_iter()
+            .map(|(_, _, rider)| rider)
+            .reduce(merge_riders);
+        (events, rider)
+    }
+
+    /// The server named a scene file: the animation changes that waited for it go out, each as a
+    /// movement at the server tick and pose it was made at. A key with a hash the server registers
+    /// for no sender, empty or too long, is not held.
+    fn on_scene_content_key(&mut self, key: pulse::SceneContentKey) -> Vec<PulseEvent> {
+        if !SceneContentIndices::can_register(&key.scene_hash, &key.content_hash) {
+            return Vec::new();
+        }
+        self.hold_scene_content(key);
+        let mut waiting: Vec<u32> = self
+            .subjects
+            .iter()
+            .filter(|(_, subject)| !subject.animation_news.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        waiting.sort_unstable();
+        let mut events = Vec::new();
+        for subject_id in waiting {
+            events.extend(self.take_animation_news(subject_id, true).0);
+        }
+        events
+    }
+
+    /// Take in a scene file's key. Past [`MAX_SCENE_CONTENT_TOLD`] the oldest gives way, as it
+    /// does on the server, unless a subject still plays or waits for its file: the server sends a
+    /// key again only before a new state that names it.
+    fn hold_scene_content(&mut self, key: pulse::SceneContentKey) {
+        let held = self
+            .scene_content
+            .insert(key.id, (key.scene_hash, key.content_hash));
+        if held.is_some() {
+            self.scene_content_told.retain(|id| *id != key.id);
+            self.scene_content_kept.retain(|id| *id != key.id);
+        }
+        self.scene_content_told.push_back(key.id);
+        if self.scene_content_told.len() <= MAX_SCENE_CONTENT_TOLD {
+            return;
+        }
+        self.scene_content_kept
+            .extend(self.scene_content_told.pop_front());
+        let named: HashSet<u32> = self
+            .subjects
+            .values()
+            .flat_map(|subject| {
+                let news = subject.animation_news.iter().flat_map(|one| {
+                    let clip = one.rider.clip.as_ref().and_then(|clip| clip.clip);
+                    clip.into_iter().chain(one.rider.sounds.iter().copied())
+                });
+                let playing = subject.animation.as_ref().and_then(|clip| clip.clip);
+                playing.into_iter().chain(news)
+            })
+            .collect();
+        let content = &mut self.scene_content;
+        self.scene_content_kept.retain(|id| {
+            let keep = named.contains(id);
+            if !keep {
+                content.remove(id);
+            }
+            keep
+        });
+    }
+
+    /// Convert an already-stored subject baseline, with the animation news taken in since the last
+    /// movement emitted for it.
+    fn movement_for(&mut self, subject_id: u32) -> rfc4::Movement {
+        let mut movement = self.to_movement(&self.subjects[&subject_id].baseline);
+        movement.scene_driven_animation = self.take_animation_news(subject_id, false).1;
+        movement
     }
 
     /// A server tick (absolute milliseconds) as seconds, unwrapped across the `u32` rollover. `f64`
@@ -1275,7 +1809,7 @@ impl PulseDecoder {
 
     /// Reconstruct an `rfc4::Movement` from a subject's float baseline. Position is parcel-decoded
     /// to world; `state_flags` is unpacked into the rfc4 bool fields; the animation rider is left
-    /// empty (it arrives over LiveKit).
+    /// empty for the caller to fill.
     fn to_movement(&self, state: &SubjectState) -> rfc4::Movement {
         let world = self
             .grid
@@ -1354,8 +1888,9 @@ fn signed_angle(deg: f32) -> f32 {
 /// [`PlayerState`] we send. World position is split into `parcel_index` + in-parcel local; the rfc4
 /// bool fields are folded back into `state_flags`; head yaw/pitch and point-at ride only when their
 /// enable flag is set (matching Unity's `WritePlayerState`). Fields with no Pulse equivalent
-/// (`is_jumping`, `is_emoting`, `scene_driven_animation`) are dropped — animation stays on LiveKit.
-/// `None` outside the parcel grid: the server would refuse the input for good.
+/// (`is_jumping`, `is_emoting`) are dropped. The scene-driven animation is left for the caller to
+/// add ([`input_state`]). `None` outside the parcel grid: the server would refuse the input for
+/// good.
 pub fn from_movement(
     movement: &rfc4::Movement,
     grid: &PulseParcelGrid,
@@ -1426,6 +1961,114 @@ pub fn from_movement(
         point_at_z: movement
             .is_pointing_at
             .then(|| P::point_at_z_quantized(movement.point_at_z)),
+        scene_animation: None,
+    })
+}
+
+/// The Pulse input an outgoing movement becomes at `now`, with the scene-driven animation it
+/// carries: its clip and sounds named by the index `scene_content` holds them under, registering
+/// the new ones. `None` outside the parcel grid.
+///
+/// `last_state` is the last input built, which this one replaces there: without its seek and
+/// sounds, which belong to this send alone, and `None` outside the grid, where the stale state is
+/// dropped too. A clip that cannot be named yet (its registration has to wait) must not lend its
+/// speed, loop or seek to the clip the server holds: the input then restates the animation of
+/// `last_state`, and a later input names the new clip.
+pub fn input_state(
+    movement: &rfc4::Movement,
+    grid: &PulseParcelGrid,
+    scene_content: &mut SceneContentIndices,
+    last_state: &mut Option<pulse::PlayerState>,
+    now: f64,
+) -> Option<pulse::PlayerState> {
+    let Some(mut state) = from_movement(movement, grid) else {
+        *last_state = None;
+        return None;
+    };
+    state.scene_animation = movement
+        .scene_driven_animation
+        .as_ref()
+        .and_then(|anim| scene_animation_input(anim, scene_content, now));
+    if state
+        .scene_animation
+        .as_ref()
+        .is_some_and(|anim| anim.clip.is_none())
+    {
+        state.scene_animation = last_state
+            .as_ref()
+            .and_then(|sent| sent.scene_animation.clone());
+    }
+    let mut cached = state.clone();
+    if let Some(anim) = &mut cached.scene_animation {
+        anim.playback_time = None;
+        anim.sounds.clear();
+    }
+    *last_state = Some(cached);
+    Some(state)
+}
+
+/// The Pulse form of an outgoing animation rider at `now`, with its clip and sounds named by the
+/// index they are registered under. `None` for a rider that names no clip, as for no rider, and
+/// for a clip the server would refuse to register: the avatar then plays none for the others.
+///
+/// A clip that cannot be registered yet (see [`SceneContentIndices`]) comes back with no `clip`,
+/// for the caller to send the last animation it sent in its place; a sound that cannot be
+/// registered yet is left out. A seek that is not finite is left out: the server disconnects the
+/// sender of one.
+fn scene_animation_input(
+    anim: &rfc4::SceneDrivenAnimation,
+    indices: &mut SceneContentIndices,
+    now: f64,
+) -> Option<pulse::SceneAnimation> {
+    use pulse::SceneAnimation as A;
+    use pulse::SceneAnimationFlags as Flags;
+
+    /// Most sounds the server accepts on one input (dcl-one `MAX_SCENE_ANIMATION_SOUNDS`).
+    const MAX_SOUNDS: usize = 8;
+
+    let scene = anim.scene_hash.as_deref()?;
+    let content = anim.content_hash.as_deref()?;
+    if !SceneContentIndices::can_register(scene, content) {
+        return None;
+    }
+    let mut flags = Flags::SafNone as u32;
+    if anim.r#loop() {
+        flags |= Flags::SafLoop as u32;
+    }
+    if anim.idle() {
+        flags |= Flags::SafIdle as u32;
+    }
+    // The server reads a field an input leaves out as its default: speed 1, no transition, no
+    // flags, upright.
+    let unless = |code: u32, default: u32| (code != default).then_some(code);
+    Some(A {
+        clip: indices.index_of(scene, content, now),
+        speed: unless(
+            A::speed_quantized(anim.speed.unwrap_or(1.0)),
+            A::speed_quantized(1.0),
+        ),
+        transition_seconds: unless(
+            A::transition_seconds_quantized(anim.transition_seconds.unwrap_or(0.0)),
+            A::transition_seconds_quantized(0.0),
+        ),
+        flags: unless(flags, Flags::SafNone as u32),
+        tilt_pitch: unless(
+            A::tilt_pitch_quantized(anim.tilt_pitch()),
+            A::tilt_pitch_quantized(0.0),
+        ),
+        tilt_roll: unless(
+            A::tilt_roll_quantized(anim.tilt_roll()),
+            A::tilt_roll_quantized(0.0),
+        ),
+        playback_time: anim.playback_time.filter(|seek| seek.is_finite()),
+        seek_count: None,
+        sounds: anim
+            .sound_content_hashes
+            .iter()
+            .take(MAX_SOUNDS)
+            .filter_map(|sound| indices.index_of(scene, sound, now))
+            .collect(),
+        sound_count: None,
     })
 }
 
