@@ -65,6 +65,8 @@
   --blocked-plate: #5e0004; /* a blocked person's button at rest (the community card's member row) */
   --black-50: rgba(0, 0, 0, 0.5);
   --black-90: rgba(0, 0, 0, 0.9); /* the Shop's dialog scrim */
+  --confirmation-scrim: rgba(0, 0, 0, 0.72); /* the confirmation dialog's scrim: black at 90% in linear light, which reads as 69 to 80% in sRGB blending */
+  --confirmation-link: #d5a5e2; /* the confirmation dialog's link (Contact Support) */
   --black-60: var(--dcl-transparencies-black-60); /* the camera-reel options button */
   --black-10: var(--dcl-transparencies-black-10); /* the Shop toast's shadow */
   --black-55: rgba(0, 0, 0, 0.55); /* the minimap's compass badges */
