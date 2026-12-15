@@ -811,7 +811,7 @@ pub(super) async fn creator_profile_name(
 
 pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "friend-first-wear",
         crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(POLL_SECS))
             .with_wake("profile_deployment")

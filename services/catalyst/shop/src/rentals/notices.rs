@@ -328,7 +328,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     );
     let pool = state.pool.clone();
     let base = state.settings.market.marketplace_base_url.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "rental-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::RENTALS)

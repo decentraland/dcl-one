@@ -1,20 +1,50 @@
-# Wake notification jobs after durable changes
+# Dispatch queued notifications in one job
 
 ## Decision
 
-A producer signals when a consumer can make progress. A confirmed LAND
-publication is the first example. A signed transaction can fail, and a raw
-log can disappear during a rewrite. Only the fenced publication makes
-a range eligible. Social owns recipient filtering and cursor advancement.
-The same division applies to marketplace notices, events and delivery queues.
+Each eligible Catalyst server runs one `notification-dispatch` task.
+Modules record work in the transaction that makes it eligible or publish
+a range in a durable index. They register handlers for those inputs.
+The dispatcher runs the handlers when the shared PostgreSQL listener
+receives a topic or the next deadline arrives. No process starts per event.
 
-Keep the existing per-job leases, eligibility checks, checkpoints, retry
-rules and recovery timers. Each participating server shares a PostgreSQL
-listener. It maps a topic to one pending wake per interested job. A wake
-cannot authorize a grant or identify a recipient. On startup and after a
-disconnect, the consumer checks its durable inputs again. A timer also
-covers a missed signal, an old producer and work that becomes due without
-a write. This includes expiry, reminders and retries.
+The 23 former periodic registrations are now handlers. Each has one
+pending signal and at most one pass in flight. A single scheduler polls
+the active passes concurrently and sleeps until the next deadline or
+signal. A blocked provider, panic or retry delay on one route leaves the
+others runnable. On shutdown, dispatch stops accepting work and drains
+active passes within the server's shutdown budget.
+
+## Channels and delivery
+
+| Source | Decision and result |
+| --- | --- |
+| Social inbox | The producer commits the notice and its email decision together. Visible notices are readable immediately. The email handler checks templates, consent and signing before sending. A LAND transfer has no email template. |
+| Community voice | The dispatcher checks the persisted room generation and current room state before sending an ended event to the selected audience through the existing RPC and WebSocket streams. Peer replicas deliver to their own sockets. |
+| Shop availability and Credits purchases | The dispatcher drains separate email queues. Waitlist cancellation, payment reversal and sender eligibility stay specific to each queue. |
+| Moderation, financial alerts and Shop activity | The relevant handler delivers to its configured operator channel under its own retry and ownership rules. |
+
+A single dispatcher can use several durable queues. Keeping the queues
+preserves their transaction boundaries and recipient checks. Direct
+interactive messages, address verification and test sends keep their
+request or socket protocols. Generic inbox entries do not create a new
+WebSocket message type.
+
+## Concurrency and recovery
+
+Use existing lease names for the handlers so an older server and a new
+dispatcher cannot both own the same route. Replicas may have different
+mail credentials or write permissions. One lease over the whole dispatcher
+could put a queue on a server unable to deliver it. Each eligible replica
+therefore competes only for the routes it can run. A takeover checks
+durable inputs even if the previous owner missed a signal. The operator
+console lists the local dispatcher and labels its held leases as `handler`.
+Per-handler metrics keep their original names.
+
+Only a confirmed LAND publication makes a range eligible. Social checks
+the publication again before committing the notices and cursor. A signal
+alone carries no recipient or permission. Recovery deadlines cover older
+producers, lost signals, expiry, reminders and retries.
 
 ## Consequences
 

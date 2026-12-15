@@ -251,14 +251,23 @@ fn samples(
             }
         })
         .collect();
+    let handlers = jobs.delivery_names();
     for lease in held {
         if !matched.contains(&lease.acquisition) {
+            let (state, progress) = if handlers.contains(&lease.name) {
+                ("handler", "lease held by notification-dispatch")
+            } else {
+                (
+                    "unregistered",
+                    "lease sampled without a matching registry entry",
+                )
+            };
             samples.push(JobSample {
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&lease.name, 128),
-                state: "unregistered".into(),
+                state: state.into(),
                 uptime_secs: 0,
-                progress: Some("lease sampled without a matching registry entry".into()),
+                progress: Some(progress.into()),
                 last_error: None,
                 passes: 0,
                 fleet_wide: true,
@@ -597,6 +606,46 @@ mod tests {
         assert_eq!(report.place_rebuild_intent.requested_generation, 1);
         assert_eq!(report.place_rebuild_intent.completed_generation, 0);
         assert!(report.worlds_cleanup.is_none());
+    }
+
+    #[tokio::test]
+    async fn dispatch_reports_one_local_job_and_identifies_its_held_handler_lease() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default());
+        let ran = Arc::new(tokio::sync::Notify::new());
+        let signal = ran.clone();
+        jobs.register_delivery(
+            "test-email",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |_| {
+                signal.notify_one();
+                std::future::ready(Ok(()))
+            },
+        );
+        jobs.start_notification_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), ran.notified())
+            .await
+            .unwrap();
+        publish(&pool, &jobs, Uuid::new_v4(), "replica")
+            .await
+            .unwrap();
+        let report = read(&pool).await.unwrap();
+        let dispatcher = report
+            .jobs
+            .iter()
+            .find(|j| j.job.name == "notification-dispatch")
+            .unwrap();
+        assert!(!dispatcher.job.fleet_wide);
+        let handler = report
+            .jobs
+            .iter()
+            .find(|j| j.job.name == "test-email")
+            .unwrap();
+        assert_eq!(handler.job.state, "handler");
+        assert_eq!(handler.lease_observation, "held");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

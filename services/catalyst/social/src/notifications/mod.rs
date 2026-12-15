@@ -1,7 +1,7 @@
 //! Notifications: the signed-fetch reader/marker surface of
 //! notifications.decentraland.org (`GET /notifications`, `PUT
 //! /notifications/read`, the subscription, email confirmation and opt-out
-//! routes), the bearer-gated broadcast, the producers' ingest (`ingest`), the `email` outbox worker
+//! routes), the bearer-gated broadcast, the producers' ingest (`ingest`), the `email` outbox handler
 //! (`delivery`), the `friend_first_wear` producer (`first_wear`), the
 //! `land_transfer_received` producer over the land_authz index
 //! (`land_transfers`) and the community events' rows (`community`), all
@@ -195,7 +195,8 @@ impl State {
         }
     }
 
-    /// The outbox worker and broadcast retention always; the first-wear producer when enabled.
+    /// Register the inbox email handler even without credentials so that the
+    /// dispatcher can expire stale rows and prune completed deliveries.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
@@ -221,7 +222,7 @@ impl State {
         if configured && can_sign {
             delivery = delivery.with_wake(crate::shared::notifications::wake::DELIVERY);
         }
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "notification-deliveries",
             delivery
                 .with_jitter(Duration::from_secs(5))
@@ -361,6 +362,34 @@ pub fn router(state: SharedState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(state)
+}
+
+#[cfg(test)]
+mod delivery_registration_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {
+        let state = Arc::new(State::new(
+            PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+            Settings::default(),
+            Outbound::for_tests(),
+            None,
+        ));
+        let jobs = Jobs::new();
+        state.spawn_jobs(&jobs);
+        assert!(
+            jobs.delivery_names()
+                .iter()
+                .any(|name| name == "notification-deliveries")
+        );
+        assert!(
+            jobs.report()
+                .iter()
+                .all(|job| job.name != "notification-deliveries")
+        );
+        jobs.shutdown(Duration::from_secs(1)).await;
+    }
 }
 
 #[cfg(test)]

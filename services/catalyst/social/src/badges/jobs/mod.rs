@@ -694,7 +694,7 @@ fn spawn_one(
     for &topic in topics {
         cfg = cfg.with_wake(topic);
     }
-    jobs.spawn_periodic_leased(name, cfg, move |ctx| {
+    let handler = move |ctx: crate::jobs::JobContext| {
         let pass = pass.clone();
         async move {
             let written = run(pass).await?;
@@ -703,5 +703,10 @@ fn spawn_one(
             }
             Ok(())
         }
-    });
+    };
+    if topics.is_empty() {
+        jobs.spawn_periodic_leased(name, cfg, handler);
+    } else {
+        jobs.register_delivery(name, cfg, handler);
+    }
 }

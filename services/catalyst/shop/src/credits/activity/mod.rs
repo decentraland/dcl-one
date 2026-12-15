@@ -355,7 +355,7 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
 pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Settings>) {
     let interval = Duration::from_secs(10);
     let mut next_scan = tokio::time::Instant::now();
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_delivery_with_delay(
         settings.job_name(JOB),
         PeriodicCfg::every(interval)
             .with_wake(alerts::WAKE)

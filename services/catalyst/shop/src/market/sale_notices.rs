@@ -701,7 +701,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
         sales = ix.sales_enabled,
         "item_sold/bid_accepted producer up: it reads the trade_events, nft and sales indexes once published"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "sale-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::TRADES)
