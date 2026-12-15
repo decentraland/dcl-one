@@ -27,6 +27,8 @@ export type SendRecord = {
   fee?: string;
   /** The block it was mined in, as a decimal string: a success always has it. */
   block?: string;
+  /** The purchase's price as its review showed it, MANA wei, as a decimal string: the purchase step's, once it was sent. */
+  price?: string;
   /** When this browser learned how it ended, which can be long after it was sent: every outcome read from the chain has it. */
   settledAt?: number;
 };
@@ -79,6 +81,7 @@ function isRecord(value: unknown): value is SendRecord {
     typeof r.sentAt === "number" &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
     (r.fee === undefined || (typeof r.fee === "string" && DECIMAL.test(r.fee))) &&
+    (r.price === undefined || (typeof r.price === "string" && DECIMAL.test(r.price))) &&
     (r.settledAt === undefined ? r.outcome === undefined || r.outcome === "refused" : typeof r.settledAt === "number") &&
     (r.block === undefined ? r.outcome !== "success" : typeof r.block === "string" && DECIMAL.test(r.block))
   );
@@ -149,6 +152,12 @@ export const unresolved = (record: SendRecord): boolean => record.outcome === un
 
 /** A record of a purchase on `chainId`: nonces are the chain's, so only those count together. */
 export const onChain = (record: SendRecord, chainId: EthereumChainId): boolean => record.purchase.startsWith(`${chainId}:`);
+
+/** Keeps with the record `hash` the price its review showed. Call it holding the account's send lock. */
+export function notePrice(store: RecordStore, account: string, hash: Hex, price: bigint): void {
+  const records = store.read(account);
+  if (records.some((r) => r.hash === hash)) store.write(account, records.map((r) => (r.hash === hash ? { ...r, price: price.toString() } : r)));
+}
 
 /** The newest block a step of `purchase` succeeded in, from any confirmation: what is read next must be there or past it. */
 export function minedFloor(records: readonly SendRecord[], purchase: string): bigint {

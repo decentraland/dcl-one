@@ -177,6 +177,7 @@ describe("the send records", () => {
     ["a success without its block", { ...fresh, outcome: "success", settledAt: now - 1 }],
     ["an outcome without when it was learned", { ...fresh, outcome: "dropped" }],
     ["a block that is no number", { ...fresh, block: "0x1" }],
+    ["a price that is no number", { ...fresh, price: "1.5" }],
     ["nothing", null],
   ])("should not read past an entry with %s: it could be a step on its way", (_name, bad) => {
     expect(() => liveRecords([fresh, bad], now)).toThrow(RecordsUnreadableError);
@@ -225,6 +226,7 @@ describe("the send records", () => {
     ["a success", `{"purchase":"1:legacy:0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:7","step":"approve","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"success","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
     ["a revert", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"reverted","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
     ["a dropped step", `{"purchase":"1:name:juanito","step":"reset","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"dropped","settledAt":1800000012000}`],
+    ["a success with the price its review showed", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"price":"100000000000000000000","outcome":"success","settledAt":1800000012000,"block":"26635278"}`],
     ["a refused step", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"refused"}`],
   ])("should still read a v1 record of %s", (_name, kept) => {
     useStorage(working(new Map([[KEY, `[${kept}]`]])));

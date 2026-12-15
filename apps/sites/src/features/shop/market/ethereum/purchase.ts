@@ -25,8 +25,8 @@ import {
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { balanceAt, callAt, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
 import type { SendLock } from "./lock";
-import { minedFloor, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
-import { droppedRecord, LOST_AFTER_MS, minedRecord, resolveRecords, standingOf } from "./resolve";
+import { minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
+import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
 
@@ -87,6 +87,11 @@ export type PurchaseView = {
   txUrlHash: Hex | null;
   /** `unconfirmed` because the network doesn't know the step: a new review may take its place. */
   replaceable: boolean;
+  /**
+   * This browser can't read or keep the account's purchase history (blocked or full storage, or something in it that
+   * doesn't read), so nothing can be sent from it: the account has to free it up or use another one.
+   */
+  historyBlocked: boolean;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -107,7 +112,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, txUrlHash: null, replaceable: false, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, txUrlHash: null, replaceable: false, historyBlocked: false, mustStayOpen: false, busy: false };
 
 const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
 
@@ -187,7 +192,7 @@ export class EthereumPurchaseStore {
       this.set({ busy: false });
       if (found) return;
     }
-    this.set({ busy: true, funds: "checking", review: null, replaceable: false });
+    this.set({ busy: true, funds: "checking", review: null, replaceable: false, historyBlocked: !this.readable() });
     try {
       const result = await this.makePlan();
       if (result.kind === "plan") {
@@ -208,6 +213,16 @@ export class EthereumPurchaseStore {
       this.set({ busy: false });
     }
   };
+
+  /** Whether the sender will be able to read the account's records. */
+  private readable(): boolean {
+    try {
+      this.deps.records.read(this.deps.account);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   /** Confirms what the review shows, with its fee as the ceiling, and starts sending. */
   confirm = async (): Promise<void> => {
@@ -251,6 +266,12 @@ export class EthereumPurchaseStore {
     }
   }
 
+  /** The price to show: the quote for one in USD, whose cap is what it may take, else what the venue takes. */
+  private priceOf(venue: EthereumVenue): bigint {
+    const amount = venueManaAmount(venue);
+    return isUsdPegged(venue) && this.purchase.kind === "trade" ? (this.purchase.manaQuote ?? amount) : amount;
+  }
+
   /** The head, no older than this purchase's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
@@ -263,16 +284,17 @@ export class EthereumPurchaseStore {
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
     if (!venue) return unknown(0n);
     const needed = venueManaAmount(venue);
-    const spender = venueContract({ venue } as EthereumPurchaseIntent);
+    const spender = venueContract({ venue });
     const block = await this.head().catch(() => null);
     if (block === null) return unknown(needed);
     const mana = ethereumMana(chainId);
+    const { now, sleep } = this.deps;
     const [manaBalance, ethBalance, allowance, terms, state] = await Promise.all([
-      callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "balanceOf", args: [account] }).then((v) => v as bigint).catch(() => null),
-      balanceAt(chainId, account, block).catch(() => null),
-      callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }).then((v) => v as bigint).catch(() => null),
+      onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "balanceOf", args: [account] }), sleep).then((v) => v as bigint).catch(() => null),
+      onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
+      onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
       quoteFeeTerms(chainId).catch(() => null),
-      venueState(venue, chainId, block, this.deps.now()),
+      venueState(venue, chainId, block, now(), sleep),
     ]);
     const noFee = { mana: { needed, balance: manaBalance }, eth: null };
     if (state.kind === "ended") return { kind: "ended", cause: pairedCause(state.cause, venue), funds: noFee };
@@ -286,10 +308,10 @@ export class EthereumPurchaseStore {
     let approveEstimate: bigint | null = null;
     let buyEstimate: bigint;
     try {
-      if (approve) approveEstimate = await estimateGasAt(chainId, { from: account, to: mana, data: (approve.reset ? resetCallData(draft) : approveCallData(draft))! }, block);
-      buyEstimate = approve ? ceilingFor(venue) : await estimateGasAt(chainId, { from: account, to: spender, data: venueCallData(draft) }, block);
+      if (approve) approveEstimate = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: mana, data: (approve.reset ? resetCallData(draft) : approveCallData(draft))! }, block), sleep);
+      buyEstimate = approve ? ceilingFor(venue) : await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: spender, data: venueCallData(draft) }, block), sleep);
     } catch {
-      const again = await venueState(venue, chainId, block, this.deps.now());
+      const again = await venueState(venue, chainId, block, now(), sleep);
       return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : { kind: "unknown", funds: noFee };
     }
     const approveGas = approveEstimate === null ? null : approve?.reset ? maxOf(withMargin(approveEstimate), APPROVE_GAS_CEILING) : withMargin(approveEstimate);
@@ -298,7 +320,7 @@ export class EthereumPurchaseStore {
     const max = ((gas.approve ?? 0n) * approves + gas.buy) * terms.maxFeePerGas;
     const likelyApprove = approveEstimate === null ? 0n : approve?.reset ? approveEstimate + APPROVE_FROM_ZERO_GAS : approveEstimate;
     const likely = (likelyApprove + buyEstimate) * (terms.baseFeePerGas + terms.maxPriorityFeePerGas);
-    const price = isUsdPegged(venue) && this.purchase.kind === "trade" ? (this.purchase.manaQuote ?? needed) : needed;
+    const price = this.priceOf(venue);
     const steps: ShopEthereumStep[] = [...(approve ? ["approve" as const] : []), screenStep(this.purchase, "buy")];
     const review: Review = { spender: spenderLabel(this.purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps };
     return {
@@ -360,8 +382,11 @@ export class EthereumPurchaseStore {
           const moved = await this.replan(intent, plan, step);
           return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
         }
+        if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
         return this.fail("rejected", e instanceof SendRefusedError ? e.cause : null);
       }
+      // So that a reload shows the price that was confirmed, whatever it would be quoted at then.
+      if (step === "buy") void this.locked((records) => notePrice(records, this.deps.account, hash, plan.review.price));
       current.state = "sent";
       current.hash = hash;
       this.set({ busy: false, txUrlHash: hash, send: { kind: "sending", steps: this.screenSteps() } });
@@ -422,7 +447,7 @@ export class EthereumPurchaseStore {
       } else gas = ceiling;
     } catch {
       const block = await this.head().catch(() => null);
-      const state = block === null ? null : await venueState(intent.venue, chainId, block, this.deps.now());
+      const state = block === null ? null : await venueState(intent.venue, chainId, block, this.deps.now(), this.deps.sleep);
       return { kind: "failed", cause: state?.kind === "ended" ? pairedCause(state.cause, intent.venue) : null };
     }
     const { maxFeePerGas: most, maxPriorityFeePerGas: mostTip } = intent.fee;
@@ -505,9 +530,13 @@ export class EthereumPurchaseStore {
    * this one, nothing is written: the chain is read again later.
    */
   private keep(settled: readonly SendRecord[]): Promise<void> {
+    return this.locked((records) => settleRecords(records, this.deps.account, settled));
+  }
+
+  private locked(write: (records: RecordStore) => void): Promise<void> {
     const { account, lock, records } = this.deps;
     return lock(account, async () => {
-      if (!this.ended) settleRecords(records, account, settled);
+      if (!this.ended) write(records);
     }).catch(() => undefined);
   }
 
@@ -540,6 +569,8 @@ export class EthereumPurchaseStore {
     if (open.length === 0 && recent.length === 0) return false;
     const newest = open[open.length - 1];
     const lost = newest !== undefined && (await this.isLost(newest));
+    // A lost step behind another one at a lower nonce can't be replaced until that one is: a new try would be refused.
+    const replaceable = lost && (await nonceFor(chainId, account, all, this.key, now).then((found) => found.kind === "free", () => false));
     if (!mine()) return true;
 
     const last = (step: SendStep) => [...shown].reverse().find((r) => r.step === step);
@@ -557,13 +588,14 @@ export class EthereumPurchaseStore {
     const hash = (buy ?? approve ?? reset)!.hash;
     if (newest) {
       const old = open.every((r) => now - r.sentAt >= UNCONFIRMED_AFTER_MS);
-      this.set({ review: null, txUrlHash: hash, replaceable: lost, send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
-      if (!old) void this.follow(newest.hash, mine, !lost);
+      this.set({ review: null, txUrlHash: hash, replaceable, send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
+      if (!old) void this.follow(newest.hash, mine, !replaceable);
       return true;
     }
     if (buy?.outcome === "success") {
       const venue = venueOf(this.purchase, account, chainId);
-      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, price: venue ? venueManaAmount(venue) : 0n, steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
+      const price = buy.price !== undefined ? BigInt(buy.price) : venue ? this.priceOf(venue) : 0n;
+      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, price, steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
     this.set({ txUrlHash: hash, replaceable: false });

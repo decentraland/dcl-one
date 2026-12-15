@@ -16,6 +16,8 @@ import type { EthereumPurchase } from "./venue";
 
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+const forgetWalletsExcept = vi.hoisted(() => vi.fn());
+vi.mock("./thirdweb", async (original) => ({ ...(await original<typeof import("./thirdweb")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
   useShopWallet: () => ({ session: { kind: "web2", account: wallet.account }, host: wallet.host }),
@@ -39,6 +41,7 @@ describe("useEthereumPurchase", () => {
   afterEach(() => {
     restore();
     resetEthereumPurchasesForTests();
+    forgetWalletsExcept.mockClear();
     capability.on = false;
     wallet.account = `0x${"a1".repeat(20)}`;
     wallet.host = { provider: () => null };
@@ -89,6 +92,18 @@ describe("useEthereumPurchase", () => {
       expect(chain.sent).toHaveLength(2);
       expect(result.current).toMatchObject({ busy: false, mustStayOpen: false });
       expect(result.current.txUrl).toContain(env.records.read(wallet.account).at(-1)!.hash);
+    });
+
+    it("should forget the in-app wallets of every account but the one signed in, also once the page is left", async () => {
+      const { env, switchTo } = paying();
+      const { unmount } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+      expect(forgetWalletsExcept).toHaveBeenLastCalledWith(wallet.account);
+      unmount();
+      const other = `0x${"b2".repeat(20)}`;
+      switchTo(other);
+      expect(forgetWalletsExcept).toHaveBeenLastCalledWith(other);
+      switchTo(null);
+      expect(forgetWalletsExcept).toHaveBeenLastCalledWith(null);
     });
 
     it.each([
