@@ -1305,7 +1305,7 @@ mod tests {
         let (root, shard) = staging_root("unreadable");
         let marker = root.join(SWEEP_MARKER);
         let permissions = shard.metadata().unwrap().permissions();
-        std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o000)).unwrap();
         sweep_tree(&root, "test", Some(CancellationToken::new())).await;
         std::fs::set_permissions(&shard, permissions).unwrap();
         assert!(!marker.exists());
