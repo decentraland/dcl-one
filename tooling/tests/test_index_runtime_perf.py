@@ -39,10 +39,15 @@ def output(kind, rows):
 
 class IndexRuntimePerfTests(unittest.TestCase):
     def test_preflight_rejects_missing_benchmarks_and_changed_measurement_code(self):
-        index = """struct ScratchDb {}
+        index = """fn test_portal() {\n}\nstruct ScratchDb {}
 fn state_over() {
     count_requests();
 }
+fn topic_addr() {}
+fn log_at() {
+    encode_dense();
+}
+const ALICE: &str = "alice";
 mod supervisor {
     async fn published(pool: &Pool) {
     }
@@ -72,6 +77,8 @@ async fn measure_committee() {
 """
         for old_index, old_replay, problem in [
                 (index.replace("benchmark_shared_idle_heads", "other"), replay, "lacks"),
+                (index.replace("encode_dense", "changed"), replay, "loopback RPC"),
+                (index.replace("alice", "other"), replay, "loopback RPC"),
                 (index.replace("count_requests", "ignore_requests"), replay, "loopback RPC"),
                 (index.replace("worker_threads = 2", "worker_threads = 4"), replay, "supervisor"),
                 (index.replace("multi_thread", "current_thread"), replay, "supervisor"),
@@ -89,6 +96,11 @@ async fn measure_committee() {
         with patch("subprocess.check_output", side_effect=[index.split("start_timer")[0], replay]):
             with self.assertRaisesRegex(ValueError, "expected harness"):
                 MODULE["harness"]("baseline")
+
+    def test_mismatched_warmup_counts_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "inconsistent warmup"):
+            MODULE["compare"]([{"supervisor": {"warmup_samples": 5}}],
+                              [{"supervisor": {"warmup_samples": 8}}], {})
 
     def test_child_failures(self):
         from types import SimpleNamespace
@@ -122,6 +134,11 @@ async fn measure_committee() {
                 self.assertEqual(result["comparisons"][0]["change_pct"], change)
                 self.assertEqual(bool(result["regressions"]), failed)
                 json.dumps(result, allow_nan=False)
+
+    def test_shorter_supervisor_warmup_still_requires_forty_measurements(self):
+        rows = [dict(row, sample=row["sample"] - 3) for row in fixture("supervisor")
+                if row["sample"] >= 3]
+        self.assertEqual(parse("supervisor", output("supervisor", rows))["supervisor"]["warmup_samples"], 13)
 
     def test_separates_cold_and_warm_samples(self):
         direct = parse("replay", output("replay", fixture("replay")))

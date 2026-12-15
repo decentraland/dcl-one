@@ -189,3 +189,45 @@ async fn an_offer_to_a_dead_worker_returns_at_once() {
     shadow.offer(&view(&p, 137));
     assert!(started.elapsed() < Duration::from_millis(50));
 }
+
+#[test]
+fn accepted_windows_reach_the_inner_observer_even_without_a_shadow() {
+    struct Observer(std::sync::atomic::AtomicU64);
+    #[async_trait::async_trait]
+    impl LogSource for Observer {
+        fn accepted(&self, read: &AcceptedView<'_>) {
+            self.0
+                .store(read.reached, std::sync::atomic::Ordering::Relaxed);
+        }
+        async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
+            unreachable!()
+        }
+        async fn head(&self) -> Result<Read<u64>, RpcError> {
+            unreachable!()
+        }
+        async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
+            unreachable!()
+        }
+        async fn header(&self, _: u64) -> Result<Read<BlockHeader>, RpcError> {
+            unreachable!()
+        }
+        async fn window(
+            &self,
+            _: u64,
+            _: u64,
+            _: &[LogGroup],
+            _: &mut usize,
+        ) -> Result<Window, RpcError> {
+            unreachable!()
+        }
+        async fn block_times(&self, _: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
+            unreachable!()
+        }
+    }
+    let source = Shadowed::new(Observer(Default::default()), None);
+    source.accepted(&view(&parts(vec![]), 137));
+    assert_eq!(
+        source.inner.0.load(std::sync::atomic::Ordering::Relaxed),
+        150
+    );
+}

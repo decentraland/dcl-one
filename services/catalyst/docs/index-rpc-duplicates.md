@@ -23,7 +23,8 @@ not trigger chain reads, store payloads, change cursors or serve responses.
    Unwrap any collector envelope first. Check for increases in
    `catalyst_index_rpc_observation_drops_total{reason="queue"}` and
    the other reasons (`oversized`, `unsupported` and `filtered`). A full or closed
-   channel drops records. Disabled info logging also causes drops.
+   channel drops records. If info logs are disabled at startup, the observer
+   stays off. Filtering later drops records.
    The bounded channel holds 1,024 metadata records. A dedicated thread
    writes them to tracing. A process exit can lose the tail. Lost or
    filtered records and missing replicas make coverage incomplete.
@@ -74,9 +75,20 @@ are linkable and small known filter sets may be guessed. Restrict log access.
   LAND has its own validation path. Never add windows to attempt counts.
 
 Empty windows without filter groups are outside the capture. The producer
-skips unsupported or oversized filters. A request allows 1,024 strings.
+keys filters inline and skips unsupported or oversized inputs. The 1,024
+strings per request include addresses and topic alternatives together.
+The default `MARKETPLACE_INDEX_ADDRESS_CHUNK` of 1,000 leaves 24 topic
+strings for a full chunk. Larger chunks may suppress every attempt.
 An accepted window allows 16,384 across up to 128 groups. Each string is
-limited to 66 bytes and each filter to four topic positions. The analyzer removes duplicate
+limited to 66 bytes and each filter to four topic positions. Large shared
+Collections windows can therefore show zero accepted windows. Check
+`oversized` before interpreting a zero count.
+
+`process_sequence_gaps` counts missing IDs between the first and last
+observed IDs per process across all networks. Queue drops, filtering or
+partial exports can cause gaps. Missing tails and pre-enqueue size
+rejections are invisible here. Networks sharing a process report the
+same gaps, so do not sum them across networks. The analyzer removes duplicate
 delivery by scope, replica, observer start time (`boot` in Unix milliseconds)
 and sequence. A restart can reuse a replica label. Reports count distinct
 process lifetimes, so a cross-replica match can span a restart. Older exports

@@ -41,7 +41,7 @@ def build_pair(ref, output, debug):
     base = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
     if base == candidate:
         raise ValueError("baseline and candidate must be different commits")
-    if git("diff", "--name-only", base, "HEAD", "--", "schemas"):
+    if git("diff", "--name-only", base, "HEAD", "--", "schemas", "services/catalyst/db/build.rs"):
         raise ValueError("schema changes require a separate migration rehearsal")
     if output.exists() and any(output.iterdir()):
         raise ValueError("choose an empty build directory")
@@ -50,23 +50,16 @@ def build_pair(ref, output, debug):
     # Keep both binaries even when Cargo uses the same target directory.
     with tempfile.TemporaryDirectory(prefix="index-baseline-") as tmp:
         tree = Path(tmp) / "checkout"
-        git("worktree", "add", "--detach", "--quiet", str(tree), base)
-        fixture = tree / FIXTURE
-        replay = tree / SHOP / "replay.rs"
         try:
+            git("worktree", "add", "--detach", "--quiet", str(tree), base)
+            replay = tree / SHOP / "replay.rs"
+            if not replay.is_file():
+                raise ValueError("baseline predates the replay fixture; choose a newer --baseline-ref")
             original = replay.read_bytes()
-            old_fixture = fixture.read_bytes() if fixture.exists() else None
-            try:
-                if b'mod versions;' not in original:
-                    replay.write_bytes(original + b'\n#[path = "version_checks.rs"]\nmod versions;\n')
-                fixture.write_bytes((ROOT / FIXTURE).read_bytes())
-                build(tree, output / "baseline", debug)
-            finally:
-                replay.write_bytes(original)
-                if old_fixture is None:
-                    fixture.unlink(missing_ok=True)
-                else:
-                    fixture.write_bytes(old_fixture)
+            if b'mod versions;' not in original:
+                replay.write_bytes(original + b'\n#[path = "version_checks.rs"]\nmod versions;\n')
+            (tree / FIXTURE).write_bytes((ROOT / FIXTURE).read_bytes())
+            build(tree, output / "baseline", debug)
         finally:
             building_failed = sys.exc_info()[0] is not None
             try:

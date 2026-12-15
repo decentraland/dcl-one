@@ -461,10 +461,9 @@ async fn inputs(
             let Some(proof) = proof else {
                 return Ok(None);
             };
-            if rows
-                .iter()
-                .any(|r| r.last_block == proof.last_block && r.hash != proof.hash)
-            {
+            if rows.iter().any(|r| {
+                r.last_block == proof.last_block && !r.hash.eq_ignore_ascii_case(&proof.hash)
+            }) {
                 return Ok(None);
             }
             Some(proof)
@@ -836,14 +835,14 @@ async fn run_pass(
                 .iter()
                 .copied()
                 .chain(start.cursor_headers())
-                .any(|(h, hash)| h == height && hash != expected)
+                .any(|(h, hash)| h == height && !hash.eq_ignore_ascii_case(expected))
             {
                 prefix = Err("boundary_hash_mismatch");
                 break;
             }
             match rpc.block_header(casts::to_u64(height)?).await {
                 Ok(header) => {
-                    if expected != header.hash {
+                    if !expected.eq_ignore_ascii_case(&header.hash) {
                         prefix = Err("boundary_hash_mismatch");
                         break;
                     }
@@ -899,7 +898,9 @@ async fn run_pass(
     blocks.retain(|height, _| headers.contains(height));
     for (height, expected) in start.cursor_headers() {
         ensure!(
-            blocks[&casts::to_u64(height)?].hash == expected,
+            blocks[&casts::to_u64(height)?]
+                .hash
+                .eq_ignore_ascii_case(expected),
             "sales input is on a different branch"
         );
     }
@@ -908,13 +909,18 @@ async fn run_pass(
         // batch observes another fork at a shared height, retry the pass.
         for (height, expected) in &anchors {
             if let Some(block) = blocks.get(&casts::to_u64(*height)?) {
-                ensure!(block.hash == *expected, "sales witness changed during fold");
+                ensure!(
+                    block.hash.eq_ignore_ascii_case(expected),
+                    "sales witness changed during fold"
+                );
             }
         }
     }
     if let Some(m) = preserved_marker {
         ensure!(
-            blocks[&casts::to_u64(m.block_number)?].hash == m.block_hash,
+            blocks[&casts::to_u64(m.block_number)?]
+                .hash
+                .eq_ignore_ascii_case(&m.block_hash),
             "sales prefix changed branch"
         );
     }
@@ -1076,7 +1082,10 @@ async fn run_pass(
     // Sample the head only after verifying the witness. While the witness
     // is in flight this prefix may leave the publishable range.
     let point = rpc.block_header(to_block).await?;
-    ensure!(point.hash == hash, "sales prefix changed during fold");
+    ensure!(
+        point.hash.eq_ignore_ascii_case(&hash),
+        "sales prefix changed during fold"
+    );
     let head = rpc.head_block().await?;
     let previously_published = previous
         .as_ref()

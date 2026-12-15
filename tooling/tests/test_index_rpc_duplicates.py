@@ -18,6 +18,11 @@ def analyze(*items, ttl=100):
 
 
 class TestDuplicateReads(unittest.TestCase):
+    def test_gaps_count_missing_ids_across_networks_within_one_boot(self):
+        reports = analyze(event(8, boot=1), event(5, boot=1), event(6, boot=1, network="ethereum"),
+                          event(8, boot=1), event(50, boot=2))
+        self.assertEqual([r["process_sequence_gaps"] for r in reports], [1, 1])
+
     def test_order_retries_failed_attempts_and_duplicate_log_delivery(self):
         row = analyze(event(3, "b"), event(2, "b", ordinal=2), event(1, "b", logs=None),
                       event(0), event(3, "b"))[0]

@@ -340,11 +340,11 @@ async fn rpc_read(
         _ => None,
     };
     let after = source.header(to).await?.value;
-    if before != after {
+    if !before.same_block(&after) {
         return Err(Moved(format!("the chain changed while reading [{from}, {to}]")).into());
     }
     if let (Some(p), Some(parent)) = (&predecessor, parent)
-        && p.hash != parent
+        && !p.hash.eq_ignore_ascii_case(parent)
     {
         return Err(Moved(format!(
             "block {} is no longer the previous window's end",

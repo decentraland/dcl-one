@@ -30,6 +30,9 @@ jobs:
           git merge-base --is-ancestor "$BASELINE" HEAD
           python3 tooling/index-runtime-perf.py --check-baseline-ref "$BASELINE"
           python3 -m unittest discover -s tooling/tests -p 'test_index*.py'
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("services/catalyst/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/index-target" >> "$GITHUB_ENV"
           echo "PAIR=$RUNNER_TEMP/index-pair" >> "$GITHUB_ENV"
           sudo apt-get update
@@ -37,7 +40,7 @@ jobs:
       - name: Prepare isolated PostgreSQL with statement counters
         run: |
           docker run -d --rm --name "$PG_CONTAINER" -p 127.0.0.1:5432:5432 \
-            -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18 -c shared_preload_libraries=pg_stat_statements \
+            -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 -c shared_preload_libraries=pg_stat_statements \
             -c pg_stat_statements.max=50000
           for i in {1..60}; do
             if docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U postgres; then exit 0; fi
