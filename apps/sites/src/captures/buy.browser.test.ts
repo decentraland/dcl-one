@@ -10,6 +10,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capture } from "../../../../library/ui/captures/runner.ts";
 import { parseCaptureArgs } from "../../../../library/ui/captures/options.ts";
+import { stylesheetsOf } from "../features/test-utils/stylesheets";
 import { sitesTarget } from "./target";
 
 /** The buy matrix: Polygon P0–P11, Ethereum E1–E4 and the Ethereum item route, by account and outcome. */
@@ -59,11 +60,13 @@ describe("the Shop's buy flows", () => {
       const out = path.join(scratch, "page");
       await sitesTarget.build(out);
       const html = await readFile(path.join(out, "index.html"), "utf8");
-      const sheets = [...html.matchAll(/<style>([^<]*)<\/style>|<link rel="stylesheet"[^>]*href="\/([^"]+)"/g)];
-      expect(sheets.some(([, , href]) => href)).toBe(true);
+      const sheets = stylesheetsOf(html);
+      expect(sheets.some((sheet) => sheet.inline === undefined)).toBe(true);
       const layers: string[] = [];
-      for (const [, inline, href] of sheets) {
-        const css = href ? await readFile(path.join(out, href), "utf8") : (inline ?? "");
+      for (const { inline, href } of sheets) {
+        // A linked stylesheet is one of the build's own files, read from its output.
+        if (inline === undefined) expect(href, "a linked stylesheet of the build").toMatch(/^\/[^/]/);
+        const css = inline ?? (await readFile(path.join(out, href!.slice(1)), "utf8"));
         for (const [, names] of css.matchAll(/@layer\s+([^{;]+)[{;]/g)) {
           for (const name of names.split(",").map((part) => part.trim())) if (!layers.includes(name)) layers.push(name);
         }
@@ -75,8 +78,8 @@ describe("the Shop's buy flows", () => {
       // Where the order comes from: the page's own statement is the first stylesheet, ahead of every linked one, so the
       // order holds whichever chunk the build links first.
       const [first] = sheets;
-      expect(first?.[2]).toBeUndefined();
-      expect(first?.[1]?.match(/^\s*@layer\s+([^;{]+);\s*$/)?.[1]?.split(",").map((name) => name.trim())).toEqual([
+      expect(first?.href).toBeUndefined();
+      expect(first?.inline?.match(/^\s*@layer\s+([^;{]+);\s*$/)?.[1]?.split(",").map((name) => name.trim())).toEqual([
         "dcl.reset",
         "dcl.foundations",
         "dcl.components",

@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { stylesheetsOf } from "../features/test-utils/stylesheets";
 
 const SITES = fileURLToPath(new URL("../..", import.meta.url));
 const run = promisify(execFile);
@@ -67,11 +68,12 @@ describe("the Sites document head", () => {
     const { status, head } = heads[route]!;
     // The page itself, not an error page: the Shop overview and the home render without the network.
     expect(status, route).toBe(200);
-    const sheets = [...head.matchAll(/<style[^>]*>([^<]*)<\/style>|<link rel="stylesheet"[^>]*>/g)];
+    // Each <link>'s attributes in any order (stylesheetsOf), so a stylesheet linked ahead of the statement is never missed.
+    const sheets = stylesheetsOf(head);
     // The page links stylesheets of its own, after the statement.
-    expect(sheets.filter(([, inline]) => inline === undefined).length, route).toBeGreaterThan(0);
+    expect(sheets.filter((sheet) => sheet.inline === undefined).length, route).toBeGreaterThan(0);
     // Exactly the three dcl.* layers in this order: adding a shared layer changes this test, the root's statement,
     // the capture page's and @dcl/one-ui's stylesheets together.
-    expect(sheets[0]?.[1], route).toBe(ORDER);
+    expect(sheets[0]?.inline, route).toBe(ORDER);
   });
 });
