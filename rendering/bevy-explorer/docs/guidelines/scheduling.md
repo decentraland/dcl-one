@@ -172,10 +172,11 @@ one frame. A scene that has not replied for ten seconds is marked broken and its
 
 Inbound LiveKit messages can reach the loop the frame they arrive: the room systems (room
 events, then participant payloads into the transport channels) run in `Init`, and the transport
-update that turns them into players and scene messages runs in `Input`. A payload goes straight
-into the channel only when every earlier send into the channels has completed and the channel
-has room; otherwise a task sends it, which can land a frame later (on the web, always).
-Websocket and Pulse transports are not covered by this.
+update that turns them into players and scene messages runs in `Input`. Every transport sends
+its inbound updates into its crdt context's unbounded channel in arrival order, and the
+transport update drains that channel every frame. Outbound, each room has one send lane per
+reliability that awaits each publish before the next, so a room's packets of one reliability
+leave in the order they were queued.
 
 Everything downstream of the loop reads bevy components. A system that needs scene data never
 reads the CRDT store directly; it queries the component the `UpdateWorld` system wrote.
