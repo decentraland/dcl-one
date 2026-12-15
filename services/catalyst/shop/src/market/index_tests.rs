@@ -13730,6 +13730,8 @@ mod supervisor {
             }
         }
         assert_eq!(failed, 1);
+        // Regression guard for leader-based range selection. The original
+        // loop also advanced correctly when the leader lost ownership.
         // The provider caps the 1,000-block request at 500. After the first
         // member fails, NFT must lead the second window from its own commit.
         assert_eq!(last_block(&db.pool, INDEXER_NFT).await, (s + 1_498) as i64);
