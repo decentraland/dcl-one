@@ -2139,18 +2139,19 @@ mod tests {
     fn the_guest_writes_a_value_as_its_shape_says() {
         prepare_runtime_files();
         let mesh =
-            "3:mesh.box:oneof:#1,4:mesh.ball:oneof:#2|1:uvs:packed:float|1:radius:default:float";
-        let optional = "1:label:present:string,2:is.id:oneof:uint32,3:is.on:oneof:bool";
-        let equipped = "1:wearableUrns:repeated:string,3:forceRender:repeated:string";
+            "PBThing:3:meshType.box:oneof:#1,4:meshType.ball:oneof:#2|1:uvs:packed:float|1:radius:default:float";
+        let optional = "PBThing:1:label:present:string,2:is.id:oneof:uint32,3:is.on:oneof:bool";
+        let equipped =
+            "PBAvatarEquippedData:1:wearableUrns:repeated:string,3:forceRender:repeated:string";
         let cases = [
             // a default is not written, and an `optional` field is whenever it is there
             (
-                "1:a:present:float,2:b:default:int32",
+                "PBThing:1:a:present:float,2:b:default:int32",
                 "{ a: 0, b: 0 }",
                 "0d00000000",
             ),
             (
-                "1:a:present:float,2:b:default:int32",
+                "PBThing:1:a:present:float,2:b:default:int32",
                 "{ a: undefined, b: 5 }",
                 "1005",
             ),
@@ -2169,20 +2170,20 @@ mod tests {
             // a message in a message, and a packed list, which is written when it is empty too
             (
                 mesh,
-                "{ mesh: { $case: 'ball', ball: { radius: 1 } } }",
+                "{ meshType: { $case: 'ball', ball: { radius: 1 } } }",
                 "22050d0000803f",
             ),
             (
                 mesh,
-                "{ mesh: { $case: 'box', box: { uvs: [1, 2] } } }",
+                "{ meshType: { $case: 'box', box: { uvs: [1, 2] } } }",
                 "1a0a0a080000803f00000040",
             ),
             (
                 mesh,
-                "{ mesh: { $case: 'box', box: { uvs: [] } } }",
+                "{ meshType: { $case: 'box', box: { uvs: [] } } }",
                 "1a020a00",
             ),
-            // a field by its number in the shape, whatever the engine has it as
+            // a field by its number in the shape: the engine has `force_render` as 4
             (
                 equipped,
                 "{ wearableUrns: ['a'], forceRender: ['b', 'c'] }",
@@ -2190,20 +2191,20 @@ mod tests {
             ),
             // and the fields in the order the codec writes them
             (
-                "2:b:default:int32,1:a:default:int32",
+                "PBThing:2:b:default:int32,1:a:default:int32",
                 "{ a: 1, b: 2 }",
                 "10020801",
             ),
         ];
-        let values = cases.map(|(shape, value, _)| format!("['{shape}', {value}]"));
+        let values = cases.map(|(kind, value, _)| format!("['{kind}', {value}]"));
         let script = format!(
             r##"
             const core = require('~system/EngineApi').ecs;
             async function run() {{
-                [{values}].forEach(([shape, value], at) => {{
+                [{values}].forEach(([kind, value], at) => {{
                     const own = {{ iterator() {{}}, has() {{}}, get() {{}} }};
                     const [values, changed] = [new Map([[512, value]]), new Set([512])];
-                    core.store.take(5000 + at, `PBThing:${{shape}}`, values, changed, own, (value) => value);
+                    core.store.take(5000 + at, kind, values, changed, own, (value) => value);
                     const [{{ data }}] = core.updates(5000 + at);
                     const hex = Array.from(data, (byte) => byte.toString(16).padStart(2, '0')).join('');
                     console.log(`${{at}} ${{hex}}`);
