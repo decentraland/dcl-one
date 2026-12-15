@@ -9873,6 +9873,10 @@
           "kind": "regular"
         },
         {
+          "name": "ProfileFriendsDialog.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ProfileHeader.module.css",
           "kind": "regular"
         },
@@ -21589,11 +21593,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
-      "sha256": "6669410e44a8dc2f8eb9bcede91ff4a0ab03a3f3824cb0a3bec02bd9ca5cb747"
+      "sha256": "3b22ad2dce3df3030bf52f3e070a732840222b53534e941d82e6761b93dd0251"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
-      "sha256": "61ba86269420d7e65adca680f755e80d11cfa5323ee4071289c1057c40aea147"
+      "sha256": "87f65a34543ac0859157012dd6ee1810d6faeb8a14e4c19f550ca890b24a292b"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
@@ -22193,11 +22197,11 @@
     },
     {
       "path": "library/ui/components/FriendEntry/FriendEntry.module.css",
-      "sha256": "c7dd52fc302ff397303610e622af04a6c5160243c39fa7081d05b59be6be33f3"
+      "sha256": "ca1de03772068cf8eaf3bdb04b3c1b54e48bd36bfa6a265418ade8082a56b79c"
     },
     {
       "path": "library/ui/components/FriendEntry/FriendEntry.tsx",
-      "sha256": "797260c923ac9fa2865f37be1daeca9fe7a39e6b7ce842f25390cf7bc471aeee"
+      "sha256": "4b74fdea2a12b791e537edb12669c667f8ab4e1d71c75bdc6c016a9de085b1d5"
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.module.css",
