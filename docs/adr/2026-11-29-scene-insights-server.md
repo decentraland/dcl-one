@@ -103,7 +103,7 @@ no database or LiveKit credentials.
 - **Metric names and series** include samples from `from` up to but excluding `to`. The catalog lists
   only `dcl.scene.<group>.<field>` names. Gauge averages give each execution with samples in the bucket
   equal weight. The maximum is the largest sample across executions. Sums include only delta points.
-  The rate divides their total by the seconds of the bucket inside the requested interval.
+  The rate divides their total by the full step because each delta covers a window ending at its timestamp.
 - **`instanceId`** is the stored `service.instance.id` (the scene pod's name), returned unchanged.
 - **Ranges.** `to` is capped at now. A range longer than 7 days is refused, and `from` is clamped
   to the retention start. When omitted, the defaults are 1 hour for logs and series and 24 hours

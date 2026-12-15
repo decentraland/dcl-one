@@ -191,7 +191,9 @@ Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `ra
 
 Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.
 
-The rate uses only the time covered by the query in each bucket. For example, if the last bucket covers 15 seconds and contains 30 log lines, the rate is 2 lines per second even with `--step 60`.
+Each delta reports a whole sampling window at its end. Rates divide the bucket sum by the full step, including at the edges. With `--step 60`, 30 log lines give 0.5 lines per second even if the range covers only 15 seconds of the bucket.
+
+Log and execution searches include records at the end time. An execution seen only at that instant can therefore have an empty metric series. The metric catalog and series omit cumulative sums. A cumulative-only metric returns `type: null` and no points.
 
 ## Retention and Limits
 

@@ -623,9 +623,9 @@ pub fn series_points(
                     json!({ "t": t, "avg": a, "max": b })
                 }
                 MetricKind::Sum => {
-                    let overlap_ms = (start + width).min(range.to_ms) - start.max(range.from_ms);
-                    #[expect(clippy::cast_precision_loss, reason = "overlap is 1..=86400000 ms")]
-                    let rate = a.map(|sum| sum / (overlap_ms as f64 / 1000.0));
+                    // A delta belongs to its window end, even when the query clips the bucket.
+                    #[expect(clippy::cast_precision_loss, reason = "step is 10..=86400 seconds")]
+                    let rate = a.map(|sum| sum / step as f64);
                     json!({ "t": t, "sum": a, "rate": rate })
                 }
             }
@@ -731,7 +731,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn series_rates_use_the_covered_milliseconds_and_preserve_gaps() {
+    fn series_rates_use_the_full_step_and_preserve_gaps() {
         let rows = [0, 1, 3].map(|bucket| queries::BucketRow {
             bucket,
             a: Some(10.0),
@@ -742,11 +742,11 @@ mod tests {
             |from_ms, to_ms| series_points(MetricKind::Sum, &rows, Range { from_ms, to_ms }, 10);
         let result = points(7_500, 30_500);
         assert_eq!(result.len(), 4);
-        assert_eq!(result[0]["rate"], 4.0);
+        assert_eq!(result[0]["rate"], 1.0);
         assert_eq!(result[1]["rate"], 1.0);
         assert!(result[2]["rate"].is_null());
-        assert_eq!(result[3]["rate"], 20.0);
-        assert_eq!(points(7_500, 7_750)[0]["rate"], 40.0);
+        assert_eq!(result[3]["rate"], 1.0);
+        assert_eq!(points(7_500, 7_501)[0]["rate"], 1.0);
         assert!(points(7_500, 7_500).is_empty());
     }
 
