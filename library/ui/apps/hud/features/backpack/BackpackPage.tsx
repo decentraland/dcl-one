@@ -31,7 +31,8 @@ import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
-import { catalystThumbUrl, shortAddr } from '@explorer-core/lib/identity'
+import { catalystThumbUrl } from '@explorer-core/lib/identity'
+import { useCreatorName } from '../places/useCreatorName'
 import { CatalystImg } from '../../components/CatalystImg'
 import { knownUserColor, useProfile } from '../session/profileStore'
 import { useItemCreator } from './itemCreatorStore'
@@ -228,8 +229,8 @@ function itemUrnOf(urn: string): string {
 function CreatorRow({ urn }: { urn: string }): React.JSX.Element | null {
   const creator = useItemCreator(itemUrnOf(urn))
   const profile = useProfile(creator ?? '')
-  if (creator == null) return null
-  const name = profile?.name ? profile.name : shortAddr(creator)
+  const name = useCreatorName(creator ?? null)
+  if (creator == null || name == null) return null
   return (
     <div className={styles.detailCreator}>
       <div className={styles.detailDescLabel}>CREATOR</div>

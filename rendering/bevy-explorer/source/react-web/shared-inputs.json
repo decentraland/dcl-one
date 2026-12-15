@@ -13895,7 +13895,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/urns.ts",
-      "sha256": "cac231c7d2a9e8ec60b251d4ff445486c366cf0648fe67524022987b59840e18"
+      "sha256": "364de9281e727e960359d5b154d8642d24d4c22518ae52d64455943cf3734e74"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/voice.ts",
@@ -17274,7 +17274,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "f45bfc883de1dccd917abeb63cae32f003657976d2e760d36eb01fc2cecf22dc"
+      "sha256": "e6e7d5e723128d1a2434a0b25f9383eab39f0b0efbb09d2647401db01149b689"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -31104,6 +31104,21 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/features/menu/MainMenuShell.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/places/useCreatorName.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/places/useCreatorName.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/places/useCreatorName.ts",
       "kind": "test:runtime"
     },
     {

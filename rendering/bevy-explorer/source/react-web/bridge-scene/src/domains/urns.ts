@@ -45,7 +45,7 @@ export function ownedCopies(el: {
   if (el.urn.split(':')[3] !== 'collections-v2') return out
   let lowest: bigint | undefined
   for (const copy of el.individualData ?? []) {
-    if (copy.tokenId == null || !/^\d+$/.test(copy.tokenId)) continue
+    if (copy.tokenId == null || !/^\d{1,78}$/.test(copy.tokenId)) continue
     const issued = BigInt(copy.tokenId) & ISSUE_MASK
     if (issued > 0n && (lowest == null || issued < lowest)) lowest = issued
   }
