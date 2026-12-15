@@ -8,13 +8,8 @@ import type { Place } from "../schema";
 import { reportSchemaDrift } from "../schema-drift";
 
 export type DestinationParams = {
-<<<<<<< HEAD
-  limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
-  only_favorites?: boolean; only_highlighted?: boolean; world_names?: string; ids?: string;
-=======
   ids?: string; limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
   only_favorites?: boolean; only_highlighted?: boolean; world_names?: string;
->>>>>>> origin/feat/pulse-population-places
   order_by?: "most_active";
 };
 /** A destinations row: the place, plus what only this feed carries (the running event, the creator, the member's save). */
