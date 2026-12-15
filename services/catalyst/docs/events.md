@@ -85,7 +85,7 @@ python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"
 The window:
 
 1. Freeze the legacy service's writers: its write routes and its cron jobs. Reads can keep serving.
-2. Keep event writes off the node until step 7. Either the events API traffic still goes to the legacy service, so no event write reaches the node, or the node runs with `DATA_WRITES_ENABLED=false` (events, RSVPs, profile settings and subscriptions) and `OPS_WRITES_ENABLED=false` (moderation and schedules); both switches are node-wide and also pause the other user and operator writes the node serves. Restart all target processes with `EVENTS_MIRROR_UPSTREAM=false`, `EVENTS_MIRROR_ADOPT=false` and `FLEET_JOBS_ENABLED=false`, so neither a mirror pass nor a job races the final import.
+2. Keep event writes off the node until step 7. Either the events API traffic still goes to the legacy service, so no event write reaches the node, or the node runs with `DATA_WRITES_ENABLED=false` (events, RSVPs, profile settings and subscriptions) and `OPS_WRITES_ENABLED=false` (moderation and schedules); both switches are node-wide and also pause the other user and operator writes the node serves. Restart all target processes with `EVENTS_MIRROR_UPSTREAM=false`, `EVENTS_MIRROR_ADOPT=false` and `FLEET_JOBS_ENABLED=false`. Leave `FLEET_JOBS_STANDBY` unset on every target too. A standby can take the lease and run notification jobs during the final import.
 3. Catch up: `run events --since last`. `attendance_reconcile` runs after `attendance` and refuses an empty upstream set while imported attendance exists; pass `--allow-empty events/attendance_reconcile` only after confirming the legacy database holds no RSVPs.
 4. Copy the posters added since the last copy: `blobs events --to "$STORAGE_ROOT_FOLDER"`. A poster the bucket does not hold fails the run, since a wrong `--from-url` looks the same; review the listed ones, then re-run with `--allow-missing`. `blobs events --verify` then lists as not indexed only those reviewed posters.
 5. Check keys against legacy (below).
@@ -123,16 +123,16 @@ psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
         (SELECT count(*) FROM explore.event_profile_subscriptions t WHERE NOT EXISTS (SELECT 1 FROM b WHERE b.k = t.endpoint)) AS subscriptions_extra"
 ```
 
-Every `_missing` count must be 0. An `_extra` row exists on the target but not in the frozen legacy database: either it was created on this node, or legacy deleted it after an earlier import, which the import does not propagate (only `attendance_reconcile` removes RSVPs, so `rsvps_extra` is 0 after it unless the node changed them since). Review each extra row before switching. Review `events_mirrored` after the final import and key comparison. A count taken while the source is still writable does not identify the rows to adopt.
+Every `_missing` count must be 0. An `_extra` row exists on the target but not in the frozen legacy database: either it was created on this node, or legacy deleted it after an earlier import, which the import does not propagate (only `attendance_reconcile` removes RSVPs, so `rsvps_extra` is 0 after it unless the node changed them since). Review each extra row before switching. In particular, a browser subscription removed upstream after an earlier import remains on the target. Check the origin of each extra endpoint before deciding what to retain. Review `events_mirrored` after the final import and key comparison. A count taken while the source is still writable does not identify the rows to adopt.
 
-Adopt only if every remaining upstream row should become local. Adoption covers all such rows in one transaction. It cannot recover schedules, attendance, subscriptions, profile settings or poster bytes. Keep the upstream explicitly off, set `EVENTS_MIRROR_ADOPT=true` on an eligible job runner after the history checks, and wait for the job to complete. Both flags set to true prevent startup. Check the receipt and remaining rows on the same database before routing writes.
+Adopt only if every remaining upstream row should become local. Adoption covers all such rows in one transaction. It cannot recover schedules, attendance, subscriptions, profile settings or poster bytes. After the history checks, restart one `serve` process with `FLEET_JOBS_ENABLED=true`, `EVENTS_MIRROR_UPSTREAM=false` and `EVENTS_MIRROR_ADOPT=true`. This enables all configured fleet jobs on that process. A plain API replica cannot run adoption. Wait for the `events-mirror` job to complete. Enabling both upstream mirroring and adoption prevents startup. Check the receipt and remaining rows on the same database before routing writes.
 
 ```sql
 SELECT (SELECT adopted_at FROM explore.mirror_state WHERE mirror = 'events') AS adopted_at,
        (SELECT count(*) FROM explore.event WHERE origin = 'upstream') AS remaining;
 ```
 
-After adoption, require a non-null receipt and zero remaining rows. Set `EVENTS_MIRROR_ADOPT=false` again. A full import without adoption requires zero remaining rows and needs no receipt.
+After adoption, require a non-null receipt and zero remaining rows. Restart the runner with `EVENTS_MIRROR_ADOPT=false` and keep `EVENTS_MIRROR_UPSTREAM=false`. A full import without adoption requires zero remaining rows and needs no receipt.
 
 ### Events moderators
 
