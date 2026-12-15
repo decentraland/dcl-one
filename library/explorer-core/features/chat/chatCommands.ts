@@ -9,7 +9,7 @@
 // so the engine splits it by its one rule (`console::line::split`), except the
 // HUD_HIDDEN_COMMANDS below; the engine itself only registers dev/cheat commands in preview mode.
 
-import { type GotoTarget, isGenesisParcel, isWorldName, isWorldParcel, parseGotoTarget, worldName, worldOfRealm } from '../lobby/goto'
+import { type GotoTarget, isGenesisTerrainParcel, isWorldName, isWorldParcel, parseGotoTarget, worldName, worldOfRealm } from '../lobby/goto'
 
 export type ChatCommand =
   /** Not a command (no leading `/`) — send as a normal chat message. */
@@ -158,7 +158,8 @@ function parseWorld(rest: string): ChatCommand {
 /** Where the player is, for `resolveGoto`. */
 export interface GotoHere {
   /** The realm's kind: Genesis City, a world, or any other (a scene preview, a realm of its own,
-   *  or not known yet), which has no Genesis City to go back to and no known bounds. */
+   *  or not known yet), which has no Genesis City to go back to and whose bounds only the engine
+   *  knows. */
   kind: 'genesis' | 'world' | 'other'
   /** The world's name (`name.dcl.eth`, lowercase) in a world; null anywhere else. */
   realm: string | null
@@ -187,28 +188,33 @@ const GENESIS_NAMES: ReadonlySet<string> = new Set(['genesis', 'main'])
  *  spawn is the account's home, which may be anywhere. */
 const GENESIS_PLAZA = { x: 0, y: 0 }
 
+/** The parcel a travel to a realm of this kind names, refused when it is off that realm's bounds:
+ *  Genesis City's terrain, where the engine would hold a teleport inside the city, or the parcels a
+ *  world may have. The HUD knows no bounds of a realm of any other kind. */
+function travelOutside(kind: GotoHere['kind'], p: { x: number; y: number } | null): GotoPlan | null {
+  if (p == null) return null
+  const inside = kind === 'genesis' ? isGenesisTerrainParcel(p.x, p.y) : kind === 'world' ? isWorldParcel(p.x, p.y) : true
+  return inside ? null : outside(p)
+}
+
 /**
- * A parcel alone is a parcel of the realm the player is in, held to its bounds: Genesis City's, a
- * world's, or none in a realm of any other kind (a scene preview's parcels are the creator's own).
- * A player in a world stays in it; Genesis City is reached from there by its name (`genesis/x,y`).
- * A world the player is already in is a teleport inside it. `genesisRealm` is the Genesis City
- * realm's address. `random` and `crowd` come with the parcel the caller picked for them, which is
- * Genesis City's from any realm, unless `local`. During a travel the realm is the
- * one travelled to, and a place inside it is asked of that travel again, as its landing: the
- * engine moves nobody when a travel fails.
+ * A parcel alone is a parcel of the realm the player is in. A player in a world stays in it;
+ * Genesis City is reached from there by its name (`genesis/x,y`). A world the player is already in
+ * is a teleport inside it. A teleport inside the realm is held to its terrain by the engine, which
+ * refuses it in the words `outside` uses; a travel lands where it names, so its parcel is held here
+ * (`travelOutside`). `genesisRealm` is the Genesis City realm's address. `random` and `crowd` come
+ * with the parcel the caller picked for them, which is Genesis City's from any realm, unless
+ * `local`. During a travel the realm is the one travelled to, and a place inside it is asked of
+ * that travel again, as its landing: the engine moves nobody when a travel fails.
  */
 export function resolveGoto(target: GotoTarget, local: boolean, here: GotoHere, genesisRealm: string): GotoPlan {
   const spawnPoint = target.spawnPoint ?? undefined
-  const inGenesis = (p: { x: number; y: number }): boolean => isGenesisParcel(p.x, p.y)
-  const inWorld = (p: { x: number; y: number }): boolean => isWorldParcel(p.x, p.y)
   if (target.world == null) {
     const parcel = target.parcel ?? here.parcel
     const genesisPlace = target.random || target.crowd
     const toGenesis = !local && genesisPlace && here.kind !== 'genesis'
-    const inside = here.kind === 'genesis' || toGenesis ? inGenesis(parcel) : here.kind === 'other' || inWorld(parcel)
-    if (target.parcel != null && !inside) return outside(parcel)
-    if (toGenesis) return { kind: 'travel', realm: genesisRealm, parcel, spawnPoint, reply: teleported(parcel) }
-    if (here.heading != null) return { kind: 'travel', realm: here.heading, parcel, spawnPoint, reply: teleported(parcel) }
+    if (toGenesis) return travelOutside('genesis', target.parcel) ?? { kind: 'travel', realm: genesisRealm, parcel, spawnPoint, reply: teleported(parcel) }
+    if (here.heading != null) return travelOutside(here.kind, target.parcel) ?? { kind: 'travel', realm: here.heading, parcel, spawnPoint, reply: teleported(parcel) }
     return { kind: 'teleport', ...parcel, spawnPoint, reply: teleported(parcel) }
   }
 
@@ -218,8 +224,6 @@ export function resolveGoto(target: GotoTarget, local: boolean, here: GotoHere, 
   // a realm's address goes as it is, which the grammar reads whole: no parcel or spawn point comes
   // with it. Anything else has to be a world's name
   if (!toGenesis && !url && !isWorldName(name)) return { kind: 'reply', message: usageReply(GOTO_USAGE) }
-  // a parcel of Genesis City or of a world, within its bounds
-  if (target.parcel != null && !(toGenesis ? inGenesis(target.parcel) : inWorld(target.parcel))) return outside(target.parcel)
   const realm = toGenesis ? genesisRealm : url ? name : worldName(name)
   // a world is the same one by its name or by its address on a worlds server
   const there = toGenesis ? here.kind === 'genesis' : here.kind === 'world' && here.realm === worldOfRealm(realm)
@@ -230,6 +234,9 @@ export function resolveGoto(target: GotoTarget, local: boolean, here: GotoHere, 
       return { kind: 'teleport', ...parcel, spawnPoint, reply: teleported(parcel) }
     }
   }
+  // a parcel of Genesis City or of a world, within its bounds
+  const refused = travelOutside(toGenesis ? 'genesis' : url ? 'other' : 'world', target.parcel)
+  if (refused != null) return refused
   const world = toGenesis || url ? undefined : name
   const reply = world != null ? `🟢 Welcome to the ${world} world!` : `🟢 Welcome to ${toGenesis ? 'Genesis City' : name}!`
   return { kind: 'travel', realm, parcel: target.parcel ?? (toGenesis ? GENESIS_PLAZA : undefined), spawnPoint, reply, world }
