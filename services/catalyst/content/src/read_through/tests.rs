@@ -939,6 +939,7 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
     let selected = Fixture::new("wearable", &pointer(), now_ms());
     let selected_chain = signed_chain(&selected.id).await;
     peer.publish(&selected, &selected_chain);
+    // Keep the selected file available from both sources when the local copy is removed.
     worlds.publish(&selected, &selected_chain);
     assert_eq!(
         node.read_through
@@ -1056,8 +1057,8 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
         storage.denylist().add(&published.file_hash);
         let mut unavailable = vec![&published.file_hash];
         if restarted {
-            // A broken seed still has an entity row. Its missing dependency is a failure
-            // to prepare the node, even when the former peer could supply that file.
+            // An entity row can outlive its local file. The read still misses even
+            // when the file is available from either upstream source.
             storage.delete_strict(&selected.file_hash).await.unwrap();
             unavailable.push(&selected.file_hash);
         }
