@@ -179,25 +179,24 @@ jobs:
     # bundled whole with their names kept, and their codecs learnt; a pull request
     # adds the two files only when they are not the same as a learnt release's. It comes from the
     # GitHub App the nixpkgs update uses (NIXPKGS_UPDATE_APP_ID, NIXPKGS_UPDATE_APP_PRIVATE_KEY),
-    # since one opened with the workflow token would run no checks.
+    # since one opened with the workflow token would run no checks. The app's token is made once
+    # the code of the packages and of what they depend on has run.
+    # The builds of the auth-server branch are learnt too, into main's tables: the client built
+    # from main plays the scenes built with them, until that branch is merged back into main.
     name: Learn the release's codecs
     needs: publish
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    permissions: {}
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.publish.outputs.version }}
       RUNTIME: rendering/bevy-explorer/scene-runtime
     steps:
-      - id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.NIXPKGS_UPDATE_APP_ID }}
-          private-key: ${{ secrets.NIXPKGS_UPDATE_APP_PRIVATE_KEY }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
       - uses: ./.github/actions/bevy-explorer-tools
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -257,6 +256,14 @@ jobs:
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "new=$new" >> "$GITHUB_OUTPUT"
+      - id: app
+        if: steps.learn.outputs.new == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.NIXPKGS_UPDATE_APP_ID }}
+          private-key: ${{ secrets.NIXPKGS_UPDATE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Open the pull request
         if: steps.learn.outputs.new == 'true'
         env:
@@ -273,6 +280,7 @@ jobs:
           git checkout -B "$branch"
           git add "$RUNTIME/scene_rewrite/tables/codecs/$NAME" "$RUNTIME/scene_rewrite/tables/codecs/$NAME.dev"
           git commit -m "$title"
+          gh auth setup-git
           git push --force origin "$branch"
           if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')" ]; then
             gh pr create --head "$branch" --base main --title "$title" --body "$body"

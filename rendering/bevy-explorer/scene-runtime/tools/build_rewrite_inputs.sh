@@ -36,7 +36,6 @@ inputs=$guests/rewrite-inputs
 out=$guests/built/rewrite
 work=$out/work
 rewriter=$guests/scene_rewrite/target/release/scene_rewrite
-tables=$guests/scene_rewrite/tables
 library=$guests/rewrite-library/out/library.js
 # the install a release of a list is built with
 base=7.30.2c
@@ -209,7 +208,16 @@ rewritten() {
 
 # <build> <sdk> <install> <flavour> <with> <variants>: a line of builds.tsv, built
 build() {
-    modules "$3" "$2"
+    tables=$guests/scene_rewrite/tables
+    if [ "$3" = in-tree ]; then
+        # this repository's SDK, and the tables with its codecs, as a client has them
+        tables=$work/in-tree/tables
+        sh "$guests/tools/learn_in_tree.sh" "$tables" >"$work/logs/in-tree.log" 2>&1 ||
+            fail "the codecs of this repository's SDK were not learnt: $work/logs/in-tree.log"
+        modules=$work/in-tree/scene/node_modules
+    else
+        modules "$3" "$2"
+    fi
     scene=$work/scenes/$1
     rm -rf "$scene"
     mkdir -p "$scene"

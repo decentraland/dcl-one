@@ -12,7 +12,7 @@
 # built/rewrite/work/in-tree, and `scene_rewrite learn-codecs` reads its codecs out of that.
 # Needs Node 24.
 set -eu
-[ $# -eq 1 ] || { echo "usage: learn_in_tree.sh <out>" >&2; exit 1; }
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: learn_in_tree.sh <out>" >&2; exit 1; }
 # (where the caller is, before this goes anywhere else)
 case $1 in
 /*) out=$1 ;;

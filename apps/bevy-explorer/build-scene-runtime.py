@@ -134,11 +134,14 @@ def sdk(env):
 
 
 def sdk_lacks():
-    """What the SDK is not, of what the library's build needs: installed (sdk-commands' bundler, in
-    that package's folder or hoisted to the SDK's) and built (the generated components)."""
+    """What the SDK is not, of what the builds of the library and the tables need: installed
+    (sdk-commands' bundler, in that package's folder or hoisted to the SDK's) and built (the
+    generated components, as source and compiled, and sdk-commands itself)."""
     bundler = [SDK / 'packages/@dcl/sdk-commands/node_modules/esbuild', SDK / 'node_modules/esbuild']
     needed = {'installed': any(path.exists() for path in bundler),
-              'built': (SDK / 'packages/@dcl/ecs/src/components/generated').exists()}
+              'built': all((SDK / 'packages/@dcl' / path).exists() for path in (
+                  'ecs/src/components/generated', 'ecs/dist/components/generated',
+                  'sdk-commands/dist/logic/bundle.js'))}
     return [why for why, there in needed.items() if not there]
 
 

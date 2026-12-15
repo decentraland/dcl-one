@@ -38,8 +38,15 @@ const MODULE: &str = "@dcl/ecs/dist/engine/index.js";
 const STRICT: &str = "\"use strict\";";
 const HOST: &str = "require(\"~system/EngineApi\")";
 /// The components a bundle's React adapter writes, by the names every SDK 7 has them under.
-/// The core keeps them and the bundle's own encoders still write them, unless asked otherwise.
-const WRITTEN_BY_THE_BUNDLE: &str = r#"["core::UiTransform","core::UiText","core::UiBackground","core::UiInput","core::UiDropdown"]"#;
+/// Where that adapter renders, it makes their values in a way the core writes as other bytes
+/// than the bundle's own encoders do: the core keeps them and those encoders write them.
+const WRITTEN_BY_THE_BUNDLE: [&str; 5] = [
+    "PBUiTransform",
+    "PBUiText",
+    "PBUiBackground",
+    "PBUiInput",
+    "PBUiDropdown",
+];
 
 const FACTORY: &str = "Engine";
 const UPDATE: &str = "Engine.update";
@@ -677,13 +684,23 @@ fn shaped(native: &[(&str, Option<&str>)]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "(function(m,s){{var c=m&&m.ecs;if(!c)return;var h=Object.prototype.hasOwnProperty,t=c.store,l=Array.prototype.slice;\
-function k(a){{var n=a[1];if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n]===null?void 0:s[n];return a}}\
-var w=Object.assign({{}},c);\
-if(c.component)w.component=function(){{var a=k(l.call(arguments));return a[1]===void 0&&arguments[1]!==void 0?false:c.component.apply(c,a)}};\
-if(t)w.store=Object.assign({{}},t,{{take:function(){{return t.take.apply(t,k(l.call(arguments)))}}}});\
-m.ecs=w}})({HOST},{{{shapes}}});"
+        "(function(m,s){{var c=m&&m.ecs,t=c&&c.store;if(!t)return;var h=Object.prototype.hasOwnProperty;\
+m.ecs=Object.assign({{}},c,{{store:Object.assign({{}},t,{{take:function(){{\
+var a=Array.prototype.slice.call(arguments),n=a[1];if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n]===null?void 0:s[n];\
+return t.take.apply(t,a)}}}})}})}})({HOST},{{{shapes}}});"
     )
+}
+
+/// Whether a bundle's own transport brings its engine the host's core (`core: engineApi.ecs`),
+/// as this repository's SDK does and no stock one.
+fn offers_the_core(text: &str) -> bool {
+    text.match_indices("core:").any(|(at, says)| {
+        let given = text[at + says.len()..].trim_start();
+        let end = given
+            .find(|c: char| !(c.is_ascii_alphanumeric() || "_$.".contains(c)))
+            .unwrap_or(given.len());
+        given[..end].ends_with(".ecs")
+    })
 }
 
 /// The names of the components the core writes in the bundle's shapes, and how many are left to
@@ -906,7 +923,7 @@ pub fn rewritten(
     odd: Odd,
 ) -> Result<Rewritten, String> {
     let libraries = &known.1;
-    let native = codecs::native_in(bundle, &known.2);
+    let mut native = codecs::native_in(bundle, &known.2);
     let known = &known.0;
     let text = &bundle.text;
 
@@ -952,8 +969,8 @@ pub fn rewritten(
             .is_some_and(|before| before.is_ascii_alphanumeric() || before == '_')
     });
     // A bundle of an SDK that offers its engine the core itself (this repository's) keeps its
-    // engine, and is given the shapes of its components' codecs, where any is known.
-    if is.is_none() && asks && !native.is_empty() {
+    // engine, and is given the shapes of its components' codecs.
+    if is.is_none() && asks && offers_the_core(text) {
         let mut changed = text.clone();
         changed.insert_str(STRICT.len(), &shaped(&native));
         let (written, left) = written_and_left(&native);
@@ -1052,14 +1069,13 @@ pub fn rewritten(
             .map(str::to_owned),
     );
     // (a core that renders the user interface writes it)
-    config.push(format!(
-        "writtenByTheBundle:{}",
-        if odd.core_writes_ui || ui.is_some() {
-            "[]"
-        } else {
-            WRITTEN_BY_THE_BUNDLE
+    if !odd.core_writes_ui && ui.is_none() {
+        for (name, shape) in &mut native {
+            if WRITTEN_BY_THE_BUNDLE.contains(name) {
+                *shape = None;
+            }
         }
-    ));
+    }
     let body = format!(
         "{{return {LIBRARY}.Engine({argument},()=>{HOST}.ecs,{{{}}})}}",
         config.join(",")

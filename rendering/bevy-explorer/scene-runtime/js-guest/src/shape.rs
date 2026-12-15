@@ -28,7 +28,7 @@ const PACKAGE: &str = "shape";
 
 thread_local! {
     // each shape's descriptor, made once
-    static MADE: RefCell<HashMap<String, Option<MessageDescriptor>>> = RefCell::default();
+    static MADE: RefCell<HashMap<String, MessageDescriptor>> = RefCell::default();
 }
 
 /// The descriptor of a shape's component message: none for a shape that is not whole.
@@ -39,12 +39,25 @@ pub(crate) fn descriptor(shape: &str) -> Option<MessageDescriptor> {
     MADE.with(|made| {
         let mut made = made.borrow_mut();
         if let Some(descriptor) = made.get(shape) {
-            return descriptor.clone();
+            return Some(descriptor.clone());
         }
-        let descriptor = made_of(shape, &format!("{PACKAGE}{}", made.len()));
+        let descriptor = made_of(shape, &format!("{PACKAGE}{}", made.len()))?;
         made.insert(shape.to_owned(), descriptor.clone());
-        descriptor
+        Some(descriptor)
     })
+}
+
+/// A property's name as a protocol file spells it: `snakeCase` as `snake_case`. The writer and
+/// the reader make the property's name of that again, and the reader reads no other spelling.
+fn snake(property: &str) -> String {
+    let mut snake = String::with_capacity(property.len() + 4);
+    for c in property.chars() {
+        if c.is_ascii_uppercase() {
+            snake.push('_');
+        }
+        snake.push(c.to_ascii_lowercase());
+    }
+    snake
 }
 
 fn scalar(method: &str) -> Option<Type> {
@@ -129,7 +142,7 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
         if name.is_empty() || name.contains('.') {
             return None;
         }
-        proto.name = Some(name.to_owned());
+        proto.name = Some(snake(name));
         proto.json_name = Some(name.to_owned());
         made.field.push(proto);
     }
@@ -139,13 +152,13 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
         let field = made
             .field
             .iter_mut()
-            .find(|field| field.name() == optional)?;
+            .find(|field| field.json_name() == optional)?;
         field.oneof_index = Some((real + at) as i32);
     }
     made.oneof_decl = unions
         .into_iter()
-        .map(|name| name.to_owned())
-        .chain(optionals.iter().map(|name| format!("_{name}")))
+        .map(|name| snake(&name))
+        .chain(optionals.iter().map(|name| format!("_{}", snake(name))))
         .map(|name| OneofDescriptorProto {
             name: Some(name),
             ..OneofDescriptorProto::default()

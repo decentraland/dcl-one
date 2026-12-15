@@ -865,7 +865,7 @@ fn closure(codecs: &[Codec], at: usize) -> Vec<usize> {
 /// The shape of a codec, as the guest's core reads one (`js-guest/src/shape.rs`): its message
 /// and every message it calls, `|` between, its own first; a message its fields as it writes
 /// them, `,` between, each `number:property:how:type`. None for a codec that writes a map,
-/// which the guest makes no shape of.
+/// which the guest makes no shape of, or a list of numbers unpacked, which it writes packed.
 pub fn shape_of(codecs: &[Codec], at: usize) -> Option<String> {
     let all = closure(codecs, at);
     let mut messages = Vec::new();
@@ -876,8 +876,11 @@ pub fn shape_of(codecs: &[Codec], at: usize) -> Option<String> {
                 .iter()
                 .find(|(how, _)| *how == field.how)
                 .map(|(_, name)| *name)?;
-            if field.how == How::Map {
-                return None;
+            let numbers = |method: &str| method != "string" && method != "bytes";
+            match (field.how, &field.kind) {
+                (How::Map, _) => return None,
+                (How::Repeated, Kind::Scalar(method)) if numbers(method) => return None,
+                _ => {}
             }
             let kind = match &field.kind {
                 Kind::Scalar(method) => method.clone(),
@@ -944,14 +947,36 @@ pub fn natives(builds: &[(String, Vec<Codec>)]) -> Natives {
     natives
 }
 
-/// The components whose codecs a bundle has, by its prints, each with the shape they are.
-pub fn native_in<'n>(bundle: &Script, natives: &'n Natives) -> Vec<(&'n str, Option<&'n str>)> {
+/// The components a bundle's own SDK has codecs of, each with the shape its prints tell, and
+/// none where they tell none: that of a codec no table has among them, which an SDK newer than
+/// the tables can bring.
+pub fn native_in<'n>(bundle: &'n Script, natives: &'n Natives) -> Vec<(&'n str, Option<&'n str>)> {
     let prints: HashSet<&str> = bundle
         .prints
         .iter()
         .map(|print| print.text.as_str())
         .collect();
-    natives.native(&|print| prints.contains(print))
+    let mut native = natives.native(&|print| prints.contains(print));
+    for name in defined(&bundle.text) {
+        if native.iter().all(|(known, _)| *known != name) {
+            native.push((name, None));
+        }
+    }
+    native
+}
+
+/// The protobuf messages a script defines components of, as the SDK's generated code says it
+/// of each: `protocolBuffer: "PBThing"`.
+fn defined(text: &str) -> impl Iterator<Item = &str> {
+    const SAYS: &str = "protocolBuffer";
+    text.match_indices(SAYS).filter_map(|(at, _)| {
+        let rest = text[at + SAYS.len()..].trim_start_matches(['"', '\'']);
+        let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+        let quote = rest.chars().next().filter(|c| "\"'`".contains(*c))?;
+        let (name, _) = rest[1..].split_once(quote)?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        (!name.is_empty() && name.chars().all(plain)).then_some(name)
+    })
 }
 
 #[cfg(test)]
@@ -1151,6 +1176,30 @@ var PBThing;
         );
         assert_eq!(natives.native(&|_| true), [("PBAvatarEquippedData", None)]);
         assert_eq!(Natives::parsed(&natives.written()).unwrap(), natives);
+    }
+
+    #[test]
+    fn a_codec_no_table_has_is_left_to_write_its_component() {
+        let natives = natives(&[("new".to_owned(), vec![two_lists("new")])]);
+        // one component the tables know with another codec, one they do not know at all, and a
+        // name that is no component's
+        let bundle = r#"var a={protocolBuffer:"PBAvatarEquippedData"},b={protocolBuffer:`PBNewer`},c={"protocolBuffer": 'PBNewest'},d=e.protocolBuffer,f="PBOther";"#;
+        let bundle = Script::of(bundle.to_owned(), "the bundle").unwrap();
+        assert_eq!(
+            native_in(&bundle, &natives),
+            [
+                ("PBAvatarEquippedData", None),
+                ("PBNewer", None),
+                ("PBNewest", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_of_numbers_written_unpacked_has_no_shape() {
+        let list = |kind: &str| vec![field(1, "wearableUrns", How::Repeated, scalar(kind))];
+        assert!(shape_of(&[equipped(list("float"), "numbers")], 0).is_none());
+        assert!(shape_of(&[equipped(list("string"), "texts")], 0).is_some());
     }
 
     #[test]

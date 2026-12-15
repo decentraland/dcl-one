@@ -1108,6 +1108,22 @@ fn a_rewritten_bundle_sends_what_the_original_sends() {
     }
 }
 
+// A bundle of this repository's SDK keeps its engine, and is only given the shapes its SDK has
+// its components in. It sends what it sends as it was built.
+#[test]
+#[ignore = "needs the guest built, and the rewrite inputs built"]
+fn a_bundle_of_this_repositorys_sdk_sends_the_same_in_its_shapes() {
+    let original = bundle("ui-compare-in-tree.prod.js");
+    let rewritten = bundle("ui-compare-in-tree.core.js");
+    let differing = compare(
+        "the claim, for this repository's sdk",
+        ("the original in the guest", In::Guest, &original),
+        ("the rewritten in the guest", In::Guest, &rewritten),
+        CASES,
+    );
+    assert!(differing.is_empty(), "{:#?}", names(&differing));
+}
+
 // A control: the stock bundle as it is, in the guest, where no SDK of its own looks for a
 // core and it runs on its own code. It sends what it sends in V8.
 #[test]

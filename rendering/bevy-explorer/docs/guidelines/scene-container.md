@@ -79,8 +79,9 @@ The interpreter guest has a native core that an SDK built from `library/js-sdk-t
 hands its components, stores and user interface to. A deployed scene carries its own copy of
 an older SDK's engine, which the guest would interpret. Where the rewrite
 (`../scene-runtime/scene_rewrite`) has a table for that SDK build, the scene's engine is
-replaced as it starts by a library that works with the core; any other scene runs as it is.
-Each scene logs which it was. The rewrite parses what a scene ships, so both hosts run it as a
+replaced as it starts by a library that works with the core. A scene of an SDK that hands its
+engine the core itself keeps its engine, and only has the core told the shapes its SDK has its
+components in; any other scene runs as it is. Each scene logs which it was. The rewrite parses what a scene ships, so both hosts run it as a
 wasm module of its own (`scene_rewrite.wasm`), a fresh instance per scene held to 512 MiB and
 5 s natively: a bundle that makes it fail runs as it is.
 
