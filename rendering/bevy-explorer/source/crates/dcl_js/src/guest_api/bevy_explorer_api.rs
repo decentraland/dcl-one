@@ -167,6 +167,8 @@ const ANSWERED_LATER: &[&str] = &[
     "op_read_scene_ban_stream",
     "op_get_auto_graphics_stream",
     "op_read_auto_graphics_stream",
+    "op_get_performance_issue_stream",
+    "op_read_performance_issue_stream",
 ];
 
 #[derive(Serialize)]
@@ -714,6 +716,13 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_read_auto_graphics_stream" => {
             let (rid,) = given(args, 1)?;
             answered(system_api::op_read_auto_graphics_stream(state, rid).await)
+        }
+        "op_get_performance_issue_stream" => {
+            answer(system_api::op_get_performance_issue_stream(state).await)
+        }
+        "op_read_performance_issue_stream" => {
+            let (rid,) = given(args, 1)?;
+            answered(system_api::op_read_performance_issue_stream(state, rid).await)
         }
         _ => Err(format!("{name} is not an op of BevyExplorerApi")),
     }

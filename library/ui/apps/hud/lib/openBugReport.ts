@@ -9,8 +9,10 @@ type TrackOptions = { preAuth?: true }
  *  HUD (through `nav`, which closes the open panels and tracks), the help page in a new tab on the
  *  web. `options.preAuth` marks a press before sign-in. */
 export function openBugReport(nav: (action: NavAction, options?: TrackOptions) => void, options?: TrackOptions): void {
-  if (isNativeHud()) nav('support', options)
-  else {
+  if (isNativeHud()) {
+    if (options == null) nav('support')
+    else nav('support', options)
+  } else {
     track('open_support', {}, options)
     window.open(bugReportUrl(), '_blank', 'noopener')
   }
