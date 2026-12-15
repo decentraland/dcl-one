@@ -570,7 +570,9 @@ impl OrbitCamera {
         if self.item_view {
             self.beta
         } else {
-            self.beta + self.lift
+            // never over the top or under the bottom, where the view would flip, whatever the
+            // host's own pitch
+            (self.beta + self.lift).clamp(-MAX_PITCH, MAX_PITCH)
         }
     }
 
@@ -677,8 +679,11 @@ impl OrbitCamera {
                 None => 0.0,
             };
             if dt > 0.0 {
-                self.velocity = (yaw / dt + self.velocity) * 0.5;
-                self.tilt_velocity = (vertical_step / dt + self.tilt_velocity) * 0.5;
+                // half the last step's speed and half the speed it had, at 60 frames a second, and
+                // as much per second at any other rate
+                let blend = 1.0 - (-dt / DRAG_SMOOTHING_SECONDS).exp();
+                self.velocity += (yaw / dt - self.velocity) * blend;
+                self.tilt_velocity += (vertical_step / dt - self.tilt_velocity) * blend;
             }
             self.since_drag = 0.0;
         } else {
@@ -696,12 +701,14 @@ impl OrbitCamera {
             let coast = self.tilt_velocity * dt;
             let since_drag = self.since_drag + dt;
             let mut stopped = false;
+            // only once the view turns on its own again: the turn has settled too
+            let levels = auto_rotating && since_drag > 1.0 && self.velocity == 0.0;
             if let Some((value, min, max)) = self.vertical() {
                 let moved = *value + coast;
                 *value = moved.clamp(min, max);
                 // the coast stops at a limit, or it keeps arriving after the view has stopped
                 stopped = *value != moved;
-                if auto_rotating && since_drag > 1.0 {
+                if levels {
                     *value *= 1.0 - (2.0 * dt).min(1.0);
                 }
             }
@@ -731,6 +738,13 @@ pub struct PreviewCamera;
 /// Seconds for a flick's speed to fall to about a third once the drag stops: the Unity renderer's
 /// coast.
 const COAST_SECONDS: f32 = 0.15;
+
+/// The steepest the camera looks down or up at its subject.
+const MAX_PITCH: f32 = 1.4;
+
+/// How fast a held drag's speed follows its steps: half way in a frame at 60 frames a second, as the
+/// Unity renderer blends them each frame.
+const DRAG_SMOOTHING_SECONDS: f32 = 1.0 / 60.0 / std::f32::consts::LN_2;
 
 /// How far the item on its own tilts either way: the Unity renderer's item rotator, 30 degrees.
 const ITEM_TILT: f32 = 30.0 * std::f32::consts::PI / 180.0;
@@ -1145,7 +1159,7 @@ fn apply_commands(
                     orbit.alpha = v;
                 }
                 if let Some(v) = beta {
-                    orbit.beta = v.clamp(-1.4, 1.4);
+                    orbit.beta = v.clamp(-MAX_PITCH, MAX_PITCH);
                 }
                 if let Some(v) = radius {
                     orbit.radius = v.max(0.2);
@@ -3489,6 +3503,66 @@ mod tests {
                 "item view {item_view}"
             );
         }
+    }
+
+    /// The turn a flick leaves to the coast: a pointer moving `per_second` pixels a second for
+    /// 0.2 s at `rate` frames a second, held still for 50 ms, then let go.
+    fn coast_after_flick(rate: f32, per_second: f32) -> f32 {
+        let mut orbit = OrbitCamera::default();
+        let dt = 1.0 / rate;
+        let frames = |n: f32| (n / dt).round() as usize;
+        for _ in 0..frames(0.2) {
+            orbit.drag(true, Vec2::new(per_second * dt, 0.0), 640.0, dt);
+        }
+        for _ in 0..frames(0.05) {
+            orbit.drag(true, Vec2::ZERO, 640.0, dt);
+        }
+        let at_release = orbit.alpha;
+        for _ in 0..frames(3.0) {
+            orbit.drag(false, Vec2::ZERO, 640.0, dt);
+        }
+        at_release - orbit.alpha
+    }
+
+    #[test]
+    fn a_flicks_coast_does_not_depend_on_the_frame_rate() {
+        // rates whose frames fit the hold exactly: the same 50 ms at each
+        let at_60 = coast_after_flick(60.0, 1200.0);
+        assert!(at_60 > 0.0);
+        for rate in [120.0, 240.0] {
+            let other = coast_after_flick(rate, 1200.0);
+            assert!(
+                (other - at_60).abs() < at_60 * 0.1,
+                "{rate}: {at_60} {other}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_avatar_views_camera_never_passes_overhead() {
+        // a host camera already high (`cameraY`), lifted to the orbit's top
+        let mut orbit = OrbitCamera {
+            beta: 1.2,
+            ..default()
+        };
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 40);
+        assert!(orbit.pitch() <= 1.4, "{}", orbit.pitch());
+    }
+
+    #[test]
+    fn a_tilt_waits_for_the_turn_to_settle_before_levelling() {
+        let mut orbit = OrbitCamera {
+            item_view: true,
+            auto_rotate: true,
+            ..default()
+        };
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+        let tilt = orbit.tilt;
+        // a hard sideways flick: the subject is still coasting more than a second later
+        frames(&mut orbit, true, Vec2::new(60.0, 0.0), 6);
+        frames(&mut orbit, false, Vec2::ZERO, 72);
+        assert!(orbit.velocity != 0.0);
+        assert_eq!(orbit.tilt, tilt);
     }
 
     #[test]

@@ -176,6 +176,7 @@ async function runStep(step) {
     // `blobs` option several such drafts, worn together. A draft with `"broken": true` has bytes
     // that are not a model
     const entryOf = (entry) => {
+      if (entry.files && !entry.files.some((path) => path.endsWith('.glb'))) throw new Error(`a draft's files need a .glb model: ${JSON.stringify(entry.files)}`);
       const paths = entry.files || [entry.file];
       const name = (paths.find((path) => path?.endsWith('.glb')) ?? paths[0])?.split('/').pop() ?? 'broken.glb';
       const bytes = entry.broken ? Buffer.from('glTF this is not a model').toString('base64')

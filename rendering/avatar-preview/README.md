@@ -246,8 +246,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   the offsets acting from there;
 - its floor: the shadow catcher and, under it, the glow around the feet at the renderer's strength
   (the light rig's `glow`, 1), in marketplace and builder modes; the profile modes show the shadow
-  alone; wearable-preview's `shadow=off` and `glow=off` take either away (the creators' thumbnail
-  editor passes both, as its capture has neither);
+  alone; wearable-preview's `shadow=off` and `glow=off` take either away, from the URL or an
+  `update` (the creators' thumbnail editor passes both in its frame's URL, as its capture has
+  neither);
 - its framing of avatars too big for the default view, set once before the avatar is seen: after the
   avatar or outfit changes, the page keeps its loading state while the preview waits for the outfit
   and the emote, steps the paused emote through its clip, measures the skinned surface at each pose
@@ -367,7 +368,8 @@ get today, with the same options. These stay as they are:
   position (`cameraY=1` alone puts the camera inside the avatar), whose distance from the target
   `zoomScale` divides, as it divides every view's.
 - `showThumbnailBoundaries` turns the floor's shadow and glow off there; here the floor stays
-  (`shadow=off` and `glow=off` take it away on both).
+  (`shadow=off` and `glow=off` take it away on both). There the two are read from the URL only,
+  once; here an `update` can set or clear them too.
 - `nftServerUrl` in an `update`: read there as the marketplace server, ignored here (it is read from
   the URL).
 - A page with neither `mode` nor `type` that offers no switcher and names a urn (`disableSwitcher`,

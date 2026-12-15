@@ -2,7 +2,7 @@
   "query": "mode=builder&bodyShape=urn:decentraland:off-chain:base-avatars:BaseMale&disableAutoRotate=true&debug=1",
   "steps": [
     {
-      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { if (window.__messages.some((m) => m.type === 'load' || m.type === 'error') || Date.now() - start > 60000) done(true); else setTimeout(tick, 200); }; tick(); })"
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.find((m) => m.type === 'load' || m.type === 'error'); if (got || Date.now() - start > 60000) done(got ? got.type : 'timeout'); else setTimeout(tick, 200); }; tick(); })"
     },
     {
       "waitMs": 1500
@@ -101,6 +101,10 @@
     }
   ],
   "expect": [
+    {
+      "step": 0,
+      "equals": "load"
+    },
     {
       "step": 2,
       "equals": false

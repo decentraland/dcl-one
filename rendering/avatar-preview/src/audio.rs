@@ -98,6 +98,12 @@ fn stop_orphans(
     }
 }
 
+/// Whether a sound starts paused: the emote is held (a seek on a stopped emote pauses it before
+/// its clip, and its sound, have loaded).
+fn starts_paused(sound: &PreviewSound) -> bool {
+    sound.held
+}
+
 fn play_emitters(
     audio: Res<Audio>,
     sound: Res<PreviewSound>,
@@ -117,10 +123,12 @@ fn play_emitters(
             continue;
         }
         let volume = emitter.volume as f64;
-        let handle = audio
-            .play(emitter.handle.clone())
-            .with_volume(audible(&sound, volume))
-            .handle();
+        let mut play = audio.play(emitter.handle.clone());
+        play.with_volume(audible(&sound, volume));
+        if starts_paused(&sound) {
+            play.paused();
+        }
+        let handle = play.handle();
         started.0.insert(entity, Playing { handle, volume });
     }
 }
@@ -287,6 +295,12 @@ mod tests {
             orphans(&started, |entity| world.get_entity(entity).is_ok()),
             [gone]
         );
+    }
+
+    #[test]
+    fn a_sound_that_starts_while_the_emote_is_paused_starts_paused() {
+        assert!(starts_paused(&sound(true, true)));
+        assert!(!starts_paused(&sound(true, false)));
     }
 
     #[test]
