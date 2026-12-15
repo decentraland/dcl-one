@@ -638,7 +638,7 @@ async fn process_pass(
 }
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
-    // A read-only node must never acquire a writer’s lease.
+    // A read-only node must never acquire a writer's lease.
     if !state.settings.writes_enabled {
         return;
     }

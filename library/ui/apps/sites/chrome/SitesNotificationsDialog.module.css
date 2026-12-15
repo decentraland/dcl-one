@@ -5,7 +5,7 @@
   width: min(26.25rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   box-sizing: border-box;
-  padding: var(--dcl-space-12) 0 var(--dcl-space-24);
+  padding: 0 0 var(--dcl-space-24);
   overflow: hidden;
   border: 0.5px solid var(--dcl-border-strong);
   border-radius: var(--dcl-radius-md);
@@ -89,9 +89,11 @@ a.row:focus-visible {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   line-height: 20px;
 }
+/* Timestamps keep body text contrast over a busy page under the translucent panel, instead of Figma's text/secondary;
+   EventEntry's web row does the same. */
 .time {
   composes: text626f64792f7873 from '../../../foundations/typography/text-styles.module.css';
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-primary);
 }
 /* state=empty: the illustration, a heading/4 title and a body/md message whose link is action/primary. */
 .empty {
@@ -110,6 +112,7 @@ a.row:focus-visible {
 .emptyMessage {
   composes: text626f64792f6d64 from '../../../foundations/typography/text-styles.module.css';
   margin: 0;
+  /* Figma draws it in Neutrals/Gray; no text token names that colour on this surface. */
   color: var(--dcl-neutrals-gray);
 }
 .emptyMessage a {
@@ -127,10 +130,6 @@ a.row:focus-visible {
   z-index: 2;
   max-height: min(600px, calc(100dvh - 120px));
   margin: 0;
-}
-/* The timestamps keep body text contrast over a busy page under the translucent panel. */
-.dialog[data-presentation='popover'] .list small {
-  color: var(--dcl-text-primary);
 }
 
 /* From 768px the close stays out of sight until it takes keyboard focus: the bell, Escape and a press outside close

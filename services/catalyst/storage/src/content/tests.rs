@@ -1419,12 +1419,21 @@ async fn a_blob_removed_after_the_probe_is_written_again() {
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
 
+struct BatchTestRoot(PathBuf);
+
+impl Drop for BatchTestRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test]
 async fn deployment_sizes_use_one_authority_statement_per_batch() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
     };
     let (tmp, storage) = fresh("deployment-size-batches").await;
+    let _root = BatchTestRoot(tmp);
     storage.denylist().bind_authority(pool.clone());
     let mut hashes = Vec::new();
     for length in 1..=33 {
@@ -1445,7 +1454,6 @@ async fn deployment_sizes_use_one_authority_statement_per_batch() {
         storage.denylist().authority_statement_count() - single_reads,
         2
     );
-    tokio::fs::remove_dir_all(tmp).await.unwrap();
 }
 
 #[tokio::test]
@@ -1454,6 +1462,7 @@ async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
         return;
     };
     let (tmp, storage) = fresh("deployment-sizes").await;
+    let _root = BatchTestRoot(tmp);
     storage.denylist().bind_authority(pool.clone());
     storage
         .store(HASH, Bytes::from_static(b"abc"))
@@ -1484,7 +1493,6 @@ async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
         storage.deployment_sizes(&[HASH]).await,
         Err(StorageError::Authority(_))
     ));
-    tokio::fs::remove_dir_all(tmp).await.unwrap();
 }
 
 #[tokio::test]

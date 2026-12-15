@@ -153,7 +153,7 @@ impl RpcMemo {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// network (lowercase) -> upstream URL, the seed of the editable map.
     pub upstreams: BTreeMap<String, String>,
@@ -165,6 +165,12 @@ pub struct Settings {
     /// What `GET /` lists the networks under (`https://rpc.<domain>` or
     /// `<PUBLIC_URL>/rpc`), trailing slash stripped.
     pub public_base: String,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Settings {

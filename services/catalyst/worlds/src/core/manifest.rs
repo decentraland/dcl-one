@@ -65,11 +65,7 @@ pub async fn registry_layout(
         .check_name_deny_list(&state.pool, world_name)
         .await
     {
-        return Ok(Some(store::WorldManifest {
-            parcels: Vec::new(),
-            spawn_coordinates: None,
-            total: 0,
-        }));
+        return Ok(Some(store::WorldManifest::default()));
     }
     store::registry_manifest(&state.pool, &world, |id| {
         !crate::content::queries::non_denylisted(id, denylist)

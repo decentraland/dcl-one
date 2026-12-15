@@ -355,7 +355,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
       await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       await screen.findByTestId("order-complete");
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "My items" })));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Go to my items" })));
       expect(here).toBe("/shop/my-items?section=land");
       cleanup();
     }
