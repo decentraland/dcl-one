@@ -133,6 +133,126 @@ fn a_departed_session_is_no_longer_a_member() {
     assert_eq!(wallets(&srv.member_records(1)), [B]);
 }
 
+#[test]
+fn a_session_being_disconnected_is_no_longer_a_member() {
+    let mut srv = PulseServer::new();
+    placed(&mut srv, 1, A, Some("r"), (0, 0), (1.0, 1.0));
+    placed(&mut srv, 2, B, Some("r"), (0, 0), (1.0, 1.0));
+    // It stays on the board until its cleanup runs.
+    srv.peers.get_mut(&1).unwrap().connection_state = PeerConnectionState::PendingDisconnect;
+    assert_eq!(srv.board.active_peers().len(), 2);
+    assert_eq!(wallets(&srv.member_records(1)), [B]);
+}
+
+/// Allows every wallet but `B` for ten seconds.
+struct DenyB;
+
+#[async_trait::async_trait]
+impl AvatarAuthority for DenyB {
+    async fn admit(&self, _: &str, wallet: &str, _: &str) -> AvatarAdmissionVerdict {
+        if wallet == B {
+            AvatarAdmissionVerdict::Denied
+        } else {
+            AvatarAdmissionVerdict::Allowed(std::time::Duration::from_secs(10))
+        }
+    }
+}
+
+fn initial_placement(realm: &str) -> Placement {
+    Placement::Initial(PlayerInitialState {
+        state: Some(valid_state(0)),
+        realm: realm.into(),
+        ..Default::default()
+    })
+}
+
+async fn settle_admissions(server: &mut PulseServer, jobs: usize) {
+    for _ in 0..jobs {
+        if let Some(update) = server.avatar_admissions.as_mut().unwrap().completed().await {
+            server.apply_avatar_update(update, 100);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_denied_pending_expired_or_unplaced_session_is_never_a_member() {
+    let c = "0x00000000000000000000000000000000000000c3";
+    let mut server = PulseServer::new().with_avatar_authority(Arc::new(DenyB));
+    for (peer, wallet) in [(1, A), (2, B)] {
+        authed(&mut server, peer, wallet);
+        server.request_avatar_placement(peer, 100, initial_placement("restricted"));
+    }
+    // Active on the handshake but never placed: not admitted, so not a member.
+    authed(&mut server, 3, c);
+    assert!(
+        server.member_records(1).is_empty(),
+        "nobody is a member while the verdicts are pending or absent"
+    );
+    settle_admissions(&mut server, 2).await;
+    assert_eq!(wallets(&server.member_records(2)), [A], "B is denied");
+
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    let expired = server
+        .avatar_admissions
+        .as_mut()
+        .unwrap()
+        .expire(tokio::time::Instant::now());
+    for peer in expired {
+        server.suspend_avatar(peer);
+    }
+    assert!(
+        server.member_records(3).is_empty(),
+        "an expired admission leaves the member set"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_duplicate_login_keeps_one_member_and_waits_for_the_replacements_admission() {
+    let mut server = PulseServer::new().with_avatar_authority(Arc::new(DenyB));
+    let mut transports = Transports::enet_only(
+        Host::bind(HostConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_peers: 4,
+            channel_limit: 3,
+        })
+        .await
+        .unwrap(),
+        4,
+    );
+    // The first session is admitted and placed.
+    authed(&mut server, 1, A);
+    server.request_avatar_placement(1, 100, initial_placement("old"));
+    settle_admissions(&mut server, 1).await;
+    assert_eq!(wallets(&server.member_records(1)), [A]);
+
+    // The same wallet logs in again: the incumbent is torn down, the replacement binds and
+    // waits for its own admission.
+    server
+        .peers
+        .insert(2, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    let login = Action::Authenticated {
+        wallet: A.into(),
+        session: "second-session".into(),
+        duplicate_of: Some(1),
+        initial_state: Some(Box::new(PlayerInitialState {
+            state: Some(valid_state(0)),
+            realm: "new".into(),
+            ..Default::default()
+        })),
+        features: 0,
+    };
+    server.apply(&mut transports, 2, login, 200).await.unwrap();
+    assert!(!server.peers.contains_key(&1), "the incumbent is gone");
+    assert!(
+        server.member_records(2).is_empty(),
+        "the wallet is not listed before the replacement is admitted, and never twice"
+    );
+    settle_admissions(&mut server, 1).await;
+    let members = server.member_records(3);
+    assert_eq!(wallets(&members), [A]);
+    assert_eq!(members[0].realm.as_deref(), Some("new"));
+}
+
 fn listener_handshake(base: &[u8]) -> Vec<u8> {
     let auth_chain = match ClientMessage::decode(base).unwrap().message {
         Some(client_message::Message::Handshake(h)) => h.auth_chain,
@@ -231,7 +351,7 @@ fn the_member_pass_hands_the_members_to_the_population_publisher_and_to_nothing_
 }
 
 #[test]
-fn a_record_the_readers_would_refuse_is_never_published() {
+fn a_record_the_readers_would_drop_is_never_published() {
     let mut srv = PulseServer::new();
     placed(&mut srv, 1, A, Some("genesis"), (0, 0), (1.0, 1.0));
     placed(&mut srv, 2, B, Some(""), (0, 0), (1.0, 1.0));

@@ -98,12 +98,38 @@ describe("what the iframe mounts with", () => {
     expect(params().get("disableBackground")).toBe("true");
     expect(params().get("unity")).toBe("true");
     expect(params().get("mode")).toBe("marketplace");
+    // Unity's own view switcher hidden: the page draws Figma's toggle over it once it has drawn.
+    expect(params().get("hideControls")).toBe("true");
     expect(thumb()).not.toBeNull();
+    expect(screen.queryByTestId("preview-toggle")).toBeNull();
 
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(thumb()).toBeNull();
-    // Unity draws its own view and emote controls.
+    expect(screen.getByRole("radio", { name: "On avatar" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  test("the page's toggle over Unity shows the item alone in the same frame, by an update", () => {
+    render(<ItemPreview item={item()} renderer="full" />);
+    const first = frame();
+    const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
+    fromPreview({ type: "ready" });
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
+    expect(frame()).toBe(first);
+    const updates = posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
+    expect(updates.at(-1)![0]).toMatchObject({ type: "update", payload: { options: { type: "wearable" } } });
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    expect(frame()).toBe(first);
+    expect(screen.getByRole("radio", { name: "Item" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  test("an emote through Unity keeps Unity's own controls: none hidden, and no toggle or playbar of the page's", () => {
+    render(<ItemPreview item={item({ category: "emote" } as Partial<CatalogItem>)} renderer="full" />);
+    expect(params().get("unity")).toBe("true");
+    expect(params().has("hideControls")).toBe(false);
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(screen.queryByTestId("preview-toggle")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Play emote" })).toBeNull();
   });
 
   test("while the 3D preview loads, the thumbnail stands with a spinner under it, the frame hidden behind until it draws", () => {
@@ -375,7 +401,7 @@ describe("talking to the iframe", () => {
     const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     const updates = () => posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
     expect(updates()).toHaveLength(1);
 
@@ -401,14 +427,14 @@ describe("talking to the iframe", () => {
     const first = frame();
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     fromPreview({ type: "error", payload: { message: "no item alone" } });
 
     expect(frame()).not.toBe(first);
     expect(params().get("type")).toBe("avatar");
     expect(thumb()).not.toBeNull();
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(screen.getByRole("button", { name: "On avatar" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("radio", { name: "On avatar" }).getAttribute("aria-checked")).toBe("true");
   });
 
   test("signing in with the preview open mounts a new frame for the shopper, covered until it draws", async () => {
@@ -474,7 +500,7 @@ describe("talking to the iframe", () => {
     expect(params().get("unity")).toBe("true");
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     fromPreview({ type: "error", payload: { message: "no item alone" } });
 
     expect(params().get("type")).toBe("avatar");
@@ -500,7 +526,7 @@ describe("talking to the iframe", () => {
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     expect(frame()!.contentWindow).toBe(win);
     const [message, origin] = posted.mock.calls.at(-1)!;
     expect(origin).toBe(PREVIEW);
@@ -588,13 +614,15 @@ describe("the Bevy avatar preview", () => {
   const bevy = (unity: boolean) => primeRemoteFlags({ "dapps-unity-wearable-preview": unity, "dapps-shop-bevy-avatar-preview": true });
   const fromBevy = (data: unknown) => fromPreview(data, frame()!.contentWindow, window.location.origin);
 
-  test("with its flag on, the item page draws with Bevy in marketplace mode, with no controls of the page's own", () => {
+  test("with its flag on, the item page draws with Bevy in marketplace mode, which draws Figma's view toggle itself: its controls stay and the page draws none over them", () => {
     bevy(true);
     render(<ItemPreview item={item()} renderer="full" />);
     expect(frame()!.src.startsWith(`${window.location.origin}/avatar-preview/?`)).toBe(true);
     expect(params().get("mode")).toBe("marketplace");
     expect(params().get("profile")).toBe("default");
+    expect(params().get("type")).toBe("avatar");
     expect(params().has("unity")).toBe(false);
+    expect(params().has("hideControls")).toBe(false);
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     expect(thumb()).toBeNull();
     expect(screen.queryByTestId("preview-toggle")).toBeNull();
@@ -621,5 +649,37 @@ describe("the Bevy avatar preview", () => {
 
     view.rerender(<ItemPreview item={item({ urn: "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:1" } as Partial<CatalogItem>)} renderer="full" />);
     expect(frame()!.src.startsWith(`${window.location.origin}/avatar-preview/?`)).toBe(true);
+  });
+
+  test("an item whose model fails after `started` falls back for this item only, as any Bevy error does; the next item draws with Bevy", () => {
+    bevy(true);
+    const view = render(<ItemPreview item={item()} renderer="full" />);
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "error", payload: { message: `the requested item's model could not be loaded: ${URN}` } });
+    expect(frame()!.src.startsWith(`${PREVIEW}/?`)).toBe(true);
+    expect(params().get("unity")).toBe("true");
+
+    const next = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:1";
+    view.rerender(<ItemPreview item={item({ id: "item-1", urn: next })} renderer="full" />);
+    expect(frame()!.src.startsWith(`${window.location.origin}/avatar-preview/?`)).toBe(true);
+    expect(params().getAll("urn")).toEqual([next]);
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(screen.queryByRole("img", { name: "Hoodie" })).toBeNull();
+  });
+
+  test("an error after Bevy drew gives way to Unity as before, `started` or not", () => {
+    bevy(true);
+    const view = render(<ItemPreview item={item()} renderer="full" />);
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    const next = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:1";
+    view.rerender(<ItemPreview item={item({ id: "item-1", urn: next })} renderer="full" />);
+    fromBevy({ type: "error", payload: { message: "could not load body" } });
+    expect(frame()!.src.startsWith(`${PREVIEW}/?`)).toBe(true);
+    expect(params().get("unity")).toBe("true");
   });
 });
