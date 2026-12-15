@@ -60,6 +60,7 @@ const TEXT = {
   titleComplete: "Purchase complete!",
   titleError: "Oops! Something went wrong",
   close: "Close",
+  cancel: "Cancel",
   buy: "Buy",
   completing: "Completing your purchase…",
   completingResume: "Completing Purchase…",
@@ -543,7 +544,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </DialogWarning>
             ) : null}
             <DialogCtas>
-              <DialogButton variant="gradient" full onClick={pay} disabled={changed || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
+              <DialogButton variant="secondary" onClick={close}>
+                {TEXT.cancel}
+              </DialogButton>
+              <DialogButton variant="primary" onClick={pay} disabled={changed || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
                 {TEXT.buy}
               </DialogButton>
             </DialogCtas>
@@ -562,12 +566,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </p>
             ) : null}
             <DialogCtas>
-              <DialogButton variant="outline" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 {TEXT.close}
               </DialogButton>
               {/* A split is checked by its own receipt (none to read before its purchase went out); the checkout's by the checkout. */}
               <DialogButton
-                variant="ruby"
+                variant="primary"
                 onClick={() => void (splitSent ? combined.checkAgain() : co.resume())}
                 disabled={splitSent ? combined.checking || !combined.checkable : co.running}
               >
@@ -582,15 +586,15 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             testId="buy-modal-complete"
             ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([display.category]))}>
+              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([display.category]))}>
                 {TEXT.myItems}
               </DialogButton>
               {isIapMode() ? (
-                <DialogLinkButton variant="ruby" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
+                <DialogLinkButton variant="primary" href={backpackDeepLink(purchased ?? [{ urn: display.urn }])} onClick={onClose}>
                   {TEXT.goToBackpack}
                 </DialogLinkButton>
               ) : (
-                <DialogLinkButton variant="ruby" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
+                <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
                   {TEXT.tryInWorld}
                   <ShopJumpInIcon />
                 </DialogLinkButton>
