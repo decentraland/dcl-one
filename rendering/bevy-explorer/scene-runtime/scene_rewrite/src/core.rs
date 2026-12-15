@@ -917,7 +917,7 @@ pub fn rewritten(
     odd: Odd,
 ) -> Result<Rewritten, String> {
     let libraries = &known.1;
-    let mut native = codecs::native_in(bundle, &known.2);
+    let natives = &known.2;
     let known = &known.0;
     let text = &bundle.text;
 
@@ -942,6 +942,7 @@ pub fn rewritten(
             "the bundle already has the name {LIBRARY} in it"
         )));
     }
+    let mut native = codecs::native_in(bundle, natives);
 
     // the versions the bundle is, which have to agree on what it is
     let mut versions = Vec::new();

@@ -2082,15 +2082,24 @@ mod tests {
         prepare_runtime_files();
         let (_, tables) = runtime(RuntimeAsset::Tables).unwrap();
         let tables = String::from_utf8(tables.unwrap().into_owned()).unwrap();
-        // a line of its length, and then the shape
-        let mut lines = tables.lines();
+        // a line that ends in the length of a text, and then the text and a line's end
+        fn record(tables: &str) -> (&str, &str, &str) {
+            let (line, rest) = tables.split_once('\n').unwrap();
+            let (of, length) = line.rsplit_once('\t').unwrap();
+            let (text, rest) = rest.split_at(length.parse().unwrap());
+            (of, text, rest.strip_prefix('\n').unwrap())
+        }
+        let (mut of, mut codecs, mut rest) = record(&tables);
+        while !of.starts_with("codecs\t") {
+            (of, codecs, rest) = record(rest);
+        }
         let mut shapes = Vec::new();
-        while let Some(line) = lines.next() {
-            if let Some(length) = line.strip_prefix("shape\t") {
-                let shape = lines.next().unwrap();
-                assert_eq!(length, shape.len().to_string());
-                shapes.push(shape);
+        while codecs.starts_with("print\t") || codecs.starts_with("shape\t") {
+            let (of, text, rest) = record(codecs);
+            if of == "shape" {
+                shapes.push(text);
             }
+            codecs = rest;
         }
         assert!(!shapes.is_empty());
         let script = format!(
@@ -2118,6 +2127,97 @@ mod tests {
         );
         let logs = http::run_script_in(interpreter().unwrap(), &script, Engine::default(), None, 3);
         http::assert_logged(&logs, &["refused .", "shared true", "taken ."]);
+    }
+
+    // What the core writes in a shape is what a codec of that shape writes: the bytes here are
+    // worked out by hand from the encoding.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
+    fn the_guest_writes_a_value_as_its_shape_says() {
+        prepare_runtime_files();
+        let mesh =
+            "3:mesh.box:oneof:#1,4:mesh.ball:oneof:#2|1:uvs:packed:float|1:radius:default:float";
+        let optional = "1:label:present:string,2:is.id:oneof:uint32,3:is.on:oneof:bool";
+        let equipped = "1:wearableUrns:repeated:string,3:forceRender:repeated:string";
+        let cases = [
+            // a default is not written, and an `optional` field is whenever it is there
+            (
+                "1:a:present:float,2:b:default:int32",
+                "{ a: 0, b: 0 }",
+                "0d00000000",
+            ),
+            (
+                "1:a:present:float,2:b:default:int32",
+                "{ a: undefined, b: 5 }",
+                "1005",
+            ),
+            // the member of a oneof the value has, also at its default, beside an `optional` field
+            (
+                optional,
+                "{ label: '', is: { $case: 'on', on: false } }",
+                "0a001800",
+            ),
+            (
+                optional,
+                "{ label: undefined, is: { $case: 'id', id: 300 } }",
+                "10ac02",
+            ),
+            (optional, "{ label: 'a', is: undefined }", "0a0161"),
+            // a message in a message, and a packed list, which is written when it is empty too
+            (
+                mesh,
+                "{ mesh: { $case: 'ball', ball: { radius: 1 } } }",
+                "22050d0000803f",
+            ),
+            (
+                mesh,
+                "{ mesh: { $case: 'box', box: { uvs: [1, 2] } } }",
+                "1a0a0a080000803f00000040",
+            ),
+            (
+                mesh,
+                "{ mesh: { $case: 'box', box: { uvs: [] } } }",
+                "1a020a00",
+            ),
+            // a field by its number in the shape, whatever the engine has it as
+            (
+                equipped,
+                "{ wearableUrns: ['a'], forceRender: ['b', 'c'] }",
+                "0a01611a01621a0163",
+            ),
+            // and the fields in the order the codec writes them
+            (
+                "2:b:default:int32,1:a:default:int32",
+                "{ a: 1, b: 2 }",
+                "10020801",
+            ),
+        ];
+        let values = cases.map(|(shape, value, _)| format!("['{shape}', {value}]"));
+        let script = format!(
+            r##"
+            const core = require('~system/EngineApi').ecs;
+            async function run() {{
+                [{values}].forEach(([shape, value], at) => {{
+                    const own = {{ iterator() {{}}, has() {{}}, get() {{}} }};
+                    const [values, changed] = [new Map([[512, value]]), new Set([512])];
+                    core.store.take(5000 + at, `PBThing:${{shape}}`, values, changed, own, (value) => value);
+                    const [{{ data }}] = core.updates(5000 + at);
+                    const hex = Array.from(data, (byte) => byte.toString(16).padStart(2, '0')).join('');
+                    console.log(`${{at}} ${{hex}}`);
+                }});
+            }}
+            "##,
+            values = values.join(", ")
+        );
+        let logs = http::run_script_in(interpreter().unwrap(), &script, Engine::default(), None, 3);
+        let expected = cases.iter().enumerate();
+        let expected = expected.map(|(at, (.., hex))| format!("{at} {hex}"));
+        let expected = expected.collect::<Vec<_>>();
+        let expected = expected.iter().map(String::as_str).collect::<Vec<_>>();
+        http::assert_logged(&logs, &expected);
     }
 
     // The same bundle has to drive the engine the same way in the guest as in V8.
