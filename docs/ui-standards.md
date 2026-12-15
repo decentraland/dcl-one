@@ -184,6 +184,12 @@ Components need visible focus, keyboard interaction, labels, sufficient
 contrast and reduced-motion support. Do not override reduced-motion rules
 from a component module.
 
+Transparent controls that remain in the accessibility tree are a deliberate
+exception only when focusing one activates its surface. The Explorer chat keeps
+its idle chrome browseable so a screen reader can discover its controls; focus
+on that chrome activates the chat. Do not extend this exception to controls
+that stay visually hidden after focus.
+
 A component that cannot meet one of these rules records a named exception
 here, with its measurement, reason, scope and the change that removes it.
 Each exception covers only its stated scope.

@@ -34,7 +34,7 @@ export async function openChat(explorer: Explorer): Promise<void> {
   // After a realm change the rail's Chat can read pressed while only the messages show, with no
   // panel (no Close chat): a press then closes that, and the next opens the panel.
   for (let press = 0; ; press++) {
-    const open = await explorer.hud.wait(CLOSE_CHAT, { timeoutMs: press === 0 ? CONTROL_TIMEOUT_MS / 2 : CONTROL_TIMEOUT_MS / 4 }).then(
+    const open = await explorer.hud.wait(CLOSE_CHAT, { state: 'actionable', timeoutMs: press === 0 ? CONTROL_TIMEOUT_MS / 2 : CONTROL_TIMEOUT_MS / 4 }).then(
       () => true,
       () => false
     )

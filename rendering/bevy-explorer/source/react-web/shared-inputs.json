@@ -13724,7 +13724,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "b612a92b84214d77c5adaaeb3a1cdb21a7bf3863a98454a5fde87c634661c2e1"
+      "sha256": "e859cb7cc514195fae65d586bc4d83c52d3879611c0fa92db9deec817b3d21f0"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14120,7 +14120,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "7658cbc72d38a223fae4dd947cddbcdb887d8367c873d5da89bb49cac999a2eb"
+      "sha256": "5dc4ad6fc66932c452e842a29573336ded4d3d5cecd4ec8b7f43d20ae404502e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -15074,7 +15074,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "1f0f3c9ae9d617e3d47aa5396adc18eb8ddcc9dbc69ad59534dbb22fa8e3429c"
+      "sha256": "5224f34f7c988efda95aafbb61525ecf1db31d1a30d12a8294058013859f9354"
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
@@ -15310,7 +15310,7 @@
     },
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
-      "sha256": "53db5148642a685e03dbc6f537e61e991630e3ed837e830f8d42ce325d4981c5"
+      "sha256": "3f41e31b1246afbdb9d9d96b3291bb6d573dbadbb6b235846114cc173fb5501c"
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
@@ -17406,7 +17406,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "e4c3bd36be7bbfe2b0d3eeff08deec1b98b7cd85e8e402e21f5e0c26ee60c743"
+      "sha256": "e59cabd6d575fd5550479422c53bd0e9407c9040a581078484e0e4079268f251"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -22286,7 +22286,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "0529d912e8ccd4669d568319e38fd71682c7d1614d84b7f87f9d49391af83884"
+      "sha256": "665e2d528b385d65077dd4304a549487a1597f63645fc1fdd98bfce8024eb630"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
@@ -22294,7 +22294,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "f223edc312cba15bbf6c9b88091ef4dc145057f97ab50896e432cdbf5e4c04b6"
+      "sha256": "fd5e253c4a0236415e5165e025ebb5fd0a392da9421a99997ab8ddccd52ec015"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",

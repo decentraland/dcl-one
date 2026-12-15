@@ -91,6 +91,17 @@ const SLIDERS = {
 }
 
 describe('a focused switch, checkbox or radio', () => {
+  it('releases an activation key when the control moves focus to a text field before keyup', () => {
+    const button = control('<button>Chat</button>')
+    const input = document.createElement('input')
+    button.parentElement!.append(input)
+    button.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true, cancelable: true, composed: true }))
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keyup', { code: 'Enter', key: 'Enter', bubbles: true, cancelable: true, composed: true }))
+    expect(heard).toEqual([])
+    expect(press(document.body, 'Enter')).toEqual(['keydown Enter', 'keyup Enter'])
+  })
+
   it.each(Object.entries(NON_TEXT))('leaves Escape to the engine from a %s, so Cancel closes its panel', (_, html) => {
     expect(press(control(html), 'Escape')).toEqual(both('Escape'))
   })

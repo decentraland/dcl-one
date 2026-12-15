@@ -133,6 +133,7 @@ export function ContextMenu({
       <div
         {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
         role="menu"
+        tabIndex={-1}
         aria-label={ariaLabel}
         onFocus={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-menu-row]')
@@ -301,6 +302,7 @@ function ToggleItem({
   }
   // The keys whose keydown the row took, so it takes their keyup and no other.
   const taken = useRef(new Set<string>())
+  const pointerDown = useRef(false)
   const change = (next: boolean): void => {
     if (item.disabled === true) return
     setOn(next)
@@ -322,7 +324,10 @@ function ToggleItem({
       onClick={(event) => {
         const label = (event.target as HTMLElement).closest('label')
         if (!label || !event.currentTarget.contains(label)) change(!on)
-        if (pressedWith(event) === 'pointer') {
+        const native = event.nativeEvent as MouseEvent & { sourceCapabilities?: unknown }
+        const knownPointer = native.sourceCapabilities != null || pointerDown.current
+        pointerDown.current = false
+        if (pressedWith(event) === 'pointer' && knownPointer) {
           // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
           const row = event.currentTarget
           setTimeout(() => {
@@ -330,6 +335,9 @@ function ToggleItem({
           })
         }
       }}
+      onPointerDown={() => { pointerDown.current = true }}
+      onPointerCancel={() => { pointerDown.current = false }}
+      onPointerLeave={() => { pointerDown.current = false }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         // A held key toggles once, as a native switch does; its repeats are taken all the same.

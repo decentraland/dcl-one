@@ -41,6 +41,13 @@ export const MENU_LAYER = 'data-chat-menu'
  *  menus open at once keep the chat active until both have closed. */
 export const SetChatMenuOpen = createContext<(open: boolean) => void>(() => {})
 
+function focusMenu(layer: HTMLElement | null): void {
+  const menu = layer?.querySelector<HTMLElement>('[role="menu"]')
+  const first = menu?.querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)')
+  const target = first ?? menu
+  target?.focus()
+}
+
 /** A menu anchored to the button that opens it, painted in its own layer (the chat panel clips
  *  what it paints). `anchor` places the menu from the button's rectangle and the HUD's scale; the
  *  open menu follows the button when the window or the HUD's scale changes. A press outside or
@@ -109,7 +116,7 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
   // keyboard focus moves into the menu when it opens
   useEffect(() => {
     if (!byKeyboard) return
-    menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+    focusMenu(menu.current)
   }, [byKeyboard])
   // Tab leaves the menu from its button, so the browser's Tab moves on from there
   useEffect(() => {
@@ -152,7 +159,7 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
   // keyboard focus moves into the menu when its page changes
   useEffect(() => {
     if (openedWith !== 'keyboard') return
-    menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+    focusMenu(menu.current)
     // `menu` is a ref
   }, [openedWith, page])
   // the conversation's own setting; none means the default from the Chat settings tab applies

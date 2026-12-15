@@ -128,7 +128,8 @@ function OpenAnchoredMenu({
     const node = root.current
     const from = ignored.current ?? document.activeElement
     opener.current = from
-    node?.querySelector<HTMLElement>(FIRST_ROW)?.focus()
+    const menu = node?.querySelector<HTMLElement>('[role="menu"]')
+    ;(menu?.querySelector<HTMLElement>(FIRST_ROW) ?? menu)?.focus()
     return () => {
       const active = document.activeElement
       const lost = active == null || active === document.body || node?.contains(active) === true

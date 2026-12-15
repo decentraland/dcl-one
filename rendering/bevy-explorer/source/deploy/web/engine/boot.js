@@ -371,6 +371,9 @@ const forwardKeyToEngine = (e) => {
   if (!canvas || e.target === canvas) return
   // the composed path: a field inside a shadow root (the scene editor's UI) is retargeted to its host
   const t = e.composedPath()[0] ?? e.target
+  // A control may move focus into a text field between its activation keydown and keyup.
+  // Its matching release still belongs to the control and must not stay in pressedControl.
+  if (e.type === 'keyup' && pressedControl.delete(e.code)) return
   if (isTextField(t)) {
     if (e.type === 'keydown') keptByField.add(e.code)
     else keptByField.delete(e.code)
@@ -395,7 +398,6 @@ const forwardKeyToEngine = (e) => {
     pressedControl.add(e.code)
     return
   }
-  if (e.type === 'keyup' && pressedControl.delete(e.code)) return
   canvas.dispatchEvent(new KeyboardEvent(e.type, e))
 }
 window.addEventListener('keydown', forwardKeyToEngine)
