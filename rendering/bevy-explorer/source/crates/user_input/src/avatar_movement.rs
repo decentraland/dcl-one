@@ -179,8 +179,8 @@ fn update_priority_scene(
 //
 // A clip from a scene served by a local dev server is withheld from other players until
 // [`PermissionType::SendLocalFilePaths`] allows it, asked for each clip the scene plays
-// ([`LocalFilePathsClip`]). Only a portable is asked: any other such scene is the realm's own, and
-// the players in that realm have it from the same server, paths and all.
+// ([`LocalFilePathsClip`]), if it is a scene that asks
+// ([`RendererSceneContext::asks_to_send_local_file_paths`]).
 fn update_scene_driven_animation(
     mut commands: Commands,
     player: Query<
@@ -285,7 +285,10 @@ fn update_scene_driven_animation(
                 .as_ref()
                 .is_none_or(|asked| (asked.scene, &asked.content_hash) != (scene, &content_hash))
             {
-                let answer = if scenes.get(scene).is_ok_and(|ctx| !ctx.is_portable) {
+                let answer = if scenes
+                    .get(scene)
+                    .is_ok_and(|ctx| !ctx.asks_to_send_local_file_paths())
+                {
                     PermissionState::Resolved(true)
                 } else {
                     permission.check_unique(TY, scene, (scene, content_hash.clone()), None, true);

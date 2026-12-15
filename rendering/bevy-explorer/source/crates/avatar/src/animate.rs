@@ -631,14 +631,12 @@ fn broadcast_emote(
             if p.as_ref().map(|p| (&p.urn, p.mask)) != Some((&emote.urn, emote.mask)) =>
         {
             let local = local_scene_of(&emote.urn);
-            // only a portable is asked: any other local scene is the realm's own, and the players
-            // in that realm have it from the same server, paths and all
             let ask = local
                 .map(|scene| live_scenes.scenes.get(scene).copied())
                 .filter(|scene| {
                     scene
                         .and_then(|scene| scenes.get(scene).ok())
-                        .is_none_or(|ctx| ctx.is_portable)
+                        .is_none_or(|ctx| ctx.asks_to_send_local_file_paths())
                 });
             if ask.is_some() {
                 // nothing replaces the emote on the wire while the start waits: stop it
