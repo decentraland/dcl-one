@@ -1,4 +1,4 @@
-/* Figma's web-modal friends exception: a 412px card whose body sits 24px under the title bar, the search and the
+/* Figma's web-modal friends exception (19850:952): a 412px card whose body sits 24px under the title bar, the search and the
  * rows 10px apart. The 10px and the 410px of rows the card shows have no token. */
 .friendsDialog {
   width: min(412px, calc(100vw - var(--dcl-space-32)));

@@ -15,7 +15,7 @@
     white-space: nowrap;
   }
 
-  /* Figma FriendEntry type=friend: 50px, a 10px inset and 10px from the picture to the name and status, which sit
+  /* Figma FriendEntry type=friend: 50px high, a 10px inset and 10px from the picture to the name and status, which sit
      with no gap between them; hover is White 10. The link fills the row by its overlay, so the cta beside it lets
      the press through. */
   .webRow {
