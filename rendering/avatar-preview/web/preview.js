@@ -55,7 +55,8 @@ const DEFAULT_TARGET_Y = 0.95;
 const DEFAULT_FOV = 26.2;
 const DEFAULT_BETA = 0.12;
 const DEFAULT_BACKGROUND = '#4b4852'; // wearable-preview's
-// the floor shadow's darkness, the light rig's own (`src/stage.rs`)
+// the floor shadow's darkness, the light rig's default (`LightRig::default` in `src/stage.rs`; keep
+// the two the same): what `shadow=off` gives back once it is dropped
 const FLOOR_SHADOW = 0.35;
 // the Unity renderer's drag: half a turn for a drag across the panel's height, in every mode
 const DRAG_SPEED = Math.PI;
@@ -805,10 +806,15 @@ async function apply(prepared) {
     // the Unity renderer's glow around the feet, at its own strength, where the shop and the
     // builder show the avatar; the profile modes keep the shadow alone. `shadow=off` and
     // `glow=off` take either away, as wearable-preview's options do (the creators' thumbnail editor)
+    // the shadow is sent only when `shadow=off` takes it away or gives it back, so the rig's own
+    // darkness (and web/compare.html's tuning) stands otherwise
+    const shadowOff = o.shadow === 'off';
+    const shadow = shadowOff ? 0 : state.shadowOff ? FLOOR_SHADOW : undefined;
+    state.shadowOff = shadowOff;
     command({
       op: 'light',
       glow: o.glow !== 'off' && ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0,
-      shadow: o.shadow !== 'off' ? FLOOR_SHADOW : 0,
+      ...(shadow === undefined ? {} : { shadow }),
     });
     command({ op: 'background', color: o.disableBackground ? null : (o.background ? (o.background.startsWith('#') ? o.background : '#' + o.background) : DEFAULT_BACKGROUND) });
     command(outfit);

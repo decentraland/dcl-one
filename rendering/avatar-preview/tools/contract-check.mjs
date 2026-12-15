@@ -10,6 +10,7 @@
 // when every expectation holds (see tools/scenarios/); a step that returns a PNG data url (a
 // screenshot) saves it as `<outPrefix>-step<index>.png`. A scenario is
 //   { "query": "<appended to the url>", "steps": [...], "expect": [{ "step": <index>, ... }] }
+// (and an optional `"deviceScaleFactor"`, the screen's pixel ratio, 1 by default)
 // with these steps, each of which has a result that the expectations read:
 //   { "update": { } }                  posts an `update` message; no result
 //   { "update": { }, "blob": "<repo path>", "category": "hat", "id": "<definition id>" }
@@ -123,7 +124,8 @@ ws.onmessage = (m) => {
 };
 await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
 await send('Network.setCacheDisabled', { cacheDisabled: true });
-{ const [w, h] = (process.env.WINDOW || '512,768').split(',').map(Number); await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); }
+// a scenario's `deviceScaleFactor` (default 1) is the screen's pixel ratio
+{ const [w, h] = (process.env.WINDOW || '512,768').split(',').map(Number); await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: scenario?.deviceScaleFactor ?? 1, mobile: false }); }
 // INIT_JS runs before the page's own scripts in every document (to hide `navigator.gpu`, say)
 if (process.env.INIT_JS) await send('Page.addScriptToEvaluateOnNewDocument', { source: process.env.INIT_JS });
 await send('Page.navigate', { url });

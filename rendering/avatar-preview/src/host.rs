@@ -584,7 +584,10 @@ impl OrbitCamera {
         } else if self.item_view {
             Some((&mut self.tilt, -ITEM_TILT, ITEM_TILT))
         } else {
-            Some((&mut self.lift, AVATAR_LIFT.0, AVATAR_LIFT.1))
+            // within the orbit's limits and, with the host's own pitch, short of the steepest view
+            let low = AVATAR_LIFT.0.max(-MAX_PITCH - self.beta).min(0.0);
+            let high = AVATAR_LIFT.1.min(MAX_PITCH - self.beta).max(0.0);
+            Some((&mut self.lift, low, high))
         }
     }
 
@@ -1598,7 +1601,14 @@ fn orbit_input(
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let dt = time.delta_secs();
-    let delta: Vec2 = motion.read().map(|m| m.delta).sum();
+    // the pointer's movement arrives in the screen's pixels: in the page's, a drag turns as far on any
+    // screen
+    let scale = windows
+        .single()
+        .map(|w| w.scale_factor())
+        .unwrap_or(1.0)
+        .max(0.1);
+    let delta: Vec2 = motion.read().map(|m| m.delta).sum::<Vec2>() / scale;
     let scroll: f32 = wheel
         .read()
         .map(|w| match w.unit {
@@ -3547,6 +3557,14 @@ mod tests {
         };
         slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 40);
         assert!(orbit.pitch() <= 1.4, "{}", orbit.pitch());
+        // and a drag back up moves it at once: no stretch of the drag where nothing moves
+        let top = orbit.pitch();
+        slow_drag(&mut orbit, Vec2::new(0.0, -16.0), 1);
+        assert!(
+            (top - orbit.pitch() - 4.5f32.to_radians()).abs() < 1e-3,
+            "{}",
+            top - orbit.pitch()
+        );
     }
 
     #[test]

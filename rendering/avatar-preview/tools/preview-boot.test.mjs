@@ -1701,10 +1701,11 @@ test('shadow=off and glow=off take the floor away, and the floor comes back with
   assert.deepEqual(floorOf(page.commands), { shadow: 0.35, glow: 0 });
 });
 
-test('a value other than off keeps the floor, as wearable-preview reads it', async () => {
+test('a value other than off keeps the floor, as wearable-preview reads it, and leaves the rig its own shadow', async () => {
   const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&shadow=on&glow=true&mode=builder');
   await page.boot();
-  assert.deepEqual(floorOf(page.commands), { shadow: 0.35, glow: 1 });
+  // the shadow is left to the light rig: never sent
+  assert.deepEqual(floorOf(page.commands), { shadow: undefined, glow: 1 });
 });
 
 test('the profile modes keep the shadow alone, and shadow=off takes it away there too', async () => {
