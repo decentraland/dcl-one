@@ -93,7 +93,14 @@ pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> 
             "{}/images/event-default.jpg",
             events_base_url.trim_end_matches('/')
         );
-        return if crate::node_assets::is_legacy_event_default(&image) {
+        // Normalize the operator's base without broadening the stored URL projection.
+        let legacy = url::Url::parse(&image).is_ok_and(|mut url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.port().is_none()
+                && url.set_scheme("https").is_ok()
+                && crate::node_assets::is_legacy_event_default(url.as_str())
+        });
+        return if legacy {
             crate::node_assets::DEFAULT_EVENT_IMAGE.into()
         } else {
             image
@@ -472,6 +479,8 @@ mod tests {
             .clone();
         for base in [
             EVENTS,
+            "http://events.decentraland.org",
+            "https://Events.Decentraland.org",
             "https://decentraland.org/events",
             "https://decentraland.org/events/",
         ] {

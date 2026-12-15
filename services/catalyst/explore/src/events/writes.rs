@@ -2699,10 +2699,14 @@ mod tests {
         );
         let image: String = sqlx::query_scalar("SELECT event->>'image' FROM social.event_notification_intents WHERE event_id=$1 AND kind='event_approved'").bind(id).fetch_one(&pool).await.unwrap();
         assert_eq!(image, super::super::posters::DEFAULT_EVENT_IMAGE);
+        let moved_base = "https://node.example/prefix";
+        let projected_default = "https://node.example/prefix/events/assets/event-default.webp";
         let changed = router(Arc::new(ExploreState::new(
             pool.clone(),
             Settings {
-                events_asset_base_url: Settings::events_asset_base_for("http://localhost:9090"),
+                asset_rewrite_base: Settings::asset_rewrite_base_for(Some(moved_base)),
+                configured_public_base: Settings::configured_public_base_for(Some(moved_base)),
+                events_asset_base_url: Settings::events_asset_base_for(moved_base),
                 ..settings
             },
             None,
@@ -2716,14 +2720,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(
-            response["data"]["image"],
-            "http://localhost:9090/events/assets/event-default.webp"
-        );
-        assert_eq!(
-            response["data"]["image_vertical"],
-            "http://localhost:9090/events/assets/event-default.webp"
-        );
+        assert_eq!(response["data"]["image"], projected_default);
+        assert_eq!(response["data"]["image_vertical"], projected_default);
         let unchanged: Value = sqlx::query_scalar("SELECT raw FROM explore.event WHERE id=$1")
             .bind(id)
             .fetch_one(&pool)
@@ -2759,22 +2757,53 @@ mod tests {
         assert_eq!(source, "generated");
 
         let legacy = "https://events.decentraland.org/images/event-default.jpg";
-        let store_legacy = || {
+        let store_legacy = |stored: &str| {
             sqlx::query("UPDATE explore.event SET raw = raw || $2 WHERE id=$1")
                 .bind(id)
-                .bind(json!({ "image": legacy }))
+                .bind(json!({ "image": stored }))
                 .execute(&pool)
         };
-        store_legacy().await.unwrap();
         let path = format!("/api/events/{id}");
+        let (status, stale_client) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":legacy})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{stale_client}");
+        assert_eq!(stale_client["data"]["image"], projected_default);
+        assert_eq!(
+            resolve_poster(
+                &pool,
+                legacy,
+                &Settings::for_tests(),
+                "poster-vertical",
+                super::super::posters::PosterWrite::Replace(Some(
+                    super::super::posters::DEFAULT_EVENT_IMAGE,
+                )),
+            )
+            .await
+            .unwrap(),
+            super::super::posters::DEFAULT_EVENT_IMAGE
+        );
+        store_legacy(legacy).await.unwrap();
         let (status, hidden) = call(&changed, "GET", &path, None, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
         let (status, restored) = call(&changed, "GET", &path, Some("signed"), None).await;
         assert_eq!(status, StatusCode::OK, "{restored}");
-        assert_eq!(
-            restored["data"]["image"],
-            "http://localhost:9090/events/assets/event-default.webp"
-        );
+        assert_eq!(restored["data"]["image"], projected_default);
+        let (status, echoed_absolute) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":projected_default})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{echoed_absolute}");
+        assert_eq!(echoed_absolute["data"]["image"], projected_default);
         let (status, moved) = call(
             &changed,
             "PATCH",
@@ -2797,7 +2826,7 @@ mod tests {
             super::super::posters::DEFAULT_EVENT_IMAGE
         );
 
-        store_legacy().await.unwrap();
+        store_legacy(legacy).await.unwrap();
         let (status, cleared) = call(
             &changed,
             "PATCH",
@@ -2809,7 +2838,8 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{cleared}");
         assert_eq!(cleared["data"]["image"], restored["data"]["image"]);
 
-        store_legacy().await.unwrap();
+        let padded = format!(" {legacy} ");
+        store_legacy(&padded).await.unwrap();
         let (status, echoed) = call(
             &changed,
             "PATCH",
@@ -2827,7 +2857,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(stored_image, legacy);
+        assert_eq!(stored_image, padded);
         assert_eq!(source, "generated");
         let (status, moved_to_land) = call(
             &changed,
