@@ -73,6 +73,11 @@ pub(crate) async fn solo<T>(
 }
 
 #[cfg(test)]
+pub(crate) fn last_step() -> &'static str {
+    PROGRESS.with(|state| state.get().last)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::time::sleep;

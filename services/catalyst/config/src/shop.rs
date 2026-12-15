@@ -345,7 +345,7 @@ pub struct MarketplaceConfig {
     pub chain_logs_source: String,
 
     /// Opaque deployment and source policy label for temporary RPC measurements.
-    /// Leave both observation labels empty to disable collection.
+    /// Includes LAND and Shop. Leave both observation labels empty to disable collection.
     #[arg(long, env = "CHAIN_RPC_OBSERVE_SCOPE", default_value = "")]
     pub chain_rpc_observe_scope: String,
 
