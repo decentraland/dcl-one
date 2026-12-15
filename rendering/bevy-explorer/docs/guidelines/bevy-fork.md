@@ -304,15 +304,16 @@ across workers:
   Transform propagation writes it beside the global, and marks the global changed when it flips,
   since the children depend on both and a scale of zero and one of `f32::EPSILON` give equal
   globals. A `ZeroScaled` entity has a global scale of `f32::EPSILON`
-  (`GlobalTransform::mul_transform_with_zero_scale`):
-  the first zero keeps its rotation and translation, with each axis set to that length, and
-  below it an entity's own scale is left out. `TransformHelper` and `TransformHelperPub` follow
-  the same rule through `GlobalTransform::try_from_chain`; code that composes a global from
-  locals uses it too, so that its result can be compared with a propagated one. Otherwise a
-  large scale below a zero or above one multiplies `f32::EPSILON` back up, and colliders, text
-  and meshes below it take that size; and a tiny scale below a zero could underflow the global
-  to NaN. The translation below a zero still applies: the `AvatarAttach` sync places an entity
-  below a zero-scaled parent by a local offset divided by `f32::EPSILON`.
+  (`GlobalTransform::mul_transform_with_zero_scale`): the first zero keeps its rotation and
+  translation, with each axis set to that length, and below it an entity's own scale is left
+  out. `TransformHelper` and `TransformHelperPub` follow the same rule through
+  `GlobalTransform::try_from_chain`; code that composes a global to use beside propagated ones
+  does the same. `TransformHelperPub::compute_relative_transform` does not: it reports to scenes
+  the scales they wrote. Otherwise a large scale below a zero or above one multiplies
+  `f32::EPSILON` back up, and colliders, text and meshes below it take that size; and a tiny
+  scale below a zero could underflow the global to NaN. The translation below a zero still
+  applies: the `AvatarAttach` sync places an entity below a zero-scaled parent by a local offset
+  divided by `f32::EPSILON`.
   The render world's lists of what each view draws (`extract_cameras` for cameras,
   `create_render_visible_mesh_entities` for lights) leave out a mesh that `ZeroScaleCull`
   (`bevy_render::mesh`) says is culled: a `ZeroScaled` `Mesh3d` that is neither skinned, since
@@ -320,8 +321,10 @@ across workers:
   of entities with a zero scale, so such meshes must stay out of the lists. Leaving them out
   there drops them from every pass and from the cached bins in the same frame, and keeps
   `ViewVisibility` and mesh extraction as they are; frustum culling can't do it, since a tiny
-  box inside the frustum is visible. Lights below a zero scale still shine. A mesh whose shader
-  sizes it without the model scale needs `RenderZeroScaleMesh`, as the particle renderer has.
+  box inside the frustum is visible. Lights below a zero scale still shine. Scene imposter bakes
+  build their own list, without this check, so they still draw such meshes; a filter there must
+  also apply to the count of materials a bake waits for. A mesh whose shader sizes it without
+  the model scale needs `RenderZeroScaleMesh`, as the particle renderer has.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a

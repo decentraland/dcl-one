@@ -521,6 +521,7 @@ pub struct TransformHelperPub<'w, 's> {
 impl TransformHelperPub<'_, '_> {
     /// Computes the [`GlobalTransform`] of the given entity from the [`Transform`] component on it and its ancestors,
     /// below `up_to` if given.
+    /// With `up_to`, a scale of zero at or above it is not seen, so the scales below that zero still apply.
     pub fn compute_global_transform(
         &self,
         entity: Entity,
@@ -558,7 +559,8 @@ impl TransformHelperPub<'_, '_> {
 
     /// Composes the [`Transform`]s of the given entity and its ancestors, for values reported
     /// back to a scene. Rotation comes from the sanitised chain (what the [`GlobalTransform`]
-    /// carries); scale and translation are measured on the raw chain, so a zero scale anywhere
+    /// carries, unless a mirrored or uneven scale lies below a zero one, which the global leaves
+    /// out); scale and translation are measured on the raw chain, so a zero scale anywhere
     /// above reads back as the exact zero the scene or gltf wrote, on the axis it collapses,
     /// rather than the epsilon bevy substitutes.
     pub fn compute_relative_transform(

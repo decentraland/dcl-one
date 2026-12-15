@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000
 Subject: Record a zero scale below a transform and leave meshes under one out of rendering
-Date: 2026-12-15T14:01:45+00:00
+Date: 2026-12-15T14:56:03+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
@@ -217,7 +217,7 @@ index 5c0c490047ee0307785a2a9751598d9dec77e8b6..f617fd24f5bbdd9d2fcc41cbdcc1bec3
              .register_type::<Vec<Entity>>()
              .add_plugins(MeshBuildersPlugin)
 diff --git a/crates/bevy_transform/src/components/global_transform.rs b/crates/bevy_transform/src/components/global_transform.rs
-index 06500b07c8367bc4058e5579099625e2aa02c638..687431f4ab5bf27bbf72ac35d96e8fefd9c1273d 100644
+index 06500b07c8367bc4058e5579099625e2aa02c638..832f1bccad3f9fb6576faeac101bbaa47897e9f1 100644
 --- a/crates/bevy_transform/src/components/global_transform.rs
 +++ b/crates/bevy_transform/src/components/global_transform.rs
 @@ -1,6 +1,6 @@
@@ -228,7 +228,7 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..687431f4ab5bf27bbf72ac35d96e8fef
  use bevy_math::{ops, Affine3A, Dir3, Isometry3d, Mat4, Quat, Vec3, Vec3A};
  use derive_more::derive::From;
  
-@@ -298,6 +298,79 @@ impl GlobalTransform {
+@@ -298,6 +298,71 @@ impl GlobalTransform {
      pub fn mul_transform(&self, transform: Transform) -> Self {
          Self(self.0 * sanitized_affine(&transform))
      }
@@ -239,7 +239,7 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..687431f4ab5bf27bbf72ac35d96e8fef
 +    /// other scale makes it large again: a child that is the first zero has its global rescaled,
 +    /// and below a zero-scaled parent the child's own scale is left out.
 +    #[inline]
-+    pub fn mul_transform_with_zero_scale(
++    pub(crate) fn mul_transform_with_zero_scale(
 +        &self,
 +        zero_scaled: ZeroScaled,
 +        transform: &Transform,
@@ -249,18 +249,22 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..687431f4ab5bf27bbf72ac35d96e8fef
 +                self.mul_transform(transform.with_scale(Vec3::ONE)),
 +                zero_scaled,
 +            )
-+        } else if transform.scale == Vec3::ZERO {
-+            let global = self.mul_transform(transform.with_scale(Vec3::ONE));
-+            (global.with_epsilon_axes(), ZeroScaled(true))
++        } else if ZeroScaled::of(transform).0 {
++            let mut global = self.mul_transform(transform.with_scale(Vec3::ONE));
++            let axes = &mut global.0.matrix3;
++            axes.x_axis = axes.x_axis.normalize_or(Vec3A::X) * f32::EPSILON;
++            axes.y_axis = axes.y_axis.normalize_or(Vec3A::Y) * f32::EPSILON;
++            axes.z_axis = axes.z_axis.normalize_or(Vec3A::Z) * f32::EPSILON;
++            (global, ZeroScaled(true))
 +        } else {
 +            (self.mul_transform(*transform), zero_scaled)
 +        }
 +    }
 +
 +    /// The global transform that a chain of transforms gives its first entity, from the entity's
-+    /// own transform up to its root's. It follows the rule of
-+    /// [`mul_transform_with_zero_scale`](Self::mul_transform_with_zero_scale), so it matches
-+    /// transform propagation but for float rounding.
++    /// own transform up to its root's. It matches transform propagation but for float rounding: a
++    /// scale of zero in the chain gives a scale of `f32::EPSILON`, and the scales below it are left
++    /// out.
 +    ///
 +    /// `chain` is walked a second time only if it holds a scale of zero.
 +    pub fn try_from_chain<E, I: Iterator<Item = Result<Transform, E>>>(
@@ -270,46 +274,34 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..687431f4ab5bf27bbf72ac35d96e8fef
 +        let mut first_zero = None;
 +        for (height, transform) in chain().enumerate() {
 +            let transform = transform?;
-+            if transform.scale == Vec3::ZERO {
-+                first_zero = Some(height);
++            if ZeroScaled::of(&transform).0 {
++                first_zero = Some((height, transform));
 +            }
 +            global = transform * global;
 +        }
 +        // the zero nearest the root, the first that propagation meets
-+        let Some(first_zero) = first_zero else {
++        let Some((zero_height, zero)) = first_zero else {
 +            return Ok(global);
 +        };
 +
 +        let mut below = Self::IDENTITY;
-+        let mut global = Self::IDENTITY;
++        let mut above = Self::IDENTITY;
 +        for (height, transform) in chain().enumerate() {
 +            let transform = transform?;
-+            if height < first_zero {
++            if height < zero_height {
 +                below = transform.with_scale(Vec3::ONE) * below;
-+            } else if height == first_zero {
-+                global = Self::from(transform.with_scale(Vec3::ONE));
-+            } else {
-+                global = transform * global;
++            } else if height > zero_height {
++                above = transform * above;
 +            }
 +        }
-+        Ok(global.with_epsilon_axes() * below)
-+    }
-+
-+    /// This transform with each axis set to a length of `f32::EPSILON`. An axis too short or too
-+    /// long to have a direction becomes the matching unit axis first.
-+    #[inline]
-+    fn with_epsilon_axes(mut self) -> Self {
-+        let axes = &mut self.0.matrix3;
-+        axes.x_axis = axes.x_axis.normalize_or(Vec3A::X) * f32::EPSILON;
-+        axes.y_axis = axes.y_axis.normalize_or(Vec3A::Y) * f32::EPSILON;
-+        axes.z_axis = axes.z_axis.normalize_or(Vec3A::Z) * f32::EPSILON;
-+        self
++        let (zero, _) = above.mul_transform_with_zero_scale(ZeroScaled(false), &zero);
++        Ok(zero * below)
 +    }
  }
  
  /// The affine of a [`Transform`] with degenerate parts made safe: a zero scale component
 diff --git a/crates/bevy_transform/src/components/transform.rs b/crates/bevy_transform/src/components/transform.rs
-index 0ea9e1930f366834622be40c6fd27240b5ed698a..5937a88c1e034cf094ee594a63e051d056697df6 100644
+index 0ea9e1930f366834622be40c6fd27240b5ed698a..331852da04793138fe17fd4924a67535a3f07567 100644
 --- a/crates/bevy_transform/src/components/transform.rs
 +++ b/crates/bevy_transform/src/components/transform.rs
 @@ -66,7 +66,7 @@ fn assert_is_normalized(message: &str, length_squared: f32) {
@@ -321,7 +313,7 @@ index 0ea9e1930f366834622be40c6fd27240b5ed698a..5937a88c1e034cf094ee594a63e051d0
  )]
  #[cfg_attr(
      feature = "bevy_reflect",
-@@ -665,3 +665,23 @@ impl Mul<Vec3> for Transform {
+@@ -665,3 +665,31 @@ impl Mul<Vec3> for Transform {
      reflect(Serialize, Deserialize)
  )]
  pub struct TransformTreeChanged;
@@ -345,6 +337,14 @@ index 0ea9e1930f366834622be40c6fd27240b5ed698a..5937a88c1e034cf094ee594a63e051d0
 +    reflect(Serialize, Deserialize)
 +)]
 +pub struct ZeroScaled(pub bool);
++
++impl ZeroScaled {
++    /// Whether `transform` itself has a scale of zero.
++    #[inline]
++    pub(crate) fn of(transform: &Transform) -> Self {
++        Self(transform.scale == Vec3::ZERO)
++    }
++}
 diff --git a/crates/bevy_transform/src/helper.rs b/crates/bevy_transform/src/helper.rs
 index d13822847fc407b94fe4f8a65b2901d068cbe8c1..11be8c7901bbb136a2df0baaaea73f8e211f9631 100644
 --- a/crates/bevy_transform/src/helper.rs
@@ -453,18 +453,16 @@ index ac4b04bfdc123abd5c8fefa886288037313931e4..a1137e3911dec50ff12252abe5f511dd
  
          app.add_systems(
 diff --git a/crates/bevy_transform/src/systems.rs b/crates/bevy_transform/src/systems.rs
-index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c638402cd 100644
+index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..520de5089a8b3cd86365cdad1b9f864ef8d74b9d 100644
 --- a/crates/bevy_transform/src/systems.rs
 +++ b/crates/bevy_transform/src/systems.rs
-@@ -1,5 +1,6 @@
+@@ -1,4 +1,4 @@
 -use crate::components::{GlobalTransform, Transform, TransformTreeChanged};
 +use crate::components::{GlobalTransform, Transform, TransformTreeChanged, ZeroScaled};
  use bevy_ecs::{prelude::*, system::SystemChangeTick};
-+use bevy_math::Vec3;
  #[cfg(feature = "std")]
  pub use parallel::propagate_parent_transforms;
- #[cfg(not(feature = "std"))]
-@@ -12,14 +13,17 @@ pub use serial::propagate_parent_transforms;
+@@ -12,14 +12,17 @@ pub use serial::propagate_parent_transforms;
  pub fn sync_simple_transforms(
      mut query: ParamSet<(
          Query<
@@ -484,14 +482,14 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
      )>,
      mut orphaned: RemovedComponents<ChildOf>,
  ) {
-@@ -27,15 +31,17 @@ pub fn sync_simple_transforms(
+@@ -27,15 +30,17 @@ pub fn sync_simple_transforms(
      query
          .p0()
          .par_iter_mut()
 -        .for_each(|(transform, mut global_transform)| {
 +        .for_each(|(transform, mut global_transform, mut zero_scaled)| {
              *global_transform = GlobalTransform::from(*transform);
-+            zero_scaled.set_if_neq(ZeroScaled(transform.scale == Vec3::ZERO));
++            zero_scaled.set_if_neq(ZeroScaled::of(&transform));
          });
      // Update orphaned entities.
      let mut query = query.p1();
@@ -500,19 +498,11 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
 +    while let Some((transform, mut global_transform, mut zero_scaled)) = iter.fetch_next() {
          if !transform.is_changed() && !global_transform.is_added() {
              *global_transform = GlobalTransform::from(*transform);
-+            zero_scaled.set_if_neq(ZeroScaled(transform.scale == Vec3::ZERO));
++            zero_scaled.set_if_neq(ZeroScaled::of(&transform));
          }
      }
  }
-@@ -94,6 +100,7 @@ mod serial {
-     use crate::prelude::*;
-     use alloc::vec::Vec;
-     use bevy_ecs::prelude::*;
-+    use bevy_math::Vec3;
- 
-     /// Update [`GlobalTransform`] component of entities based on entity hierarchy and [`Transform`]
-     /// component.
-@@ -103,12 +110,23 @@ mod serial {
+@@ -103,12 +108,23 @@ mod serial {
      /// [`mark_dirty_trees`](super::mark_dirty_trees).
      pub fn propagate_parent_transforms(
          mut root_query: Query<
@@ -538,21 +528,21 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
              With<ChildOf>,
          >,
          child_query: Query<(Entity, Ref<ChildOf>), With<GlobalTransform>>,
-@@ -118,10 +136,12 @@ mod serial {
+@@ -118,10 +134,12 @@ mod serial {
          orphaned_entities.extend(orphaned.read());
          orphaned_entities.sort_unstable();
          root_query.par_iter_mut().for_each(
 -        |(entity, children, transform, mut global_transform)| {
 +        |(entity, children, transform, mut global_transform, mut zero_scaled)| {
              let changed = transform.is_changed() || global_transform.is_added() || orphaned_entities.binary_search(&entity).is_ok();
-+            let root_zero_scaled = ZeroScaled(transform.scale == Vec3::ZERO);
++            let root_zero_scaled = ZeroScaled::of(&transform);
              if changed {
                  *global_transform = GlobalTransform::from(*transform);
 +                zero_scaled.set_if_neq(root_zero_scaled);
              }
  
              for (child, child_of) in child_query.iter_many(children) {
-@@ -145,6 +165,7 @@ mod serial {
+@@ -145,6 +163,7 @@ mod serial {
                  unsafe {
                      propagate_recursive(
                          &global_transform,
@@ -560,7 +550,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                          &transform_query,
                          &child_query,
                          child,
-@@ -175,16 +196,22 @@ mod serial {
+@@ -175,16 +194,22 @@ mod serial {
      )]
      unsafe fn propagate_recursive(
          parent: &GlobalTransform,
@@ -586,7 +576,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
              // SAFETY: This call cannot create aliased mutable references.
              //   - The top level iteration parallelizes on the roots of the hierarchy.
              //   - The caller ensures that each child has one and only one unique parent throughout
-@@ -218,9 +245,12 @@ mod serial {
+@@ -218,9 +243,12 @@ mod serial {
  
              changed |= transform.is_changed() || global_transform.is_added();
              if changed {
@@ -601,7 +591,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
          };
  
          let Some(children) = children else { return };
-@@ -237,6 +267,7 @@ mod serial {
+@@ -237,6 +265,7 @@ mod serial {
              unsafe {
                  propagate_recursive(
                      global_matrix.as_ref(),
@@ -609,15 +599,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                      transform_query,
                      child_query,
                      child,
-@@ -257,6 +288,7 @@ mod parallel {
-     // TODO: this implementation could be used in no_std if there are equivalents of these.
-     use alloc::{sync::Arc, vec::Vec};
-     use bevy_ecs::{entity::UniqueEntityIter, prelude::*, system::lifetimeless::Read};
-+    use bevy_math::Vec3;
-     use bevy_tasks::{ComputeTaskPool, TaskPool};
-     use bevy_utils::Parallel;
-     use core::sync::atomic::{AtomicI32, Ordering};
-@@ -274,7 +306,13 @@ mod parallel {
+@@ -274,7 +303,13 @@ mod parallel {
      pub fn propagate_parent_transforms(
          mut queue: Local<WorkQueue>,
          mut roots: Query<
@@ -632,7 +614,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
              (Without<ChildOf>, Changed<TransformTreeChanged>),
          >,
          nodes: NodeQuery,
-@@ -282,12 +320,17 @@ mod parallel {
+@@ -282,12 +317,17 @@ mod parallel {
          // Process roots in parallel, seeding the work queue
          roots.par_iter_mut().for_each_init(
              || queue.local_queue.borrow_local_mut(),
@@ -643,7 +625,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                  // only a new value is written. A global that was just added still reads as
                  // changed, and a stale value differs from the transform's, so neither is skipped.
                  parent_transform.set_if_neq(GlobalTransform::from(*transform));
-+                let parent_zero_scaled = ZeroScaled(transform.scale == Vec3::ZERO);
++                let parent_zero_scaled = ZeroScaled::of(&transform);
 +                if zero_scaled.set_if_neq(parent_zero_scaled) {
 +                    // The children depend on this too, and the global may not have changed.
 +                    parent_transform.set_changed();
@@ -651,7 +633,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
  
                  // SAFETY: the parent entities passed into this function are taken from iterating
                  // over the root entity query. Queries iterate over disjoint entities, preventing
-@@ -297,6 +340,7 @@ mod parallel {
+@@ -297,6 +337,7 @@ mod parallel {
                      propagate_descendants_unchecked(
                          parent,
                          parent_transform,
@@ -659,7 +641,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                          children,
                          &nodes,
                          outbox,
-@@ -386,11 +430,12 @@ mod parallel {
+@@ -386,11 +427,12 @@ mod parallel {
                  // the hierarchy, guaranteeing unique access.
                  #[expect(unsafe_code, reason = "Mutating disjoint entities in parallel")]
                  unsafe {
@@ -673,7 +655,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                          p_children.unwrap(), // All entities in the queue should have children
                          nodes,
                          &mut outbox,
-@@ -431,6 +476,7 @@ mod parallel {
+@@ -431,6 +473,7 @@ mod parallel {
      unsafe fn propagate_descendants_unchecked(
          parent: Entity,
          p_global_transform: Mut<GlobalTransform>,
@@ -681,7 +663,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
          p_children: &Children,
          nodes: &NodeQuery,
          outbox: &mut Vec<Entity>,
-@@ -438,8 +484,8 @@ mod parallel {
+@@ -438,8 +481,8 @@ mod parallel {
          max_depth: usize,
      ) {
          // Create mutable copies of the input variables, used for iterative depth-first traversal.
@@ -692,7 +674,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
  
          // See the optimization note at the end to understand why this loop is here.
          for depth in 1..=max_depth {
-@@ -456,20 +502,30 @@ mod parallel {
+@@ -456,20 +499,30 @@ mod parallel {
  
              let mut last_child = None;
              let new_children = children_iter.filter_map(
@@ -726,7 +708,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                          child
                      })
                  },
-@@ -484,7 +540,7 @@ mod parallel {
+@@ -484,7 +537,7 @@ mod parallel {
              // thread synchronization for as long as possible.
              if let Some(last_child) = last_child {
                  // Overwrite parent data with children, and loop to iterate through descendants.
@@ -735,7 +717,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
                  outbox.pop();
  
                  // Send chunks during traversal. This allows sharing tasks with other threads before
-@@ -507,6 +563,7 @@ mod parallel {
+@@ -507,6 +560,7 @@ mod parallel {
                  Ref<'static, Transform>,
                  Mut<'static, GlobalTransform>,
                  Ref<'static, TransformTreeChanged>,
@@ -743,7 +725,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
              ),
              (Option<Read<Children>>, Read<ChildOf>),
          ),
-@@ -566,11 +623,11 @@ mod parallel {
+@@ -566,11 +620,11 @@ mod parallel {
  mod test {
      use alloc::{vec, vec::Vec};
      use bevy_app::prelude::*;
@@ -758,7 +740,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..2683503f1ae3d34e021f5e15bdf6ff1c
  
      #[test]
      fn correct_parent_removed() {
-@@ -962,4 +1019,132 @@ mod test {
+@@ -962,4 +1016,132 @@ mod test {
              *world.entity(child).get::<GlobalTransform>().unwrap()
          );
      }

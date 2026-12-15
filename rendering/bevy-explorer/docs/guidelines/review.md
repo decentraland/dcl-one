@@ -223,8 +223,7 @@ Beyond those, a missing test is not a finding.
 matches the final code: the why, the rejected alternatives, what was run and on which platforms,
 and what was not. No stale stacking notes, unfilled template sections or claims the code doesn't
 back. Dataflow, ordering or lifetime changes have a diagram, and measurements were taken at the
-head, merged with `main`. A rendering change without before and after screenshots is P1, unless
-nothing visible should change and the description says so and how that was checked.
+head, merged with `main`. A rendering change without before and after screenshots is P1.
 [The PR description](contributing.md#the-pr-description-is-the-record)
 
 **R22. Ports · P2.** A port names the files it follows, the constants carried over and every
