@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BackpackUpperBody,
   BlogBanner,
@@ -17,6 +17,7 @@ import {
   EventCardEmptySlot,
   EventCardHost,
   EventCardSkeleton,
+  EventDetailPanel,
   GeneralAddToCalendar,
   GeneralDislike,
   GeneralDislikeFilled,
@@ -211,6 +212,61 @@ function EventBannerExample({ live }: { live: boolean }) {
         }}
       />
     </div>
+  )
+}
+
+const calendarLink = 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=Media+Nights'
+
+function EventDetailContent({ live = false, onClose }: { live?: boolean; onClose?: () => void }) {
+  const [reminded, setReminded] = useState(false)
+  return (
+    <EventDetailPanel
+      title="Media Nights in DCL"
+      image={covers.festival}
+      live={live}
+      time={live ? 'Started 5 min ago' : 'Mon, JUL 24 @ 02:00pm'}
+      organizer={host.name}
+      description={
+        'Challenge 1: Parkour. Finish the course and share a screenshot to receive a wearable crown.\n\n' +
+        'Challenge 2: Find the keys. Locate three hidden keys within the scene for a Cyber Optic wearable.'
+      }
+      dates={['Aug 30', 'Sep 06', 'Sep 13'].map((day) => ({
+        id: day,
+        label: `Wednesday, ${day} from 04:00pm to 05:00pm (UTC-3)`,
+        addToCalendar: { href: calendarLink }
+      }))}
+      location="Fairyland (37,-4)"
+      reminded={reminded}
+      onRemind={() => setReminded((previous) => !previous)}
+      addToCalendar={{ href: calendarLink }}
+      onShare={() => {}}
+      jumpIn={{ href: '#fairyland' }}
+      onClose={onClose}
+    />
+  )
+}
+
+function EventDetailPreview({ live = false }: { live?: boolean }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>
+        {live ? 'Open live event' : 'Open upcoming event'}
+      </Button>
+      {open && (
+        <div className={layout.eventDetailBackdrop} onClick={() => setOpen(false)}>
+          <EventDetailContent live={live} onClose={() => setOpen(false)} />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -811,6 +867,26 @@ export const cardEntries: GalleryEntry[] = [
               menu={{ label: 'Photo options', expanded: true, onClick: () => undefined }}
             />
             <Photo appearance="hud" style={{ width: 306, height: 230 }} label="Loading photo" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'EventDetailPanel',
+    group: 'Cards',
+    summary: 'An event’s picture, actions, description, dates and place, over a backdrop.',
+    components: ['EventDetailPanel'],
+    examples: [
+      { id: 'upcoming', title: 'Upcoming', render: () => <EventDetailPreview /> },
+      { id: 'live', title: 'Live', render: () => <EventDetailPreview live /> },
+      {
+        id: 'hosted',
+        title: 'In the host’s dialog',
+        note: 'Without onClose the host draws the dialog, its name and its close control.',
+        render: () => (
+          <div className={layout.eventDetailFrame}>
+            <EventDetailContent />
           </div>
         )
       }

@@ -10308,6 +10308,10 @@
           "kind": "directory"
         },
         {
+          "name": "EventDetailPanel",
+          "kind": "directory"
+        },
+        {
           "name": "EventEntry",
           "kind": "directory"
         },
@@ -11505,6 +11509,23 @@
         },
         {
           "name": "EventCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/EventDetailPanel",
+      "entries": [
+        {
+          "name": "EventDetailPanel.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EventDetailPanel.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EventDetailPanel.tsx",
           "kind": "regular"
         }
       ]
@@ -22181,6 +22202,14 @@
       "sha256": "4a953fc8a8232bf304cf52077c77382d8bc40b32c36331e5bf292aec66346da2"
     },
     {
+      "path": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "sha256": "5be4033ef8f174667aecd1e8094d7e7a159a31534f3ce962ef7ead6a58c7082d"
+    },
+    {
+      "path": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "sha256": "a81c18e780cfc9a86469d5c624a15bdda70d1ee47f7e4c36a35f890741c55a3d"
+    },
+    {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
       "sha256": "bfdd6838e462109b92968caa501442c3e28b23461b55c6fe8a722b02f7fc5471"
     },
@@ -22882,7 +22911,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "97de865e4ec3c5a30323a1bcac53f3daeffbddf45e76f5e6c3d3e68fc42d5e88"
+      "sha256": "931e47a4c8d9b4f5c8168250fa8c776ac1cb2d3c4a6d6e377d57bae5dfc5e64a"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -22950,7 +22979,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "8bce94d8c7aa8c924b77a68738ce3e1aa81b47ba3f50cd22181fd98b8e079bb5"
+      "sha256": "ae564ad97682f8a1bb6bc391dcef8f6c2602c5fdce038aca6451561ca1fac6c6"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -23006,7 +23035,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "b9573c8fcdc4d601627663204ca4ed7579054517e5d87c0495661e9f4270fb43"
+      "sha256": "ff6dcac5e2784a23384c92494ed6702b58a696035dc8fa644bb6d7fbb838041c"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -85931,6 +85960,111 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/foundations/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/foundations/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/foundations/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/EventEntry/EventEntry.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -90698,6 +90832,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/EventCard/EventCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98113,6 +98262,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/EventCard/EventCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
       "kind": "type"
     },
     {

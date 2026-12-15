@@ -93,6 +93,12 @@ export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
 export {
+  EventDetailPanel,
+  type EventDetailPanelAction,
+  type EventDetailPanelDate,
+  type EventDetailPanelProps
+} from './components/EventDetailPanel/EventDetailPanel'
+export {
   PlaceDetailPanel,
   type PlaceDetailPanelProps
 } from './components/PlaceDetailPanel/PlaceDetailPanel'
