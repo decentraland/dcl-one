@@ -1454,7 +1454,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             social.communities.load_flags().await?;
             tracing::warn!(%error, "initial feature flag read incomplete");
         }
-        explore::api::flag_publisher::spawn_reader(
+        explore::api::flag_publisher::subscribe(
             &explorer_api,
             &jobs,
             Duration::from_secs(5),

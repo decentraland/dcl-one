@@ -20,10 +20,16 @@ Only `events.json` receives the optional `X-Address-Hash`.
 
 Each result commits independently under the lease fence. An unchanged response
 renews the successful fetch time only for its matching stored ETag. A failure
-marks the previous document without extending its lifetime. A wake signal
-prompts `feature-flags-reload` on each server. A five-second check recovers
-missed signals. This gives eventual agreement across replicas. One round
-can contain successes and failures, and readers can see different rounds.
+marks the previous document without extending its lifetime.
+
+The publisher is the only scheduled flag job. After a round, it signals the
+[shared listener](../../DATABASE.md#periodic-job-wake-ups) on each server.
+That listener refreshes local snapshots from storage through one callback.
+It also checks on registration, on reconnection and every five seconds for
+missed signals and local overrides. These checks continue on API-only
+replicas and when no remote file is configured. Applications read locally
+and converge asynchronously. One round can contain successes and failures,
+and readers can see different rounds.
 
 | Consumer | Rule |
 | --- | --- |

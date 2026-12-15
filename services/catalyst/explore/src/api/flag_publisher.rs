@@ -269,43 +269,40 @@ impl Observation {
     }
 }
 
-/// One reader on every replica, including processes that run no fleet jobs.
-/// Only advance the observation after all readers installed their results.
-pub fn spawn_reader<F, Fut>(state: &Shared, jobs: &Jobs, interval: Duration, reload: F)
+/// Subscribe local consumers to committed publications and override changes.
+/// Only the publisher is a flag job. The shared listener also refreshes the
+/// caches on API-only replicas and when remote flag requests are disabled.
+pub fn subscribe<F, Fut>(state: &Shared, jobs: &Jobs, recovery: Duration, reload: F)
 where
     F: Fn() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let state = state.clone();
     let installed = Arc::new(tokio::sync::Mutex::new(None));
-    jobs.spawn_periodic(
-        "feature-flags-reload",
-        PeriodicCfg::every(interval).with_wake(WAKE),
-        move |_| {
-            let (state, installed, reload) = (state.clone(), installed.clone(), reload());
-            async move {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    let mut installed = installed.lock().await;
-                    let observed = Observation::read(&state.pool).await?;
-                    if installed.as_ref() == Some(&observed) {
-                        return Ok(());
-                    }
-                    let (explorer, other) = tokio::join!(
-                        feature_flags::reload(
-                            &state.flags,
-                            &state.pool,
-                            &state.settings.feature_flags_app
-                        ),
-                        reload
-                    );
-                    explorer?;
-                    other?;
-                    *installed = Some(observed);
-                    Ok(())
-                })
-                .await
-                .context("feature flag reload timed out")?
-            }
-        },
-    );
+    jobs.on_wake(WAKE, recovery, move || {
+        let (state, installed, reload) = (state.clone(), installed.clone(), reload());
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut installed = installed.lock().await;
+                let observed = Observation::read(&state.pool).await?;
+                if installed.as_ref() == Some(&observed) {
+                    return Ok(());
+                }
+                let (explorer, other) = tokio::join!(
+                    feature_flags::reload(
+                        &state.flags,
+                        &state.pool,
+                        &state.settings.feature_flags_app
+                    ),
+                    reload
+                );
+                explorer?;
+                other?;
+                *installed = Some(observed);
+                Ok(())
+            })
+            .await
+            .context("feature flag reload timed out")?
+        }
+    });
 }

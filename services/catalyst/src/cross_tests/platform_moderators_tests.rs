@@ -156,12 +156,8 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
         std::time::Duration::from_secs(60),
         std::time::Duration::from_millis(20),
     );
-    assert!(
-        !jobs
-            .report()
-            .iter()
-            .any(|job| job.name == crate::explore::api::flag_publisher::JOB)
-    );
+    assert_eq!(jobs.report().len(), 1);
+    assert_eq!(jobs.report()[0].name, "job-wakes");
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
         while !follower.feature_enabled("platform_user_moderators") {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -176,7 +172,7 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
 
 /// Two processes over one database: the leased fetch runs in one of them, so
 /// the flags service gets one request per interval, and the other follows the
-/// stored document through its reload.
+/// stored document through the shared listener.
 #[tokio::test]
 async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it() {
     use std::time::{Duration, Instant};
@@ -254,8 +250,12 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
             jobs,
             api.clone(),
             FETCH_EVERY,
-            Duration::from_millis(100),
+            // Beyond the test so the shared listener must deliver the change.
+            Duration::from_secs(3600),
         );
+        let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+        names.sort();
+        assert_eq!(names, ["feature-flags-publish", "job-leases", "job-wakes"]);
     }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -378,7 +378,7 @@ fn spawn_flags(
 ) {
     plan(&api, communities, every).spawn(&api, jobs);
     let communities = communities.clone();
-    crate::explore::api::flag_publisher::spawn_reader(&api, jobs, reload, move || {
+    crate::explore::api::flag_publisher::subscribe(&api, jobs, reload, move || {
         let communities = communities.clone();
         async move { Ok(communities.load_flags().await?) }
     });

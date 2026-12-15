@@ -4,6 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use futures::channel::mpsc;
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use sqlx::postgres::{PgListener, PgPoolOptions};
@@ -29,13 +32,15 @@ pub async fn notify(pool: &PgPool, topic: &str) {
     }
 }
 
+type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
+
 type Routes = &'static [(&'static str, &'static str, &'static str)];
 
 #[derive(Default)]
 pub(super) struct Wakes {
     pool: Option<PgPool>,
     routes: Routes,
-    started: OnceLock<()>,
+    observers: OnceLock<Observers>,
     subscribers: Arc<Subscribers>,
 }
 
@@ -104,26 +109,76 @@ impl Jobs {
             return None;
         }
         let wake = self.wakes.subscribers.subscribe(&cfg.wake_topics);
-        if let Some(pool) = &self.wakes.pool {
-            self.wakes.started.get_or_init(|| {
-                let subscribers = self.wakes.subscribers.clone();
-                let routes = self.wakes.routes;
-                // LISTEN belongs to a session. A separate one-slot pool
-                // bounds reconnects and leaves the serving pool available.
-                let listener_pool = PgPoolOptions::new()
-                    .max_connections(1)
-                    .connect_lazy_with((*pool.connect_options()).clone());
-                self.spawn("job-wakes", move |ctx| async move {
-                    tokio::select! {
-                        biased;
-                        _ = ctx.cancel.cancelled() => {}
-                        _ = listen(&ctx, &listener_pool, routes, &subscribers) => {}
-                    }
-                    Ok(())
-                });
-            });
+        if self.wakes.pool.is_some() {
+            self.start_listener();
         }
         Some(wake)
+    }
+
+    /// Refresh a local cache on registration, on changes, and after missed
+    /// signals. The shared listener polls these callbacks alongside LISTEN.
+    /// No additional job, connection or Tokio task is started per cache.
+    pub fn on_wake<F, Fut>(&self, topic: &'static str, recovery: Duration, mut refresh: F)
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let signal = self.wakes.subscribers.subscribe(&[topic]);
+        let cancel = self.root_token();
+        let observer = async move {
+            loop {
+                // Every signal received through the start of this read is covered.
+                let _ = signal.notified().now_or_never();
+                match crate::catch_panic(async { refresh().await }).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::warn!(topic, %error, "cache refresh failed"),
+                    Err(error) => tracing::error!(topic, %error, "cache refresh panicked"),
+                }
+                if !wait(&cancel, recovery, Some(&signal)).await {
+                    return;
+                }
+            }
+        };
+        // Only startup registrations use this channel. Signals always coalesce
+        // into the subscriber's single pending permit, even during a slow read.
+        if self
+            .start_listener()
+            .unbounded_send(observer.boxed())
+            .is_err()
+        {
+            tracing::warn!(topic, "cache registered after listener stopped");
+        }
+    }
+
+    fn start_listener(&self) -> &Observers {
+        self.wakes.observers.get_or_init(|| {
+            let subscribers = self.wakes.subscribers.clone();
+            let routes = self.wakes.routes;
+            // LISTEN belongs to a session. A separate one-slot pool
+            // bounds reconnects and leaves the serving pool available.
+            let listener_pool = self.wakes.pool.as_ref().map(|pool| {
+                PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_lazy_with((*pool.connect_options()).clone())
+            });
+            let (tx, readers) = mpsc::unbounded::<BoxFuture<'static, ()>>();
+            self.spawn("job-wakes", move |ctx| async move {
+                tokio::select! {
+                    biased;
+                    _ = ctx.cancel.cancelled() => {}
+                    _ = readers.for_each_concurrent(None, std::convert::identity) => {}
+                    _ = async {
+                        if let Some(pool) = listener_pool {
+                            listen(&ctx, &pool, routes, &subscribers).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                }
+                Ok(())
+            });
+            tx
+        })
     }
 }
 
@@ -200,8 +255,31 @@ pub(super) async fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::FutureExt;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn local_observers_share_the_listener_and_recover_without_signals() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let recovery = Duration::from_secs(5);
+        jobs.on_wake("busy", recovery, std::future::pending);
+        jobs.on_wake("cache", recovery, move || {
+            tx.send(start.elapsed()).unwrap();
+            std::future::ready(Ok(()))
+        });
+
+        assert_eq!(passes.recv().await, Some(Duration::ZERO));
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "job-wakes");
+        for _ in 0..100 {
+            jobs.wakes.subscribers.signal("cache");
+        }
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(1)));
+        jobs.wakes.subscribers.signal("busy");
+        assert_eq!(passes.recv().await, Some(Duration::from_secs(6)));
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn bursts_during_a_pass_coalesce_across_topics_and_the_timer_still_fires() {
@@ -331,6 +409,17 @@ mod tests {
         // Registration sends one catch-up to cover the window before LISTEN.
         receive(a.clone()).await;
         receive(b.clone()).await;
+        // A cache read can be slow. PostgreSQL messages for other subscribers
+        // still have to arrive while that read is in flight.
+        let (tx, mut started) = unbounded_channel();
+        jobs.on_wake("slow-cache", Duration::from_secs(60), move || {
+            tx.send(()).unwrap();
+            std::future::pending()
+        });
+        tokio::time::timeout(Duration::from_secs(5), started.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(jobs.report().len(), 1);
         notify(&pool, "test_hint").await;
         receive(a.clone()).await;

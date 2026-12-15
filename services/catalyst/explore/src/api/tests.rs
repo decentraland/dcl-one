@@ -6346,9 +6346,10 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
     replica
         .state
         .spawn_projection_reload(&jobs, Duration::from_millis(20));
-    flag_publisher::spawn_reader(&replica.state, &jobs, Duration::from_millis(20), || async {
+    flag_publisher::subscribe(&replica.state, &jobs, Duration::from_millis(20), || async {
         Ok(())
     });
+    assert!(jobs.report().iter().all(|job| !job.name.contains("flags")));
     denylist::set_local(&db.pool, "0xprojection", true)
         .await
         .unwrap();

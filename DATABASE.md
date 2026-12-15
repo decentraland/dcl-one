@@ -1756,8 +1756,13 @@ the first success no placeholder row is needed. Every write checks the
 current lease fence before commit. One app's failure cannot roll back
 another's publication.
 
-Each `serve` runs `feature-flags-reload` on the publisher's wake signal and
-on a five-second recovery schedule. One query observes the flags projection
+The publisher is the only flag job. Each `serve` subscribes its local caches
+to the [shared listener](#periodic-job-wake-ups), including on API-only
+replicas. On registration, publication and reconnect the listener checks
+stored state. It also checks every five seconds to cover missed signals
+and local SQL edits, even when remote requests are off. The callback shares
+the listener task and yields during database reads so other subscribers
+continue to receive signals. One query observes the flags projection
 revision plus `fetched_at`, `published_at` and `failed` for `dapps` and
 `explorer`. This catches conditional refreshes and failures even when the
 document bytes are unchanged. The reader skips unchanged observations and
@@ -16034,7 +16039,7 @@ acknowledge a revision or replace a held value.
 Each follower reads its generation before loading the projection and remembers
 it only after installation. A concurrent change is eligible on the next probe.
 Explorer and Social each load their flags and local overrides in one SQL
-statement after a revision change. Their shared local reader also follows
+statement after a revision change. The shared listener also follows
 the [shared feature flag documents](#shared-feature-flag-documents) for Shop
 and Credits.
 
