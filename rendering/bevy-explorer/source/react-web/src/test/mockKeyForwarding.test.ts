@@ -64,3 +64,23 @@ it('mirrors the text claim that the session reads on slider Cancel', async () =>
     await vi.waitFor(() => expect(keyboard.__engineTextFocus).toBe(text))
   }
 })
+
+it('restores the previous keyboard claim when the mock stops', () => {
+  const keyboard = window as Window & { __engineTextFocus?: boolean }
+  stop()
+  const previous = keyboard.__engineTextFocus
+  try {
+    delete keyboard.__engineTextFocus
+    startMockBridge()()
+    expect(keyboard).not.toHaveProperty('__engineTextFocus')
+    keyboard.__engineTextFocus = true
+    const release = startMockBridge()
+    expect(keyboard.__engineTextFocus).toBe(false)
+    release()
+    expect(keyboard.__engineTextFocus).toBe(true)
+  } finally {
+    if (previous === undefined) delete keyboard.__engineTextFocus
+    else keyboard.__engineTextFocus = previous
+    stop = startMockBridge()
+  }
+})

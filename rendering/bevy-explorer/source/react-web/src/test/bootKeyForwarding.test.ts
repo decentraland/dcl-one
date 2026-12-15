@@ -187,6 +187,14 @@ describe('the rest of a press a field kept stays off the engine after the field 
     expect(send(document.body, 'keyup', 'KeyW')).toEqual(['keyup KeyW'])
   })
 
+  it.each([true, false])('releases movement while chat still has focus (repeat: %s)', (repeat) => {
+    const field = control('<input type="text">')
+    expect(send(control('<button>Walk</button>'), 'keydown', 'KeyW')).toEqual(['keydown KeyW'])
+    field.focus()
+    if (repeat) expect(send(field, 'keydown', 'KeyW', true)).toEqual([])
+    expect(send(field, 'keyup', 'KeyW')).toEqual(['keyup KeyW'])
+  })
+
   it('keeps repeats and keyup for a press that began in a field', () => {
     const field = control('<input type="text">')
     expect(send(field, 'keydown', 'KeyW')).toEqual([])
@@ -262,6 +270,8 @@ it('a held slider Cancel closes one session layer and forwards no events to the 
     const key = { code: 'Escape', key: 'Escape' }
     fireEvent.keyDown(bar, key)
     expect(bar).not.toHaveFocus()
+    act(() => bar.focus())
+    fireEvent.keyDown(bar, { ...key, repeat: true })
     fireEvent.keyDown(document.body, { ...key, repeat: true })
     fireEvent.keyUp(document.body, key)
     expect(close).toHaveBeenCalledTimes(1)
@@ -269,5 +279,6 @@ it('a held slider Cancel closes one session layer and forwards no events to the 
   } finally {
     remove()
     engine.__setEngineTextFocus(false)
+    vi.useFakeTimers()
   }
 })

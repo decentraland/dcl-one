@@ -187,7 +187,7 @@ export function cancelKeyCodes(): string[] {
 //   not move the avatar or the camera. It types nothing, so its cancel key, printable or not, closes the top layer
 //   on the first press, as the engine's Cancel does from a button. The engine never hears that key once it reports
 //   the slider's keyboard claim (`__engineTextFocus`), so useEngineSession leaves the slider and dispatches Cancel
-//   itself then: the one DOM key handler that acts on the cancel key (react-web review.md §7). Before the claim lands a
+//   itself then: the one DOM key handler that closes a layer (react-web review.md §7). Before the claim lands a
 //   native engine still resolves the key, and its Cancel is the one close; on the web the press only leaves the
 //   slider. The rest of a press the slider kept (its repeats, its keyup) stays off the engine on the web too.
 // - Any other element (a button, a switch, a checkbox, a radio) leaves the keys to the engine.

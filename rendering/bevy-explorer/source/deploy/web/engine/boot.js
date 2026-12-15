@@ -377,11 +377,10 @@ const forwardKeyToEngine = (e) => {
   }
   // the composed path: a field inside a shadow root (the scene editor's UI) is retargeted to its host
   const t = e.composedPath()[0] ?? e.target
-  if (isTextField(t)) {
+  if (e.type === 'keydown' && isTextField(t)) {
     // A repeat may move into a field after its original press already reached the engine.
     // Only the initial keydown decides who owns the press and its eventual keyup.
-    if (e.type === 'keyup') keptByField.delete(e.code)
-    else if (!e.repeat) keptByField.add(e.code)
+    if (!e.repeat) keptByField.add(e.code)
     return
   }
   if (keptByField.has(e.code)) {

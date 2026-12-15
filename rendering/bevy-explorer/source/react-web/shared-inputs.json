@@ -13724,7 +13724,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "fc5945fba84c7bdc71c4b6b76eefaf9127292602cb341360859c1b1317d3c1fa"
+      "sha256": "32aab632d4d13e40a986f59952e70e7391bd0a3fdf5b19366499095797fe6bf3"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14120,7 +14120,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "07b5fbe2096016d3e49eeb10726c9a70a8292d861277401021e8a7c0786a28e2"
+      "sha256": "3584fdd873a0ad5d0db2a396feaf82b233b6d3e0b057e59052457f5a20d47390"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -14364,7 +14364,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/mockKeyForwarding.test.ts",
-      "sha256": "bdc41fa45eebd9bf43671b5897f9f6e5869209bb1ca66ab5d80bf0c604bcfb3f"
+      "sha256": "825d442269b51b159400a2cb7ebaab91701fabe0034b11e0e7bdb708a9a7e79d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/mockLobbyStage.test.ts",
@@ -18802,7 +18802,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "aaa13dab592efdb9e85fc013a68b1b1750c667ec830c845cd1b8f824d6d1d259"
+      "sha256": "19707e1f9993ec5273659764b45268d5a70629ea83cbf57ac0d5695d0016eeba"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
