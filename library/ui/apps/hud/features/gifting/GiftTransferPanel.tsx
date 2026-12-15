@@ -5,7 +5,8 @@
 // Contact Support. The host resolves the recipient and the item itself.
 
 import { Button, Spinner } from '@dcl/one-ui'
-import { ArmedButton, Avatar, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
+import { ArmedButton, Avatar, ConfirmationDialog, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
+import warningImage from '../../assets/confirmation/warning.png'
 import { ItemTile, RaysPopup } from '../rewards/RewardPopup'
 import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './GiftTransferPanel.module.css'
@@ -146,23 +147,17 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
       )
     case 'failed':
       return (
-        <Modal look="explorer" className={dialog.card} ariaLabel="Something went wrong">
-          <ModalTitle title={<span className={dialog.heading}>Something went wrong</span>} centered />
-          <p className={styles.failed}>
-            Your gift wasn&apos;t delivered. Please try again or contact Support.{' '}
-            <button type="button" className={styles.link} onClick={handlers.onSupport}>
-              Contact Support
-            </button>
-          </p>
-          <ModalActions equal className={dialog.actions}>
-            <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
-              CLOSE
-            </Button>
-            <Button appearance="hud" size="dialog" onClick={handlers.onRetry}>
-              TRY AGAIN
-            </Button>
-          </ModalActions>
-        </Modal>
+        <ConfirmationDialog
+          text="Something went wrong"
+          subText="Your gift wasn't delivered. Please try again or contact Support."
+          image={warningImage}
+          imageFit="contain"
+          link={{ label: 'Contact Support', onClick: handlers.onSupport }}
+          cancelLabel="CLOSE"
+          confirmLabel="TRY AGAIN"
+          onCancel={handlers.onClose}
+          onConfirm={handlers.onRetry}
+        />
       )
   }
 }
