@@ -324,9 +324,13 @@ impl Fleet {
     }
 
     async fn wait_stored(&self, key: &str, body: &[u8]) {
+        // A publication lock alone can take 30 seconds under contention.
         assert!(
-            until(async || self.manifest_row(key).await == Some(Some(body.to_vec()))).await,
-            "{key} stored"
+            catalyst::shared::test_wait::until(async || {
+                self.manifest_row(key).await.flatten().as_deref() == Some(body)
+            })
+            .await,
+            "{key} was not stored"
         );
         assert_eq!(self.file(key), None, "{key} is not a file");
     }
@@ -499,8 +503,10 @@ async fn a_denial_retires_on_both_processes() {
     for key in [&manifest_key, &source, &lod] {
         assert_eq!(f.a.get(key).await.0, StatusCode::OK, "{key}");
     }
-    assert_eq!(f.b.get(&keeper_key).await.0, StatusCode::OK);
+    // Both manifests publish the same bundle. Finish the first refresh before
+    // the keeper adopts it so setup cannot race two first publications.
     f.wait_stored(&manifest_key, &body).await;
+    assert_eq!(f.b.get(&keeper_key).await.0, StatusCode::OK);
     f.wait_stored(&keeper_key, &keeper_body).await;
     f.wait_published(&source, b"scene").await;
     f.wait_published(&lod, b"lod").await;

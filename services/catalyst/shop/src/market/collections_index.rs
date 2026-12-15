@@ -8278,10 +8278,10 @@ mod tests {
             } else if query.contains("block: { hash: $h }") || query.contains("_meta {") {
                 json!({ "_meta": meta() })
             } else {
-                let delay = chain.numbered_delay.load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
+                chain
+                    .due
+                    .wait(chain.numbered_delay.load(Ordering::SeqCst))
+                    .await;
                 let mut out = serde_json::Map::new();
                 for part in query.split("b").skip(1) {
                     let Some(n) = part
@@ -10244,7 +10244,14 @@ mod tests {
         graph.numbered_delay.store(230, Ordering::SeqCst);
         chain.delay_ms.store(155, Ordering::SeqCst);
         let budget = Duration::from_millis(600);
-        repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+        let attempt = async || {
+            on_replies(
+                &[&chain.due, &graph.due],
+                repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget),
+            )
+            .await
+        };
+        attempt().await;
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_attestation_height")
             .fetch_one(&pool)
             .await
@@ -10255,7 +10262,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+            attempt().await;
         }
         assert_eq!(counts(&pool).await.rowless, 0);
     }
