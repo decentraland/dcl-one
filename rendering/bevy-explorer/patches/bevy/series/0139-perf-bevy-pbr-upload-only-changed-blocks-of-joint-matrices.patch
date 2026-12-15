@@ -7,10 +7,11 @@ diff --git a/crates/bevy_pbr/src/render/skin.rs b/crates/bevy_pbr/src/render/ski
 index 0bf13d3be0dd5cec60a07bd1b6bf163064ad301f..797cbe3a03a5c9ff67acbc3e214f185ad8403e4f 100644
 --- a/crates/bevy_pbr/src/render/skin.rs
 +++ b/crates/bevy_pbr/src/render/skin.rs
-@@ -406,6 +406,7 @@ struct StorageSkins {
+@@ -406,6 +406,8 @@ struct StorageSkins {
      dirty: Option<Range<usize>>,
      /// The slot and reference count of the joint matrix of each joint entity.
      joint_slots: MainEntityHashMap<(u32, u32)>,
++    /// Pending uploads for changed joint-matrix blocks.
 +    uploads: JointUploads,
      /// Slots in the joint matrices that no skin references.
      free_slots: Vec<u32>,
@@ -132,7 +133,7 @@ index 0bf13d3be0dd5cec60a07bd1b6bf163064ad301f..797cbe3a03a5c9ff67acbc3e214f185a
  }
  
  // Notes on implementation (uniform buffers only; storage buffers bind the whole
-@@ -1205,6 +1266,88 @@ mod tests {
+@@ -1205,6 +1266,89 @@ mod tests {
          entry
      }
  
@@ -159,6 +160,7 @@ index 0bf13d3be0dd5cec60a07bd1b6bf163064ad301f..797cbe3a03a5c9ff67acbc3e214f185a
 +        storage.uploads.take(2);
 +        storage.joint_changed(&mut matrices, joint, world_matrix(2), |_| None);
 +        assert_eq!(storage.uploads.take(2).as_slice(), &[0..2]);
++        storage.uploads.take(2);
 +        storage.release_joint_slot(joint);
 +        assert_eq!(
 +            storage.acquire_joint_slot(&mut matrices, entity(2), world_matrix(3)),

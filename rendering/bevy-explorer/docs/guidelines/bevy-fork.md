@@ -102,7 +102,7 @@ across workers:
   the joint moves. Slot 0 is the identity. The renderer marks 4 KiB blocks on slot assignment
   and joint movement. It writes each changed block on two consecutive uploads so both
   alternating buffers receive it. Adjacent blocks share a write. After seven writes the
-  remaining changes share one range, bounding the cost of fragmented updates. Growing
+  remaining changes share one range, bounding the number of writes per upload. Growing
   the buffers initializes both in full. A second buffer, `SkinUniforms::skin_joints_buffer`,
   holds each skin's inverse bindposes with the joint's slot in the bottom row's first
   component; a skin's entries are uploaded when the skin is added. A joint with no transform
