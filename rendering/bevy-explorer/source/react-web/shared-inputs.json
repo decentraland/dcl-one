@@ -22378,11 +22378,11 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "cbe53f7e8e2caf3e9957a4e102d3bf398cbce9863c10ef77f88ee3765fa7dedf"
+      "sha256": "a7bb2f637957e8a735e71e8ca68947acda92dae90adc3366411e03709bb42c94"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "84c6e5397c2ca95ff92f426a3362390d4fb4106ee344bd4166741bb513b31766"
+      "sha256": "88fbe15027e708318eb3bc1f4a106a3af0545f4bd80a71db5770a4c26cfc5a66"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
@@ -86142,6 +86142,21 @@
     {
       "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
       "to": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
       "kind": "test:runtime"
     },
     {

@@ -501,3 +501,151 @@ describe('DateRangePicker boundaries', () => {
     }
   })
 })
+
+describe('DateRangePicker with month and year selects', () => {
+  const props = {
+    monthSelect: true as const,
+    locale: 'en-US',
+    min: '2024-03-10',
+    max: '2026-12-15',
+    value: { start: '2026-11-16', end: '2026-12-15' },
+    onCancel: vi.fn()
+  }
+  const apply = vi.fn()
+  const monthSelect = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Month' })
+  const yearSelect = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Year' })
+  const options = (select: HTMLSelectElement) => [...select.options].map((option) => option.text)
+  const shown = (select: HTMLSelectElement) => select.selectedOptions[0]?.text
+  const grids = () => screen.getAllByRole('grid')
+  let user: UserEvent
+
+  beforeEach(() => {
+    apply.mockClear()
+    user = userEvent.setup()
+  })
+
+  describe('when two months are shown', () => {
+    beforeEach(() => {
+      render(<DateRangePicker {...props} onApply={apply} />)
+    })
+
+    it('should show the selects for the first month and keep each grid named by its month', () => {
+      expect(shown(monthSelect())).toBe('November')
+      expect(shown(yearSelect())).toBe('2026')
+      expect(screen.getAllByRole('combobox')).toHaveLength(2)
+      expect(screen.getByText('November 2026')).not.toBeVisible()
+      expect(screen.getByText('December 2026')).toBeVisible()
+      expect(grids()[0]).toHaveAccessibleName('November 2026')
+      expect(grids()[1]).toHaveAccessibleName('December 2026')
+    })
+
+    it('should list the months the calendar can open on, leaving the last one to the second column', () => {
+      expect(options(yearSelect())).toEqual(['2026', '2025', '2024'])
+      expect(options(monthSelect())).toHaveLength(11)
+      expect(options(monthSelect())).not.toContain('December')
+    })
+
+    it('should move to the picked month, keeping the focus on the select and the range as it was', async () => {
+      await user.selectOptions(monthSelect(), 'February')
+      expect(grids()[0]).toHaveAccessibleName('February 2026')
+      expect(grids()[1]).toHaveAccessibleName('March 2026')
+      expect(monthSelect()).toHaveFocus()
+      expect(apply).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Apply' }))
+      expect(apply).toHaveBeenCalledWith(props.value)
+    })
+
+    it('should keep the month when the year changes', async () => {
+      await user.selectOptions(yearSelect(), '2025')
+      expect(grids()[0]).toHaveAccessibleName('November 2025')
+      expect(options(monthSelect())).toHaveLength(12)
+    })
+
+    it('should move to the nearest month when the picked year does not have the one shown', async () => {
+      await user.selectOptions(monthSelect(), 'January')
+      await user.selectOptions(yearSelect(), '2024')
+      expect(grids()[0]).toHaveAccessibleName('March 2024')
+      expect(options(monthSelect())[0]).toBe('March')
+      expect(screen.getByRole('button', { name: 'Previous month' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Saturday, March 9, 2024' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Sunday, March 10, 2024' })).toBeEnabled()
+    })
+
+    it('should follow the arrows across a year', async () => {
+      await user.selectOptions(monthSelect(), 'January')
+      await user.click(screen.getByRole('button', { name: 'Previous month' }))
+      expect(shown(monthSelect())).toBe('December')
+      expect(shown(yearSelect())).toBe('2025')
+    })
+
+    it('should pick a range in the chosen month', async () => {
+      await user.selectOptions(yearSelect(), '2024')
+      await user.click(screen.getByRole('button', { name: 'Friday, November 1, 2024' }))
+      await user.click(screen.getByRole('button', { name: 'Thursday, December 5, 2024' }))
+      await user.click(screen.getByRole('button', { name: 'Apply' }))
+      expect(apply).toHaveBeenCalledWith({ start: '2024-11-01', end: '2024-12-05' })
+    })
+  })
+
+  describe('when one month is shown', () => {
+    it('should also list the last month', () => {
+      render(<DateRangePickerMobile {...props} onApply={apply} />)
+      expect(shown(monthSelect())).toBe('December')
+      expect(options(monthSelect())).toHaveLength(12)
+    })
+
+    it('should move the last month to the second column when it widens, with the focused day', () => {
+      const { rerender } = render(<DateRangePicker {...props} compact onApply={apply} />)
+      act(() => screen.getByRole('button', { name: 'Tuesday, December 15, 2026' }).focus())
+      rerender(<DateRangePicker {...props} onApply={apply} />)
+      expect(shown(monthSelect())).toBe('November')
+      expect(grids()[1]).toHaveAccessibleName('December 2026')
+      expect(screen.getByRole('button', { name: 'Tuesday, December 15, 2026' })).toHaveFocus()
+    })
+  })
+
+  describe('when every selectable day is in one month', () => {
+    it('should offer that month alone', () => {
+      render(<DateRangePicker {...props} min="2026-12-01" onApply={apply} />)
+      expect(options(monthSelect())).toEqual(['December'])
+      expect(options(yearSelect())).toEqual(['2026'])
+    })
+  })
+
+  describe('when the labels and the locale are given', () => {
+    it('should name the selects and write their options with them', () => {
+      render(
+        <DateRangePicker
+          {...props}
+          locale="es"
+          labels={{ previousMonth: 'Mes anterior', nextMonth: 'Mes siguiente', custom: 'Otro', apply: 'Aplicar', cancel: 'Cancelar', month: 'Mes', year: 'Año' }}
+          onApply={apply}
+        />
+      )
+      expect(shown(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Mes' }))).toBe('noviembre')
+      expect(screen.getByRole('combobox', { name: 'Año' })).toBeVisible()
+    })
+  })
+
+  it('should leave the months named by text without monthSelect', () => {
+    render(<DateRangePicker {...props} monthSelect={false} onApply={apply} />)
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    expect(screen.getByText('November 2026')).toBeVisible()
+  })
+
+  it('should take the selects only with both limits, on the dark theme and for a range', () => {
+    const range = { value: props.value, onApply: apply, onCancel: props.onCancel }
+    const valid = <DateRangePicker {...range} monthSelect min={props.min} max={props.max} />
+    // @ts-expect-error The selects list the months from `min`.
+    const noMin = <DateRangePicker {...range} monthSelect max={props.max} />
+    // @ts-expect-error The selects list the months up to `max`.
+    const noMax = <DateRangePicker {...range} monthSelect min={props.min} />
+    // @ts-expect-error WebSelect has no light look.
+    const light = <DateRangePicker {...range} monthSelect min={props.min} max={props.max} theme="light" />
+    const day = (
+      // @ts-expect-error A single-day calendar has no selects.
+      <DateRangeDropdown selection="day" monthSelect triggerLabel="Day" value="2026-12-15" today="2026-12-15" todayLabel="Today" min={props.min} max={props.max} onSelect={vi.fn()} />
+    )
+    expect([valid, noMin, noMax, light, day]).toHaveLength(5)
+  })
+})

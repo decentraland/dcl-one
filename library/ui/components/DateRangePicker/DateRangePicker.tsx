@@ -3,6 +3,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { viewportShift } from '../../hooks/viewportShift'
 import { GeneralCalendar, GeneralDownArrow } from '../../foundations/icons/general'
 import { Button } from '../Button/Button'
+import { WebSelect } from '../InputField/InputFieldWebControls'
 import styles from './DateRangePicker.module.css'
 
 export type DateRange = { start: string; end: string }
@@ -15,16 +16,21 @@ export type DateRangeLabels = {
   cancel: string
   /** What a screen reader hears on entering the calendar. An English description of its keys by default. */
   keyboardHint?: string
+  /** The names of the two selects that `monthSelect` shows. "Month" and "Year" by default. */
+  month?: string
+  year?: string
 }
 
-const defaults: DateRangeLabels = {
+const defaults: Required<DateRangeLabels> = {
   previousMonth: 'Previous month',
   nextMonth: 'Next month',
   custom: 'Custom',
   apply: 'Apply',
   cancel: 'Cancel',
   keyboardHint:
-    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.',
+  month: 'Month',
+  year: 'Year'
 }
 const DAY = 86_400_000
 // The popover's distance from the viewport's edges, as the picker's width keeps it (100vw - 2 x 16px).
@@ -153,19 +159,66 @@ export function DateRangeTrigger({
   )
 }
 
-type PickerProps = {
+type MonthSelectProps =
+  | {
+      /**
+       * A month and a year select in place of the first month's name, for a range of months too long to step through
+       * with the arrows. They list the months between `min` and `max`, so both are required, and WebSelect is dark only.
+       */
+      monthSelect: true
+      min: string
+      max: string
+      theme?: 'dark'
+    }
+  | { monthSelect?: false; min?: string; max?: string; theme?: 'dark' | 'light' }
+
+type PickerProps = MonthSelectProps & {
   /** Date-only ISO strings (YYYY-MM-DD). The start and end are inclusive. */
   value: DateRange
   onApply: (range: DateRange) => void
   onCancel: () => void
-  min?: string
-  max?: string
   presets?: readonly DateRangePreset[]
   locale?: string
   labels?: DateRangeLabels
-  theme?: 'dark' | 'light'
   /** The day the calendar opens on and the keyboard starts from, when not the end of `value` (for a value that spans far ahead). */
   openOn?: string
+}
+
+/** Moves the first visible month to any other between `first` and `last`, which are first days of months. */
+function MonthSelects({
+  month,
+  first,
+  last,
+  locale,
+  labels,
+  onMove
+}: {
+  month: string
+  first: string
+  last: string
+  locale?: string
+  labels: { month: string; year: string }
+  onMove: (month: string) => void
+}) {
+  const monthName = new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' })
+  const yearName = new Intl.DateTimeFormat(locale, { year: 'numeric', timeZone: 'UTC' })
+  const january = `${month.slice(0, 4)}-01-01`
+  const months = Array.from({ length: 12 }, (_, index) => moveMonth(january, index)).filter((value) => value >= first && value <= last)
+  const newest = Number(last.slice(0, 4))
+  // The same month in each year, newest first, or the nearest one the calendar can open on.
+  const years = Array.from({ length: newest - Number(first.slice(0, 4)) + 1 }, (_, index) =>
+    clamp(`${newest - index}${month.slice(4)}`, first, last)
+  )
+  return (
+    <div className={styles.monthSelects}>
+      <WebSelect rootClassName={styles.monthSelect} aria-label={labels.month} value={month} onChange={(event) => onMove(event.target.value)}>
+        {months.map((value) => <option key={value} value={value}>{monthName.format(parse(value))}</option>)}
+      </WebSelect>
+      <WebSelect rootClassName={styles.monthSelect} aria-label={labels.year} value={month} onChange={(event) => onMove(event.target.value)}>
+        {years.map((value) => <option key={value} value={value}>{yearName.format(parse(value))}</option>)}
+      </WebSelect>
+    </div>
+  )
 }
 
 function Month({
@@ -176,6 +229,7 @@ function Month({
   locale,
   focusable,
   hint,
+  selects,
   onPick
 }: {
   first: string
@@ -186,6 +240,8 @@ function Month({
   focusable?: string
   /** The id of the calendar's keyboard description. */
   hint: string
+  /** Controls shown in place of the month's name, which still names the grid. */
+  selects?: ReactNode
   onPick: (date: string) => void
 }) {
   const name = useId()
@@ -221,7 +277,8 @@ function Month({
   const weeks = Array.from({ length: Math.ceil(cells.length / 7) }, (_, week) => cells.slice(week * 7, week * 7 + 7))
   return (
     <div className={styles.month}>
-      <p id={name} className={styles.monthName}>{heading.format(start)}</p>
+      {selects}
+      <p id={name} className={styles.monthName} hidden={Boolean(selects)}>{heading.format(start)}</p>
       <div role="grid" aria-labelledby={name} aria-describedby={hint} className={styles.days}>
         <div role="row" className={styles.week}>
           {weekdays.map((day, index) => (
@@ -244,6 +301,7 @@ type SingleDayProps = {
   onSelect: (date: string) => void
   min?: string
   max?: string
+  monthSelect?: never
   locale?: string
   theme?: 'dark' | 'light'
   labels?: Pick<DateRangeLabels, 'previousMonth' | 'nextMonth' | 'keyboardHint'>
@@ -289,9 +347,24 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     }
     // Widened while Custom has the focus: Custom goes, and the calendar's active day takes the focus.
     if (!compact && focused != null && focused === customButton.current) focusActive.current = true
+    // Widened on the last month: it moves to the second column, so the calendar never opens past `max`.
+    if (!compact && max && month > firstMonth(max, false, min, max)) {
+      setMonth(firstMonth(max, false, min, max))
+      if (focused instanceof HTMLElement && focused.dataset.date && calendar.current?.contains(focused)) focusActive.current = true
+    }
   }
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
+  const selects = props.monthSelect && (
+    <MonthSelects
+      month={month}
+      first={moveMonth(props.min, 0)}
+      last={firstMonth(props.max, compact, props.min, props.max)}
+      locale={locale}
+      labels={{ month: labels.month ?? defaults.month, year: labels.year ?? defaults.year }}
+      onMove={setMonth}
+    />
+  )
   const focusable = clamp(clamp(active, month, lastDay(lastVisible)), min, max)
   useEffect(() => {
     if (!focusActive.current) return
@@ -371,7 +444,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
           <div ref={calendar} className={styles.calendar} onKeyDown={moveFocus}>
             <span id={hint} hidden>{labels.keyboardHint ?? defaults.keyboardHint}</span>
             <button type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={Boolean(min && month <= moveMonth(min, 0))} onClick={() => setMonth(moveMonth(month, -1))}>‹</button>
-            <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />
+            <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} selects={selects} onPick={pick} />
             {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />}
             <button type="button" className={styles.next} aria-label={labels.nextMonth} disabled={Boolean(max && lastVisible >= moveMonth(max, 0))} onClick={() => setMonth(next)}>›</button>
           </div>

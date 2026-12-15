@@ -152,6 +152,24 @@
     font-weight: 600;
   }
 
+  /* As tall as the arrows beside them and level with them; the days start where they do under a month's name. */
+  .monthSelects {
+    display: flex;
+    justify-content: center;
+    gap: var(--dcl-space-8);
+    margin: calc(-1 * var(--dcl-space-8)) var(--dcl-space-32) 0;
+  }
+
+  .monthSelects .monthSelect {
+    min-width: 0;
+    flex: 0 1 auto;
+    min-height: 40px;
+  }
+
+  .monthSelects .monthSelect > select {
+    min-height: 36px;
+  }
+
   .days {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
