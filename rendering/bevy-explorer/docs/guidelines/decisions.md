@@ -1124,11 +1124,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   selection are notices of their own, which unity-explorer has none of: with another notice on
   their row they stack under it.
 - **The third-person and drone cameras collide with scene geometry.** Each is pulled in front of
-  the scene colliders on both `CL_PHYSICS` and `CL_POINTER` and of the terrain, with unity-explorer's
-  camera radius, distances and easing times. The layer rule is unity-explorer's, kept so a scene
-  behaves the same in both clients: a physics-only collider, often an invisible wall, lets the
-  camera through, where the avatar and the photo camera stop at any `CL_PHYSICS` collider. A
-  collider stops the camera only inside the space its scene is drawn in. The shoulder offset
+  the scene colliders on both `CL_PHYSICS` and `CL_POINTER`, of the terrain and of the landscape's
+  trees and stones, with unity-explorer's camera radius, distances and easing times. The layer
+  rule is unity-explorer's, kept so a scene behaves the same in both clients: a physics-only
+  collider, often an invisible wall, lets the camera through, where the avatar and the photo
+  camera stop at any `CL_PHYSICS` collider. A
+  collider stops the camera only inside the space its scene is drawn in. A landscape tree's leaves
+  stop the camera as their convex hull, which the avatar passes through and which is left out
+  while it holds the player's head. The bushes don't stop the camera. The shoulder offset
   moves the pivot before the collision and eases (0.2 s in, 0.5 s out, never past the centre),
   where unity-explorer shifts the camera after the collision and shortens the shift at once,
   which jumped the camera sideways as a wall came in range and most of all in corners.

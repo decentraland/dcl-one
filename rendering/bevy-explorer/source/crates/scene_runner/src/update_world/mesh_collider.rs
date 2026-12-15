@@ -327,6 +327,8 @@ pub struct ColliderLayers {
     /// a collider on every one of these is met too
     all: u32,
     skip_disabled: bool,
+    /// a collider only on [`LANDSCAPE_CAMERA_MASK`] that holds this point is not met
+    clear_of: Option<DVec3>,
 }
 
 impl From<u32> for ColliderLayers {
@@ -335,20 +337,32 @@ impl From<u32> for ColliderLayers {
             any: mask,
             all: 0,
             skip_disabled: false,
+            clear_of: None,
         }
     }
 }
 
 impl ColliderLayers {
     /// What stops the third-person camera: SDK colliders on both `CL_PHYSICS` and `CL_POINTER`
-    /// (the `MeshCollider` and invisible-mesh default) and the terrain ground. Physics-only,
-    /// pointer-only and custom-layer colliders, so a scene can keep one out of the camera's way,
-    /// border walls, landscape solids and colliders that are off for the player don't.
+    /// (the `MeshCollider` and invisible-mesh default), the terrain ground and the landscape's
+    /// trees, leaves included, and stones. Physics-only, pointer-only and custom-layer colliders,
+    /// so a scene can keep one out of the camera's way, border walls, landscape bushes and
+    /// colliders that are off for the player don't.
     pub const CAMERA: Self = Self {
-        any: GROUND_COLLISION_MASK,
+        any: GROUND_COLLISION_MASK | LANDSCAPE_CAMERA_MASK,
         all: ColliderLayer::ClPhysics as u32 | ColliderLayer::ClPointer as u32,
         skip_disabled: true,
+        clear_of: None,
     };
+
+    /// [`Self::CAMERA`] for a camera looking at `focus`: the leaves of a tree that hold the focus
+    /// don't stop it, so a player under low leaves or up in a tree keeps the camera.
+    pub fn camera_around(focus: Vec3) -> Self {
+        Self {
+            clear_of: Some(focus.as_dvec3()),
+            ..Self::CAMERA
+        }
+    }
 
     fn groups(self) -> InteractionGroups {
         let layers = Group::from_bits_truncate(self.any | self.all);
@@ -357,7 +371,13 @@ impl ColliderLayers {
 
     fn admits(self, collider: &Collider) -> bool {
         let memberships = collider.collision_groups().memberships.bits();
-        memberships & self.any != 0 || (self.all != 0 && memberships & self.all == self.all)
+        (memberships & self.any != 0 || (self.all != 0 && memberships & self.all == self.all))
+            && !self.clear_of.is_some_and(|focus| {
+                memberships == LANDSCAPE_CAMERA_MASK
+                    && collider
+                        .shape()
+                        .contains_point(collider.position(), &focus.into())
+            })
     }
 }
 
@@ -712,18 +732,30 @@ impl SceneColliderData {
     }
 
     /// Capsule outside any scene (landscape tree trunks) on the physics layer: it blocks the
-    /// avatar and physics raycasts.
-    pub fn set_physics_capsule(&mut self, id: &ColliderId, a: Vec3, b: Vec3, radius: f32) {
+    /// avatar and physics raycasts, and the camera with `stops_camera`.
+    pub fn set_physics_capsule(
+        &mut self,
+        id: &ColliderId,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        stops_camera: bool,
+    ) {
         let collider = ColliderBuilder::capsule_from_endpoints(
             DVec3::from(a).into(),
             DVec3::from(b).into(),
             f64::from(radius),
         );
-        self.set_physics_collider(id, collider);
+        let camera = if stops_camera {
+            LANDSCAPE_CAMERA_MASK
+        } else {
+            0
+        };
+        self.set_landscape_collider(id, collider, ColliderLayer::ClPhysics as u32 | camera);
     }
 
-    /// Shared shape outside any scene (landscape rocks), placed without scaling, like
-    /// `set_physics_capsule`.
+    /// Shared shape outside any scene (landscape rocks), placed without scaling, that blocks what
+    /// `set_physics_capsule` does and the camera.
     pub fn set_physics_shape(
         &mut self,
         id: &ColliderId,
@@ -731,18 +763,32 @@ impl SceneColliderData {
         translation: Vec3,
         rotation: Quat,
     ) {
-        let collider = ColliderBuilder::new(shape).position(Isometry::from_parts(
-            Translation::from(Vector::from(DVec3::from(translation))),
-            rotation.as_dquat().into(),
-        ));
-        self.set_physics_collider(id, collider);
+        let collider = placed(shape, translation, rotation);
+        self.set_landscape_collider(
+            id,
+            collider,
+            ColliderLayer::ClPhysics as u32 | LANDSCAPE_CAMERA_MASK,
+        );
     }
 
-    fn set_physics_collider(&mut self, id: &ColliderId, collider: ColliderBuilder) {
+    /// Shared shape outside any scene that only the camera meets (landscape leaves), placed like
+    /// `set_physics_shape`.
+    pub fn set_camera_shape(
+        &mut self,
+        id: &ColliderId,
+        shape: SharedShape,
+        translation: Vec3,
+        rotation: Quat,
+    ) {
+        let collider = placed(shape, translation, rotation);
+        self.set_landscape_collider(id, collider, LANDSCAPE_CAMERA_MASK);
+    }
+
+    fn set_landscape_collider(&mut self, id: &ColliderId, collider: ColliderBuilder, layers: u32) {
         let collider = collider
             .collision_groups(InteractionGroups::new(
-                Group::from_bits_truncate(ColliderLayer::ClPhysics as u32),
-                Group::from_bits_truncate(ColliderLayer::ClPhysics as u32),
+                Group::from_bits_truncate(layers),
+                Group::from_bits_truncate(layers),
                 InteractionTestMode::And,
             ))
             .build();
@@ -2112,6 +2158,16 @@ impl SceneColliderData {
 }
 
 pub const GROUND_COLLISION_MASK: u32 = 1 << 31;
+/// The landscape's trees and stones, for the camera. Like the ground's, the bit is above the
+/// protocol's layers.
+pub const LANDSCAPE_CAMERA_MASK: u32 = 1 << 30;
+
+fn placed(shape: SharedShape, translation: Vec3, rotation: Quat) -> ColliderBuilder {
+    ColliderBuilder::new(shape).position(Isometry::from_parts(
+        Translation::from(Vector::from(DVec3::from(translation))),
+        rotation.as_dquat().into(),
+    ))
+}
 
 /// How far below the feet the ground queries look (m).
 const GROUND_CAST_DISTANCE: f64 = 10.0;

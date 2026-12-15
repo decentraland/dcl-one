@@ -107,8 +107,11 @@ pub(crate) fn tag_camera_obstacle_meshes(
     }
 }
 
-/// The collider sets around the camera, queried as one.
-pub(crate) struct CameraObstacles<'a>(pub(crate) Vec<&'a SceneColliderData>);
+/// The collider sets around the camera, queried as one with the layers that stop it.
+pub(crate) struct CameraObstacles<'a>(
+    pub(crate) Vec<&'a SceneColliderData>,
+    pub(crate) ColliderLayers,
+);
 
 #[derive(Clone, Debug, PartialEq)]
 struct ObstacleId(usize, ColliderId);
@@ -126,13 +129,7 @@ impl CameraObstacles<'_> {
         let mut hits = Vec::new();
         let mut penetrations = Vec::new();
         for set in &self.0 {
-            let sweep = set.cast_ball_in_scene_flushed(
-                start,
-                direction,
-                length,
-                radius,
-                ColliderLayers::CAMERA,
-            );
+            let sweep = set.cast_ball_in_scene_flushed(start, direction, length, radius, self.1);
             hits.extend(sweep.nearest);
             for hit in sweep.starting {
                 if hit.distance < -0.0001 {
@@ -173,13 +170,7 @@ impl CameraObstacles<'_> {
             .enumerate()
             .filter_map(|(index, set)| {
                 set.cast_ray_nearest_in_scene_flushed(
-                    origin,
-                    direction,
-                    length,
-                    ColliderLayers::CAMERA,
-                    true,
-                    false,
-                    None,
+                    origin, direction, length, self.1, true, false, None,
                 )
                 .map(|hit| (hit.toi, ObstacleId(index, hit.id)))
             })
@@ -191,7 +182,7 @@ impl CameraObstacles<'_> {
             .iter()
             .enumerate()
             .flat_map(|(index, set)| {
-                set.ball_overlaps_flushed(centre, radius, ColliderLayers::CAMERA)
+                set.ball_overlaps_flushed(centre, radius, self.1)
                     .into_iter()
                     .map(move |id| ObstacleId(index, id))
             })

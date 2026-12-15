@@ -288,3 +288,106 @@ fn only_the_colliders_whose_player_collisions_flip_are_reported() {
     world.entity_mut(moved).remove::<ChildOf>();
     assert_eq!(toggled(&mut world), [moved]);
 }
+
+fn landscape(index: u32) -> ColliderId {
+    ColliderId::new(SceneEntityId::ROOT, Some("landscape".into()), index)
+}
+
+/// What the avatar meets: its physics layer and the ground.
+const AVATAR: u32 = PHYSICS | GROUND_COLLISION_MASK;
+
+#[test]
+fn a_landscape_capsule_stops_the_avatar_and_the_camera_only_when_asked() {
+    for stops_camera in [true, false] {
+        let mut colliders = SceneColliderData::default();
+        let trunk = landscape(0);
+        colliders.set_physics_capsule(
+            &trunk,
+            Vec3::new(0.0, -2.0, -3.0),
+            Vec3::new(0.0, 2.0, -3.0),
+            0.5,
+            stops_camera,
+        );
+        colliders.update_bvh();
+
+        assert_eq!(
+            ray(&colliders, ColliderLayers::CAMERA),
+            stops_camera.then(|| trunk.clone())
+        );
+        assert_eq!(colliders.stops_camera(&trunk), stops_camera);
+        assert_eq!(ray(&colliders, AVATAR), Some(trunk));
+    }
+}
+
+#[test]
+fn landscape_leaves_stop_only_the_camera() {
+    let mut colliders = SceneColliderData::default();
+    let leaves = landscape(0);
+    colliders.set_camera_shape(
+        &leaves,
+        SharedShape::ball(1.0),
+        Vec3::new(0.0, 0.0, -3.0),
+        Quat::IDENTITY,
+    );
+    colliders.update_bvh();
+
+    assert_eq!(
+        ray(&colliders, ColliderLayers::CAMERA),
+        Some(leaves.clone())
+    );
+    assert!(colliders.stops_camera(&leaves));
+    let sweep = colliders.cast_ball_in_scene_flushed(
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+        10.0,
+        RADIUS,
+        ColliderLayers::CAMERA,
+    );
+    assert!((sweep.nearest.unwrap().distance - 1.8).abs() < 1e-3);
+    assert_eq!(ray(&colliders, AVATAR), None);
+    assert_eq!(ray(&colliders, PHYSICS | POINTER), None);
+}
+
+/// The leaves holding the focus don't stop the camera, while leaves the focus is out of do, and a
+/// solid holding the focus is still met.
+#[test]
+fn leaves_holding_the_camera_focus_dont_stop_it() {
+    let mut colliders = SceneColliderData::default();
+    let leaves = landscape(0);
+    colliders.set_camera_shape(
+        &leaves,
+        SharedShape::ball(1.0),
+        Vec3::new(0.0, 0.0, -3.0),
+        Quat::IDENTITY,
+    );
+    let rock = landscape(1);
+    colliders.set_physics_shape(
+        &rock,
+        SharedShape::ball(1.0),
+        Vec3::new(0.0, 0.0, 3.0),
+        Quat::IDENTITY,
+    );
+    colliders.update_bvh();
+
+    let inside_leaves = ColliderLayers::camera_around(Vec3::new(0.0, 0.0, -3.0));
+    let outside = ColliderLayers::camera_around(Vec3::ZERO);
+    let overlaps =
+        |layers| colliders.ball_overlaps_flushed(Vec3::new(0.0, 0.0, -3.0), RADIUS, layers);
+    assert!(overlaps(inside_leaves).is_empty());
+    assert_eq!(overlaps(outside), vec![leaves.clone()]);
+    let sweep = |layers| {
+        colliders
+            .cast_ball_in_scene_flushed(Vec3::ZERO, Vec3::NEG_Z, 10.0, RADIUS, layers)
+            .nearest
+    };
+    assert!(sweep(inside_leaves).is_none());
+    assert!(sweep(outside).is_some());
+    assert_eq!(ray(&colliders, inside_leaves), None);
+    assert_eq!(ray(&colliders, outside), Some(leaves));
+
+    let inside_rock = ColliderLayers::camera_around(Vec3::new(0.0, 0.0, 3.0));
+    assert_eq!(
+        colliders.ball_overlaps_flushed(Vec3::new(0.0, 0.0, 3.0), RADIUS, inside_rock),
+        vec![rock]
+    );
+}

@@ -68,7 +68,7 @@ fn wall(colliders: &mut SceneColliderData, layers: u32) {
 
 fn step(colliders: &SceneColliderData, state: &mut CameraCollisionState, now: f32) -> Resolved {
     resolve(
-        &CameraObstacles(vec![colliders]),
+        &CameraObstacles(vec![colliders], ColliderLayers::CAMERA),
         state,
         LOOK_AT,
         RAW,
@@ -213,7 +213,7 @@ const SHOULDER: Vec3 = Vec3::new(0.75, 0.0, 0.0);
 #[test]
 fn the_shoulder_offset_starts_short_of_a_wall() {
     let colliders = wall_to_the_right(0.6);
-    let obstacles = CameraObstacles(vec![&colliders]);
+    let obstacles = CameraObstacles(vec![&colliders], ColliderLayers::CAMERA);
 
     // with no history it takes the target at once: 0.5 m short of the wall
     let offset = shoulder_offset(
@@ -239,7 +239,7 @@ fn the_shoulder_offset_starts_short_of_a_wall() {
 fn the_shoulder_offset_stops_at_the_centre() {
     // a wall nearer than 0.5 m: stopping 0.5 m short of it would cross to the other side
     let colliders = wall_to_the_right(0.3);
-    let obstacles = CameraObstacles(vec![&colliders]);
+    let obstacles = CameraObstacles(vec![&colliders], ColliderLayers::CAMERA);
 
     let offset = shoulder_offset(
         &obstacles,
@@ -254,10 +254,10 @@ fn the_shoulder_offset_stops_at_the_centre() {
 #[test]
 fn the_shoulder_offset_eases_in_and_out() {
     let empty = SceneColliderData::default();
-    let free = CameraObstacles(vec![&empty]);
+    let free = CameraObstacles(vec![&empty], ColliderLayers::CAMERA);
     // the wall comes within reach of the offset, not of the camera's sphere
     let colliders = wall_to_the_right(0.74);
-    let blocked = CameraObstacles(vec![&colliders]);
+    let blocked = CameraObstacles(vec![&colliders], ColliderLayers::CAMERA);
     let mut state = CameraCollisionState::default();
 
     assert_eq!(
@@ -296,7 +296,7 @@ fn swap(from: f32, to: f32) -> impl Iterator<Item = Vec3> {
 #[test]
 fn an_unobstructed_shoulder_offset_is_returned_as_given() {
     let empty = SceneColliderData::default();
-    let free = CameraObstacles(vec![&empty]);
+    let free = CameraObstacles(vec![&empty], ColliderLayers::CAMERA);
     let mut state = CameraCollisionState::default();
 
     for offset in swap(0.0, 0.6).chain(swap(0.6, -0.6)) {
@@ -311,7 +311,7 @@ fn an_unobstructed_shoulder_offset_is_returned_as_given() {
 #[test]
 fn a_swap_towards_a_wall_keeps_the_camera_clear_of_it() {
     let colliders = wall_to_the_right(0.55);
-    let obstacles = CameraObstacles(vec![&colliders]);
+    let obstacles = CameraObstacles(vec![&colliders], ColliderLayers::CAMERA);
     let mut state = CameraCollisionState::default();
 
     let mut last = 0.0;
@@ -373,7 +373,7 @@ fn the_terrain_heightfield_pulls_the_camera_above_it() {
     colliders.update_bvh();
 
     let resolved = resolve(
-        &CameraObstacles(vec![&colliders]),
+        &CameraObstacles(vec![&colliders], ColliderLayers::CAMERA),
         &mut CameraCollisionState::default(),
         LOOK_AT,
         Vec3::new(0.0, -3.0, 4.0),
@@ -411,7 +411,7 @@ fn orbiting_while_occluded_keeps_the_camera_pulled_in() {
         );
     }
     colliders.update_bvh();
-    let obstacles = CameraObstacles(vec![&colliders]);
+    let obstacles = CameraObstacles(vec![&colliders], ColliderLayers::CAMERA);
     let mut state = CameraCollisionState::default();
 
     let mut now = 1.0;
@@ -437,7 +437,7 @@ fn orbiting_into_a_corner_moves_the_shoulder_without_a_jump() {
         Vec3::new(0.7, 0.0, 3.0),
         Vec3::new(0.2, 4.0, 8.0),
     );
-    let obstacles = CameraObstacles(vec![&colliders]);
+    let obstacles = CameraObstacles(vec![&colliders], ColliderLayers::CAMERA);
     let mut state = CameraCollisionState::default();
 
     let mut now = 1.0;

@@ -1,5 +1,6 @@
 //! Colliders for solid landscape props (trees, bush trunks, stones) over the ground collider's
-//! patch, rebuilt with it.
+//! patch, rebuilt with it, and the hulls of the trees' leaves, which only the camera meets. The
+//! bushes don't stop the camera: the player walks through them.
 
 use std::sync::LazyLock;
 
@@ -10,7 +11,7 @@ use bevy::{
 use common::sets::PostUpdateSets;
 use dcl_component::SceneEntityId;
 use scene_runner::update_world::{
-    gltf_container::mesh_to_parry_shape,
+    gltf_container::{mesh_to_convex_hull, mesh_to_parry_shape},
     mesh_collider::{ColliderId, SceneColliderData, SharedShape},
 };
 
@@ -40,8 +41,13 @@ pub(crate) struct Capsule {
 /// The entity's collision shapes, in its local space.
 #[derive(Component, Clone)]
 pub(crate) enum Solid {
-    /// Capsules and spheres (the trees and bushes).
+    /// Capsules and spheres (the bushes).
     Capsules(&'static [Capsule]),
+    /// Capsules and spheres, and the convex hull of the leaves, the model's first mesh.
+    Tree {
+        capsules: &'static [Capsule],
+        leaves: Handle<Mesh>,
+    },
     /// The mesh's own triangles at the entity's scale (the stones), so the collider follows the
     /// rock's lumps rather than a capsule around them.
     Mesh(Handle<Mesh>),
@@ -92,11 +98,13 @@ const fn sphere(position: [f32; 3], rotation: [f32; 4], radius: f32) -> PrefabCo
 enum PrefabSolid {
     /// Its prefab's colliders; none for a prototype the player walks through.
     Colliders(&'static [PrefabCollider]),
+    /// Its prefab's colliders and its leaves.
+    WithLeaves(&'static [PrefabCollider]),
     /// Its model's mesh.
     ModelMesh,
 }
 
-use PrefabSolid::{Colliders, ModelMesh};
+use PrefabSolid::{Colliders, ModelMesh, WithLeaves};
 
 /// By prototype, in the layout's order. Bush01 has no collider; the stones collide with their mesh.
 // the numbers as the prefabs store them, quarter turns included
@@ -112,7 +120,7 @@ const PREFABS: [PrefabSolid; 8] = [
     ModelMesh,
     ModelMesh,
     ModelMesh,
-    Colliders(&[
+    WithLeaves(&[
         capsule(
             [0.0, 0.7581423, -0.035903018],
             [0.000000026692538, 0.000000004652657, 0.7071068, 0.7071068],
@@ -137,7 +145,7 @@ const PREFABS: [PrefabSolid; 8] = [
             5.3309493,
         ),
     ]),
-    Colliders(&[
+    WithLeaves(&[
         capsule(
             [-0.040914174, 0.71437424, 0.017361246],
             [0.000000026692538, 0.000000004419805, 0.7071068, 0.7071068],
@@ -168,7 +176,7 @@ const PREFABS: [PrefabSolid; 8] = [
             5.3004665,
         ),
     ]),
-    Colliders(&[
+    WithLeaves(&[
         capsule(
             [0.10291743, 2.5611644, 0.012515802],
             [0.00000002562954, -0.040001597, 0.7330966, 0.67894715],
@@ -244,7 +252,9 @@ impl PrefabCollider {
 
 static PROTOTYPE_CAPSULES: LazyLock<[Vec<Capsule>; 8]> = LazyLock::new(|| {
     PREFABS.map(|solid| match solid {
-        Colliders(colliders) => colliders.iter().map(PrefabCollider::capsule).collect(),
+        Colliders(colliders) | WithLeaves(colliders) => {
+            colliders.iter().map(PrefabCollider::capsule).collect()
+        }
         ModelMesh => Vec::new(),
     })
 });
@@ -254,21 +264,25 @@ pub(crate) fn prototype_capsules(prototype: usize) -> &'static [Capsule] {
     &PROTOTYPE_CAPSULES[prototype]
 }
 
-/// A layout prototype's solid, `mesh` being its model's mesh; None when it has no collider.
+/// A layout prototype's solid, `mesh` being its model's first mesh; None when it has no collider.
 pub(crate) fn prototype_solid(prototype: usize, mesh: &Handle<Mesh>) -> Option<Solid> {
     match &PREFABS[prototype] {
         Colliders([]) => None,
         Colliders(_) => Some(Solid::Capsules(prototype_capsules(prototype))),
+        WithLeaves(_) => Some(Solid::Tree {
+            capsules: prototype_capsules(prototype),
+            leaves: mesh.clone(),
+        }),
         ModelMesh => Some(Solid::Mesh(mesh.clone())),
     }
 }
 
-/// The most colliders an entity holds, so its collider ids run from 0 to below this.
-const MAX_SOLIDS: usize = {
+/// The most capsules an entity holds.
+const MAX_CAPSULES: usize = {
     let mut max = 1;
     let mut index = 0;
     while index < PREFABS.len() {
-        if let Colliders(colliders) = &PREFABS[index] {
+        if let Colliders(colliders) | WithLeaves(colliders) = &PREFABS[index] {
             if colliders.len() > max {
                 max = colliders.len();
             }
@@ -278,8 +292,14 @@ const MAX_SOLIDS: usize = {
     max
 };
 
-/// The step a stone's scale is rounded to for its collider, so instances of one stone at close
-/// scales share one shape: within 2.5% of the drawn scale.
+/// A tree's leaves take the id after the capsules'.
+const LEAVES: usize = MAX_CAPSULES;
+
+/// The most colliders an entity holds, so its collider ids run from 0 to below this.
+const MAX_SOLIDS: usize = MAX_CAPSULES + 1;
+
+/// The step a stone's or leaves' scale is rounded to for its collider, so instances of one model
+/// at close scales share one shape: within 2.5% of the drawn scale.
 const SHAPE_SCALE_STEP: f32 = 0.05;
 
 fn collider_id(entity: Entity, index: usize) -> ColliderId {
@@ -296,7 +316,7 @@ fn remove_colliders(data: &mut SceneColliderData, entity: Entity) {
     }
 }
 
-/// The stones' collider shapes by mesh and rounded scale.
+/// The stones' and leaves' collider shapes by mesh and rounded scale.
 type MeshShapes = HashMap<(AssetId<Mesh>, IVec3), SharedShape>;
 
 /// Sets an entity's colliders; false when its mesh has not loaded yet.
@@ -310,43 +330,86 @@ fn build_colliders(
 ) -> bool {
     match solid {
         Solid::Capsules(capsules) => {
-            for (index, capsule) in capsules.iter().enumerate() {
-                data.set_physics_capsule(
-                    &collider_id(entity, index),
-                    transform.transform_point(capsule.base),
-                    transform.transform_point(capsule.top),
-                    capsule.radius * transform.scale.x,
-                );
+            set_capsules(data, entity, capsules, transform, false);
+            true
+        }
+        Solid::Tree { capsules, leaves } => {
+            set_capsules(data, entity, capsules, transform, true);
+            let Some(hull) = scaled_shape(leaves, transform, meshes, shapes, mesh_to_convex_hull)
+            else {
+                return false;
+            };
+            match hull {
+                Some(hull) => data.set_camera_shape(
+                    &collider_id(entity, LEAVES),
+                    hull,
+                    transform.translation,
+                    transform.rotation,
+                ),
+                None => warn!("landscape leaves mesh has no hull; no camera collider"),
             }
             true
         }
         Solid::Mesh(mesh) => {
-            let steps = (transform.scale / SHAPE_SCALE_STEP).round().as_ivec3();
-            let key = (mesh.id(), steps);
-            let shape = match shapes.get(&key) {
-                Some(shape) => shape.clone(),
-                None => {
-                    let Some(model) = meshes.get(mesh) else {
-                        return false;
-                    };
-                    let scaled = model.clone().scaled_by(steps.as_vec3() * SHAPE_SCALE_STEP);
-                    let Some(shape) = mesh_to_parry_shape(&scaled) else {
-                        warn!("landscape stone mesh has no triangles; no collider");
-                        return true;
-                    };
-                    shapes.insert(key, shape.clone());
-                    shape
-                }
+            let Some(shape) = scaled_shape(mesh, transform, meshes, shapes, mesh_to_parry_shape)
+            else {
+                return false;
             };
-            data.set_physics_shape(
-                &collider_id(entity, 0),
-                shape,
-                transform.translation,
-                transform.rotation,
-            );
+            match shape {
+                Some(shape) => data.set_physics_shape(
+                    &collider_id(entity, 0),
+                    shape,
+                    transform.translation,
+                    transform.rotation,
+                ),
+                None => warn!("landscape stone mesh has no triangles; no collider"),
+            }
             true
         }
     }
+}
+
+fn set_capsules(
+    data: &mut SceneColliderData,
+    entity: Entity,
+    capsules: &[Capsule],
+    transform: &Transform,
+    stops_camera: bool,
+) {
+    for (index, capsule) in capsules.iter().enumerate() {
+        data.set_physics_capsule(
+            &collider_id(entity, index),
+            transform.transform_point(capsule.base),
+            transform.transform_point(capsule.top),
+            capsule.radius * transform.scale.x,
+            stops_camera,
+        );
+    }
+}
+
+/// `make`'s shape of the mesh at the entity's scale, rounded to [`SHAPE_SCALE_STEP`]; None while
+/// the mesh is loading, Some(None) when `make` makes nothing of it.
+fn scaled_shape(
+    mesh: &Handle<Mesh>,
+    transform: &Transform,
+    meshes: &Assets<Mesh>,
+    shapes: &mut MeshShapes,
+    make: fn(&Mesh) -> Option<SharedShape>,
+) -> Option<Option<SharedShape>> {
+    let steps = (transform.scale / SHAPE_SCALE_STEP).round().as_ivec3();
+    let key = (mesh.id(), steps);
+    if let Some(shape) = shapes.get(&key) {
+        return Some(Some(shape.clone()));
+    }
+    let scaled = meshes
+        .get(mesh)?
+        .clone()
+        .scaled_by(steps.as_vec3() * SHAPE_SCALE_STEP);
+    let shape = make(&scaled);
+    if let Some(shape) = &shape {
+        shapes.insert(key, shape.clone());
+    }
+    Some(shape)
 }
 
 /// Colliders for the solids over the ground collider's patch: all of them rebuilt when the
@@ -416,3 +479,6 @@ fn update_colliders(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
