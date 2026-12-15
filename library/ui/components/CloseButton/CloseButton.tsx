@@ -30,16 +30,20 @@ export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'ch
          * instead of reflowing.
          */
         appearance?: 'desktop-cover' | 'cover'
-        /**
-         * The `filled` look's size: `md` (40px, a 32px cross) or `sm` (Figma's `filled-sm`: 30px, a 16px thick
-         * cross). The cover appearances are 40px, so `sm` ignores `appearance`.
-         */
-        size?: 'md' | 'sm'
+        /** The `filled` look's 40px size, a 32px cross. */
+        size?: 'md'
       }
     | {
-        variant?: Exclude<CloseButtonVariant, 'thick' | 'filled'>
+        variant: 'filled'
+        /** The cover appearances are 40px. A caller without types that passes one gets the small button as it is. */
         appearance?: never
-        /** The other looks have one size. */
+        /** Figma's `filled-sm`: 30px, a 16px thick cross. */
+        size: 'sm'
+      }
+    | {
+        /** Any look at its own size, also chosen at run time. The other two looks have one size. */
+        variant?: CloseButtonVariant
+        appearance?: never
         size?: never
       }
   )

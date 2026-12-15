@@ -103,29 +103,31 @@ export default function SitesNotificationsDialog({
         event.preventDefault()
         dismissPopover()
       }
-      // The new target keeps the focus: the panel only gets out of its way.
-      const onFocusOut = (event: FocusEvent) => {
-        const next = event.relatedTarget
-        if (modalRef.current || !(next instanceof Node) || control?.contains(next)) return
-        closeRef.current()
-      }
       // After the press's own handlers, which may focus something or close the panel.
       let frame = 0
-      const onClick = () => {
+      const catchFocusSoon = () => {
         cancelAnimationFrame(frame)
         frame = requestAnimationFrame(() => {
           if (!modalRef.current) catchFocus()
         })
       }
+      // The new target keeps the focus: the panel only gets out of its way. With no new target, the press may have
+      // left the focus on the page, also when it ends outside the panel and no click lands on it.
+      const onFocusOut = (event: FocusEvent) => {
+        const next = event.relatedTarget
+        if (modalRef.current) return
+        if (!(next instanceof Node)) catchFocusSoon()
+        else if (!control?.contains(next)) closeRef.current()
+      }
       media?.addEventListener?.('change', place)
-      dialog.addEventListener('click', onClick)
+      dialog.addEventListener('click', catchFocusSoon)
       document.addEventListener('pointerdown', onPointerDown)
       control?.addEventListener('keydown', onEscape)
       control?.addEventListener('focusout', onFocusOut)
       return () => {
         cancelAnimationFrame(frame)
         media?.removeEventListener?.('change', place)
-        dialog.removeEventListener('click', onClick)
+        dialog.removeEventListener('click', catchFocusSoon)
         document.removeEventListener('pointerdown', onPointerDown)
         control?.removeEventListener('keydown', onEscape)
         control?.removeEventListener('focusout', onFocusOut)

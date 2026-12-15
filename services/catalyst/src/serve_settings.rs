@@ -139,7 +139,6 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.stored_notification_icon_base().into(),
     })
     .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
 }
@@ -359,12 +358,6 @@ mod tests {
             ("PUBLIC_URL", "https://node.example.org"),
         ])
         .unwrap();
-        assert_eq!(
-            super::credits_settings(&config)
-                .unwrap()
-                .notifications_cdn_url,
-            DEFAULT_CDN_URL
-        );
         assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
     }
 

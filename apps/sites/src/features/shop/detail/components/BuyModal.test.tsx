@@ -644,6 +644,8 @@ describe("Buy now's dialog", () => {
     const said: string[] = [];
     const watch = new MutationObserver(() => said.push(status.textContent ?? ""));
     watch.observe(status, { childList: true, characterData: true, subtree: true });
+    // The region speaks once the dialog has been painted, long before anyone presses Buy.
+    await act(async () => void (await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(next))))));
     await pressBuy(dialog);
     expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find it in My Items.");
     watch.disconnect();
@@ -912,7 +914,7 @@ describe("Buy now's dialog", () => {
     expect(pending).toHaveTextContent("Your purchase is still being confirmed.");
     // Read out as still confirming, never as done.
     const modal = screen.getByTestId("buy-modal");
-    expect(within(modal).getByTestId("buy-modal-status")).toHaveTextContent("Your purchase is still being confirmed.");
+    await waitFor(() => expect(within(modal).getByTestId("buy-modal-status")).toHaveTextContent("Your purchase is still being confirmed."));
     expect(modal).not.toHaveTextContent(/successful|Purchase complete/);
     expect(within(pending).getByRole("button", { name: "Check again" })).toBeEnabled();
     fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
