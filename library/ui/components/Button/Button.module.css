@@ -351,6 +351,14 @@
     --button-hover: var(--dcl-transparencies-white-10);
     --button-pressed: var(--dcl-transparencies-white-10);
   }
+  /* Figma's button, primary at md, as a square: the primary fill, hover and press over a 20px icon. */
+  .root[data-icon-only='true'][data-square='md'][data-variant='primary'] {
+    --button-background: var(--dcl-primary-primary);
+    --button-hover: var(--dcl-primary-primary-light-1);
+    --button-pressed: var(--dcl-primary-primary-dark-2);
+    --button-color: var(--dcl-neutrals-white);
+    --button-square-icon: 20px;
+  }
   .root[data-icon-only='true'][data-square]:is(:focus-visible, [data-force-state='focus']) {
     outline: 2px solid var(--dcl-neutrals-white);
     outline-offset: 2px;
@@ -401,6 +409,17 @@
     flex: 1 1 auto;
     min-inline-size: 0;
     text-align: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .content[data-content-layout='center'] {
+    display: flex;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .content[data-content-layout='center'] .label {
+    flex: 0 1 auto;
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }

@@ -77,6 +77,32 @@ describe("when the activity block is drawn at Figma's phone width", () => {
   }, 90_000);
 });
 
+async function measureEmpty(width: number): Promise<Record<string, { height: number; empty: string | null }>> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.fonts.status === "loaded" && [...document.querySelectorAll(':is(#frame-empty-listings, #frame-empty-owners) [data-testid="item-activity"]')].filter((b) => /There are no/.test(b.textContent)).length === 2`);
+  return page.evaluate(`(() => {
+    const out = {};
+    for (const tab of ["listings", "owners"]) {
+      const block = document.querySelector('#frame-empty-' + tab + ' [data-testid="item-activity"]');
+      const title = [...block.querySelectorAll('h1, h2, h3, p, span')].find((n) => /^There are no/.test(n.textContent.trim()));
+      out[tab] = { height: Math.round(block.getBoundingClientRect().height), empty: title ? title.textContent.trim() : null };
+    }
+    return out;
+  })()`);
+}
+
+describe("when the listings and owners tabs are empty", () => {
+  it("should keep Figma's block height, 547px on desktop and 689px on a phone, with the empty state in it", async () => {
+    for (const [width, height] of [[1280, 547], [390, 689]] as const) {
+      expect(await measureEmpty(width)).toEqual({
+        listings: { height, empty: "There are no listings yet" },
+        owners: { height, empty: "There are no owners yet" },
+      });
+    }
+  }, 120_000);
+});
+
 type Look = {
   tabs: { size: string; weight: string; color: string; spacing: string; inline: string }[];
   expected: { secondary: string; primary: string; md: string; xs: string };

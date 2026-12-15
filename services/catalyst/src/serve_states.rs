@@ -489,7 +489,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
-    logins: Arc<dyn comms::interfaces::LoginRecorder>,
+    logins: Option<Arc<dyn comms::interfaces::LoginRecorder>>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -563,10 +563,15 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago =
-        archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
-            .await
-            .context("wiring archipelago")?;
+    let archipelago = archipelago::build_state_for_role(
+        archipelago_settings,
+        gatekeeper.clone(),
+        logins,
+        primary,
+        jobs,
+    )
+    .await
+    .context("wiring archipelago")?;
     // The one population view of this `serve` (`archipelago.statistics.population()`) classifies
     // Pulse realms against this node's Genesis realm.
     archipelago

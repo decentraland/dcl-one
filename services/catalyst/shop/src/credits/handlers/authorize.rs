@@ -291,6 +291,10 @@ fn salts_of(body: &Value) -> Result<Vec<String>, ApiError> {
 
 #[derive(Debug, Serialize)]
 pub struct CancelOut {
+    /// Both counts are every credit the cancel took, in upstream's shape: the
+    /// ones it retired (still held until the chain is read past their expiry)
+    /// and the NAME credits it released outright because their signature
+    /// never left. `spendableAtSeconds` is null when every one was released.
     pub released: i64,
     pub retired: i64,
     #[serde(rename = "spendableAtSeconds")]
@@ -316,7 +320,7 @@ pub async fn cancel(
         .credits
         .retire_intents(&salts, signer.as_str())
         .await?;
-    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, "retired reserved credits");
+    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, released = retired.released, "retired reserved credits");
     Ok(Json(CancelOut {
         released: retired.retired,
         retired: retired.retired,
@@ -368,8 +372,21 @@ pub async fn name_credit_route(
     axum::extract::Query(query): axum::extract::Query<crate::credits::name_route::Query>,
 ) -> Result<Json<Value>, crate::credits::name_route::RouteError> {
     let signer = signer_from(&state, &headers, "get", "/credits-name-route", &original).await?;
+    // Verified above, so the chain parses: an EIP-1654 link means the signer
+    // is a contract wallet.
+    let contract_wallet = crate::shared::signed_fetch::extract_auth_chain(&headers)
+        .map(|chain| {
+            chain.iter().any(|link| {
+                matches!(
+                    link.link_type,
+                    crate::auth::AuthLinkType::EcdsaEip1654Ephemeral
+                        | crate::auth::AuthLinkType::EcdsaEip1654SignedEntity
+                )
+            })
+        })
+        .unwrap_or(true);
     let now_s = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
-    crate::credits::name_route::issue(&state, signer.as_str(), &query, now_s)
+    crate::credits::name_route::issue(&state, signer.as_str(), contract_wallet, &query, now_s)
         .await
         .map(Json)
 }
@@ -442,7 +459,7 @@ mod tests {
                 amount: "1000000000000000000".into(),
                 available_amount: "1000000000000000000".into(),
                 expires_at: 1_690_000_600,
-                signature: "0xsig".into(),
+                signature: Some("0xsig".into()),
                 contract: "0xcontract".into(),
             },
             max_credited_value: "1000000000000000000".into(),
