@@ -381,7 +381,8 @@ fn timestamp_window(
             .filter(|n| (request.from..=read_end).contains(n))
             .ok_or_else(|| {
                 IndexError::Rpc(format!(
-                    "invalid blockNumber for read {}..={read_end}",
+                    "invalid blockNumber {:?} for read {}..={read_end}",
+                    log.block_number.chars().take(32).collect::<String>(),
                     request.from
                 ))
             })?;
@@ -419,8 +420,11 @@ fn hydrated_end(read: ScanRange, unresolved: Option<u64>) -> Result<Option<u64>,
         return Ok(None);
     }
     let reached = unresolved.map_or(read.to, |block| block.saturating_sub(1));
-    read.check_prefix(reached)
-        .map_err(|e| IndexError::Rpc(e.to_string()))?;
+    read.check_prefix(reached).map_err(|e| {
+        IndexError::Rpc(format!(
+            "internal hydration barrier {unresolved:?} outside read {read:?}: {e}"
+        ))
+    })?;
     Ok(Some(reached))
 }
 
@@ -2016,7 +2020,13 @@ pub async fn sync_range(
             read_end,
             &state.settings.estate_registry,
             &mut logs,
-        )?;
+        )
+        .inspect_err(|error| {
+            // Paths and query strings can contain provider credentials.
+            let endpoint = url::Url::parse(rpc.url()).ok();
+            tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
+                "land-authz: invalid log coverage");
+        })?;
         // Both allowances are snapshots of the same request count.
         let headers = Budget::strict(request_budget, outcome.requests);
         if needs_headers && !headers.admits(1) {
@@ -2617,7 +2627,12 @@ mod tests {
             ..log.clone()
         };
         let mut parcels = vec![parcel];
-        assert!(timestamp_window(request, 150, "estate", &mut parcels).is_err());
+        assert!(
+            timestamp_window(request, 150, "estate", &mut parcels)
+                .unwrap_err()
+                .to_string()
+                .contains("0xb4")
+        );
         let (_, needs_headers) = timestamp_window(request, 180, "estate", &mut parcels).unwrap();
         assert!(!needs_headers && parcels.is_empty());
 
