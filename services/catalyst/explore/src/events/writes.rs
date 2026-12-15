@@ -2755,13 +2755,14 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{created}");
         assert_eq!(created["data"]["image"], expected);
         let id = created["data"]["id"].as_str().unwrap();
-        let (stored_image, source): (String, String) = sqlx::query_as(
-            "SELECT raw->>'image', raw->>'_image_source' FROM explore.event WHERE id=$1",
-        )
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let read_poster = || {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT raw->>'image', raw->>'_image_source' FROM explore.event WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+        };
+        let (stored_image, source) = read_poster().await.unwrap();
         assert_eq!(stored_image, super::super::posters::DEFAULT_EVENT_IMAGE);
         assert_eq!(source, "generated");
 
@@ -2783,12 +2784,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{stale_client}");
         assert_eq!(stale_client["data"]["image"], projected_default);
-        let source_after_stale_echo: String =
-            sqlx::query_scalar("SELECT raw->>'_image_source' FROM explore.event WHERE id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (_, source_after_stale_echo) = read_poster().await.unwrap();
         assert_eq!(source_after_stale_echo, "generated");
         assert_eq!(
             resolve_poster(
@@ -2820,6 +2816,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{echoed_absolute}");
         assert_eq!(echoed_absolute["data"]["image"], projected_default);
+        let (stored_image, source) = read_poster().await.unwrap();
+        assert_eq!(stored_image, legacy);
+        assert_eq!(source, "generated");
         let (status, moved) = call(
             &changed,
             "PATCH",
@@ -2853,6 +2852,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{cleared}");
         assert_eq!(cleared["data"]["image"], restored["data"]["image"]);
+        let (stored_image, source) = read_poster().await.unwrap();
+        assert_eq!(stored_image, super::super::posters::DEFAULT_EVENT_IMAGE);
+        assert_eq!(source, "generated");
 
         let padded = format!(" {legacy} ");
         store_legacy(&padded).await.unwrap();
@@ -2866,13 +2868,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{echoed}");
         assert_eq!(echoed["data"]["image"], restored["data"]["image"]);
-        let (stored_image, source): (String, String) = sqlx::query_as(
-            "SELECT raw->>'image', raw->>'_image_source' FROM explore.event WHERE id=$1",
-        )
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (stored_image, source) = read_poster().await.unwrap();
         assert_eq!(stored_image, padded);
         assert_eq!(source, "generated");
         let (status, moved_to_land) = call(
