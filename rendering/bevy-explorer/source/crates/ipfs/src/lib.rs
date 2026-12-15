@@ -2819,9 +2819,11 @@ fn apply_max_downloads(config: Option<Res<common::structs::AppConfig>>, ipfs: Re
 /// path arrives escaped and is decoded here.
 #[cfg(not(target_arch = "wasm32"))]
 fn file_url_path(remote: &str) -> Option<PathBuf> {
+    // a host would become a network share on Windows, which the reader would connect to before
+    // checking the registered roots
     url::Url::parse(remote)
         .ok()
-        .filter(|url| url.scheme() == "file")?
+        .filter(|url| url.scheme() == "file" && url.host().is_none())?
         .to_file_path()
         .ok()
 }
@@ -3661,6 +3663,15 @@ mod tests {
         let context = local_item(&[("male/shirt.glb", path.as_path())]);
         let remote = target(&context, "male/shirt.glb").unwrap();
         assert_eq!(super::file_url_path(&remote), Some(path));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_url_that_names_a_host_is_no_local_path() {
+        assert_eq!(super::file_url_path("file://evil.example/share/x"), None);
+        assert_eq!(super::file_url_path("file://10.0.0.1/share/x"), None);
+        assert!(super::file_url_path("file://localhost/tmp/x").is_some());
+        assert!(super::file_url_path("file:///tmp/x").is_some());
     }
 
     // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
