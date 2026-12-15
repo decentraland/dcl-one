@@ -39,7 +39,6 @@ function renderCard(read: boolean) {
 describe('community card loading', () => {
   it('shows placeholders in the events column and in each tab, and no loading text', async () => {
     renderCard(false)
-    // the events column loads with the card, whatever the tab
     const column = screen.getByRole('complementary')
     expect(within(column).getByRole('status', { name: 'Loading' })).toHaveAttribute('aria-busy', 'true')
     for (const tab of ['MEMBERS', 'PLACES', 'PHOTOS']) {

@@ -255,6 +255,17 @@ describe('announcements tab', () => {
     expect(screen.getByRole('textbox', { name: 'New announcement' })).toHaveValue('')
   })
 
+  it('shows the count and its ring only once something is written, and draws no grip on the field', async () => {
+    renderCard('owner', posts([]))
+    const field = screen.getByRole('textbox', { name: 'New announcement' })
+    expect(field.className).toMatch(/hudAreaBare/)
+    expect(field.className).toMatch(/hudAreaFixed/)
+    expect(screen.queryByText(/\/500$/)).toBeNull()
+    await userEvent.type(field, 'Hi')
+    const count = screen.getByText('2/500')
+    expect(count.querySelector('svg')).not.toBeNull()
+  })
+
   it('keeps POST off for a draft of only spaces and newlines', async () => {
     renderCard('owner', posts([]))
     await userEvent.type(screen.getByRole('textbox', { name: 'New announcement' }), '   {Enter}  ')

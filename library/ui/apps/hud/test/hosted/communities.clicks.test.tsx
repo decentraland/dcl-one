@@ -513,7 +513,7 @@ describe('community modal clicks', () => {
       live: false, inStream: false, canStart: false, pending: false, participants: 0,
       onStart: vi.fn(), onJoin: vi.fn(), onListening: vi.fn(), onLeave: vi.fn(), ...over
     })
-    it('offers START VOICE STREAM to those who may start one, and nothing to the others', async () => {
+    it('offers START COMMUNITY VOICE STREAM to those who may start one, and nothing to the others', async () => {
       const stream = streamOf({ canStart: true })
       const s = renderModal(community({ role: 'owner' }), { stream })
       await userEvent.click(within(screen.getByRole('region', { name: 'Voice Stream' })).getByRole('button', { name: 'Start stream' }))

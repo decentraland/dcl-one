@@ -5,7 +5,7 @@
 // the members, the Members tab's sections, the photos and the events are read a page at a time.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Avatar, ControlButton, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -85,7 +85,6 @@ function compact(n: number): string {
   return String(n)
 }
 
-/** Placeholders while a list loads, each sized by its class. */
 function Loading({ count, className, list = styles.loadingList }: { count: number; className: string; list?: string }): React.JSX.Element {
   return (
     <div className={list} role="status" aria-label="Loading" aria-busy="true">
@@ -1062,8 +1061,8 @@ export function CommunityModal({
                 )}
               </div>
             ) : (
-              <Button appearance="hud" size="sm" variant="accent" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
-                <MaskIcon src={streamIcon} size={14} /> START VOICE STREAM
+              <Button appearance="hud" size="bare" variant="clear" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
+                <MaskIcon src={streamIcon} size={24} /> START COMMUNITY VOICE STREAM
               </Button>
             )}
           </section>
@@ -1071,9 +1070,9 @@ export function CommunityModal({
         <div className={styles.eventsTitle}>
           <div className={styles.eventsHead}>Upcoming Events</div>
           {canModify && onCreateEvent != null && (
-            <ControlButton variant="solid" size="lg" aria-label="Create event" onClick={onCreateEvent}>
-              <Plus size={16} />
-            </ControlButton>
+            <Button appearance="hud" size="bare" variant="clear" className={styles.eventsPlus} aria-label="Create event" onClick={onCreateEvent}>
+              <img src={addPlaceIcon} alt="" className={styles.eventsPlusIcon} />
+            </Button>
           )}
         </div>
         <div className={styles.eventsScroll}>
