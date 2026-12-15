@@ -6,7 +6,7 @@ import { StrictMode, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ManaWei } from "@shop/model/money";
-import { DialogAsset, DialogBalanceLine, DialogShell, useLeaveHold, type DialogBalance } from "./CheckoutDialog";
+import { DialogAsset, DialogBalanceLine, DialogButton, DialogCtas, DialogLinkButton, DialogShell, DialogTextButton, DialogWarning, useLeaveHold, type DialogBalance } from "./CheckoutDialog";
 
 // The shell's focus, Tab, Escape and backdrop in a real browser's top layer are CheckoutDialog.browser.test.ts's; jsdom
 // has neither. These cover what jsdom can tell: the name, the close button, the status region and the repair of a focus
@@ -75,6 +75,22 @@ describe("the checkout dialog's shell", () => {
     expect(document.activeElement).toBe(screen.getByRole("dialog"));
   });
 
+  it("leaves a Tab that a control inside already handled to that control", () => {
+    render(
+      <Shell>
+        <button type="button">Cancel</button>
+        <button type="button" onKeyDown={(e) => e.key === "Tab" && e.preventDefault()}>
+          Steps
+        </button>
+      </Shell>,
+    );
+    const steps = screen.getByRole("button", { name: "Steps" });
+    act(() => steps.focus());
+    // The last control: the dialog would wrap to its first one, had the control not taken the key.
+    fireEvent.keyDown(steps, { key: "Tab" });
+    expect(steps).toHaveFocus();
+  });
+
   it("hands back to the dialog the focus of a control a screen removes", () => {
     const { rerender } = render(
       <Shell>
@@ -84,6 +100,76 @@ describe("the checkout dialog's shell", () => {
     act(() => screen.getByRole("button", { name: "Switch network" }).focus());
     rerender(<Shell>{null}</Shell>);
     expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+});
+
+describe("the checkout dialog's buttons and warnings", () => {
+  it("draws the main action and the other one as the design system's lg primary and secondary-light Buttons", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    render(
+      <DialogCtas>
+        <DialogButton variant="secondary" onClick={onCancel}>
+          Cancel
+        </DialogButton>
+        <DialogButton variant="primary" disabled>
+          Buy
+        </DialogButton>
+      </DialogCtas>,
+    );
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const buy = screen.getByRole("button", { name: "Buy" });
+    expect([cancel, buy].map((b) => [b.getAttribute("type"), b.getAttribute("data-variant"), b.getAttribute("data-size"), b.getAttribute("data-viewport")])).toEqual([
+      ["button", "secondaryLight", "lg", "responsive"],
+      ["button", "primary", "lg", "responsive"],
+    ]);
+    expect(buy).toBeDisabled();
+    await user.click(cancel);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a link button's destination, its new tab (no opener) and its press", async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn((e: { preventDefault(): void }) => e.preventDefault());
+    render(
+      <DialogLinkButton variant="primary" href="https://decentraland.org/jump" target="_blank" rel="noreferrer" onClick={onClick}>
+        Try in world
+      </DialogLinkButton>,
+    );
+    const link = screen.getByRole("link", { name: "Try in world" });
+    expect([link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel"), link.getAttribute("data-variant")]).toEqual(["https://decentraland.org/jump", "_blank", "noreferrer noopener", "primary"]);
+    await user.click(link);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces a warning as a status, and one the buyer must act on as an alert, both in the warning colour", () => {
+    render(
+      <>
+        <DialogWarning status testId="waits">
+          This listing changed.
+        </DialogWarning>
+        <DialogWarning alert testId="acts">
+          The price changed.
+        </DialogWarning>
+      </>,
+    );
+    expect(screen.getByTestId("waits")).toHaveAttribute("role", "status");
+    expect(screen.getByTestId("acts")).toHaveAttribute("role", "alert");
+    expect([screen.getByTestId("waits"), screen.getByTestId("acts")].map((w) => w.getAttribute("data-tone"))).toEqual(["warning", "warning"]);
+  });
+
+  it("sets a warning's way back as a button in its text", async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    render(
+      <DialogWarning status>
+        Connect your wallet. <DialogTextButton onClick={onClick}>Connect wallet</DialogTextButton>
+      </DialogWarning>,
+    );
+    const button = screen.getByRole("button", { name: "Connect wallet" });
+    expect(button).toHaveAttribute("data-variant", "inline");
+    await user.click(button);
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 });
 
