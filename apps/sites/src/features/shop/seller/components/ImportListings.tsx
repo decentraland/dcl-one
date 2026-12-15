@@ -11,8 +11,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 
-import { Button, Checkbox, EmptyState, InputWebCreatorTools } from "@dcl/one-ui";
-import { CENTS_PER_CREDIT, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
+import { Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount } from "@dcl/one-ui";
+import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
@@ -22,6 +22,7 @@ import { LoadFailure, Loading, ManaAmount, useShopProvider, useWalletBlock, writ
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
+import styles from "./SellerForms.module.css";
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
   cancelling: "Taking the old listing down: confirm in your wallet",
@@ -117,21 +118,23 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
             Your creations can now be priced in Credits. We suggest prices from today's MANA rate; adjust them before listing. Each item replaces its old MANA listing.
           </p>
           {block}
-          <ul className="mk-list">
+          <ul className={styles.importList}>
             {creations.map((c) => {
               const outcome = outcomes[c.oldTradeId];
               const wei = parseManaWei(c.manaWei);
               return (
-                <li key={c.oldTradeId} className="mk-row" data-testid="shop-import-row">
-                  <label className="mk-row__main mk-inline-check">
+                <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
+                  <label className={styles.importItem}>
                     <Checkbox
                       checked={!!selected[c.oldTradeId]}
                       disabled={running || outcome?.state === "done"}
                       onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
                       aria-label={`Include ${c.name}`}
                     />
-                    <span>{c.name}</span>
-                    <span className="mk-row__sub">({wei === null ? "?" : <ManaAmount wei={wei} />})</span>
+                    <span className={styles.importName}>{c.name}</span>
+                    <span className={styles.importMana}>
+                      {wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}
+                    </span>
                   </label>
                   <InputWebCreatorTools
                     label={`Price in Credits for ${c.name}`}
@@ -142,9 +145,9 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
                     disabled={running || outcome?.state === "done"}
                     placeholder="Credits"
                   />
-                  <span className="mk-row__sub" role={outcome?.state === "failed" ? "alert" : "status"}>
+                  <p className={styles.importStatus} role={outcome?.state === "failed" ? "alert" : "status"}>
                     {outcome?.state === "done" ? "Listed in the Shop" : outcome?.state === "working" ? outcome.phase : outcome?.state === "failed" ? outcome.message : c.suggestedCredits === null ? "Set a price" : ""}
-                  </span>
+                  </p>
                 </li>
               );
             })}

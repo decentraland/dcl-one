@@ -6,9 +6,9 @@
 // listing is left alone and the review says so. A node without its coupons index explains the outage.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
-import { Button, Chip, EmptyState, FieldError, InputWebCreatorTools, WebSelect } from "@dcl/one-ui";
+import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
@@ -28,6 +28,7 @@ import {
 } from "../lib/coupons";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import styles from "./SellerForms.module.css";
 
 const DAY = 86_400_000;
 const PRESETS = [10, 20, 30, 50];
@@ -47,7 +48,24 @@ export function salePrice(credits: number, pct: number): number {
   return cents === null ? credits : creditsCeil(cents);
 }
 
-export function CreatorSaleForm({ collection, chainId = settlementChainId(), onClose, now = Date.now }: { collection: SaleableCollection; chainId?: ChainId; onClose: () => void; now?: () => number }) {
+/**
+ * The discount dialog, the Shop's purchase modal: the discount in its body, Cancel and Review (then Back and Start) in
+ * its actions. `picker` goes at the top of the body, for a page that lets the creator choose the collection there;
+ * until one is chosen (`collection` null) only the picker shows.
+ */
+export function CreatorSaleModal({
+  collection,
+  picker,
+  chainId = settlementChainId(),
+  onClose,
+  now = Date.now,
+}: {
+  collection: SaleableCollection | null;
+  picker?: ReactNode;
+  chainId?: ChainId;
+  onClose: () => void;
+  now?: () => number;
+}) {
   const qc = useQueryClient();
   const provider = useShopProvider();
   const block = useWalletBlock("Starting a discount");
@@ -56,31 +74,46 @@ export function CreatorSaleForm({ collection, chainId = settlementChainId(), onC
   const [cap, setCap] = useState("");
   const [reviewing, setReviewing] = useState(false);
   const write = useWrite();
-  const example = collection.examplePriceCredits;
-  const discounted = collection.items.filter((i) => i.state === "discounted").length;
-  const classic = collection.items.filter((i) => i.state === "classic").length;
-  const unlisted = collection.items.filter((i) => i.state === "unlisted").length;
+  const items = collection?.items ?? [];
+  const example = collection?.examplePriceCredits ?? null;
+  const discounted = items.filter((i) => i.state === "discounted").length;
+  const classic = items.filter((i) => i.state === "classic").length;
+  const unlisted = items.filter((i) => i.state === "unlisted").length;
   const problem = useMemo(() => {
     if (!Number.isInteger(pct) || pct < MIN_SALE_PCT || pct > MAX_SALE_PCT) return "pct" as const;
     if (days * DAY > MAX_SALE_DURATION_MS) return "duration" as const;
     if (cap && (!/^\d+$/.test(cap) || Number(cap) < 1)) return "uses" as const;
     return null;
   }, [pct, days, cap]);
+  const subtitle = collection ? `${collection.name} · ${collection.listedCount} ${collection.listedCount === 1 ? "item" : "items"} listed` : undefined;
 
-  if (block || !provider) return block;
-  if (write.state.kind === "done")
+  if (block || !provider)
     return (
-      <div className="mk-section" data-testid="shop-sale-started">
-        <p role="status">
+      <Modal layout="purchase" title="New discount" subtitle={subtitle} onClose={onClose}>
+        {block}
+      </Modal>
+    );
+  if (write.state.kind === "done" && collection)
+    return (
+      <Modal
+        layout="purchase"
+        title="Discount started"
+        titleIcon={<GeneralVerified size={32} />}
+        onClose={onClose}
+        actions={
+          <Button size="md" onClick={onClose}>
+            Close
+          </Button>
+        }
+      >
+        <p className={styles.lead} role="status" data-testid="shop-sale-started">
           {pct}% off “{collection.name}” until {formatDate(now() + days * DAY)}.
         </p>
-        <Button size="sm" variant="outline" onClick={onClose}>
-          Close
-        </Button>
-      </div>
+      </Modal>
     );
 
-  const submit = () =>
+  const submit = () => {
+    if (!collection) return;
     void write.run("Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
       const payload = await createCollectionSale({ provider, review, chainId, collections: [collection.contractAddress], discountPct: pct, endsAtMs: now() + days * DAY, uses: cap ? Number(cap) : undefined });
       progress("Publishing the discount…");
@@ -94,54 +127,76 @@ export function CreatorSaleForm({ collection, chainId = settlementChainId(), onC
         throw e;
       }
     });
+  };
 
   return (
-    <div className="mk-panel mk-form" role="group" aria-label={`Discount ${collection.name}`}>
-      <h2 className="mk-panel__title">{reviewing ? "Review your discount" : "Discount this collection"}</h2>
-      {!reviewing ? (
-        <>
-          <p className="mk-hint">Your listed items show the lower price until it ends, then go back to their regular price by themselves.</p>
-          <p>
-            <strong>{collection.name}</strong> · {collection.listedCount} {collection.listedCount === 1 ? "item" : "items"} listed
-          </p>
-          <fieldset className="mk-field">
-            <legend className="mk-field__label">Discount</legend>
-            <div className="mk-toolbar__filters">
-              {PRESETS.map((p) => (
-                <Chip key={p} variant="filter" labelStyle="plain" label={`${p}%`} selected={pct === p} onClick={() => setPct(p)} />
-              ))}
-            </div>
-          </fieldset>
-          {/* Outside the fieldset: market.css styles every input inside an .mk-field, which would draw a second frame. */}
-          <InputWebCreatorTools label="Discount percentage" type="number" min={MIN_SALE_PCT} max={MAX_SALE_PCT} value={pct} onChange={(e) => setPct(Number(e.target.value))} />
-          <WebSelect label="Runs for" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-            {DURATIONS.map((d) => (
-              <option key={d} value={d}>
-                {d === 1 ? "1 day" : `${d} days`}
-              </option>
-            ))}
-          </WebSelect>
-          <InputWebCreatorTools label="Units at the discounted price (optional)" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="No limit" />
-          {example !== null && !problem ? (
-            <p className="mk-hint" data-testid="shop-sale-preview">
-              {salePrice(example, pct) < example
-                ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
-                : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
-            </p>
-          ) : null}
-          {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}
-          <div className="mk-actions">
-            <Button size="md" disabled={!!problem} onClick={() => setReviewing(true)}>
-              Review discount
+    <Modal
+      layout="purchase"
+      title={reviewing ? "Review your discount" : "New discount"}
+      subtitle={subtitle}
+      dismissible={!write.busy}
+      closeButton={!write.busy}
+      closeOnBackdrop={false}
+      onClose={onClose}
+      actions={
+        reviewing ? (
+          <>
+            <Button size="md" variant="outline" disabled={write.busy} onClick={() => setReviewing(false)}>
+              Back
             </Button>
+            <Button size="md" disabled={write.busy || discounted === 0} onClick={submit}>
+              {write.busy ? "Starting…" : "Start discount"}
+            </Button>
+          </>
+        ) : (
+          <>
             <Button size="md" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-          </div>
-        </>
-      ) : (
-        <>
-          <ul className="mk-steps">
+            <Button size="md" disabled={!collection || !!problem} onClick={() => setReviewing(true)}>
+              Review discount
+            </Button>
+          </>
+        )
+      }
+    >
+      <div className={styles.body} role="group" aria-label={collection ? `Discount ${collection.name}` : "New discount"}>
+        {!reviewing ? (
+          <>
+            {picker}
+            {collection ? (
+              <>
+                <p className={styles.lead}>Your listed items show the lower price until it ends, then go back to their regular price by themselves.</p>
+                <fieldset className={styles.fieldset}>
+                  <legend className={styles.legend}>Discount</legend>
+                  <div className={styles.presets}>
+                    {PRESETS.map((p) => (
+                      <Chip key={p} variant="filter" labelStyle="plain" label={`${p}%`} selected={pct === p} onClick={() => setPct(p)} />
+                    ))}
+                  </div>
+                </fieldset>
+                <InputWebCreatorTools label="Discount percentage" type="number" min={MIN_SALE_PCT} max={MAX_SALE_PCT} value={pct} onChange={(e) => setPct(Number(e.target.value))} />
+                <WebSelect label="Runs for" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+                  {DURATIONS.map((d) => (
+                    <option key={d} value={d}>
+                      {d === 1 ? "1 day" : `${d} days`}
+                    </option>
+                  ))}
+                </WebSelect>
+                <InputWebCreatorTools label="Units at the discounted price (optional)" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="No limit" />
+                {example !== null && !problem ? (
+                  <p className={styles.note} data-testid="shop-sale-preview">
+                    {salePrice(example, pct) < example
+                      ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
+                      : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
+                  </p>
+                ) : null}
+                {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}
+              </>
+            ) : null}
+          </>
+        ) : (
+          <ul className={styles.steps}>
             <li data-state="done">
               {pct}% off, starts now, ends {formatDate(now() + days * DAY)}
               {cap ? `, for ${cap} units` : ""}
@@ -160,18 +215,10 @@ export function CreatorSaleForm({ collection, chainId = settlementChainId(), onC
               </li>
             ) : null}
           </ul>
-          <div className="mk-actions">
-            <Button size="md" disabled={write.busy || discounted === 0} onClick={submit}>
-              {write.busy ? "Starting…" : "Start discount"}
-            </Button>
-            <Button size="md" variant="outline" disabled={write.busy} onClick={() => setReviewing(false)}>
-              Back
-            </Button>
-          </div>
-        </>
-      )}
-      <WriteStatus state={write.state} />
-    </div>
+        )}
+        <WriteStatus state={write.state} />
+      </div>
+    </Modal>
   );
 }
 
@@ -223,7 +270,7 @@ export default function CreatorSales({ address, saleable, names }: { address: st
   return (
     <section className="mk-panel" aria-label="Discounts">
       <h2 className="mk-panel__title">Discounts</h2>
-      {collection ? <CreatorSaleForm collection={collection} onClose={() => setOpenFor(null)} /> : null}
+      {collection ? <CreatorSaleModal collection={collection} onClose={() => setOpenFor(null)} /> : null}
       {sales.isPending ? (
         <Loading label="Loading your discounts…" />
       ) : sales.isError ? (

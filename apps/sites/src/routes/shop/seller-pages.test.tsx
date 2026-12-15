@@ -3,7 +3,7 @@ import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, RouterProvider } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -12,9 +12,9 @@ import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_A
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
-import { CreatorSaleForm, salePrice } from "@/features/shop/seller/components/CreatorSales";
-import { IssueForm } from "@/features/shop/seller/components/IssueModal";
-import { PrimaryListForm } from "@/features/shop/seller/components/PrimaryListModal";
+import { CreatorSaleModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
+import { IssueModal } from "@/features/shop/seller/components/IssueModal";
+import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
 import { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -220,8 +220,10 @@ describe("My store", () => {
     fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Put “Cyber Boots” on sale" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
     expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(screen.getByRole("dialog", { name: "On sale" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
   });
@@ -691,7 +693,7 @@ describe("Discounts, issuance and the listing import", () => {
   it("the discount form takes a preset or a typed percentage, refuses one out of range, and runs for the chosen days and units", async () => {
     const now = () => Date.UTC(2026, 0, 1, 12);
     await renderAlone(
-      <CreatorSaleForm
+      <CreatorSaleModal
         collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
         onClose={() => {}}
         now={now}
@@ -714,7 +716,7 @@ describe("Discounts, issuance and the listing import", () => {
   });
 
   it("putting an item on sale takes whole credits, says why a price is refused, and describes the price", async () => {
-    await renderAlone(<PrimaryListForm item={publishable} onClose={() => {}} />);
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
     const price = screen.getByLabelText("Price (Credits)");
     expect(price).toHaveAccessibleDescription(expect.stringContaining("Priced in whole Credits (1 Credit = $0.10)"));
     fireEvent.change(price, { target: { value: "2.5" } });
@@ -735,7 +737,7 @@ describe("Discounts, issuance and the listing import", () => {
       expect(salePrice(10, 20)).toBe(8);
       expect(salePrice(1, 20)).toBe(1);
       await renderAlone(
-        <CreatorSaleForm
+        <CreatorSaleModal
           collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 1, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 1, state: "discounted", remainingSupply: 1 }] }}
           onClose={() => {}}
         />,
@@ -759,7 +761,7 @@ describe("Discounts, issuance and the listing import", () => {
     win.__SHOP_CHAIN__ = { settlementChainId: 80002 };
     try {
       await renderAlone(
-        <CreatorSaleForm
+        <CreatorSaleModal
           collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
           onClose={() => {}}
         />,
@@ -775,8 +777,36 @@ describe("Discounts, issuance and the listing import", () => {
     }
   });
 
+  it("the discount dialog offers nothing to review until a collection is chosen", async () => {
+    const onClose = vi.fn();
+    await renderAlone(<CreatorSaleModal collection={null} picker={<p>Pick a collection</p>} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "New discount" });
+    expect(within(dialog).getByText("Pick a collection")).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Discount percentage")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Review discount" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("the issue dialog adds and removes recipients and closes on Cancel", async () => {
+    const onClose = vi.fn();
+    await renderAlone(<IssueModal item={publishable} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "Issue copies" });
+    expect(within(dialog).getByText("“Cyber Boots” · 3 left to issue")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add recipient" }));
+    expect(within(dialog).getAllByRole("group", { name: /^Recipient/ })).toHaveLength(2);
+    expect(within(dialog).getByRole("button", { name: "Issue 2 copies" })).toBeDisabled();
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Remove recipient" })[1]!);
+    expect(within(dialog).getAllByRole("group", { name: /^Recipient/ })).toHaveLength(1);
+    // The action sits in the dialog's footer, outside the form, and still submits it.
+    const issue = within(dialog).getByRole("button", { name: "Issue 1 copy" }) as HTMLButtonElement;
+    expect(issue.form).toBe(within(dialog).getByRole("form", { name: "Issue copies of Cyber Boots" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("issuing copies checks addresses and the remaining supply before any prompt", async () => {
-    await renderAlone(<IssueForm item={publishable} onClose={() => {}} />);
+    await renderAlone(<IssueModal item={publishable} onClose={() => {}} />);
     const address = screen.getByPlaceholderText("0x…");
     fireEvent.change(address, { target: { value: "nope" } });
     expect(screen.getByText("Enter a valid address (0x…).")).toBeInTheDocument();

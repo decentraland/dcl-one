@@ -17,8 +17,8 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
-import { IssueForm } from "../components/IssueModal";
-import { PrimaryListForm } from "../components/PrimaryListModal";
+import { IssueModal } from "../components/IssueModal";
+import { PrimaryListModal } from "../components/PrimaryListModal";
 import { periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
@@ -146,8 +146,8 @@ function CollectionRows({ collection, catalogue }: { collection: StoreCollection
                         </Button>
                       ) : null}
                     </div>
-                    {publishable && acting === "list" ? <PrimaryListForm item={publishable} onClose={() => setAction(null)} /> : null}
-                    {publishable && acting === "issue" ? <IssueForm item={publishable} onClose={() => setAction(null)} /> : null}
+                    {publishable && acting === "list" ? <PrimaryListModal item={publishable} onClose={() => setAction(null)} /> : null}
+                    {publishable && acting === "issue" ? <IssueModal item={publishable} onClose={() => setAction(null)} /> : null}
                   </div>
                 </td>
               </tr>
