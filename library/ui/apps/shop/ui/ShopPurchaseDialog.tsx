@@ -5,6 +5,8 @@
 //    buyer's balance and what each pays, and a cart adds its total under them. One option is picked at a time (the
 //    design's checkboxes also allow both, which isn't offered yet).
 //  - Insufficient Funds: what is missing, BUY CREDITS; where MANA is offered, both options shown off, as neither pays.
+//    One item's card (the Preview layout) over payment options leaves the balance and the price to them: the header
+//    has no balance line and the card no price, so neither is said twice.
 //  - Confirm in your wallet: while the buyer's own wallet asks them to sign.
 //  - Processing, Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
 //    happened, CANCEL and TRY AGAIN when it may be tried again, else CLOSE; or CANCEL and SWITCH TO <network> AND RETRY
@@ -34,6 +36,8 @@ import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import illustrationCredits from '../assets/modal/illustration-credits.png'
 import illustrationError from '../assets/modal/illustration-error.png'
+import illustrationPending from '../assets/modal/illustration-pending.png'
+import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
@@ -60,6 +64,8 @@ export interface ShopPurchaseItem {
   credits: number
   /** The item's identity (its cart line): the units of one item share it, and only they count as one card. */
   key?: string
+  /** The item's urn, for the host's avatar to wear it or play it (display only). */
+  urn?: string
 }
 
 /** A simulated NAME purchase's step: nothing is bought (see the header). */
@@ -145,7 +151,8 @@ export type ShopPurchaseStep =
   /**
    * Authorize MANA. `venue`: what the allowance is for, named ("the Marketplace"); `network`: its chain, named;
    * `required`: the MANA this purchase needs, in wei. `waiting`: the wallet or the chain is confirming it; `failed`:
-   * it didn't go through (`message` says why), and AUTHORIZE tries again.
+   * it didn't go through (`message` says why), and AUTHORIZE tries again, unless `retry` is false: what it needs to go out
+   * (the relay) is off, so pressing again can't send it either, and the step offers only CLOSE.
    */
   | {
       step: 'authorize'
@@ -154,6 +161,7 @@ export type ShopPurchaseStep =
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
+      retry?: false
       progress?: ShopPaymentProgress
       /**
        * `exact`: the allowance asked is exactly `required` (Credits and MANA together). Nothing revokes what a purchase that
@@ -200,6 +208,11 @@ export interface ShopPurchaseDialogProps {
   onAuthorize?: () => void
   /** CHECK AGAIN on a purchase still being confirmed. */
   onCheckAgain?: () => void
+  /**
+   * The avatar beside one item's card (the Preview layout of Buy Item, its payment options and Insufficient Funds): the
+   * host's window, where it shows the buyer's avatar wearing the item or playing the emote. Absent: the card alone.
+   */
+  avatar?: React.ReactNode
 }
 
 /** Rows the list shows before it scrolls, and the rows of cards Purchase successful shows before it scrolls. */
@@ -218,6 +231,8 @@ const simulationDone = (items: readonly ShopPurchaseItem[]): string =>
   isName(items) ? `This was a simulation: no Credits were spent, and ${items[0].name} wasn’t registered or reserved.` : SIMULATION_DONE
 /** Whether a step's rows are a NAME. */
 const isName = (items: readonly ShopPurchaseItem[]): boolean => items.length === 1 && items[0].kind === 'name'
+/** The one item a step's Preview layout shows beside the avatar: a single unit of a wearable or an emote, never a NAME. */
+const previewed = (items: readonly ShopPurchaseItem[]): ShopPurchaseItem | null => (items.length === 1 && items[0].kind !== 'name' ? items[0] : null)
 /** "this item", "this Name", "these items". */
 const what = (items: readonly ShopPurchaseItem[]): string => (isName(items) ? 'this Name' : items.length === 1 ? 'this item' : 'these items')
 
@@ -235,6 +250,8 @@ export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: bo
       return 'Continue shopping'
     case 'namePending':
       return 'Close'
+    case 'authorize':
+      return view.retry === false ? 'Close' : 'Cancel'
     case 'failed':
       return view.retry || view.switchTo != null ? 'Cancel' : 'Close'
     default:
@@ -256,7 +273,8 @@ export function ShopPurchaseDialog({
   onSignIn,
   onPay,
   onAuthorize,
-  onCheckAgain
+  onCheckAgain,
+  avatar
 }: ShopPurchaseDialogProps): React.JSX.Element {
   const cancel = (
     <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
@@ -349,11 +367,13 @@ export function ShopPurchaseDialog({
     case 'confirm': {
       const count = view.items.length
       const name = isName(view.items)
+      const one = previewed(view.items)
       // BUY ITEM answers only once it has been up a moment (ArmedButton): it appears where the loading step's
       // disabled button was, and a click meant for that, or for the card behind, must not spend a credit.
       return (
         <ShopModal
           label={buyTitle(count, name)}
+          {...(one ? { size: 'preview' as const, onClose } : {})}
           actions={
             <>
               {cancel}
@@ -367,16 +387,18 @@ export function ShopPurchaseDialog({
             <h2 className={styles.title}>{buyTitle(count, name)}</h2>
             <Balance credits={view.balance} />
           </ShopModalHeader>
-          <ItemList items={view.items} />
+          {one ? <ItemPreview item={one} avatar={avatar} /> : <ItemList items={view.items} />}
           <SimulationNote shown={view.simulation} />
         </ShopModal>
       )
     }
     case 'insufficient': {
       const { mana } = view
+      const one = previewed(view.items)
       return (
         <ShopModal
           label="Insufficient Funds"
+          {...(one ? { size: 'preview' as const, onClose } : {})}
           actions={
             <>
               {cancel}
@@ -389,7 +411,7 @@ export function ShopPurchaseDialog({
           <ShopModalHeader>
             <Illustration kind="credits" />
             <h2 className={styles.title}>Insufficient Funds</h2>
-            <Balance credits={view.balance} mana={mana?.balance} />
+            {!(one && mana) && <Balance credits={view.balance} mana={mana?.balance} />}
           </ShopModalHeader>
           <p className={styles.text}>
             {mana ? (
@@ -400,7 +422,7 @@ export function ShopPurchaseDialog({
               </>
             )}
           </p>
-          <ItemList items={view.items} />
+          {one ? <ItemPreview item={one} avatar={avatar} priced={!mana} /> : <ItemList items={view.items} />}
           {mana && (
             <PaymentOptions
               credits={{ price: view.balance + view.need, balance: view.balance, pays: false }}
@@ -469,21 +491,30 @@ export function ShopPurchaseDialog({
       )
     }
     case 'method':
-      return <MethodStep view={view} cancel={cancel} onPay={onPay} />
+      return <MethodStep view={view} cancel={cancel} onPay={onPay} onClose={onClose} avatar={avatar} />
     case 'authorize': {
       const waiting = view.state === 'waiting'
+      // Nothing it could send: CLOSE alone, the step's own way out (as `shopStepLeave` names it). The flow sends
+      // `retry: false` only with a failed authorization, and never asks again once it has.
+      const closeOnly = view.retry === false
       return (
         <ShopModal
           label="Authorize MANA"
           busy={waiting}
           actions={
-            <>
-              {cancel}
-              {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
-              <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
-                {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
-              </ArmedButton>
-            </>
+            closeOnly ? (
+              <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
+                Close
+              </Button>
+            ) : (
+              <>
+                {cancel}
+                {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
+                <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
+                  {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
+                </ArmedButton>
+              </>
+            )
           }
         >
           <ShopModalHeader>
@@ -566,6 +597,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="pending" />
             <h2 className={styles.title}>Purchase in progress</h2>
           </ShopModalHeader>
           {/* A status: what it says changes while the dialog stays up (RETRY opening, minutes later), and is announced. */}
@@ -625,6 +657,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="signIn" />
             <h2 className={styles.title}>Sign in to buy</h2>
           </ShopModalHeader>
           <p className={styles.text}>Buying needs an account: sign in to pay with your Credits.</p>
@@ -675,8 +708,15 @@ function SimulationNote({ shown }: { shown?: boolean }): React.JSX.Element | nul
 }
 
 /** The modal-illustration above a title, as the design system's sheet draws each. */
-function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'error' }): React.JSX.Element {
-  const src = { success: illustrationSuccess, credits: illustrationCredits, sign: illustrationSign, error: illustrationError }[kind]
+function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'signIn' | 'pending' | 'error' }): React.JSX.Element {
+  const src = {
+    success: illustrationSuccess,
+    credits: illustrationCredits,
+    sign: illustrationSign,
+    signIn: illustrationSignIn,
+    pending: illustrationPending,
+    error: illustrationError
+  }[kind]
   return (
     <span className={styles.illustration} aria-hidden="true">
       <img className={styles[kind]} src={src} alt="" />
@@ -821,6 +861,56 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
   )
 }
 
+/**
+ * The Preview layout's panel (the Shop file's Buy Item with the avatar): the host's avatar window (`avatar`), then the
+ * item's card on its rarity's glow, the picture over its category, name and rarity, its creator and its Credits price.
+ * `priced` false: no price, where the payment options under the card say what each way pays. Without an avatar the card
+ * stands alone.
+ */
+function ItemPreview({ item, avatar, priced = true }: { item: ShopPurchaseItem; avatar?: React.ReactNode; priced?: boolean }): React.JSX.Element {
+  return (
+    <div className={styles.preview}>
+      {avatar != null && <div className={styles.previewAvatar}>{avatar}</div>}
+      <div className={styles.previewCard} data-rarity={item.rarity || 'base'} role="group" aria-label={item.name}>
+        <span className={styles.previewGlow} aria-hidden="true" />
+        <span className={styles.previewLight} aria-hidden="true" />
+        <span className={styles.previewImage}>{item.thumbnail && <img src={item.thumbnail} alt="" />}</span>
+        <div className={styles.previewInfo}>
+          <span className={styles.previewName}>
+            {item.categoryIcon != null && (
+              <span className={styles.previewIcon} aria-hidden="true">
+                {item.categoryIcon}
+              </span>
+            )}
+            <span className={styles.previewNameText} title={item.name}>
+              {item.name}
+            </span>
+          </span>
+          <span className={styles.previewRarity}>{item.rarity || 'base'}</span>
+          <div className={styles.previewSection}>
+            <span className={styles.previewLabel}>Creator</span>
+            <span className={styles.previewCreator}>
+              <span className={styles.previewFace} aria-hidden="true">
+                {item.creatorFace && <img src={item.creatorFace} alt="" />}
+              </span>
+              <span className={styles.previewCreatorName}>{item.creator}</span>
+            </span>
+          </div>
+          {priced && item.credits > 0 && (
+            <div className={styles.previewSection}>
+              <span className={styles.previewLabel}>Price</span>
+              <span className={styles.previewPrice} title={`${formatCreditsFull(item.credits)} Credits`}>
+                <img src={creditsCoin} alt="" aria-hidden="true" width={24} height={24} />
+                {formatCreditsFull(item.credits)}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** Where the item would be: the spinner, while the price is read or the purchase confirms. `size="small"`: under text. */
 function Working({ label, size }: { label: string; size?: 'small' }): React.JSX.Element {
   return (
@@ -842,11 +932,15 @@ function Working({ label, size }: { label: string; size?: 'small' }): React.JSX.
 function MethodStep({
   view,
   cancel,
-  onPay
+  onPay,
+  onClose,
+  avatar
 }: {
   view: Extract<ShopPurchaseStep, { step: 'method' }>
   cancel: React.ReactNode
   onPay?: (method: ShopPaymentMethod) => void
+  onClose: () => void
+  avatar?: React.ReactNode
 }): React.JSX.Element {
   const { credits, mana, split } = view
   const pays = (method: ShopPaymentMethod): boolean => (method === 'credits' ? credits.pays : method === 'mana' ? mana.pays : split != null)
@@ -867,9 +961,11 @@ function MethodStep({
   const name = isName(view.items)
   // A NAME's: the design's Choose your payment method, its CTA BUY NAME.
   const title = name ? 'Choose your payment method' : buyTitle(count)
+  const one = previewed(view.items)
   return (
     <ShopModal
       label={title}
+      {...(one ? { size: 'preview' as const, onClose } : {})}
       actions={
         <>
           {cancel}
@@ -882,9 +978,9 @@ function MethodStep({
     >
       <ShopModalHeader>
         <h2 className={styles.title}>{title}</h2>
-        <Balance credits={credits.balance} mana={mana.balance} network={mana.network} />
+        {!one && <Balance credits={credits.balance} mana={mana.balance} network={mana.network} />}
       </ShopModalHeader>
-      <ItemList items={view.items} />
+      {one ? <ItemPreview item={one} avatar={avatar} priced={false} /> : <ItemList items={view.items} />}
       {view.notice && (
         <p className={styles.message} role="status">
           {view.notice}

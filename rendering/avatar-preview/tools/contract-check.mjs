@@ -12,18 +12,29 @@
 //   { "query": "<appended to the url>", "steps": [...], "expect": [{ "step": <index>, ... }] }
 // with these steps, each of which has a result that the expectations read:
 //   { "update": { } }                  posts an `update` message; no result
-//   { "update": { }, "blob": "<repo path>", "category": "hat" }
+//   { "update": { }, "blob": "<repo path>", "category": "hat", "id": "<definition id>" }
 //                                      the same, its `blob` option a wearable of that file for both
-//                                      body shapes, in `category` (default `hat`)
+//                                      body shapes, in `category` (default `hat`), under `id`
+//                                      (default the file's name); with `"emote": true` an emote of
+//                                      that file. `window.__sentAt` is when the update was posted
+//                                      (`performance.now()`), for a probe that times the answer
+//   { "update": { }, "blobs": [{ "file": "<repo path>", "category": "hat", "id": "<id>", "bodyShape": "BaseMale" }] }
+//                                      the same, its `blobs` option one such wearable per entry (for
+//                                      both body shapes unless `bodyShape` names one). A step may
+//                                      have both `blob` and `blobs`; `"broken": true` (on the step
+//                                      for its `blob`, or on an entry, which then needs no `file`)
+//                                      sends bytes that are not a model
 //   { "blobFrom": "<repo path>" }      a `blob:` url in the page for that file's bytes
 //   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
 //   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
 //   { "waitMs": <ms> }                 pauses; no result
-// and these expectations: `equals` (deep equality with the result), `rejects` (the call's error
-// message contains the text), `sameAs` (the result equals another step's: two screenshots are the
-// same bytes), `differsFrom` (the result is not another step's) and `alphaZero` (the result is a PNG data url whose listed pixels, any of `corners`,
-// `bottomRow`, `edges` (all four borders) and `topFifth` (the top fifth of the rows), are fully
-// transparent) and `alphaSome` (some of the listed pixels are not: something is drawn there).
+// and these expectations: `equals` (deep equality with the result), `resolves` (the call answered
+// without an error, whatever its value), `rejects` (the call's error message contains the text),
+// `sameAs` (the result equals another step's: two screenshots are the same bytes), `differsFrom`
+// (the result is not another step's) and `alphaZero` (the result is a PNG data url whose listed
+// pixels, any of `corners`, `bottomRow`, `edges` (all four borders) and `topFifth` (the top fifth
+// of the rows), are fully transparent) and `alphaSome` (some of the listed pixels are not:
+// something is drawn there).
 //
 // `CHROME_PATH` names the browser (default: Windows Chrome from WSL). Each console line that
 // mentions a panic, an exception, an error or a command is printed at the end.
@@ -150,20 +161,41 @@ async function evaluateStrict(expression) {
 
 // the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
 async function runStep(step) {
-  if ('update' in step && 'blob' in step) {
+  if ('update' in step && ('blob' in step || 'blobs' in step)) {
     // the update's `blob` option: a wearable whose one file is that repository file, in the shape
     // Sites' creators pages build for a draft (toWearableWithBlobs), its id the file's name, as each
-    // draft has its own
-    const name = step.blob.split('/').pop();
-    const bytes = readFileSync(resolve(repoRoot, step.blob)).toString('base64');
-    await evaluateStrict(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((blob) => {
-      const definition = { id: ${JSON.stringify(name.replace(/\.[^.]*$/, ''))}, name: '', description: '', image: '', thumbnail: '', i18n: [],
-        data: { category: ${JSON.stringify(step.category || 'hat')}, hides: [], replaces: [], removesDefaultHiding: [], tags: [],
-          representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
-            mainFile: ${JSON.stringify(name)}, contents: [{ key: ${JSON.stringify(name)}, blob }], overrideHides: [], overrideReplaces: [] }],
-          blockVrmExport: false, outlineCompatible: true } };
-      window.postMessage({ type: 'update', payload: { options: { ...${JSON.stringify(step.update)}, blob: definition } } }, '*');
-    })`);
+    // draft has its own, or the step's `id` (an unsaved model file's is `<item id>:<hashes>`); its
+    // `blobs` option several such drafts, worn together. A draft with `"broken": true` has bytes
+    // that are not a model
+    const entryOf = (entry) => {
+      const name = entry.file ? entry.file.split('/').pop() : 'broken.glb';
+      const bytes = entry.broken ? Buffer.from('glTF this is not a model').toString('base64')
+        : readFileSync(resolve(repoRoot, entry.file)).toString('base64');
+      return { ...entry, name, bytes, id: entry.id || name.replace(/\.[^.]*$/, '') };
+    };
+    const blob = 'blob' in step ? entryOf({ file: step.blob, category: step.category, id: step.id, emote: step.emote, broken: step.broken }) : null;
+    const blobs = (step.blobs || []).map(entryOf);
+    await evaluateStrict(`(() => {
+      const definition = (entry) => fetch('data:application/octet-stream;base64,' + entry.bytes).then((r) => r.blob()).then((blob) => {
+        const representation = { bodyShapes: entry.bodyShape ? ['urn:decentraland:off-chain:base-avatars:' + entry.bodyShape]
+          : ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
+          mainFile: entry.name, contents: [{ key: entry.name, blob }] };
+        return entry.emote
+          ? { id: entry.id, name: '', description: '', image: '', thumbnail: '', i18n: [], emoteDataADR74: { category: 'dance', tags: [], loop: false, representations: [representation] } }
+          : { id: entry.id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+            data: { category: entry.category || 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+              representations: [{ ...representation, overrideHides: [], overrideReplaces: [] }],
+              blockVrmExport: false, outlineCompatible: true } };
+      });
+      const blob = ${JSON.stringify(blob)};
+      return Promise.all([blob ? definition(blob) : null, Promise.all(${JSON.stringify(blobs)}.map(definition))]).then(([one, many]) => {
+        const options = { ...${JSON.stringify(step.update)} };
+        if (one) options.blob = one;
+        if (${'blobs' in step}) options.blobs = many;
+        window.__sentAt = performance.now();
+        window.postMessage({ type: 'update', payload: { options } }, '*');
+      });
+    })()`);
     return {};
   }
   if ('update' in step) {
@@ -252,6 +284,7 @@ if (scenario) {
     const got = results[want.step] || {};
     try {
       if ('equals' in want) deepStrictEqual(got.value, want.equals);
+      if ('resolves' in want && !('value' in got)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
       if ('rejects' in want && !String(got.error ?? '').includes(want.rejects)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
       // two rejected steps have no value each: that is not the same picture
       if ('sameAs' in want && (got.value === undefined || got.value !== (results[want.sameAs] || {}).value)) {

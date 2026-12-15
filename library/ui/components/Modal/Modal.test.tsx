@@ -665,6 +665,41 @@ describe('when the modal shows an event or place detail', () => {
       'data-hidden'
     )
   })
+
+  it('should prefer explicit initial focus over the desktop cover title', () => {
+    const nativeMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === '(min-width: 768px)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    })) as unknown as typeof window.matchMedia
+
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal
+          layout="detail"
+          desktopDetailClose="cover"
+          title="Delete?"
+          onClose={vi.fn()}
+          initialFocusRef={cancel}
+          actions={
+            <button type="button" ref={cancel}>
+              Cancel
+            </button>
+          }
+        />
+      )
+    }
+
+    try {
+      render(<Confirm />)
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    } finally {
+      window.matchMedia = nativeMatchMedia
+    }
+  })
 })
 
 describe("when the modal is a page's own content", () => {
@@ -788,11 +823,69 @@ describe("when the modal is a page's own content", () => {
     expect(showModal).toHaveBeenCalledTimes(1)
   })
 
-  it('should ignore pageContent outside the scene layout', () => {
+  it('should render the canonical detail open with its page heading before hydration', () => {
     const html = renderToString(
       <Modal layout="detail" pageContent title="Genesis Plaza" onClose={vi.fn()} />
     )
+    expect(html).toMatch(/<dialog[^>]* open/)
+    expect(html).toMatch(/<h1[^>]*>Genesis Plaza<\/h1>/)
+  })
+  it('should promote a canonical detail to a native modal on a phone', () => {
+    phone = true
+    const onClose = vi.fn()
+    render(
+      <Modal
+        layout="detail"
+        pageContent
+        mobileBackLabel="Back to Places"
+        title="Genesis Plaza"
+        onClose={onClose}
+      />
+    )
+    expect(showModal).toHaveBeenCalledTimes(1)
+    expect(show).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Places' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('should leave an ordinary detail closed in the server document', () => {
+    const html = renderToString(<Modal layout="detail" title="Party" onClose={vi.fn()} />)
     expect(html).not.toMatch(/<dialog[^>]* open/)
-    expect(html).toMatch(/<h2[^>]*>Genesis Plaza<\/h2>/)
+    expect(html).toMatch(/<h2[^>]*>Party<\/h2>/)
+  })
+
+  describe('variant', () => {
+    it.each(['web', 'explorer'] as const)(
+      'marks a message card %s, keeping its name, description and actions',
+      (variant) => {
+        render(
+          <Modal
+            title="Unable to connect"
+            description="Check your connection."
+            variant={variant}
+            closeButton={false}
+            actions={<button type="button">Retry</button>}
+            onClose={() => {}}
+          />
+        )
+        const dialog = screen.getByRole('dialog', { name: 'Unable to connect' })
+        expect(dialog).toHaveAttribute('data-variant', variant)
+        expect(dialog).toHaveAccessibleDescription('Check your connection.')
+        expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull()
+      }
+    )
+
+    it('leaves the default message card unmarked', () => {
+      render(<Modal title="Leave?" onClose={() => {}} />)
+      expect(screen.getByRole('dialog', { name: 'Leave?' })).not.toHaveAttribute('data-variant')
+    })
+
+    it('ignores the variant outside the message layout', () => {
+      render(<Modal title="Buy MANA" layout="titled" variant="web" onClose={() => {}} />)
+      const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+      expect(dialog).toHaveAttribute('data-layout', 'titled')
+      expect(dialog).not.toHaveAttribute('data-variant')
+    })
   })
 })
