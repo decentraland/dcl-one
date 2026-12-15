@@ -28,6 +28,7 @@ import {
 } from "../lib/coupons";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { ModalActions } from "./ModalActions";
 import styles from "./SellerForms.module.css";
 
 const DAY = 86_400_000;
@@ -173,23 +174,23 @@ export function CreatorSaleModal({
       onClose={onClose}
       actions={
         shown ? (
-          <>
+          <ModalActions>
             <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={() => setReviewedFor(null)}>
               Back
             </Button>
             <Button size="lg" viewport="responsive" disabled={write.busy || shown.discounted === 0} onClick={submit}>
               {write.busy ? "Starting…" : "Start discount"}
             </Button>
-          </>
+          </ModalActions>
         ) : (
-          <>
+          <ModalActions>
             <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
               Cancel
             </Button>
             <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => setReviewedFor(target)}>
               Review discount
             </Button>
-          </>
+          </ModalActions>
         )
       }
     >

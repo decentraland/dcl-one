@@ -20,6 +20,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { postListingWithRetry } from "../lib/import";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { ModalActions } from "./ModalActions";
 import styles from "./SellerForms.module.css";
 
 const SIX_MONTHS_MS = 1000 * 60 * 60 * 24 * 182;
@@ -53,7 +54,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         titleIcon={<GeneralVerified size={32} />}
         onClose={onClose}
         actions={
-          <>
+          <ModalActions>
             <Button
               size="lg"
               viewport="responsive"
@@ -69,7 +70,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
             <Button size="lg" viewport="responsive" onClick={onClose}>
               Close
             </Button>
-          </>
+          </ModalActions>
         }
       >
         <p className={styles.lead} role="status" data-testid="shop-primary-listed">
@@ -87,14 +88,14 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
       closeOnBackdrop={false}
       onClose={onClose}
       actions={
-        <>
+        <ModalActions>
           <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={onClose}>
             Cancel
           </Button>
           <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
             {write.busy ? "Publishing…" : "Put on sale"}
           </Button>
-        </>
+        </ModalActions>
       }
     >
       <form

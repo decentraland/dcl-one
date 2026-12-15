@@ -22,6 +22,7 @@ import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
+import { ModalActions } from "./ModalActions";
 import styles from "./SellerForms.module.css";
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
@@ -122,27 +123,27 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
 
   const actions =
     creations.length === 0 ? (
-      <>
+      <ModalActions>
         <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
           Close
         </Button>
         <Button size="lg" viewport="responsive" href={shopPath("myItems")}>
           My items
         </Button>
-      </>
+      </ModalActions>
     ) : allListed ? (
       <Button size="lg" viewport="responsive" onClick={onClose}>
         Close
       </Button>
     ) : (
-      <>
+      <ModalActions>
         <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={onClose}>
           Cancel
         </Button>
         <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
           {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
         </Button>
-      </>
+      </ModalActions>
     );
 
   return (

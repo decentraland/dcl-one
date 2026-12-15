@@ -12,6 +12,7 @@ import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
 import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { ModalActions } from "./ModalActions";
 import styles from "./SellerForms.module.css";
 
 /** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
@@ -71,14 +72,14 @@ export function IssueModal({
       closeOnBackdrop={false}
       onClose={onClose}
       actions={
-        <>
+        <ModalActions>
           <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose} disabled={write.busy}>
             Cancel
           </Button>
           <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
             {write.busy ? "Issuing…" : `Issue ${total} ${total === 1 ? "copy" : "copies"}`}
           </Button>
-        </>
+        </ModalActions>
       }
     >
       <form
