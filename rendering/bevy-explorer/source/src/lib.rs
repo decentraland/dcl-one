@@ -61,7 +61,7 @@ use common::{
 };
 use comms::CommsPlugin;
 use console::{AddDebugSection, ConsolePlugin, DebugSection, DoAddConsoleCommand};
-use image_processing::{ImageCleanupPlugin, ImageProcessingPlugin};
+use image_processing::ImageProcessingPlugin;
 use imposters::DclImposterPlugin;
 use input_manager::InputManagerPlugin;
 use ipfs::{map_realm_name, IpfsIoPlugin, RealmInitialLocation};
@@ -847,7 +847,7 @@ impl DecentralandApp {
             .add_plugins(CommsPlugin)
             .add_plugins(SocialPlugin)
             .add_plugins(BanBlockPlugin)
-            .add_plugins((ImageProcessingPlugin, ImageCleanupPlugin))
+            .add_plugins((ImageProcessingPlugin, assets::ImageCleanupPlugin))
             .add_plugins(NftShapePlugin)
             .add_plugins(TweenPlugin)
             .add_plugins(CollectiblesPlugin)

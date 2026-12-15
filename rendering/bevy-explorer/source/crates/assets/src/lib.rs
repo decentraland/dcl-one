@@ -1,5 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod cleanup;
+pub use cleanup::ImageCleanupPlugin;
+
+/// Directory of embedded reference images used by automatic screenshot tests.
+pub const SCREENSHOT_REFERENCE_DIR: &str = "images/screenshots";
+
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 
 include!(concat!(env!("OUT_DIR"), "/generated_asset_embedding.rs"));

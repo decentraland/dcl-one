@@ -90,7 +90,7 @@ pub fn offline_app_with_comms(
             .add_before::<IpfsIoPlugin>(NftReaderPlugin),
     );
 
-    app.add_plugins((EmbedAssetsPlugin, image_processing::ImageCleanupPlugin));
+    app.add_plugins((EmbedAssetsPlugin, assets::ImageCleanupPlugin));
     app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
 
     app.insert_resource(SceneLoadDistance {

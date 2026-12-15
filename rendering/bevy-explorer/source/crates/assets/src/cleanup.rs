@@ -55,7 +55,7 @@ fn screenshot_reference(path: &AssetPath<'_>) -> bool {
     // These images are compared on the CPU long after loading. Dropping MAIN_WORLD
     // leaves metadata in Assets<Image>, but the renderer takes their pixel buffers.
     matches!(path.source(), AssetSourceId::Name(source) if source.as_ref() == "embedded")
-        && path.path().starts_with(common::SCREENSHOT_REFERENCE_DIR)
+        && path.path().starts_with(crate::SCREENSHOT_REFERENCE_DIR)
 }
 
 #[cfg(test)]

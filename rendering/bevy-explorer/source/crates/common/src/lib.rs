@@ -51,6 +51,3 @@ macro_rules! debug_panic {
 }
 
 pub mod client_login;
-
-/// Directory of embedded reference images used by automatic screenshot tests.
-pub const SCREENSHOT_REFERENCE_DIR: &str = "images/screenshots";

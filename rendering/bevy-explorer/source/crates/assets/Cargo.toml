@@ -21,3 +21,7 @@ wasm-bindgen = { workspace = true }
 
 [build-dependencies]
 bevy_platform = { workspace = true }
+
+[dev-dependencies]
+pipeline_test = { workspace = true }
+image = { workspace = true }
