@@ -10,6 +10,7 @@ import {
   SCENE_LIGHTING_COMPONENTS,
   emptyEngineSceneState,
   findPlayerAttachments,
+  isSceneSettled,
   parseEngineSceneState,
 } from './engine-scene-state';
 
@@ -141,9 +142,10 @@ export interface ForwardEditBridgeOptions {
   /** Test seam: how a failed forward command is reported. */
   onError?: (context: string, error: unknown) => void;
   /**
-   * Gate: forward a change only when this returns true. Defaults to a settle
-   * window (see {@link SETTLE_QUIET_MS}). Tests pass `() => true` to forward
-   * immediately.
+   * Gate: forward a change only when this returns true. Defaults to a delay from
+   * bridge start (see {@link ARM_DELAY_MS}), and then to holding every command until
+   * the engine's scene has settled (see {@link SCENE_SETTLED_POLL_MS}). Tests pass
+   * `() => true` to skip both waits.
    */
   shouldForward?: () => boolean;
   /**
@@ -187,6 +189,16 @@ export interface ForwardEditBridgeOptions {
  * arrives immediately on connect; genuine user edits come much later.
  */
 const ARM_DELAY_MS = 3000;
+
+/**
+ * How often to ask whether the engine's scene has settled. Arming says nothing about
+ * the engine: login and the realm load often outlast {@link ARM_DELAY_MS}, and until
+ * the scene exists every command is rejected "player is not in any scene". The
+ * overrides replayed on arm go out only once, so a model shown only by one (authored
+ * invisible, or drawn by its Placeholder) would stay missing until a scene reload.
+ * Commands are therefore held, in order, until the scene has settled.
+ */
+const SCENE_SETTLED_POLL_MS = 250;
 
 /** How `ensureInstantiated` found or made an entity in the engine. */
 type Instantiation = 'known' | 'created' | 'collided' | 'failed';
@@ -246,8 +258,25 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   let disposed = false;
   const baseSend =
     options.send ?? ((cmd: string, args: string[]) => consoleCommand(engineWindow, cmd, args));
-  const send = (cmd: string, args: string[]): Promise<string> =>
+  const waitForSettledScene = async (): Promise<void> => {
+    while (!disposed) {
+      try {
+        if (isSceneSettled(await baseSend('scene_stats', []))) return;
+      } catch {
+        // No scene yet: ask again.
+      }
+      if (disposed) return;
+      await new Promise(resolve => setTimeout(resolve, SCENE_SETTLED_POLL_MS));
+    }
+  };
+  let sceneSettled: Promise<void> | null = null;
+  const sendUnlessDisposed = (cmd: string, args: string[]): Promise<string> =>
     disposed ? Promise.resolve('') : baseSend(cmd, args);
+  const send = (cmd: string, args: string[]): Promise<string> => {
+    if (options.shouldForward) return sendUnlessDisposed(cmd, args);
+    sceneSettled ??= waitForSettledScene();
+    return sceneSettled.then(() => sendUnlessDisposed(cmd, args));
+  };
   const onError =
     options.onError ??
     ((ctx: string, error: unknown) => {
