@@ -45,7 +45,7 @@ static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 pub fn preview_command(json: String) -> Result<(), wasm_bindgen::JsValue> {
     let command: Command = serde_json::from_str(&json)
         .map_err(|e| wasm_bindgen::JsValue::from_str(&format!("preview_command: {e}")))?;
-    let resume = matches!(command, Command::Outfit { .. });
+    let resume = matches!(command, Command::Resume);
     COMMANDS.with(|queue| queue.borrow_mut().push_back(command));
     if resume {
         if let Some(wake) = WAKE.take() {
@@ -233,8 +233,9 @@ pub enum Command {
         item: bool,
     },
     StopEmote,
-    /// Suspend a completed preview until the next outfit.
+    /// Suspend a completed preview until the host updates it.
     Park,
+    Resume,
     /// Hold the emote where it is, or let it run on.
     PauseEmote,
     ResumeEmote,
@@ -997,6 +998,16 @@ fn apply_commands(
                     })));
                 }
             }
+            Command::Resume => {
+                if *parked {
+                    // Restoring the unfocused reactive timer counts from the parked
+                    // deadline and can stall the next item for a minute.
+                    settings.focused_mode = UpdateMode::Continuous;
+                    settings.unfocused_mode = UpdateMode::Continuous;
+                    // Park and resume can arrive in the same frame.
+                    WAKE.set(None);
+                }
+            }
             Command::Outfit {
                 marketplace,
                 body_shape,
@@ -1009,12 +1020,7 @@ fn apply_commands(
                 requested,
             } => {
                 if std::mem::take(&mut *parked) {
-                    // A reactive timer would count from the parked deadline. A visible
-                    // iframe also needs animation frames while the parent has focus.
-                    settings.focused_mode = UpdateMode::Continuous;
-                    settings.unfocused_mode = UpdateMode::Continuous;
-                    // The next outfit can already be in this frame's queue.
-                    WAKE.set(None);
+                    // Keep the previous emote silent while the new outfit resolves.
                     sound.held = false;
                 }
                 timing(&flags, "outfit");
@@ -1954,7 +1960,7 @@ fn fit_to_bounds(
         .unwrap_or(1.0);
     fit_avatar(
         &mut orbit,
-        gate.marketplace,
+        gate.marketplace && gate.item_wanted,
         min,
         max,
         radius,
@@ -1965,7 +1971,7 @@ fn fit_to_bounds(
 
 fn fit_avatar(
     orbit: &mut OrbitCamera,
-    marketplace: bool,
+    marketplace_wearable: bool,
     min: Vec3,
     max: Vec3,
     radius: f32,
@@ -1982,7 +1988,8 @@ fn fit_avatar(
         tall.max(wide)
     };
     let ordinary = needs(0.0, ORDINARY_TOP, ORDINARY_REACH, orbit.target.y);
-    let tall_item = marketplace && orbit.auto_center && max.y > ORDINARY_TOP;
+    let tall_item =
+        marketplace_wearable && orbit.auto_center && !orbit.boundaries && max.y > ORDINARY_TOP;
     if orbit.fixed {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -3165,6 +3172,10 @@ mod tests {
         };
         bounds(&mut orbit, false, top);
         assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = true;
+        bounds(&mut orbit, true, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = false;
         bounds(&mut orbit, true, top);
         let half_height = orbit.distance() * (orbit.fov_degrees.to_radians() / 2.0).tan();
         assert!(half_height > top / 2.0);

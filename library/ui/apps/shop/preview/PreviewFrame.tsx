@@ -191,6 +191,13 @@ type Parked = {
 type Handoff = { catalog: boolean; host: RefObject<HTMLDivElement | null>; parked?: Parked };
 const DetailFrame = createContext<RefObject<Handoff> | null>(null);
 
+function discardParked(stash: Handoff) {
+  if (!stash.parked) return;
+  window.clearTimeout(stash.parked.timer);
+  stash.parked.node.remove();
+  stash.parked = undefined;
+}
+
 export function ItemPreviewSession({ children, account }: { children: ReactNode; account?: string | null }) {
   if (useContext(DetailFrame)) return <>{children}</>;
   return <SessionHost account={account}>{children}</SessionHost>;
@@ -201,12 +208,11 @@ function SessionHost({ children, account }: { children: ReactNode; account: stri
   const session = useRef<Handoff>({ host, catalog: account !== undefined });
   useLayoutEffect(() => {
     const stash = session.current;
-    const discard = () => {
-      if (!stash.parked) return;
-      window.clearTimeout(stash.parked.timer);
-      stash.parked.node.remove();
-      stash.parked = undefined;
-    };
+    if (account !== undefined && stash.parked && stash.parked.account !== account) discardParked(stash);
+  }, [account]);
+  useLayoutEffect(() => {
+    const stash = session.current;
+    const discard = () => discardParked(stash);
     const check = () => {
       if (document.hidden) discard();
     };
@@ -217,7 +223,6 @@ function SessionHost({ children, account }: { children: ReactNode; account: stri
         discard();
       }
     };
-    if (account !== undefined && stash.parked && stash.parked.account !== account) discard();
     document.addEventListener("visibilitychange", check);
     window.addEventListener("pagehide", discard);
     window.addEventListener("message", onMessage);
@@ -227,7 +232,7 @@ function SessionHost({ children, account }: { children: ReactNode; account: stri
       window.removeEventListener("message", onMessage);
       discard();
     };
-  }, [account]);
+  }, []);
   return (
     <DetailFrame.Provider value={session}>
       <div ref={host} className={styles.parking} inert aria-hidden="true" />
@@ -388,10 +393,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       } else {
         node.contentWindow?.postMessage({ type: "controller_request", payload: { id: "shop-handoff", namespace: "emote", method: "pause", params: [] } }, origin);
       }
-      if (stash.parked) {
-        window.clearTimeout(stash.parked.timer);
-        stash.parked.node.remove();
-      }
+      discardParked(stash);
       // WebGPU can draw between products. A display:none host would give it a zero-sized viewport.
       const { width, height } = node.getBoundingClientRect();
       host.style.width = `${width}px`;

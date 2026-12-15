@@ -163,6 +163,7 @@ const state = {
   // the engine has reported `started` (its render device exists and its frames run), and the
   // content errors that came before it, posted right after `started`
   started: false,
+  parked: false,
   heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
@@ -1130,10 +1131,17 @@ window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'park' && event.source === parent && event.origin === location.origin && state.started) {
+    state.parked = true;
     command({ op: 'park' });
     return;
   }
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
+    if (state.parked) {
+      if (event.source !== parent || event.origin !== location.origin) return;
+      // A capture can hold this update until it receives another rendered frame.
+      state.parked = false;
+      command({ op: 'resume' });
+    }
     mark('update');
     // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
     // key sent as undefined clears it

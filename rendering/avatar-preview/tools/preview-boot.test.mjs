@@ -92,8 +92,8 @@ async function preview(backend, missingCache = false, files = null, initialise =
   await module.link(() => assert.fail('unexpected static import'));
   await module.evaluate();
   // a host's `update` message; the page's listener is async, so wait for the apply it starts
-  const update = async (options) => {
-    await listeners.message({ data: { type: 'update', payload: { options } } });
+  const update = async (options, source = window, origin = location.origin) => {
+    await listeners.message({ source, origin, data: { type: 'update', payload: { options } } });
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
   // a host's controller request; the page answers with `controller_response`
@@ -1250,8 +1250,13 @@ test('a completed preview advertises suspension and only accepts it from its sam
   assert.equal(page.commands.filter(command => command.op === 'park').length, 0);
   await page.park();
   assert.equal(page.commands.at(-1).op, 'park');
-  await page.update({ urns: [] });
-  assert.ok(page.commands.slice(page.commands.findIndex(c => c.op === 'park')).some(c => c.op === 'outfit'));
+  await page.update({}, {});
+  await page.update({}, undefined, 'https://other.invalid');
+  assert.equal(page.commands.at(-1).op, 'park');
+  const update = page.update({ urns: [] });
+  assert.equal(page.commands.at(-1).op, 'resume');
+  await update;
+  assert.ok(page.commands.slice(page.commands.findIndex(c => c.op === 'resume')).some(c => c.op === 'outfit'));
 });
 
 test('started comes once, after ready and before the first load, and never on an update', async () => {
