@@ -198,7 +198,7 @@ Upstream merges duplicates by URN, last one winning (fetch-third-party-wearables
 ### Data dependency
 
 - Upstream: the third-party registry subgraph, the NFT worker, and the content server's collection prefix query.
-- dcl-one: the Polygon registry index (`MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`, enabled by `NODE_POSTURE=mirror`) or an explicitly configured registry subgraph on nodes without the index, synced third-party entities in its content DB, and either the NFT worker (`NFT_WORKER_BASE_URL`, set under `NODE_POSTURE=mirror`) or the JSON-RPC endpoints of each `ContractNetwork` (`TRADE_RPC_URLS`, `ETH_RPC_URL`, `RPC_ENDPOINT_POLYGON`). On the RPC path, a network with no endpoint is logged and reports nothing owned (third_party.rs:407-411).
+- dcl-one: the published Polygon registry index (`MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`, enabled by `NODE_POSTURE=mirror`), synced third-party entities in its content DB, and either the NFT worker (`NFT_WORKER_BASE_URL`, set under `NODE_POSTURE=mirror`) or the JSON-RPC endpoints of each `ContractNetwork` (`TRADE_RPC_URLS`, `ETH_RPC_URL`, `RPC_ENDPOINT_POLYGON`). On the RPC path, a network with no endpoint is logged and reports nothing owned (third_party.rs:407-411).
 
 ---
 
