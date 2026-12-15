@@ -49,7 +49,8 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
   // The upload being read, if any: a later choice or upload drops it, so a late read never replaces a newer choice.
   const reads = useRef(0);
   const [reading, setReading] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
+  // Why the latest picture the creator gave was not taken: a type the Shop does not keep, or a failed read.
+  const [uploadError, setUploadError] = useState<"type" | "read" | null>(null);
   const [templateHashes, setTemplateHashes] = useState<Record<string, string>>({});
   const write = useWrite();
 
@@ -64,12 +65,12 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
     };
   }, [templates]);
 
-  // A saved store's template cover, by its file name or by its bytes' hash.
-  const savedTemplate = useMemo(() => {
-    const byName = templates.find((tpl) => initial.coverName === `cover/${tpl.name}`);
-    if (byName) return byName.name;
-    return initial.coverHash ? templates.find((tpl) => templateHashes[tpl.name] === initial.coverHash)?.name : undefined;
-  }, [initial.coverName, initial.coverHash, templateHashes, templates]);
+  // A saved store's template cover, by its bytes' hash alone: a saved cover's name is its content address, and a
+  // picture of the creator's own may have been uploaded under a template's file name.
+  const savedTemplate = useMemo(
+    () => (initial.coverHash ? templates.find((tpl) => templateHashes[tpl.name] === initial.coverHash)?.name : undefined),
+    [initial.coverHash, templateHashes, templates],
+  );
   const selected = chosen ?? savedTemplate ?? (customCover ? CUSTOM_COVER : null);
 
   const oversize = selected === CUSTOM_COVER && customCover?.size !== undefined && customCover.size > MAX_COVER_BYTES;
@@ -85,10 +86,15 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
   }, [dirty]);
 
   function onUpload(file: File) {
-    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) return;
+    // The latest picture given wins over one still being read, even when it cannot be used.
     const read = ++reads.current;
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setReading(false);
+      setUploadError("type");
+      return;
+    }
     setReading(true);
-    setReadFailed(false);
+    setUploadError(null);
     const name = `cover/${file.name}`;
     const reader = new FileReader();
     reader.onload = () => {
@@ -102,7 +108,7 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
     reader.onerror = () => {
       if (read !== reads.current) return;
       setReading(false);
-      setReadFailed(true);
+      setUploadError("read");
     };
     reader.readAsDataURL(file);
   }
@@ -116,7 +122,7 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
     // A choice made while an upload is still being read wins over it.
     reads.current++;
     setReading(false);
-    setReadFailed(false);
+    setUploadError(null);
     if (key === CUSTOM_COVER) {
       if (!customCover) return;
       setChosen(CUSTOM_COVER);
@@ -147,7 +153,14 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
       onPickCover={pickCover}
       onUpload={onUpload}
       coverError={
-        oversize ? `Maximum cover size is ${mb(MAX_COVER_BYTES)}; the image you chose is ${mb(customCover!.size!)}.` : readFailed ? "We couldn't read that picture. Try another one." : undefined
+        // The latest picture's problem first: it is what the creator just did.
+        uploadError === "type"
+          ? "Use a PNG, JPEG or WebP picture."
+          : uploadError === "read"
+            ? "We couldn't read that picture. Try another one."
+            : oversize
+              ? `Maximum cover size is ${mb(MAX_COVER_BYTES)}; the image you chose is ${mb(customCover!.size!)}.`
+              : undefined
       }
       description={draft.description}
       onDescription={(description) => setDraft((d) => ({ ...d, description }))}

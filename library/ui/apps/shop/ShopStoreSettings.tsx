@@ -114,7 +114,10 @@ export function ShopStoreSettingsForm({
   onPickCover: (key: string) => void
   /** A picture the creator chose or dropped; the page checks its type and size. */
   onUpload: (file: File) => void
-  /** Why the chosen picture cannot be saved. */
+  /**
+   * Why the chosen or latest picture cannot be used. It is announced when it appears, and describes the covers and
+   * the chosen tile.
+   */
   coverError?: string
   description: string
   onDescription: (value: string) => void
@@ -127,16 +130,17 @@ export function ShopStoreSettingsForm({
   status?: ReactNode
 }) {
   const coverGroup = useId()
+  const coverErrorId = useId()
+  const describedBy = coverError ? coverErrorId : undefined
   return (
     <form
       className={styles.form}
-      aria-label="Store settings"
       onSubmit={event => {
         event.preventDefault()
         if (canSave) onSave()
       }}
     >
-      <fieldset className={styles.field} disabled={busy}>
+      <fieldset className={styles.field} disabled={busy} aria-describedby={describedBy}>
         <legend className={styles.label}>Store cover</legend>
         <div className={styles.covers}>
           {covers.map(cover => (
@@ -154,6 +158,12 @@ export function ShopStoreSettingsForm({
                 value={cover.key}
                 checked={cover.selected}
                 onChange={() => onPickCover(cover.key)}
+                // A checked radio fires no change when it is clicked again, yet that click is still a choice: it
+                // keeps this cover over a picture still being read.
+                onClick={() => {
+                  if (cover.selected) onPickCover(cover.key)
+                }}
+                aria-describedby={cover.selected ? describedBy : undefined}
                 variant="filled"
                 look="check"
                 aria-label={cover.label}
@@ -169,7 +179,12 @@ export function ShopStoreSettingsForm({
             onSelect={onUpload}
           />
         </div>
-        {coverError ? <FieldError>{coverError}</FieldError> : null}
+        {coverError ? (
+          // An alert, because the message follows a picture's read and Save gives no other sign of it.
+          <div role="alert">
+            <FieldError id={coverErrorId}>{coverError}</FieldError>
+          </div>
+        ) : null}
       </fieldset>
       <WebTextarea
         label="Description"

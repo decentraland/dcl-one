@@ -271,6 +271,62 @@ describe("Store settings: the owner's own store", () => {
     expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Template cover 1" })).not.toBeChecked();
   });
+
+  it("checks a saved picture of the creator's own uploaded under a template's name as theirs", async () => {
+    const hash = await hashV1(new TextEncoder().encode("LOOKALIKE"));
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/content/entities/active")
+        ? Response.json([{ content: [{ file: "cover/template-cover-2.jpeg", hash }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/template-cover-2.jpeg" }], links: [] } }])
+        : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    // Once the templates' hashes are read, too.
+    await act(async () => {});
+    expect(screen.getByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).not.toBeChecked();
+  });
+
+  it("says which pictures it takes when a dropped file is of another type, and announces it", async () => {
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    const uploader = screen.getByRole("button", { name: "Upload your own" }).parentElement!;
+    fireEvent.drop(uploader, { dataTransfer: { files: [new File(["GIF"], "moving.gif", { type: "image/gif" })] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Use a PNG, JPEG or WebP picture.");
+    expect(screen.getByRole("group", { name: "Store cover" })).toHaveAccessibleDescription("Use a PNG, JPEG or WebP picture.");
+    expect(screen.queryByRole("radio", { name: "Your cover" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says a later picture could not be read, rather than the size of the one still chosen", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(upload, { target: { files: [new File([new Uint8Array(1_500_000)], "big.png", { type: "image/png" })] } });
+    await held[0]!.finish();
+    expect(screen.getByRole("alert")).toHaveTextContent("Maximum cover size is 1MB; the image you chose is 1.5MB.");
+    fireEvent.change(upload, { target: { files: [picture("broken.png", "X")] } });
+    held[1]!.fail();
+    expect(screen.getByRole("alert")).toHaveTextContent("We couldn't read that picture. Try another one.");
+    expect(screen.queryByText(/Maximum cover size/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("keeps the chosen cover when it is clicked again while a picture is read", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("mine.png", "MINE")] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "Your cover" })).not.toBeInTheDocument();
+  });
 });
 
 describe("Seller sign-in panels", () => {

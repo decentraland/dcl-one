@@ -4,7 +4,7 @@
   display: flex;
   flex-direction: column;
   padding: var(--dcl-space-8) 0 var(--dcl-space-48);
-  color: var(--dcl-neutrals-snow);
+  color: var(--dcl-text-primary);
 }
 
 /* The Shop file's purple card; its tint of the brand purple has no token. */
@@ -42,7 +42,7 @@
   font-size: var(--dcl-font-size-heading-1);
   font-weight: 700;
   line-height: 1.2;
-  color: var(--dcl-neutrals-white);
+  color: var(--dcl-text-primary);
 }
 
 .form {
@@ -100,6 +100,12 @@
 
 .cover[data-selected='true'] {
   border-color: var(--dcl-neutrals-snow);
+}
+
+/* The whole tile shows keyboard focus: the radio's own ring is small and can sit on a light picture. */
+.cover:has(:focus-visible) {
+  outline: 2px solid var(--dcl-text-primary);
+  outline-offset: 2px;
 }
 
 /* The choice's radio, in the picture's top-right corner. */

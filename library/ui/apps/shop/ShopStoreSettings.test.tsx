@@ -69,6 +69,15 @@ describe('ShopStoreSettingsForm', () => {
     expect(props.onPickCover).toHaveBeenCalledWith('b.jpeg')
   })
 
+  it('reports a click on the cover already chosen, which keeps it over a picture still being read', async () => {
+    const props = renderForm()
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Template cover 1' }))
+
+    expect(props.onPickCover).toHaveBeenCalledOnce()
+    expect(props.onPickCover).toHaveBeenCalledWith('a.jpeg')
+  })
+
   it('hands the page a picture chosen in the uploader, and shows why it was refused', () => {
     const props = renderForm({ coverError: 'Maximum cover size is 1MB.' })
     const file = new File(['x'], 'mine.png', { type: 'image/png' })
@@ -79,6 +88,27 @@ describe('ShopStoreSettingsForm', () => {
     expect(screen.getByRole('button', { name: 'Upload your own' })).toBeEnabled()
     expect(props.onUpload).toHaveBeenCalledWith(file)
     expect(screen.getByText('Maximum cover size is 1MB.')).toBeInTheDocument()
+  })
+
+  it('announces a cover error and ties it to the covers and the chosen tile', () => {
+    renderForm({ coverError: "We couldn't read that picture. Try another one." })
+
+    expect(screen.getByRole('alert')).toHaveTextContent("We couldn't read that picture. Try another one.")
+    expect(screen.getByRole('group', { name: 'Store cover' })).toHaveAccessibleDescription(
+      "We couldn't read that picture. Try another one."
+    )
+    expect(screen.getByRole('radio', { name: 'Template cover 1' })).toHaveAccessibleDescription(
+      "We couldn't read that picture. Try another one."
+    )
+    expect(screen.getByRole('radio', { name: 'Template cover 2' })).not.toHaveAccessibleDescription()
+  })
+
+  it('describes nothing and announces nothing without a cover error', () => {
+    renderForm()
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('group', { name: 'Store cover' })).not.toHaveAccessibleDescription()
+    expect(screen.getByRole('radio', { name: 'Template cover 1' })).not.toHaveAccessibleDescription()
   })
 
   it('shows a handle with the address it completes, and a website error on its field', () => {
@@ -102,7 +132,7 @@ describe('ShopStoreSettingsForm', () => {
     expect(props.onLink).toHaveBeenCalledWith('twitter', 'neon2')
   })
 
-  it('saves only when the page allows it', async () => {
+  it('saves only when the page allows it', () => {
     const props = renderForm({ canSave: false })
     const save = screen.getByRole('button', { name: 'Save' })
 

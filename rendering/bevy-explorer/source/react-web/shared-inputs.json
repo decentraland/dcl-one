@@ -20057,11 +20057,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
-      "sha256": "8e07d2dc179b86f447617d0c13581ece94df77083412737b4df3453e22f7892e"
+      "sha256": "962c7c375c50e3a4f265a602309142c7ff369b15cb07d8b9814b7313024e4e5b"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.tsx",
-      "sha256": "53d23551d05362034f79414119f50616261f11856a363d62ad8e825fb4ddddf5"
+      "sha256": "c3c9319bb9b9379f77c07e47f63fbfd04dd98d47d22ee995d7fbfea31c99ae5d"
     },
     {
       "path": "library/ui/apps/shop/ShopSuggestedReason.module.css",
