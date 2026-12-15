@@ -97,7 +97,8 @@ notice after a deep chain rewrite.
 Producers and consumers can adopt the hint independently. Preserve their
 existing names and durable state across overlap and rollback. Verify a
 disconnected listener, standby takeover, duplicate input and a rolled-back
-enqueue.
+enqueue. The separate [flag publisher](2026-12-15-shared-feature-flags.md)
+changes lease names and needs a coordinated cutover.
 
 See [listener behavior](../../DATABASE.md#periodic-job-wake-ups) and
 [the producer and consumer mapping](../../DATABASE.md#notification-wake-sources).

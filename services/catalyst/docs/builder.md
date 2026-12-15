@@ -167,7 +167,7 @@ the curation queue from that copy and the collections index's curations.
   the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
   store and send there.
-- The `builder` flags document, which Explore's flags mirror stores, turns
+- The `builder` document from `feature-flags-publish` turns
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
   `WEARABLE_VALIDATOR_CALLBACK_SECRET`.

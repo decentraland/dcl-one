@@ -173,6 +173,12 @@
   max-width: 100%;
 }
 
+/* So a long period is cut short inside the row rather than push past it. */
+.controls > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .controls[data-hidden] {
   display: none;
 }

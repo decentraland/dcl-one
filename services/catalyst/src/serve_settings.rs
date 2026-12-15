@@ -50,8 +50,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
     }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
-            url: config.shop.credits_feature_flags_url.clone(),
-            origin: config.shop.credits_server_url.clone(),
+            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
             refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
         },
         writes_enabled: config.ops.ops_writes_enabled,

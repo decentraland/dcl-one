@@ -331,8 +331,13 @@
     }
   }
 
-  /* The Shop's look: its washed field purple, which no token carries, with white for what is chosen. */
+  .dropdown[data-variant='shop'] {
+    max-width: 100%;
+  }
+
+  /* The Shop's look, with white for what is chosen. A long label is cut short rather than leave its host. */
   [data-variant='shop'] > .trigger {
+    max-width: 100%;
     gap: var(--dcl-space-8);
     min-height: 40px;
     min-width: 0;
@@ -344,6 +349,12 @@
     white-space: nowrap;
   }
 
+  [data-variant='shop'] > .trigger > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   [data-variant='shop'] > .trigger[aria-expanded='true'] {
     background: var(--dcl-neutrals-snow);
     color: var(--dcl-neutrals-shadow);
@@ -352,7 +363,8 @@
   .picker[data-variant='shop'] {
     --range-accent: var(--dcl-neutrals-snow);
     --range-fill: rgba(255, 255, 255, 0.3);
-    --range-surface: var(--shop-panel-raised, #3c1556);
+    /* The Shop's washed field purple. No shared token carries it. */
+    --range-surface: #3c1556;
     width: min(780px, calc(100vw - var(--dcl-space-32)));
     background: var(--range-surface);
     font-size: var(--dcl-font-size-body-sm);

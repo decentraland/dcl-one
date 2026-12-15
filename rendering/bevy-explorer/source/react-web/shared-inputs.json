@@ -20069,11 +20069,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "a475dd7cd94357427c2f634a677e9262ff3924f55ae3c410253c16c0c473ecce"
+      "sha256": "dbe2d3747336b97a13a959b53c3d67a5d69f13d442b003c4a943641a463d1a89"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "a9417722c075b53add116531c58610de8d88f436889a162b8ee613475802c128"
+      "sha256": "ddb196f3e50e6bc9cdd41f2b5aa05b32eb98cfec1a77bb6a562917fce0073f06"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -22165,11 +22165,11 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "9dd24497e27f8e4b80a15168ec24337f324a85cefff3be10654d860e40272a6c"
+      "sha256": "ed83f228425332e20787dc0846a775d8a309f268967baa10f0d59b3395cfdd20"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "300da6913032f703eea5fe2fb1d6de7fc018751350c5e72d6ea90634695f3e2a"
+      "sha256": "f41b00710d6ebabdb5650414d47fc6906be976b208cfa61e227ec8d7d3933bd7"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",

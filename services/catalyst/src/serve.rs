@@ -680,33 +680,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // (`shop::market::DataWrites`, the social switch's twin).
     shop::market::catalog::install_served_chains(&market_settings.market.indexes);
     let market = Arc::new(
-        shop::market::MarketplaceState::new(
-            pool.clone(),
-            http_client.clone(),
-            market_settings,
-        )
-        .with_eip1654(eip1654.clone())
-        .with_read_through(read_through.clone())
-        .with_denylist(storage.denylist().clone())
-        .with_feature_flags(shop::market::features::Source {
-            url: config.shop.shop_feature_flags_url.clone(),
-            origin: if config.shop.shop_feature_flags_origin.is_empty() {
-                // The service answers by Referer: an origin it cannot name asks for no site, and every flag reads off.
-                match url::Url::parse(&config.shop.shop_base_url).map(|u| u.origin()) {
-                    Ok(origin) if origin.is_tuple() => origin.ascii_serialization(),
-                    _ => {
-                        tracing::warn!(
-                            shop_base_url = %config.shop.shop_base_url,
-                            "SHOP_FEATURE_FLAGS_ORIGIN is empty and SHOP_BASE_URL names no origin: the dapps flags are asked for no site, so they read off"
-                        );
-                        String::new()
-                    }
-                }
-            } else {
-                config.shop.shop_feature_flags_origin.clone()
-            },
-            refresh: Duration::from_secs(config.shop.shop_feature_flags_refresh_secs),
-        }),
+        shop::market::MarketplaceState::new(pool.clone(), http_client.clone(), market_settings)
+            .with_eip1654(eip1654.clone())
+            .with_read_through(read_through.clone())
+            .with_denylist(storage.denylist().clone())
+            .with_feature_flags(shop::market::features::Source {
+                enabled: !config.shop.shop_feature_flags_url.trim().is_empty(),
+                refresh: Duration::from_secs(config.shop.shop_feature_flags_refresh_secs),
+            }),
     );
     market.spawn_api_jobs(&jobs);
 
@@ -722,6 +703,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // Its jobs start once the tile grid's sources are attached, so the first
     // build does not record them as missing.
     explorer_api.spawn_jobs(&jobs);
+    match explore::api::flag_publisher::Publisher::new(&explorer_api.settings, config.flag_inputs())
+    {
+        Ok(plan) => plan.spawn(&explorer_api, &jobs),
+        Err(error) if !jobs.fleet_jobs() => {
+            tracing::warn!(%error, "ignoring invalid publisher settings on a reader-only replica");
+        }
+        Err(error) => return Err(error),
+    }
 
     // The content server's local write path (src/content/{create_entity,
     // unpublish_scene,land_publish}): the write deployer over the ONE pool
@@ -1445,17 +1434,38 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_explorer_flags(explorer_api.flags.clone());
-    social.communities.load_flags().await?;
-    if let Err(error) = social
-        .communities
-        .refresh_flags_at_start(&explorer_api)
-        .await
     {
-        tracing::warn!(%error,"initial DAPPS flags refresh failed; retaining the stored document");
+        let communities = social.communities.clone();
+        let market = market.clone();
+        let credits = stage5_ops.credits.clone();
+        let reload = move || {
+            let (communities, market, credits) =
+                (communities.clone(), market.clone(), credits.clone());
+            async move {
+                let (social, shop, goals) = tokio::join!(
+                    communities.load_flags(),
+                    market.refresh_feature_flags(),
+                    credits.goal_flags.refresh()
+                );
+                social?;
+                shop?;
+                goals?;
+                Ok(())
+            }
+        };
+        if let Err(error) = reload().await {
+            // Moderation requires its initial local read. The purchase and
+            // reward gates can instead remain closed until the next reload.
+            social.communities.load_flags().await?;
+            tracing::warn!(%error, "initial feature flag read incomplete");
+        }
+        explore::api::flag_publisher::subscribe(
+            &explorer_api,
+            &jobs,
+            Duration::from_secs(5),
+            reload,
+        );
     }
-    social
-        .communities
-        .spawn_flags_job(&jobs, explorer_api.clone());
     if social.communities.flags_configured() {
         comms_stage
             .gatekeeper

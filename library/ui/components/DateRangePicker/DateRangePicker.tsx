@@ -181,7 +181,10 @@ type PickerProps = MonthSelectProps & {
   onApply: (range: DateRange, presetId?: string) => void
   onCancel: () => void
   presets?: readonly DateRangePreset[]
-  /** The preset `value` was chosen as. Without it, a preset is marked when it alone covers those days. */
+  /**
+   * The preset `value` was chosen as; an id of none of them for days picked by hand, which then stay so. Left out, a preset
+   * is marked, and applied by its id, when it alone covers the days.
+   */
   presetId?: string
   locale?: string
   labels?: DateRangeLabels
@@ -332,7 +335,9 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   // The preset chosen, which days picked by hand clear. Its days alone don't name it: two may cover the same ones.
   const [chosen, setChosen] = useState(single ? undefined : props.presetId)
   const covering = presets.filter(({ range }) => range.start === draft.start && range.end === draft.end)
-  const marked = (covering.find(({ id }) => id === chosen) ?? (covering.length === 1 ? covering[0] : undefined))?.id
+  // A caller that names the preset in force means it: days it, or a pick by hand, leaves without one stay without one.
+  const named = !single && props.presetId !== undefined
+  const marked = (covering.find(({ id }) => id === chosen) ?? (!named && covering.length === 1 ? covering[0] : undefined))?.id
   const [choosingEnd, setChoosingEnd] = useState(false)
   const [month, setMonth] = useState(() => firstMonth(opening, compact, min, max))
   // Whether the phone layout's Custom was chosen; the wide layout and a picker without presets always show the calendar.

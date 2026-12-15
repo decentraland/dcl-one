@@ -497,7 +497,10 @@ impl Settings {
     /// Names the variable in every refusal, never a value. The two external
     /// endpoints (Stripe, hCaptcha) must be public https: both carry a secret.
     pub fn parse(raw: RawSettings) -> anyhow::Result<Self> {
-        let goal_flags_source = raw.goal_flags_source.normalize()?;
+        let mut goal_flags_source = raw.goal_flags_source;
+        goal_flags_source.refresh = goal_flags_source
+            .refresh
+            .max(crate::shared::feature_flags::MIN_REFRESH);
         let stripe_api_base = raw.stripe_api_base.trim().trim_end_matches('/').to_string();
         let stripe_api_base = if stripe_api_base.is_empty() {
             stripe::DEFAULT_STRIPE_API_BASE.to_string()
@@ -1029,8 +1032,8 @@ impl State {
             ),
         };
         let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
-        let name_routes = name_route::NameRoutes::from_settings(&settings, http.clone());
-        let goal_flags = goals::flags::Flags::new(settings.goal_flags_source.clone(), http);
+        let name_routes = name_route::NameRoutes::from_settings(&settings, http);
+        let goal_flags = goals::flags::Flags::new(settings.goal_flags_source, credits.pool.clone());
         Self {
             goal_flags,
             goal_scan_after: std::sync::atomic::AtomicI64::new(0),

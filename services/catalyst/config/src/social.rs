@@ -162,15 +162,12 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_GLOBAL_MODERATORS", default_value = "")]
     pub communities_global_moderators: String,
 
-    /// Feature service base; `dapps.json` is fetched with SERVICE_BASE_URL as Referer.
+    /// Feature service base for the shared `dapps.json` publication.
     #[arg(long, env = "FF_URL", default_value = "")]
     pub social_feature_flags_url: String,
 
-    #[arg(
-        long,
-        env = "SERVICE_BASE_URL",
-        default_value = "https://social-service-ea.decentraland.zone"
-    )]
+    /// Optional Social flag audience. With FF_URL, this must match the shared site origin.
+    #[arg(long, env = "SERVICE_BASE_URL", default_value = "")]
     pub social_service_base_url: String,
 
     #[arg(

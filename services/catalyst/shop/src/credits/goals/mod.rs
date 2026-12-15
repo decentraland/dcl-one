@@ -90,7 +90,7 @@ fn mana_number(wei: &str) -> Result<f64, ApiError> {
     Ok(wire_number(wei)? / 1e18)
 }
 
-/// Reads Credits' own contextual snapshots and node overrides. Missing documents
+/// Reads the shared policy documents and Credits overrides. Missing documents
 /// are retryable, distinct from an observed disabled program. No bundled defaults
 /// may turn an unavailable monetary policy into a terminal skip.
 async fn policy(
@@ -628,7 +628,6 @@ async fn process_pass(
 }
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
-    flags::spawn(state, jobs);
     // A read-only node must never acquire a writer's lease.
     if !state.settings.writes_enabled {
         return;
