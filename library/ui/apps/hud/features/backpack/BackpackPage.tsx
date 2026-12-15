@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmoteSlot, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -824,28 +824,22 @@ export function BackpackPage({
                     return (
                       <div key={num} className={styles.emoteRow}>
                         {k > 0 && <span className={styles.emoteDivider} aria-hidden="true" />}
-                        <button
-                          type="button"
-                          className={`${styles.emoteSlot} ${emoteSlot === num ? styles.emoteSlotActive : ''}`.trim()}
-                          aria-pressed={emoteSlot === num}
-                          onClick={() => {
+                        <EmoteSlot
+                          number={num}
+                          name={e?.name}
+                          thumbnail={e ? <CatalystImg urn={e.urn} /> : undefined}
+                          rarity={e ? asRarity(e.rarity) : undefined}
+                          tile={e ? rarityTile(e.rarity) : undefined}
+                          deck={emotesDeck}
+                          selected={emoteSlot === num}
+                          onSelect={() => {
                             setEmoteSlot(num)
                             if (e) selectEmote(e)
                           }}
-                        >
-                          <span className={styles.emoteSlotSelected} aria-hidden="true" />
-                          <span className={styles.emoteSlotNum} style={{ backgroundImage: `url(${emotesDeck})` }}>{num}</span>
-                          <span className={styles.emoteSlotName}>{e?.name ?? 'None'}</span>
-                          <span className={styles.emoteSlotThumb} style={e ? { backgroundImage: `url(${rarityTile(e.rarity)})` } : undefined}>
-                            {e && <CatalystImg urn={e.urn} />}
-                            <span className={styles.emoteSlotHover} aria-hidden="true" />
-                          </span>
-                        </button>
-                        {e && (
-                          <button type="button" className={styles.emoteUnequip} aria-label={`Unequip ${e.name}`} data-ui-sound="unequip" onClick={() => emotes.equip(num, '')}>
-                            <MaskIcon src={closeIcon} size={10} />
-                          </button>
-                        )}
+                          onUnequip={e ? () => emotes.equip(num, '') : undefined}
+                          unequipIcon={<MaskIcon src={closeIcon} size={10} />}
+                          unequipSound="unequip"
+                        />
                       </div>
                     )
                   })}

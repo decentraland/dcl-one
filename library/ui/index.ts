@@ -321,6 +321,8 @@ export type {
 } from './components/WearableCard/WearableCard'
 export { WearableSlot } from './components/WearableSlot/WearableSlot'
 export type { WearableSlotLabels, WearableSlotProps } from './components/WearableSlot/WearableSlot'
+export { EmoteSlot } from './components/EmoteSlot/EmoteSlot'
+export type { EmoteSlotProps } from './components/EmoteSlot/EmoteSlot'
 
 export { ProgressBar } from './components/ProgressBar/ProgressBar'
 export type { ProgressBarProps } from './components/ProgressBar/ProgressBar'

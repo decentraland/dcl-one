@@ -10288,6 +10288,10 @@
           "kind": "directory"
         },
         {
+          "name": "EmoteSlot",
+          "kind": "directory"
+        },
+        {
           "name": "EmptyState",
           "kind": "directory"
         },
@@ -11433,6 +11437,23 @@
         },
         {
           "name": "HudSortDropdown.test.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/EmoteSlot",
+      "entries": [
+        {
+          "name": "EmoteSlot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EmoteSlot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EmoteSlot.tsx",
           "kind": "regular"
         }
       ]
@@ -17230,11 +17251,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "842657e98530c736a0b419dcd314eed43ede3ba6cd0b0cd30a58e86a414b0508"
+      "sha256": "9007470ff2df72aa45ddd82936e08b5046efcb609b33fd4b36b9905f522238d0"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "eb2a8007f2f357fc7f5199a0c6690ff796030d1f89909ab08a04fbb3ba9db59b"
+      "sha256": "6b797e59cde3d855d0f5829cd28f5f63c48ca777c8445a08d69889e8f6daddd2"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -22145,6 +22166,14 @@
       "sha256": "4f2aa6b09969995db9a7a72fbf727c8b705dc2c313beb4a8804803e795074444"
     },
     {
+      "path": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "sha256": "83d44c2900cb83696d20fed9c52761c15ad7dbd31ffc775fad961633fa2216e6"
+    },
+    {
+      "path": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "sha256": "83618cbe3b7944d5b57e6eae8815136c3230b7bf581c85bbdaca8684de873764"
+    },
+    {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
       "sha256": "9d7f6e8da46afdc7b26494a751ffa4689607182a9a9238b55be49827fd19f133"
     },
@@ -23002,7 +23031,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "84b87fd9e40c3e6d552b26bd13fff70d4516c24a7fb62fe86f52cd738cfae200"
+      "sha256": "2024e65980d2b9ed5b122141cbaf9924c1f54bdefa21c1a620df674e4d06c4e4"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -85597,6 +85626,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/EmptyState/EmptyState.tsx",
       "to": "library/ui/components/EmptyState/EmptyState.module.css",
       "kind": "native:runtime"
@@ -90499,6 +90558,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -97959,6 +98033,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Dropdown/HudDropdown.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
       "kind": "type"
     },
     {

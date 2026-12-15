@@ -40,6 +40,7 @@ import {
   ShopDiscountBadge,
   WearableCard,
   WearableSlot,
+  EmoteSlot,
   GeneralHidePreview,
   type ShopCardRarity,
   type WearableCardRarity,
@@ -1135,6 +1136,27 @@ export const cardEntries: GalleryEntry[] = [
         title: 'Tiles to pick: a count, the chosen one ringed, and one a note covers',
         note: 'Press a tile to choose it. The covered one takes no press.',
         render: () => <SelectableWearableCards />
+      }
+    ]
+  },
+  {
+    name: 'EmoteSlot',
+    group: 'Cards',
+    summary:
+      "An emote slot of the Explorer HUD backpack: the slot's number, its emote's name and picture, orange while the next equip fills it.",
+    components: ['EmoteSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, holding an emote, and the selected slot',
+        note: 'Point at a slot that holds an emote for its unequip button. A host passes its own deck and rarity tile.',
+        render: () => (
+          <div className={layout.stack}>
+            <EmoteSlot number={1} />
+            <EmoteSlot number={2} name="Wave" thumbnail={covers.emote} rarity="epic" onUnequip={() => undefined} />
+            <EmoteSlot number={3} name="Dance with me" thumbnail={covers.emote} rarity="legendary" selected />
+          </div>
+        )
       }
     ]
   },

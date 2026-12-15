@@ -1,0 +1,205 @@
+/* Figma's emote-slot: a 286×80 row at 16px corners, 8px in: the 49px deck with the slot's number (22px semibold), the
+   emote's name (18px semibold) 8px after it, and the 70px picture at 12px corners 8px from the end, 5px down. The
+   selected row is orange; a hovered or selected row rings its picture in 4px of orange outside it, and a hovered
+   filled one shows the 26px unequip button in the picture's top right corner. The orange grows in on a spring over
+   200ms, the ring and the unequip button fade over 100ms. The 22px number, the timings, the spring, the empty
+   picture's purple (#4c147c) and the unequip button's grey (#43404a) have no token. These rules sit outside the
+   cascade layer: the row's parts are native buttons, which a host's own reset would otherwise restyle. */
+.root {
+  position: relative;
+  box-sizing: border-box;
+  width: 286px;
+  height: 80px;
+  color: var(--dcl-neutrals-snow);
+}
+
+.main {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dcl-radius-lg);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.main:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+
+/* The selected row's orange, grown from its centre. */
+.fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--dcl-brand-orange);
+  transform: scale(0);
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  pointer-events: none;
+}
+
+.selected .fill {
+  transform: scale(1);
+}
+
+.deck {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 49px;
+  height: 49px;
+  background-image: var(--emote-slot-deck);
+  background-size: contain;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+/* No host deck: a ring around the number. */
+.plainDeck {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 3px var(--dcl-transparencies-white-40);
+}
+
+.name {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 23px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 70px;
+  height: 70px;
+  border-radius: var(--dcl-radius-md);
+  /* the host's tile for the rarity (`--emote-slot-tile`), or the plain wash below */
+  background-image: var(--emote-slot-tile);
+  background-size: cover;
+  background-position: center;
+  box-shadow: inset 0 0 0 2px var(--dcl-neutrals-snow);
+}
+
+/* No host tile: a wash of the rarity's colour (--item-rarity, from WearableCard's rarity tone), as WearableCard draws. */
+.plainTile {
+  background: radial-gradient(
+    128% 110% at 50% -12%,
+    color-mix(in srgb, var(--item-rarity) 35%, var(--dcl-neutrals-white)) 0%,
+    var(--item-rarity) 60%,
+    color-mix(in srgb, var(--item-rarity) 86%, var(--dcl-neutrals-black)) 100%
+  );
+}
+
+.root[data-state='empty'] .preview {
+  background: #4c147c;
+  box-shadow: inset 0 0 0 2px var(--dcl-transparencies-white-20);
+}
+
+.picture {
+  position: absolute;
+  inset: 5px;
+  display: flex;
+  width: 60px;
+  height: 60px;
+  overflow: hidden;
+  border-radius: var(--dcl-radius-sm);
+  object-fit: contain;
+}
+
+.picture > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* The hovered or selected row's 4px orange ring, outside the picture. */
+.outline {
+  position: absolute;
+  inset: -4px;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 4px var(--dcl-brand-orange);
+  opacity: 0;
+  transition: opacity 100ms linear;
+  pointer-events: none;
+}
+
+.main:hover .outline,
+.root:has(.unequip:hover) .outline,
+.selected .outline {
+  opacity: 1;
+}
+
+.unequip {
+  position: absolute;
+  z-index: 1;
+  left: 248px;
+  top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--dcl-radius-sm);
+  background: #43404a;
+  color: var(--dcl-neutrals-snow);
+  font: inherit;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity 100ms linear;
+}
+
+/* Shown while the row is hovered or anything in it has the keyboard's focus. */
+.root:hover .unequip,
+.root:has(:focus-visible) .unequip {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.unequip:hover {
+  background: var(--dcl-neutrals-shadow);
+}
+
+.unequip:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill,
+  .outline,
+  .unequip {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .main {
+    border: 1px solid CanvasText;
+  }
+
+  .selected .main {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
