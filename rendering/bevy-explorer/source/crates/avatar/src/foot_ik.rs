@@ -22,7 +22,7 @@ use crate::{
 /// interact with world geometry — skip foot IK for them.
 const WORLD_CAMERA_LAYER: u32 = 0;
 
-fn is_display_only(layers: Option<&CameraLayers>) -> bool {
+pub(super) fn is_display_only(layers: Option<&CameraLayers>) -> bool {
     layers.is_some_and(|l| !l.0.contains(&WORLD_CAMERA_LAYER))
 }
 
@@ -44,6 +44,8 @@ impl Plugin for FootIkPlugin {
 #[derive(Resource, serde::Serialize, serde::Deserialize)]
 pub struct FootIkConfig {
     pub enabled: bool,
+    /// Remote cutoff in metres from the primary camera. Zero keeps all distances active.
+    pub max_distance: f32,
     /// Local-space Y of the foot bone when planted on flat ground.
     /// Hardcoded guess; tune by observation.
     pub plant_y: f32,
@@ -81,6 +83,7 @@ impl Default for FootIkConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            max_distance: 10.0,
             plant_y: 0.091,
             raycast_up: 0.3,
             raycast_down: 0.6,
@@ -335,6 +338,7 @@ fn read_avatar_globals(
 }
 
 fn apply_foot_ik(
+    distance: crate::ik_distance::IkDistance,
     config: Res<FootIkConfig>,
     time: Res<Time>,
     mut avatars: Query<
@@ -375,7 +379,7 @@ fn apply_foot_ik(
         // frame. A paused avatar's bones keep last frame's pose, which the
         // solve would compound on; resetting lets the IK ramp back in from
         // the live pose when it shows again, as after any disengagement.
-        if paused || is_display_only(layers) {
+        if paused || is_display_only(layers) || distance.beyond(avatar_ent, config.max_distance) {
             *runtime = FootIkRuntime::default();
             continue;
         }
@@ -890,6 +894,41 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f32(dt_secs));
         app.update();
+    }
+
+    #[test]
+    fn remote_feet_resume_from_rest_when_the_camera_returns() {
+        use common::structs::{ForeignAvatar, PrimaryCamera, PrimaryUser};
+        let (mut app, root, knee) = foot_ik_test_app();
+        app.world_mut().entity_mut(root).insert(ForeignAvatar);
+        let camera = app
+            .world_mut()
+            .spawn((PrimaryCamera::default(), GlobalTransform::default()))
+            .id();
+        step(&mut app, 0.1);
+        assert!(knee_bend(&app, knee) > 1e-3);
+        let initial = app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(10., 0., 0.));
+        step(&mut app, 0.1);
+        assert_eq!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w, 0.);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::default());
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<FootIkRuntime>(root).unwrap().anim_w,
+            initial
+        );
+        app.world_mut()
+            .entity_mut(root)
+            .insert(PrimaryUser::default());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(100., 0., 0.));
+        step(&mut app, 0.1);
+        assert!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w > initial);
     }
 
     #[test]

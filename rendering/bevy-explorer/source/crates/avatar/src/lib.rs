@@ -70,6 +70,7 @@ pub mod head_ik;
 mod hover_glow;
 #[cfg(feature = "explorer")]
 mod ik_debug;
+mod ik_distance;
 #[cfg(feature = "explorer")]
 pub mod jump_marker;
 #[cfg(feature = "explorer")]

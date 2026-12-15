@@ -144,6 +144,10 @@ lines before going on. Because lines run one at a time, a feed cannot make two c
 
 ## Avatar sweep
 
+For remote IK comparisons, use remote players with head sync and ground contact. In preview
+mode set `/ik feet max_distance 0` and `/ik head max_distance 0` for the unlimited baseline.
+Restore 10 and 25 respectively and check the values with `/ik feet` and `/ik head`.
+
 `scripts/avatar-sweep.ts` measures how frame time grows with the number of avatars, to choose the
 Max Avatars cap. It is a measurement, not a scenario: it serves the web app as the suite does,
 opens it in scene preview as an automatic guest (`?preview&guest=1&realm=<realm>`, preview being

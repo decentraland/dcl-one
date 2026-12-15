@@ -79,6 +79,7 @@ const YAW_DISABLE_DEG: f32 = 110.0;
 #[derive(Resource, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HeadIkConfig {
     enabled: bool,
+    max_distance: f32,
     smooth_seconds: f32,
     pitch_limit: f32,
     yaw_limit: f32,
@@ -89,6 +90,7 @@ impl Default for HeadIkConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            max_distance: 25.0,
             smooth_seconds: SMOOTH_TAU,
             pitch_limit: PITCH_CLAMP_DEG,
             yaw_limit: YAW_CLAMP_DEG,
@@ -188,6 +190,7 @@ fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Trans
 }
 
 fn apply_head_ik(
+    distance: crate::ik_distance::IkDistance,
     time: Res<Time>,
     config: Res<HeadIkConfig>,
     mut avatars: Query<
@@ -223,6 +226,12 @@ fn apply_head_ik(
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
 
     for (avatar_entity, mut rig, head_sync, point_at, emotes) in &mut avatars {
+        if distance.beyond(avatar_entity, config.max_distance) {
+            rig.yaw_offset_deg = 0.0;
+            rig.pitch_deg = 0.0;
+            rig.prev_dcl_avatar_yaw = None;
+            continue;
+        }
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
@@ -348,5 +357,75 @@ fn apply_head_ik(
         if let Ok(mut t) = transforms.get_mut(bone) {
             t.rotation = rot;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::structs::{ForeignAvatar, PrimaryCamera};
+
+    #[test]
+    fn distant_gaze_resets_and_missing_camera_restores_tracking() {
+        let mut app = App::new();
+        app.init_resource::<Time>().add_plugins(HeadIkPlugin);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(100));
+        let root = app
+            .world_mut()
+            .spawn((
+                ForeignAvatar,
+                AvatarShape(Default::default()),
+                Transform::default(),
+                HeadSync {
+                    yaw_enabled: true,
+                    yaw_deg: 30.,
+                    ..default()
+                },
+                PointAtSync::default(),
+            ))
+            .id();
+        let head = app
+            .world_mut()
+            .spawn((Transform::default(), ChildOf(root)))
+            .id();
+        app.world_mut().entity_mut(root).insert(HeadIkRig {
+            head,
+            chain: vec![(head, 1., 1.)],
+            yaw_offset_deg: 0.,
+            pitch_deg: 0.,
+            prev_dcl_avatar_yaw: None,
+        });
+        let camera = app
+            .world_mut()
+            .spawn((
+                PrimaryCamera::default(),
+                GlobalTransform::from_xyz(24., 0., 0.),
+            ))
+            .id();
+        app.update();
+        let yaw = |app: &App| app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg;
+        let initial = yaw(&app);
+        assert!(initial.abs() > 1.);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(25., 0., 0.));
+        app.update();
+        assert_eq!(yaw(&app), 0.);
+        assert_eq!(
+            app.world().get::<Transform>(head).unwrap().rotation,
+            Quat::IDENTITY
+        );
+        app.world_mut().despawn(camera);
+        app.update();
+        assert_eq!(yaw(&app), initial);
+        app.world_mut().spawn((
+            PrimaryCamera::default(),
+            GlobalTransform::from_xyz(100., 0., 0.),
+        ));
+        app.world_mut().resource_mut::<HeadIkConfig>().max_distance = 0.;
+        app.update();
+        assert!(yaw(&app).abs() > initial.abs());
     }
 }
