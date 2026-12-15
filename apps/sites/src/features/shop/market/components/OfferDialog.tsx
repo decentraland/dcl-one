@@ -14,7 +14,7 @@ import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
 import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
-import { centsFromCredits, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
+import { formatMana, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
 import type { WalletGuidance } from "@shop/model/settlement";
@@ -69,10 +69,10 @@ export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pi
   return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
 }
 
-/** Credits in dollars, which is exact: one is ten cents. */
-function creditsInUsd(credits: number): string | undefined {
-  const cents = centsFromCredits(credits);
-  return cents === null ? undefined : formatUsd(cents);
+/** The exact amount for the button, or none when it is too long to fit there: the field above still has it. */
+function buttonAmount(wei: ManaWei | null): string | undefined {
+  const text = wei === null ? "" : formatMana(wei, { group: true });
+  return text && text.length <= 10 ? text : undefined;
 }
 
 /** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
@@ -174,8 +174,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       });
       const bound = intentProvider(provider, confirmed, () => review.live());
       const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, onPhase: (phase) => progress(PHASE_TEXT[phase]) });
-      await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-      await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
+      // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.
+      void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+      void qc.invalidateQueries({ queryKey: ["bids-by-address"] });
       // The page under the dialog lists the offers from its own cache.
       invalidateShopQueries('["activity-offers"');
       invalidateShopQueries('["land-bids"');
@@ -234,6 +235,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   </>
                 ),
                 busy: write.busy,
+                amount: buttonAmount(amount),
                 canSend: covered && !invalidDate && !write.busy,
                 onSend: submit,
               };
@@ -260,7 +262,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         rarity: cardRarity(subject.rarity),
         creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
         ...(subject.price?.kind === "credits"
-          ? { price: <ShopCreditsAmount credits={subject.price.credits} size={20} />, priceInUsd: creditsInUsd(subject.price.credits) }
+          ? { price: <ShopCreditsAmount credits={subject.price.credits} size={20} /> }
           : subject.price
             ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} />, priceInUsd: manaInUsd(subject.price.wei, rate) }
             : {}),

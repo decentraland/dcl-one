@@ -55,6 +55,15 @@ describe('when the offer dialog shows its form', () => {
     expect(ready.onSend).toHaveBeenCalledOnce()
   })
 
+  it('should say on the button how much it offers, once there is an amount', () => {
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form()} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Send offer' })).toBeDisabled()
+    const ready = form({ price: '2500', amount: '2,500', canSend: true })
+    rerender(<ShopSendOffer item={ITEM} step={ready} onClose={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Offer 2,500 MANA' }))
+    expect(ready.onSend).toHaveBeenCalledOnce()
+  })
+
   it('should offer Cancel beside Send offer, which closes without sending', () => {
     const step = form({ price: '12.5', canSend: true })
     const onClose = vi.fn()
@@ -65,8 +74,8 @@ describe('when the offer dialog shows its form', () => {
   })
 
   it('should say in dollars what the item costs and what the typed MANA is worth', () => {
-    const { rerender } = render(<ShopSendOffer item={{ ...ITEM, price: '50 Credits', priceInUsd: '$5.00' }} step={form({ price: '100', priceInUsd: '≈ $4.73' })} onClose={() => {}} />)
-    expect(screen.getByRole('dialog', { name: 'Make an offer' })).toHaveTextContent('50 Credits $5.00')
+    const { rerender } = render(<ShopSendOffer item={{ ...ITEM, price: '80 MANA', priceInUsd: '≈ $3.79' }} step={form({ price: '100', priceInUsd: '≈ $4.73' })} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).toHaveTextContent('80 MANA ≈ $3.79')
     expect(screen.getByLabelText('Price')).toHaveAccessibleDescription('≈ $4.73')
     rerender(<ShopSendOffer item={{ ...ITEM, price: '50 Credits' }} step={form({ price: '100' })} onClose={() => {}} />)
     expect(screen.getByRole('dialog', { name: 'Make an offer' })).not.toHaveTextContent('$')

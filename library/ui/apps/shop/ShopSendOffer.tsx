@@ -2,7 +2,8 @@
 // modal with its title bar and the buyer's MANA balance, a line saying what to set, the item as a cart-item, and the
 // price and the expiration date side by side (stacked on a phone); then "Offer sent!" with the success illustration, My
 // offers and Continue shopping, one under the other on a phone. Two differences from the design: Cancel beside Send
-// offer, as the Shop's other dialogs have it, where the design draws Send offer alone across the card; and what the page
+// offer, as the Shop's other dialogs have it, and the amount on Send offer, since an email account signs without being
+// asked again; and what the page
 // it replaces also showed, a notice above the item (the network, an earlier offer), the write's progress, and a message
 // in place of the fields when the buyer can't offer. The caller owns the offer, the balance and the write; this only
 // draws them.
@@ -30,7 +31,7 @@ export type ShopSendOfferItem = {
   creator?: { name: string; picture?: string }
   /** The item's price when it has one, such as a Credits or MANA amount; none for a token that isn't for sale. */
   price?: ReactNode
-  /** The same price in dollars, after it, such as "$5.00": an offer is in MANA and the price may be in Credits. */
+  /** A MANA price in dollars, after it, such as "≈ $3.79". Never for Credits: the Shop shows no fiat beside them. */
   priceInUsd?: string
 }
 
@@ -55,6 +56,8 @@ export type ShopSendOfferStep =
       status?: ReactNode
       /** A write is running: the fields and the close button wait. */
       busy?: boolean
+      /** The MANA that Send offer sends, which its button then says, such as "2,500"; left out while there is none. */
+      amount?: string
       canSend: boolean
       onSend: () => void
     }
@@ -100,96 +103,100 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
         ]}
       >
         <div className={styles.sent} role="status">
-          <img className={styles.illustration} src={illustrationSuccess} alt="" width={60} height={60} />
+          <img className={styles.illustration} src={illustrationSuccess} alt="" width={64} height={64} />
           <p className={styles.text}>Your offer has been sent successfully! You can find your bid in your offers.</p>
         </div>
       </Modal>
     )
   const busy = step.kind === 'form' && !!step.busy
+  const dialog = {
+    layout: 'titled',
+    title: 'Make an offer',
+    subtitle: balance != null ? <>My MANA Balance: {balance}</> : undefined,
+    dismissible: !busy,
+    closeButton: !busy,
+    closeOnBackdrop: false,
+    onClose
+  } as const
+  const body = (
+    <div className={styles.body}>
+      <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>
+      {notice}
+      <CartItem
+        art={<ItemThumb image={item.image} rarity={item.rarity} size={137} />}
+        title={item.name}
+        creator={
+          item.creator
+            ? {
+                name: item.creator.name,
+                avatar: <ProfilePic name={item.creator.name} src={item.creator.picture} alt="" size={20} />
+              }
+            : undefined
+        }
+        price={
+          item.price && item.priceInUsd ? (
+            <span className={styles.price}>
+              {item.price} <span className={styles.usd}>{item.priceInUsd}</span>
+            </span>
+          ) : (
+            (item.price ?? null)
+          )
+        }
+      />
+      {step.kind === 'form' ? (
+        <form
+          id={formId}
+          className={styles.form}
+          aria-label={`Offer on ${item.name}`}
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (step.canSend && !busy) step.onSend()
+          }}
+        >
+          <div className={styles.fields}>
+            <InputWebCreatorTools
+              label="Price"
+              inputMode="decimal"
+              value={step.price}
+              placeholder="0"
+              leadingIcon={<ShopManaMark network={step.network} size={16} tip={false} />}
+              error={step.priceError}
+              suffix={step.priceInUsd}
+              disabled={busy}
+              onChange={(event) => step.onPrice(event.target.value)}
+            />
+            <InputWebCreatorTools
+              label="Expiration Date"
+              type="date"
+              value={step.expiresAt}
+              min={step.minExpiresAt}
+              error={step.expiresAtError}
+              disabled={busy}
+              onChange={(event) => step.onExpiresAt(event.target.value)}
+            />
+          </div>
+          {step.status}
+        </form>
+      ) : (
+        step.message
+      )}
+    </div>
+  )
+  if (step.kind === 'message') return <Modal {...dialog}>{body}</Modal>
   return (
     <Modal
-      layout="titled"
-      title="Make an offer"
-      subtitle={balance != null ? <>My MANA Balance: {balance}</> : undefined}
-      dismissible={!busy}
-      closeButton={!busy}
-      closeOnBackdrop={false}
-      onClose={onClose}
-      actions={
-        step.kind === 'form' ? (
-          <>
-            <Button size="lg" viewport="responsive" variant="secondary" disabled={busy} onClick={onClose}>
-              Cancel
-            </Button>
-            <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!step.canSend || busy}>
-              {busy ? 'Sending…' : 'Send offer'}
-            </Button>
-          </>
-        ) : undefined
-      }
+      {...dialog}
+      actionsLayout="stack-on-phone"
+      actions={[
+        <Button key="cancel" size="lg" viewport="responsive" variant="secondary" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>,
+        <Button key="send" size="lg" viewport="responsive" type="submit" form={formId} disabled={!step.canSend || busy}>
+          {busy ? 'Sending…' : step.amount ? `Offer ${step.amount} MANA` : 'Send offer'}
+        </Button>
+      ]}
     >
-      <div className={styles.body}>
-        <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>
-        {notice}
-        <CartItem
-          art={<ItemThumb image={item.image} rarity={item.rarity} size={137} />}
-          title={item.name}
-          creator={
-            item.creator
-              ? {
-                  name: item.creator.name,
-                  avatar: <ProfilePic name={item.creator.name} src={item.creator.picture} alt="" size={20} />
-                }
-              : undefined
-          }
-          price={
-            item.price && item.priceInUsd ? (
-              <span className={styles.price}>
-                {item.price} <span className={styles.usd}>{item.priceInUsd}</span>
-              </span>
-            ) : (
-              (item.price ?? null)
-            )
-          }
-        />
-        {step.kind === 'form' ? (
-          <form
-            id={formId}
-            className={styles.form}
-            aria-label={`Offer on ${item.name}`}
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (step.canSend && !busy) step.onSend()
-            }}
-          >
-            <div className={styles.fields}>
-              <InputWebCreatorTools
-                label="Price"
-                inputMode="decimal"
-                value={step.price}
-                placeholder="0"
-                leadingIcon={<ShopManaMark network={step.network} size={16} tip={false} />}
-                error={step.priceError}
-                suffix={step.priceInUsd}
-                disabled={busy}
-                onChange={(event) => step.onPrice(event.target.value)}
-              />
-              <InputWebCreatorTools
-                label="Expiration Date"
-                type="date"
-                value={step.expiresAt}
-                min={step.minExpiresAt}
-                error={step.expiresAtError}
-                disabled={busy}
-                onChange={(event) => step.onExpiresAt(event.target.value)}
-              />
-            </div>
-            {step.status}
-          </form>
-        ) : (
-          step.message
-        )}
-      </div>
+      {body}
     </Modal>
   )
 }

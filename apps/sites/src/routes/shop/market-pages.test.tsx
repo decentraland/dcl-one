@@ -70,6 +70,8 @@ const nfts = (rows = OWNED_WEARABLES): FakeRoute => ({
     return { body: { data, total: data.length } };
   },
 });
+/** Send offer, which says the amount once there is one. */
+const SEND = /^(Send offer|Offer [\d.,]+ MANA)$/;
 /** One token as the API reads it: an owner's own lookup finds it only for that owner. */
 const tokenOf = (row: ReturnType<typeof nftRow>): FakeRoute => ({
   method: "GET",
@@ -495,8 +497,8 @@ describe("Place a bid: MANA only", () => {
       ],
     });
     fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2.5" } });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Send offer" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "Send offer" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
     expect(posted).toHaveLength(1);
     expect((posted[0] as { signer: string }).signer.toLowerCase()).toBe(wallet.address.toLowerCase());
@@ -549,7 +551,7 @@ describe("Place a bid: MANA only", () => {
       routes: [{ method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [], total: 0 } }) }],
     });
     expect(await screen.findByTestId("shop-item-bid-unknown")).toHaveTextContent("isn't in the Shop's catalogue");
-    expect(screen.queryByRole("button", { name: "Send offer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: SEND })).toBeNull();
   });
 
   it("a web2 bidder holding no MANA now still reaches its bids in My items, to cancel them", async () => {
@@ -596,11 +598,11 @@ describe("Place a bid: MANA only", () => {
     });
     const price = await screen.findByLabelText("Price");
     const dialog = screen.getByRole("dialog", { name: "Make an offer" });
-    expect(within(dialog).getByRole("button", { name: "Send offer" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: SEND })).toBeDisabled();
     fireEvent.change(price, { target: { value: "2.5" } });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send offer" })).toBeEnabled());
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: SEND })).toBeEnabled());
     expect(posted).toHaveLength(0);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Send offer" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     await waitFor(() => expect(posted).toHaveLength(1));
     // While the offer is published the dialog holds: no Send offer, no close, and Escape leaves it open.
     expect(within(dialog).getByRole("button", { name: "Sending…" })).toBeDisabled();
@@ -670,7 +672,7 @@ describe("Place a bid: MANA only", () => {
     const m = mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, routes: [nfts([listed]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
     fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
     expect(await screen.findByText("You don't have enough MANA.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send offer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
     m.unmount();
     mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, routes: [nfts([{ ...listed, nft: { ...listed.nft, owner: wallet.address } }])] });
     expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();
@@ -708,7 +710,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     };
     return { ...mounted, wallet, posted, untouched };
   }
-  const send = () => screen.getByRole("button", { name: "Send offer" });
+  const send = () => screen.getByRole("button", { name: SEND });
   const type = async (value: string) => fireEvent.change(await screen.findByLabelText("Price"), { target: { value } });
   const form = () => screen.getByRole("form", { name: "Offer on Glow Visor" });
   const openFromPage = async () => {
@@ -737,6 +739,41 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     fireEvent.click(send());
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
     expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([wei]);
+  });
+
+  it("says on the button what it sends, and leaves an amount too long for it to the field", async () => {
+    mount();
+    await type("2500");
+    expect(screen.getByRole("button", { name: "Offer 2,500 MANA" })).toBeInTheDocument();
+    await type("2,5");
+    expect(screen.getByRole("button", { name: "Send offer" })).toBeDisabled();
+    await type("1234.123456789");
+    expect(screen.getByRole("button", { name: "Send offer" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Price")).toHaveValue("1234.123456789");
+  });
+
+  it("says it is sent as soon as it is, however slow the lists under it are", async () => {
+    let out = false;
+    const m = mount({ bids: { method: "GET", path: /^\/v1\/bids$/, reply: () => (out ? PENDING() : ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 100 } } } as never)) } });
+    await type("2.5");
+    await waitFor(() => expect(send()).toBeEnabled());
+    out = true;
+    fireEvent.click(send());
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect(m.posted).toHaveLength(1);
+  });
+
+  it("waits, without closing, while the wallet is being read again, and sends nothing meanwhile", async () => {
+    const m = mount({ path: TOKEN });
+    await openFromPage();
+    await type("2.5");
+    await waitFor(() => expect(send()).toBeEnabled());
+    act(() => m.setHost({ resolving: true }));
+    expect(await screen.findByText("Loading the item…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: SEND })).toBeNull();
+    act(() => m.setHost({ resolving: false }));
+    expect(await screen.findByLabelText("Price")).toHaveValue("");
+    m.untouched();
   });
 
   it("waits for the balance", async () => {
@@ -822,7 +859,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       const m = mount({ path, tokens: { method: "GET", path: /^\/v1\/nfts$/, reply: ({ url }) => ({ body: url.searchParams.get("owner") ? { data: [], total: 0 } : { data: [owned], total: 1 } }) } });
       await open();
       expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Send offer" })).toBeNull();
+      expect(screen.queryByRole("button", { name: SEND })).toBeNull();
       m.untouched();
     });
 
@@ -911,8 +948,10 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     it("shows an item priced in Credits in Credits, never its dollars as MANA", async () => {
       mount({ path: `${ITEM}/bid`, items: creditsItem });
       await screen.findByLabelText("Price");
-      expect(dialog()).toHaveTextContent(/50\s*Credits\s*\$5\.00/);
+      expect(dialog()).toHaveTextContent(/50\s*Credits/);
       expect(dialog()).not.toHaveTextContent(/\b5\s*MANA/);
+      // The Shop never shows fiat beside Credits.
+      expect(dialog()).not.toHaveTextContent("$");
     });
 
     it("says what the typed MANA is worth at the marketplace's rate, as it is typed", async () => {
@@ -1009,7 +1048,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
   it("holds the form while the token is read", async () => {
     const m = mount({ tokens: { method: "GET", path: /^\/v1\/nfts$/, reply: PENDING } });
     expect(await screen.findByRole("dialog", { name: "Make an offer" })).toHaveTextContent("Loading the item…");
-    expect(screen.queryByRole("button", { name: "Send offer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: SEND })).toBeNull();
     m.untouched();
   });
 
@@ -1018,7 +1057,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     await act(() => m.router.navigate(ITEM, { state: { item: { ...catalogued, onSale: false } } }));
     await openFromPage();
     expect(await screen.findByTestId("shop-item-bid-unknown")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Send offer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: SEND })).toBeNull();
     m.untouched();
   });
 

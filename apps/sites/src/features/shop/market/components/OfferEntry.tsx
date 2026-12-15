@@ -119,13 +119,16 @@ function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: stri
 }
 
 export function OfferEntry({ contractAddress, on, owned = false, creator = null, onClose }: OfferEntryProps) {
-  const open = useMarketplaceAccess("mana") === "on";
+  const access = useMarketplaceAccess("mana");
+  const refused = access === "off";
   // Offers that stop being open to this account close the dialog for good: it doesn't come back with them.
   useEffect(() => {
-    if (!open) onClose();
+    if (refused) onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a change of access closes it, not a new onClose.
-  }, [open]);
-  if (!open) return null;
+  }, [refused]);
+  if (refused) return null;
+  // Not known yet, as while the wallet changes account: no form, so nothing under way goes on, and it opens again after.
+  if (access === "pending") return <Reading onClose={onClose} />;
   return "tokenId" in on ? (
     <TokenOffer contractAddress={contractAddress} tokenId={on.tokenId} owned={owned} creator={creator} onClose={onClose} />
   ) : (
