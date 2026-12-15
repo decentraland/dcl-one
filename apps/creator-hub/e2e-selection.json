@@ -22,7 +22,14 @@
     ".github/actions/creator-hub-*/**",
     "tooling/creator-hub-ci.py",
     "tooling/ci_paths.py",
-    "tooling/tests/test_creator_hub_ci.py"
+    "tooling/tests/test_creator_hub_ci.py",
+    "tooling/smart-item-version-check.py",
+    "tooling/tests/test_smart_item_version_check.py"
+  ],
+  "smart-items": [
+    "apps/creator-hub/packages/asset-packs/packs/smart_items/**",
+    "tooling/smart-item-version-check.py",
+    "tooling/tests/test_smart_item_version_check.py"
   ],
   "skip": [
     "**/*.md",
