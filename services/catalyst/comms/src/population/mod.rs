@@ -349,6 +349,8 @@ pub struct View {
     current: RwLock<Arc<Population>>,
     /// Serialises writers (the reader's handler and `set_genesis_realm`).
     writer: Mutex<()>,
+    /// What `is_known` said at the last `publish_metrics`, to log a change once.
+    known: std::sync::atomic::AtomicBool,
 }
 impl Default for View {
     fn default() -> Self {
@@ -371,6 +373,7 @@ impl View {
         Self {
             current: RwLock::new(Arc::new(current)),
             writer: Mutex::new(()),
+            known: std::sync::atomic::AtomicBool::new(false),
         }
     }
     /// The current state. Cheap: one `Arc` clone. Take it once and ask it everything the
@@ -558,6 +561,17 @@ impl View {
 
     /// Publishes the gauges for the current state; the reader calls it every second.
     pub(crate) fn publish_metrics(&self) {
-        metrics::publish(&self.read());
+        let population = self.read();
+        metrics::publish(&population);
+        let known = population.is_known();
+        if self.known.swap(known, std::sync::atomic::Ordering::Relaxed) != known {
+            // Tells the `/about` 0 of an unknown count from an empty realm in the logs.
+            tracing::info!(
+                known,
+                state = population.state().as_str(),
+                as_of_ms = population.as_of(),
+                "population count known changed"
+            );
+        }
     }
 }

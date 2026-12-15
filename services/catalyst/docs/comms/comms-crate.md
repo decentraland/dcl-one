@@ -436,7 +436,7 @@ change copies the indexes (O(members), about once a second: Pulse's member pass 
 changes copy nothing, and neither do peer changes (they only refresh the receipt time). A
 checkpoint where no member changed realm or parcel reuses the realm and parcel indexes and
 rebuilds only the wallet table. Series on the serve process: `comms_population_state{state}` (1 for the
-state the view is in, 0 for the other two), `comms_population_age_seconds` (since the last
+state the view is in, 0 for the other two), `comms_population_known` (1 when the view says who is online, 0 when the count is unknown, including before Pulse's first member pass; a change is logged once), `comms_population_age_seconds` (since the last
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other` for a stated realm that is neither, `none` for a member that stated no realm yet), `comms_population_gap_total` (gaps opened, once each) and
 `comms_population_rebuild_seconds` (histogram: a full index rebuild from a complete snapshot; a

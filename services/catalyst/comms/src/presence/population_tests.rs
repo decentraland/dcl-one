@@ -1,13 +1,35 @@
 //! The public World answers read the population view: members, not LiveKit rosters.
 use super::*;
-use crate::population::View;
+use crate::population::{Clock, FRESH_WITHIN, STALE_WITHIN, View};
 use crate::protocol::bus::statistics::Member;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+struct ManualClock {
+    base: std::time::Instant,
+    offset: Mutex<Duration>,
+}
+impl ManualClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            base: std::time::Instant::now(),
+            offset: Mutex::new(Duration::ZERO),
+        })
+    }
+    fn advance(&self, by: Duration) {
+        *self.offset.lock() += by;
+    }
+}
+impl Clock for ManualClock {
+    fn now(&self) -> std::time::Instant {
+        self.base + *self.offset.lock()
+    }
+}
+
 const ALICE: &str = "0x00000000000000000000000000000000000000a1";
 const BOB: &str = "0x00000000000000000000000000000000000000b2";
+const CAROL: &str = "0x00000000000000000000000000000000000000c3";
 
 fn member(wallet: &str, realm: &str) -> Member {
     Member {
@@ -126,4 +148,76 @@ async fn a_view_that_holds_no_member_pass_yet_answers_service_unavailable() {
     let (status, live) = get(&presence, "/live-data").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(live["data"]["totalUsers"], 0);
+}
+
+#[tokio::test]
+async fn a_member_in_another_realm_or_none_is_no_world_player() {
+    let mut other = member(BOB, "custom-realm");
+    other.parcel = None;
+    let mut none = member(CAROL, "main");
+    none.realm = None;
+    none.parcel = None;
+    let (presence, view) = presence_with(vec![member(ALICE, "foo.dcl.eth"), other, none]);
+    assert_eq!(view.total(), 3, "the view counts every member");
+    let (status, live) = get(&presence, "/live-data").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(live["data"]["totalUsers"], 1);
+    assert_eq!(live["data"]["perWorld"].as_array().unwrap().len(), 1);
+    for wallet in [BOB, CAROL] {
+        let (status, _) = get(&presence, &format!("/wallet/{wallet}/connected-world")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{wallet}");
+    }
+    assert_eq!(
+        presence.world_realm_counts().unwrap(),
+        vec![("foo.dcl.eth".to_string(), 1)]
+    );
+}
+
+#[tokio::test]
+async fn the_routes_answer_by_the_age_of_the_view_and_recover_with_the_next_update() {
+    let clock = ManualClock::new();
+    let presence = Arc::new(Presence::new());
+    let view = Arc::new(View::with_clock("main", clock.clone()));
+    assert!(presence.attach_population(view.clone()));
+    let members = || vec![member(ALICE, "foo.dcl.eth")];
+    view.replace_members_for_test(members(), 1_800_000_000_000);
+    let routes = [
+        "/live-data".to_string(),
+        format!("/wallet/{ALICE}/connected-world"),
+    ];
+    for route in &routes {
+        assert_eq!(
+            get(&presence, route).await.0,
+            StatusCode::OK,
+            "fresh {route}"
+        );
+    }
+    // Stale still answers: the members are old, not unknown.
+    clock.advance(FRESH_WITHIN + Duration::from_secs(1));
+    for route in &routes {
+        assert_eq!(
+            get(&presence, route).await.0,
+            StatusCode::OK,
+            "stale {route}"
+        );
+    }
+    // Past the stale window the count is unknown: 503, never the last value or a zero.
+    clock.advance(STALE_WITHIN);
+    for route in &routes {
+        assert_eq!(
+            get(&presence, route).await.0,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable {route}"
+        );
+    }
+    assert!(presence.world_realm_counts().is_err());
+    assert!(presence.get_peer_world(ALICE).is_err());
+    view.replace_members_for_test(members(), 1_800_000_090_000);
+    for route in &routes {
+        assert_eq!(
+            get(&presence, route).await.0,
+            StatusCode::OK,
+            "recovered {route}"
+        );
+    }
 }

@@ -54,12 +54,23 @@ impl World {
         self.feed.enable_control_positions(audience).unwrap();
     }
 
+    /// Places a peer in `test-realm` at the centre of parcel (0, 0).
     pub fn place(&mut self, peer: u32, wallet: &str, session: &str) {
-        let position = Vector3 {
-            x: 1.0,
-            y: 0.0,
-            z: 1.0,
-        };
+        self.place_at(
+            peer,
+            wallet,
+            session,
+            Vector3 {
+                x: 1.0,
+                y: 0.0,
+                z: 1.0,
+            },
+        );
+    }
+
+    /// Places a peer in `test-realm` at `position`; the member's parcel follows the position
+    /// (16 m parcels, z is the parcel's y).
+    pub fn place_at(&mut self, peer: u32, wallet: &str, session: &str, position: Vector3) {
         self.board.set_active(peer);
         self.board.publish(
             peer,
@@ -72,13 +83,18 @@ impl World {
         self.identity
             .set_with_session(peer, wallet.into(), session.into());
         self.grids.set(peer, "test-realm", position);
+        #[allow(clippy::cast_possible_truncation, reason = "test positions are small")]
+        let parcel = (
+            (position.x / 16.0).floor() as i32,
+            (position.z / 16.0).floor() as i32,
+        );
         self.members.insert(
             peer,
             Member {
                 wallet: wallet.to_ascii_lowercase().into(),
                 realm: Some("test-realm".into()),
-                position: [1.0, 0.0, 1.0],
-                parcel: Some((0, 0)),
+                position: [position.x.into(), position.y.into(), position.z.into()],
+                parcel: Some(parcel),
                 updated_ms: 0,
             },
         );
