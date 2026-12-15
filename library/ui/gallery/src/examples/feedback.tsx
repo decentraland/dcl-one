@@ -60,6 +60,15 @@ import modalReview from './assets/modal-review.webp'
 import modalSuccess from './assets/modal-success.webp'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
+/** Made-up wallet addresses, each drawn at a few sizes. */
+const blockieExamples: { seed: string; size: ProfilePicSize }[] = [
+  { seed: '0xabcdef0123456789abcdef0123456789abcdef01', size: 72 },
+  { seed: '0xabcdef0123456789abcdef0123456789abcdef01', size: 48 },
+  { seed: '0x0000000000000000000000000000000000000001', size: 40 },
+  { seed: '0x1111111111111111111111111111111111111111', size: 32 },
+  { seed: '0x2222222222222222222222222222222222222222', size: 24 },
+  { seed: '0x3333333333333333333333333333333333333333', size: 20 }
+]
 const rarityTagRarities: RarityTagRarity[] = [
   'base',
   'common',
@@ -1770,7 +1779,8 @@ export const feedbackEntries: GalleryEntry[] = [
   {
     name: 'ProfilePic',
     group: 'Feedback',
-    summary: 'A member picture, with the initial as fallback.',
+    summary:
+      "A member picture, with the initial, the brand gradient or the member's blockie as fallback.",
     components: ['ProfilePic'],
     examples: [
       {
@@ -1860,6 +1870,31 @@ export const feedbackEntries: GalleryEntry[] = [
             <ProfilePic name={people.grace.name} size={56} ring={false} fallback="gradient" />
             <ProfilePic name={people.grace.name} alt="" size={28} fallback="gradient" />
             <ProfilePic name="Ada" alt="" src={people.ada.picture} size={28} fallback="gradient" />
+          </div>
+        )
+      },
+      {
+        id: 'blockie',
+        title: "The member's blockie, from the wallet address",
+        note: 'Not in Figma: the identicon decentraland-ui drew for an address without a face. The same address draws the same blockie in any letter case.',
+        render: () => (
+          <div className={layout.row}>
+            {blockieExamples.map(({ seed, size }) => (
+              <ProfilePic
+                key={`${seed}-${size}`}
+                name={`${seed.slice(0, 6)}…${seed.slice(-4)}`}
+                size={size}
+                fallback="blockie"
+                seed={seed}
+              />
+            ))}
+            <ProfilePic
+              name="0xabcd…ef01"
+              size={48}
+              ring={false}
+              fallback="blockie"
+              seed="0xABCDEF0123456789AbCdEf0123456789aBcDeF01"
+            />
           </div>
         )
       }

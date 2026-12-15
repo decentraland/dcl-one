@@ -57,6 +57,22 @@ describe('Tag', () => {
     })
   })
 
+  describe('when a privacy tag is large', () => {
+    it.each(['public', 'private'] as const)('marks a large %s tag and draws its mark at 14px', (variant) => {
+      render(<Tag variant={variant} size="lg" data-testid="tag" />)
+      const tag = screen.getByTestId('tag')
+      expect(tag).toHaveAttribute('data-size', 'lg')
+      expect(marks(tag)[0]).toHaveAttribute('width', '14')
+    })
+
+    it.each(['public', 'private'] as const)('keeps a %s tag at Figma’s size by default', (variant) => {
+      render(<Tag variant={variant} data-testid="tag" />)
+      const tag = screen.getByTestId('tag')
+      expect(tag).not.toHaveAttribute('data-size')
+      expect(marks(tag)[0]).toHaveAttribute('width', '10')
+    })
+  })
+
   describe('when it has a count', () => {
     it.each(['online', 'streaming', 'voiceStream', 'realm'] as const)('shows the count of a %s tag', (variant) => {
       render(<Tag variant={variant} count={24} data-testid="tag" />)

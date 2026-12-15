@@ -153,13 +153,21 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
     }
 
     pub async fn validate(&self, deployment: &Deployment<'_>) -> ValidationResponse {
+        self.validate_with_storage(deployment, None).await
+    }
+
+    pub(super) async fn validate_with_storage(
+        &self,
+        deployment: &Deployment<'_>,
+        storage: Option<&super::Storage>,
+    ) -> ValidationResponse {
         let deadline = tokio::time::Instant::now() + self.access_budget();
         let result = self.validate_common_prefix(deployment).await;
         if !result.is_ok() {
             return result;
         }
 
-        let result = self.validate_size(deployment).await;
+        let result = self.validate_size(deployment, storage).await;
         if !result.is_ok() {
             debug!("Validation failed at size");
             return result;
@@ -365,7 +373,11 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         }
     }
 
-    async fn validate_size(&self, deployment: &Deployment<'_>) -> ValidationResponse {
+    async fn validate_size(
+        &self,
+        deployment: &Deployment<'_>,
+        storage: Option<&super::Storage>,
+    ) -> ValidationResponse {
         let entity = &deployment.entity;
 
         if entity.timestamp <= adr_timestamps::LEGACY_CONTENT_MIGRATION {
@@ -405,7 +417,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         let max_size_bytes = max_size_mb * 1024 * 1024;
 
         let total_size = if entity.timestamp > adr_timestamps::ADR_45 {
-            match self.calculate_deployment_size(deployment).await {
+            match self.calculate_deployment_size(deployment, storage).await {
                 Ok(size) => size,
                 Err(response) => return response,
             }
@@ -430,27 +442,43 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
     async fn calculate_deployment_size(
         &self,
         deployment: &Deployment<'_>,
+        storage: Option<&super::Storage>,
     ) -> Result<u64, ValidationResponse> {
-        let mut total: u64 = 0;
-        let unique_hashes: HashSet<&String> =
-            deployment.entity.content.iter().map(|c| &c.hash).collect();
-
-        for hash in unique_hashes {
+        let mut total = 0;
+        let mut stored = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &deployment.entity.content {
+            let hash = entry.hash.as_str();
+            if !seen.insert(hash) {
+                continue;
+            }
             if let Some(uploaded) = deployment.files.get(hash) {
                 total += uploaded.len();
             } else {
-                match self.external_calls.fetch_content_file_size(hash).await {
-                    Ok(Some(size)) => total += size as u64,
-                    Ok(None) => {
-                        return Err(ValidationResponse::fail(format!(
-                            "Couldn't fetch content file with hash: {hash}"
-                        )));
-                    }
-                    Err(msg) => return Err(content_store_unavailable(&msg)),
-                }
+                stored.push(hash);
             }
         }
-
+        let missing = |hash: &str| {
+            ValidationResponse::fail(format!("Couldn't fetch content file with hash: {hash}"))
+        };
+        if let Some(storage) = storage {
+            let sizes = storage
+                .deployment_sizes(&stored)
+                .await
+                .map_err(|error| content_store_unavailable(&error.to_string()))?;
+            for (hash, size) in stored.into_iter().zip(sizes) {
+                total += size.ok_or_else(|| missing(hash))?;
+            }
+        } else {
+            for hash in stored {
+                let size = self
+                    .external_calls
+                    .fetch_content_file_size(hash)
+                    .await
+                    .map_err(|msg| content_store_unavailable(&msg))?;
+                total += size.ok_or_else(|| missing(hash))? as u64;
+            }
+        }
         Ok(total)
     }
 
