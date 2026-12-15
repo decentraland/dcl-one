@@ -61,7 +61,23 @@ export {
   ShopCollectionMosaic,
   ShopCreatorBadge
 } from './ShopCollection'
-export { ShopFavoriteLists, ShopFavoritesView, ShopSavedItems } from './ShopFavorites'
+export type { ShopCollectionMosaicCell } from './ShopCollection'
+export {
+  listsCount,
+  savedItemsCount,
+  ShopFavoriteCardActions,
+  ShopFavoriteListCard,
+  ShopFavoriteListHead,
+  ShopFavoriteListPage,
+  ShopFavoriteLists,
+  ShopFavoriteListState,
+  ShopFavoritesGrid,
+  ShopFavoritesView,
+  ShopSavedItems
+} from './ShopFavorites'
+export type { ShopFavoriteCardAction, ShopFavoriteCardCart, ShopFavoriteListCardData, ShopFavoritesTab } from './ShopFavorites'
+export { ShopDeleteListDialog, ShopListEditorDialog, ShopListFields, ShopSaveToListsDialog } from './ShopFavoriteDialogs'
+export type { ShopListDraft, ShopListFieldsProps, ShopSaveToListsRow } from './ShopFavoriteDialogs'
 export { ShopCategoryGlyph } from './ShopCategoryGlyph'
 export { ShopGlyph } from './ShopGlyph'
 export {

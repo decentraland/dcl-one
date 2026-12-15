@@ -750,7 +750,7 @@ pub struct ShopConfig {
     )]
     pub credits_name_route_across_integrator_id: String,
 
-    /// The most MANA over the NAME price a route may take from the executor, below the NAME price (upstream's buffer cap).
+    /// The most MANA over the NAME price a route may take from the executor (upstream's buffer cap), 2 to 50.
     #[arg(
         long,
         env = "CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA",

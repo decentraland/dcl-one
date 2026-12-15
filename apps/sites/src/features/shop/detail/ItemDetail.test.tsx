@@ -193,11 +193,11 @@ describe("the item route (a collection item, sold by its creator)", () => {
     itemPage({ offers: { kind: "storeMint" }, overrides });
     const activity = await screen.findByTestId("item-activity");
     expect((await within(activity).findByRole("alert")).textContent).toContain("This page could not be loaded.");
-    expect(activity.textContent).not.toContain("No copies are on sale right now.");
+    expect(activity.textContent).not.toContain("There are no listings yet");
     const readsBefore = resaleReads;
     ordersUp = true;
     fireEvent.click(within(activity).getByRole("button", { name: "Try again" }));
-    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
+    expect(await within(activity).findByText("There are no listings yet")).toBeTruthy();
     expect(within(activity).queryByRole("alert")).toBeNull();
     // Only the failed read is read again: the resales, which the buy panel reads too, keep their answer.
     expect(readsBefore).toBeGreaterThan(0);
@@ -1501,7 +1501,7 @@ describe("latest sales and owners", () => {
     await waitFor(() => expect(seen.sales.length).toBeGreaterThan(0));
     expect(screen.queryByTestId("latest-sales")).toBeNull();
     fireEvent.click(within(screen.getByTestId("item-activity")).getByRole("tab", { name: "Owners" }));
-    expect(await screen.findByText("No one owns this item yet.")).toBeTruthy();
+    expect(await screen.findByText("There are no owners yet")).toBeTruthy();
   });
 });
 
