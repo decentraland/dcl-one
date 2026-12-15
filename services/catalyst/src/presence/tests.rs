@@ -1228,8 +1228,8 @@ mod module_sources {
     /// A member of `realm` standing on `parcel`.
     fn member(n: u32, realm: &str, parcel: Option<(i32, i32)>, position: [f64; 3]) -> Member {
         Member {
-            wallet: format!("0x{n:040x}"),
-            realm: Some(realm.to_string()),
+            wallet: format!("0x{n:040x}").into(),
+            realm: Some(realm.into()),
             position,
             parcel,
             updated_ms: 1_700_000_000_123,

@@ -32,6 +32,8 @@
 //! `/current/scenes`, `/current/worlds`, `/scenes/history?pointer=[&limit=]`,
 //! `/worlds/history?world=[&limit=]`, the old crate's paths unchanged. Not
 //! carried: the per-service `/health` (like every other old service's).
+//! `/current`'s `peers_count` counts the Genesis members only, as `/comms/peers`
+//! does; World members are counted under `worlds`.
 //! Retention is new and off by default ([`Settings::retention_days`],
 //! `PRESENCE_RETENTION_DAYS`): the old archive grew without bound; set, the
 //! pass deletes at most [`RETENTION_SWEEP_LIMIT`] expired snapshots. At 60 s

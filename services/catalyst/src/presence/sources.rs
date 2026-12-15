@@ -172,7 +172,7 @@ fn peers(population: &Population) -> Vec<Peer> {
             member.realm.as_deref().and_then(|r| classify(r, genesis)) == Some(Realm::Genesis)
         })
         .map(|member| Peer {
-            address: member.wallet.clone(),
+            address: member.wallet.to_string(),
             parcel_x: member.parcel.map(|p| p.0),
             parcel_y: member.parcel.map(|p| p.1),
             position_x: member.position[0].is_finite().then_some(member.position[0]),
@@ -195,7 +195,7 @@ fn worlds(population: &Population) -> Vec<(String, Vec<String>)> {
             by_world
                 .entry(name)
                 .or_default()
-                .push(member.wallet.clone());
+                .push(member.wallet.to_string());
         }
     }
     by_world
