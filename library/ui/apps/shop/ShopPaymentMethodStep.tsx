@@ -1,7 +1,7 @@
 // from: shop@3a322cf9:app/src/components/PaymentMethodStep/PaymentMethodStep.tsx, app/src/assets/payment/credits-coin.webp,
 //       app/src/intl/en.json (buyModal)
-// "Choose your payment method": Buy now's payment step for a buyer holding MANA. Two rows, Credits and MANA, and one
-// Buy. The rows are CHECKBOXES, not radio buttons, because ticking both is how the buyer pays with Credits and MANA
+// "Choose your payment method": Buy now's payment step for a buyer holding MANA. Two rows, Credits and MANA, then
+// Cancel and Buy. The rows are CHECKBOXES, not radio buttons, because ticking both is how the buyer pays with Credits and MANA
 // together, so the ticks are a set mapped onto the rails the dialog can settle:
 //
 //   {credits}        -> "credits"   the whole price from the Credits balance
@@ -13,6 +13,7 @@
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
 import { ShopManaMark } from './ShopManaMark'
+import { Button } from '../../components/Button/Button'
 import { CurrencyTip } from '../../components/CurrencyTip/CurrencyTip'
 import { GeneralCheck, GeneralClose } from '../../foundations/icons/general'
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
@@ -40,6 +41,7 @@ const TEXT = {
     "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
   manaAlone:
     "Your MANA doesn't cover this on its own. Tick Credits too to pay part of it with them.",
+  cancel: 'Cancel',
   buy: 'Buy',
   itemFallback: 'Item'
 } as const
@@ -362,15 +364,28 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         </div>
       ) : null}
 
-      <button
-        type="button"
-        className={styles.buy}
-        data-testid="confirm-payment"
-        disabled={rail === null || !props.ready}
-        onClick={() => rail && props.onBuy(rail)}
-      >
-        {TEXT.buy}
-      </button>
+      {/* Figma `shop-purchase-modal` item-mana: Cancel and Buy side by side at the same width. */}
+      <div className={styles.actions}>
+        <Button
+          type="button"
+          size="lg"
+          viewport="responsive"
+          variant="secondaryLight"
+          onClick={props.onClose}
+        >
+          {TEXT.cancel}
+        </Button>
+        <Button
+          type="button"
+          size="lg"
+          viewport="responsive"
+          data-testid="confirm-payment"
+          disabled={rail === null || !props.ready}
+          onClick={() => rail && props.onBuy(rail)}
+        >
+          {TEXT.buy}
+        </Button>
+      </div>
     </div>
   )
 }

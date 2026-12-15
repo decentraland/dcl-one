@@ -98,7 +98,7 @@ pub struct MarketUpstreamsConfig {
 
 /// The marketplace: the collections and items mirrors, the trade ownership RPCs, the
 /// operator bearer, the catalog cache and the chain indexes.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketplaceConfig {
     // marketplace (src/marketplace, the old catalyrst-market surface): the
     // collections and items mirrors, the ownership RPCs of POST /v1/trades,
@@ -406,7 +406,7 @@ pub struct MarketplaceConfig {
 
 /// The economy (`shop::evm`): the meta-transaction relay, its signers and the NAME custody
 /// chain.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct EconomyConfig {
     // economy (src/shop/evm, the old catalyrst-economy env table): the
     // meta-transaction relay policy, the broadcast paths, its signers and
