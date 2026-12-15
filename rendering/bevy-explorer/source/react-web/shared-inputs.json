@@ -17245,11 +17245,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.module.css",
-      "sha256": "81375b6e5255dfa6212ae6dc8846a5847273d123802de5eede4aefee5978f489"
+      "sha256": "55bd52600d1d3ad96dfa0b76f1e94c25e33ac79f154f7f81716b4aaccd1edbc8"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "sha256": "7499316e806061e46381b903cb9ab118ea9129862bc035a1a5a3c405e81b7430"
+      "sha256": "786780b2a0cde8019d4624f836627c18387d8918dc2499f145c138521fa686fa"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
@@ -30357,21 +30357,6 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
       "to": "library/explorer-core/lib/hudScale.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "kind": "test:runtime"
     },
     {
