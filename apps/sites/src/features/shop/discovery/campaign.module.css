@@ -6,18 +6,3 @@
   margin-bottom: var(--dcl-space-32);
   --campaign-banner-inset: calc(max(0px, (100% - 1760px) / 2) + var(--shop-gutter, 54px));
 }
-
-/* The campaign page's single items, in the Collectibles grid's frame below them. */
-.single {
-  width: 100%;
-  max-width: 1760px;
-  margin: 0 auto;
-  padding: 0 var(--shop-gutter, 54px);
-  box-sizing: border-box;
-}
-
-@media (max-width: 768px) {
-  .single {
-    padding: 0 var(--shop-gutter, var(--dcl-space-16));
-  }
-}

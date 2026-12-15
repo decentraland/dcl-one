@@ -295,6 +295,85 @@
       ]
     },
     {
+      "setId": "4731:91007",
+      "name": "credits-pack",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "selected"
+          ]
+        },
+        "usd#18100:0": {
+          "type": "TEXT",
+          "default": "($5.99)"
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "4731:91008",
+          "name": "state=default, viewport=desktop",
+          "props": {
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "4731:91009",
+          "name": "state=default, viewport=mobile",
+          "props": {
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "4731:91010",
+          "name": "state=hover, viewport=desktop",
+          "props": {
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "4731:91011",
+          "name": "state=hover, viewport=mobile",
+          "props": {
+            "state": "hover",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "4731:91012",
+          "name": "state=selected, viewport=desktop",
+          "props": {
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "4731:91013",
+          "name": "state=selected, viewport=mobile",
+          "props": {
+            "state": "selected",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "5324:1731",
       "name": "toggle-icon-text-button",
       "page": "",
@@ -18294,6 +18373,127 @@
       ]
     },
     {
+      "setId": "17818:189",
+      "name": "video-card",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "creator-info#17818:10": {
+          "type": "TEXT",
+          "default": "Creator info"
+        },
+        "creator-name#17818:0": {
+          "type": "TEXT",
+          "default": "AlanHowick"
+        },
+        "duration#17818:30": {
+          "type": "TEXT",
+          "default": "0:22"
+        },
+        "show-creator-info#17818:20": {
+          "type": "BOOLEAN",
+          "default": true
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "loading",
+            "playing",
+            "paused"
+          ]
+        },
+        "time#17818:40": {
+          "type": "TEXT",
+          "default": "0:04 / 0:22"
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "17818:12",
+          "name": "state=default, viewport=desktop",
+          "props": {
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17818:32",
+          "name": "state=hover, viewport=desktop",
+          "props": {
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17818:51",
+          "name": "state=loading, viewport=desktop",
+          "props": {
+            "state": "loading",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17818:70",
+          "name": "state=playing, viewport=desktop",
+          "props": {
+            "state": "playing",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17818:89",
+          "name": "state=paused, viewport=desktop",
+          "props": {
+            "state": "paused",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17818:111",
+          "name": "state=default, viewport=mobile",
+          "props": {
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17818:129",
+          "name": "state=loading, viewport=mobile",
+          "props": {
+            "state": "loading",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17818:148",
+          "name": "state=playing, viewport=mobile",
+          "props": {
+            "state": "playing",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17818:167",
+          "name": "state=paused, viewport=mobile",
+          "props": {
+            "state": "paused",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "18047:653",
       "name": "web-modal/no-title-bar/image/one-button/desktop",
       "page": "",
@@ -18938,6 +19138,153 @@
           "props": {
             "size": "sm",
             "state": "disabled"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "19206:428",
+      "name": "favorite-counter",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "count#19206:0": {
+          "type": "TEXT",
+          "default": "12"
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "md",
+          "options": [
+            "md",
+            "sm"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "selected"
+          ]
+        },
+        "theme": {
+          "type": "VARIANT",
+          "default": "light",
+          "options": [
+            "light",
+            "dark"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "19206:376",
+          "name": "theme=light, size=md, state=default",
+          "props": {
+            "size": "md",
+            "state": "default",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:380",
+          "name": "theme=light, size=md, state=hover",
+          "props": {
+            "size": "md",
+            "state": "hover",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:384",
+          "name": "theme=light, size=md, state=selected",
+          "props": {
+            "size": "md",
+            "state": "selected",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:389",
+          "name": "theme=light, size=sm, state=default",
+          "props": {
+            "size": "sm",
+            "state": "default",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:393",
+          "name": "theme=light, size=sm, state=hover",
+          "props": {
+            "size": "sm",
+            "state": "hover",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:397",
+          "name": "theme=light, size=sm, state=selected",
+          "props": {
+            "size": "sm",
+            "state": "selected",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:402",
+          "name": "theme=dark, size=md, state=default",
+          "props": {
+            "size": "md",
+            "state": "default",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:406",
+          "name": "theme=dark, size=md, state=hover",
+          "props": {
+            "size": "md",
+            "state": "hover",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:410",
+          "name": "theme=dark, size=md, state=selected",
+          "props": {
+            "size": "md",
+            "state": "selected",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:415",
+          "name": "theme=dark, size=sm, state=default",
+          "props": {
+            "size": "sm",
+            "state": "default",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:419",
+          "name": "theme=dark, size=sm, state=hover",
+          "props": {
+            "size": "sm",
+            "state": "hover",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:423",
+          "name": "theme=dark, size=sm, state=selected",
+          "props": {
+            "size": "sm",
+            "state": "selected",
+            "theme": "dark"
           }
         }
       ]

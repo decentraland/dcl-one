@@ -27,7 +27,7 @@ struct Replica {
     revision: u64,
     gap: bool,
     peer_indexes: HashMap<String, usize>,
-    member_indexes: HashMap<String, usize>,
+    member_indexes: HashMap<Arc<str>, usize>,
 }
 impl Replica {
     fn index_peers(&mut self, state: &Snapshot) {
@@ -39,18 +39,21 @@ impl Replica {
                 .or_insert(index);
         }
     }
-    /// A snapshot carries one record per wallet (`Update::valid` refuses duplicates).
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
-            self.member_indexes.insert(member.wallet.clone(), index);
+            // The first record of a wallet wins, as in `index_peers`.
+            self.member_indexes
+                .entry(member.wallet.clone())
+                .or_insert(index);
         }
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
-    /// A removal moves the last record into the freed slot, so member order is not stable.
+    /// A removal moves the last record into the freed slot, so member order is not stable:
+    /// unlike peers, whose order readers see, members are looked up by wallet only.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
-            let Some(index) = self.member_indexes.remove(wallet) else {
+            let Some(index) = self.member_indexes.remove(wallet.as_str()) else {
                 continue;
             };
             state.members.swap_remove(index);
@@ -75,7 +78,8 @@ impl Reader {
         self.population.clone()
     }
     /// A reader that feeds `population`, a view built for the node's Genesis realm name.
-    pub fn with_population(population: Arc<crate::population::View>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_population(population: Arc<crate::population::View>) -> Self {
         Self {
             population,
             ..Self::default()
@@ -108,7 +112,8 @@ impl Reader {
             Arc::new(move |_, bytes| reader.receive(bytes, std::time::Instant::now())),
         )
     }
-    /// Applies one frame received at `now`. `subscribe` is the only production caller.
+    /// Applies one frame received at `now`, which stamps the population view's receipt time as
+    /// well as feeding the assembler. `subscribe` is the only production caller.
     pub(crate) fn receive(&self, bytes: &[u8], now: std::time::Instant) {
         let reader = self;
         let mut replica = reader.transfer.lock();
@@ -123,7 +128,7 @@ impl Reader {
                 }
                 replica.index_peers(&state);
                 replica.index_members(&state);
-                reader.population.replace(&state);
+                reader.population.replace(&state, now);
                 *reader.visible.write() = Arc::new(state);
                 replica.producer = Some(producer);
                 replica.revision = revision;
@@ -141,7 +146,7 @@ impl Reader {
                     return;
                 }
                 // The view is updated before taking the lock that `snapshot()` callers wait
-                // on, so its index copy and swap never run under it.
+                // on, so its index copy and swap never run under it (they do run under `transfer`, about once a second).
                 match &change {
                     Change::Members {
                         taken_at_ms,
@@ -149,11 +154,11 @@ impl Reader {
                         removes,
                     } => reader
                         .population
-                        .apply_members(*taken_at_ms, upserts, removes),
+                        .apply_members(*taken_at_ms, upserts, removes, now),
                     Change::Peer(_)
                     | Change::Remove(_)
                     | Change::Islands(_)
-                    | Change::Discovery(_) => reader.population.touch(),
+                    | Change::Discovery(_) => reader.population.touch(now),
                 }
                 let mut visible = reader.visible.write();
                 let state = Arc::make_mut(&mut visible);
