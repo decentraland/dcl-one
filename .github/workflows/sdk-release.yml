@@ -219,8 +219,21 @@ jobs:
           mkdir -p "$scene"
           printf '%s\n' '{ "ecs7": true, "runtimeVersion": "7", "main": "bin/index.js", "scene": { "parcels": ["0,0"], "base": "0,0" } }' > "$scene/scene.json"
           printf '%s\n' '{ "compilerOptions": { "jsx": "react", "strict": true, "baseUrl": "." }, "include": ["src/**/*.ts"], "extends": "@dcl/sdk/types/tsconfig.ecs7.json" }' > "$scene/tsconfig.json"
-          printf '%s\n' '{ "name": "release", "version": "1.0.0" }' > "$scene/package.json"
-          (cd "$scene" && npm install --no-audit --no-fund "$GITHUB_WORKSPACE"/dist/*.tgz)
+          cd "$scene"
+          # every @dcl package of the release is the tarball that was published, also where another
+          # of them asks for it: the registry may not serve a version this new yet
+          node -e '
+            const fs = require("fs")
+            const [dist, version, ...names] = process.argv.slice(1)
+            const packages = Object.fromEntries(names.map((name) => [`@dcl/${name}`, `file:${dist}/dcl-${name}-${version}.tgz`]))
+            fs.writeFileSync("package.json", JSON.stringify({ name: "release", version: "1.0.0", dependencies: packages }))
+            // (JSON is YAML)
+            fs.writeFileSync("pnpm-workspace.yaml", JSON.stringify({
+              nodeLinker: "hoisted", overrides: packages, minimumReleaseAgeExclude: ["@dcl/*"]
+            }))
+          ' "$GITHUB_WORKSPACE/dist" "$VERSION" $SDK_PACKAGES
+          $PNPM install --ignore-scripts --no-frozen-lockfile
+          cd "$GITHUB_WORKSPACE"
           node "$RUNTIME/tools/build_sdk_reference.js" "$scene" "$RUNNER_TEMP/reference"
           codecs=$RUNTIME/scene_rewrite/tables/codecs
           learnt=$RUNNER_TEMP/tables
