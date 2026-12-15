@@ -1,4 +1,3 @@
-import type { EngineCrashHost } from '@explorer-core/engine/engineRpc'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
 import { renderSession, enterAsGuest, FakeDriver } from '@hud/test/harness'
@@ -156,9 +155,6 @@ describe('session domain', () => {
           source: 'realm'
         })
       )
-      const page = window as EngineCrashHost
-      act(() => page.__onEngineCrash?.('worker panic', 'panic'))
-      expect(h.session().fatalError).toEqual({ message: 'worker panic', source: 'runtime' })
       expect(driver.launches).toHaveLength(0)
     } finally {
       fetchSpy.mockRestore()
@@ -282,32 +278,6 @@ describe('session domain', () => {
     expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 3 }])
   })
 
-  it.each(['panic', 'gpu'] as const)('shows a %s that supersedes an open stall', async (source) => {
-    const h = renderSession({ userId: null })
-    await enterAsGuest(h)
-    const page = window as EngineCrashHost
-    act(() => page.__onEngineCrash?.('engine stalled', 'watchdog'))
-    expect(h.session().fatalError?.message).toBe('engine stalled')
-    act(() => page.__onEngineCrash?.('worker failed', source))
-    expect(h.session().fatalError).toEqual({ message: 'worker failed', source: 'runtime' })
-  })
-
-  it('a runtime crash from the watchdog sets a dismissable fatal; dismiss re-arms the watchdog', async () => {
-    const h = renderSession({ userId: null })
-    await enterAsGuest(h)
-    // Same-document engine: boot.js's crash watchdog calls window.__onEngineCrash directly.
-    act(() => {
-      ;(window as EngineCrashHost).__onEngineCrash?.('engine stalled', 'watchdog')
-    })
-    await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'engine stalled', source: 'runtime' }))
-    // Dismiss must re-arm the watchdog (reset its `shown` flag) + clear the stashed panic,
-    // else a second genuine crash is swallowed / a stale panic is re-read.
-    act(() => h.session().dismissFatal())
-    expect(h.session().fatalError).toBeNull()
-    expect(h.driver.calls).toContain('rearmCrashWatchdog')
-    expect(h.driver.calls).toContain('clearEnginePanic')
-  })
-
   it('a synchronous launch panic sets a FATAL launch error (not the dismissable runtime crash)', async () => {
     const driver = new BootPanicDriver()
     driver.throwOnLaunch = true
@@ -324,9 +294,6 @@ describe('session domain', () => {
         source: 'launch'
       })
     )
-    const page = window as EngineCrashHost
-    act(() => page.__onEngineCrash?.('worker panic', 'panic'))
-    expect(h.session().fatalError?.source).toBe('launch')
   })
 
   it('a boot panic surfacing after launch returns (async wasm init) is caught by the poll as fatal launch', async () => {

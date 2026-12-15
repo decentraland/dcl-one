@@ -1,3 +1,4 @@
+import cases from '../../../../library/explorer-core/test/credentialCases.json' with { type: 'json' }
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -214,6 +215,10 @@ describe('scrubCredentials', () => {
   test('leaves a line without credentials as it was', () => {
     const line = '08:09:03 iframe log: INFO crates/scene_runner found 4 entities; signature check skipped'
     assert.equal(scrubCredentials(line), line)
-    assert.equal(scrubCredentials('a token=abc and ?access_token=&next=1'), 'a token=abc and ?access_token=&next=1')
+    assert.equal(scrubCredentials('a token=abc and ?access_token=&next=1'), 'a token=REDACTED and ?access_token=&next=1')
   })
+})
+
+test('browser reports match the shared credential examples', () => {
+  for (const [input, expected] of cases) assert.equal(scrubCredentials(input!), expected)
 })

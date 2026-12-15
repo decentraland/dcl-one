@@ -4,6 +4,7 @@
 // the way to its destination, or with what ended it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, getConfig, waitFor } from '@testing-library/react'
+import type { EngineCrashHost } from '@explorer-core/engine/engineRpc'
 import type { NewAccountPick } from '@explorer-core/engine/driver'
 import type { PageToScene } from '@explorer-core/engine/protocol'
 import type { AuthIdentity, StoredLogin } from '@explorer-core/features/auth/sso'
@@ -474,6 +475,31 @@ describe('/hud_login through the session', () => {
     }
   })
 
+  it('keeps a panic visible when the realm check fails later', async () => {
+    const leave = onPage('/?realm=http://127.0.0.1:9999')
+    let refuse!: (reason: Error) => void
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((_, reject) => {
+          refuse = reject
+        })
+    )
+    try {
+      const h = await ready(new LaunchingDriver())
+      const loginResult = startLogin(ENCODED)
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalled())
+      const page = window as EngineCrashHost
+      act(() => page.__onEngineCrash?.('worker panic', 'panic'))
+      await expect(loginResult).rejects.toThrow('worker panic')
+      await act(async () => refuse(new TypeError('Failed to fetch')))
+      await waitFor(() => expect(h.session().login.account).toBeNull())
+      expect(h.session().fatalError).toEqual({ message: 'worker panic', source: 'runtime' })
+    } finally {
+      fetchSpy.mockRestore()
+      leave()
+    }
+  })
+
   it("is answered at once with the engine's stall, and the stored sign-in goes back once the engine refuses the sign-in", async () => {
     const driver = new IdentityDriver()
     driver.hold = true
@@ -483,7 +509,7 @@ describe('/hud_login through the session', () => {
     await waitFor(() => expect(driver.identityLogins).toHaveLength(1))
     // the same-document engine: boot.js's crash watchdog calls window.__onEngineCrash directly
     act(() => {
-      ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('engine stalled', 'watchdog')
+      ;(window as EngineCrashHost).__onEngineCrash?.('engine stalled', 'watchdog')
     })
     await expect(first).rejects.toThrow('engine stalled')
     // a stall may pass: the engine still holds the sign-in, and its answer decides
@@ -659,7 +685,7 @@ describe('/hud_login through the session', () => {
     const driver = new IdentityDriver()
     const h = await ready(driver)
     act(() => {
-      ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('engine stalled', 'watchdog')
+      ;(window as EngineCrashHost).__onEngineCrash?.('engine stalled', 'watchdog')
     })
     await waitFor(() => expect(h.session().fatalError).not.toBeNull())
     await expect(login(ENCODED)).rejects.toThrow('engine stalled')

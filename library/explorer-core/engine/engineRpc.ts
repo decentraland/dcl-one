@@ -8,6 +8,7 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
+/** Crash sources emitted by boot.js, engine.js and headless.js in deploy/web/engine. */
 export type EngineCrashSource =
   | 'panic'
   | 'gpu'
@@ -18,7 +19,13 @@ export type EngineCrashSource =
   | 'unhandledrejection'
   | 'sandbox policy'
   | 'preview sandbox policy'
-  | `${string} worker`
+  | 'sandbox worker'
+  | 'asset loader worker'
+  | 'asset processor worker'
+  | 'render worker'
+  | 'engine worker'
+  | `compute ${number} worker`
+  | `async ${number} worker`
 
 export type EngineCrashHost = Window & {
   __onEngineCrash?: (message: string, source: EngineCrashSource) => void

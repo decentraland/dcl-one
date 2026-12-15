@@ -702,6 +702,10 @@
           "kind": "regular"
         },
         {
+          "name": "credentialFields.mts",
+          "kind": "regular"
+        },
+        {
           "name": "debugPanelLauncher.ts",
           "kind": "regular"
         },
@@ -897,6 +901,10 @@
         },
         {
           "name": "console.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "credentialCases.json",
           "kind": "regular"
         },
         {
@@ -6645,6 +6653,10 @@
         },
         {
           "name": "emotes.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "engineCrash.test.tsx",
           "kind": "regular"
         },
         {
@@ -14331,7 +14343,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "ced1ab8e1f9ab19841240a62646f77f4da1e0138734e9f344becea08efdf9414"
+      "sha256": "4a6c1d7b7f0fadb1c00c3b453c45eb5f65961d06f6efeaeb8951789b4cde72bc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
@@ -14569,7 +14581,7 @@
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "6aef2c1ab307115d9b67d07a57c619d18c071c87eb66c5257eae37000c91a9b1"
+      "sha256": "028f1ae3759a9996010198043ce943200028b76f7018c4e33d819f569403076a"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -14980,6 +14992,10 @@
       "sha256": "abfe73e801efb8283049e19718522b71dbcc0fe92eafa71326c62f02dc4c6f61"
     },
     {
+      "path": "library/explorer-core/lib/credentialFields.mts",
+      "sha256": "09f38fd40d8e90057fa96ed7a8f6f558e902457c22185d31647490e509ed3792"
+    },
+    {
       "path": "library/explorer-core/lib/debugPanelLauncher.ts",
       "sha256": "ee0e0a9c62e867993505d3390bc49b1fdaf4a03bdb2c7942036ba89dfaf37f95"
     },
@@ -15005,7 +15021,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
-      "sha256": "1f90c3466752dfe015118d034e7f3ff14246f2cbbcb973225efaadbbfa780b01"
+      "sha256": "23e57eef52efe646be0c845106cc6cb08a4a525a81dace9951eb6d9cc796cbda"
     },
     {
       "path": "library/explorer-core/lib/hudScale.ts",
@@ -15168,6 +15184,10 @@
       "sha256": "1fde69a9041ff8bb7c2557b73cd60879a3f6e248da2886bf74dc74e343163f25"
     },
     {
+      "path": "library/explorer-core/test/credentialCases.json",
+      "sha256": "eac75369306908b39321036706de570a14ea17ddaa7b101031a9192195443540"
+    },
+    {
       "path": "library/explorer-core/test/donatePlace.test.ts",
       "sha256": "6a026ce8b4625eb614ebf10f4be5f728ba93575e28b18019d389b61134b26a21"
     },
@@ -15241,7 +15261,7 @@
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
-      "sha256": "4c0a666c8ed10dcfa4bb5842570b2cf4a7a9c0c55ae7a052793327d3c838448e"
+      "sha256": "b569d93b6a350db6452ef54ffd520c27d4215b82ffc536596238540e0b9c3d87"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -18405,7 +18425,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "7142a8e322739ec49caf671f7c74c62d3ef7bcf2b4478766eb471cf02f563ad6"
+      "sha256": "cf723cc8e6f8b5c888a89cf6772b0bda393ae70ee069a5724469c4e1ed70c966"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19132,6 +19152,10 @@
       "sha256": "ff707cafef3ae65e3aefaf7da473b9214f140de4d6ddf5cc3030632fffcaec5a"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/engineCrash.test.tsx",
+      "sha256": "a6bca7e7a985b35eae0da27663375d7d14e8d6be2a508e348508ed66e88ba494"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/eventFixtures.ts",
       "sha256": "78d9ab2efcd77d069fe3438e94906e5b9ab2cf6f05eb7e540c12dcdb71997f46"
     },
@@ -19201,7 +19225,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/hudLogin.test.tsx",
-      "sha256": "a69a0451d048362ee407d164434e0a9316e038ca09447631ccaa8a501a8ebb4c"
+      "sha256": "0c393b165fcff530d9b7511cc1ee0048cecc578c144a8ad57e51c545a0d2aa59"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/inWorldConversion.test.tsx",
@@ -24820,6 +24844,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/hudLogRing.ts",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/hudLogRing.ts",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/hudLogRing.ts",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/identity.ts",
       "to": "library/explorer-core/engine/mention.ts",
       "kind": "native:runtime"
@@ -25852,6 +25891,21 @@
     {
       "from": "library/explorer-core/test/hudLogRing.test.ts",
       "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/test/credentialCases.json",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/test/credentialCases.json",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/test/credentialCases.json",
       "kind": "test:runtime"
     },
     {
@@ -60531,6 +60585,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/emotes.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineCrash.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineCrash.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/engineCrash.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -93506,6 +93575,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/debugPanelLauncher.ts",
       "kind": "type"
     },
@@ -93737,6 +93811,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/console.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/credentialCases.json",
       "kind": "type"
     },
     {
@@ -96042,6 +96121,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/emotes.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/engineCrash.test.tsx",
       "kind": "type"
     },
     {

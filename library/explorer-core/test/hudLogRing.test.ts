@@ -1,3 +1,4 @@
+import cases from './credentialCases.json'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installHudLogRing, readHudLogs, resetHudLogRing, scrubCredentials } from '../lib/hudLogRing'
 
@@ -183,15 +184,7 @@ describe('hudLogRing', () => {
     expect(scrubbed).toContain('2 [0.20] [client:comms] error real failure')
     expect(scrubbed).toContain('3 [0.30] [scene] info "done"')
   })
-})
-
-it('redacts URL credentials, signed media and authorization schemes in HUD logs', () => {
-  expect(scrubCredentials('https://user:p%40ss@host/video?token=abc&X-Amz-Signature=xyz&n=2')).toBe(
-    'https://REDACTED@host/video?token=REDACTED&X-Amz-Signature=REDACTED&n=2'
-  )
-  expect(scrubCredentials('Bearer abc Authorization: Basic bXk= authorization=Bearer%20secret')).toBe(
-    'Bearer REDACTED Authorization: Basic REDACTED authorization=Bearer%20REDACTED'
-  )
-  expect(scrubCredentials('?Signature=a&sig=b&X-Goog-Signature=c')).toBe('?Signature=REDACTED&sig=REDACTED&X-Goog-Signature=REDACTED')
-  expect(scrubCredentials("'https://host',user='a@b'")).toBe("'https://host',user='a@b'")
+  it.each(cases)('scrubs shared credential example %s', (input, expected) => {
+    expect(scrubCredentials(input)).toBe(expected)
+  })
 })

@@ -4,7 +4,8 @@
 //! - URL user information, basic and bearer authorization, signed URL tokens and signatures;
 //! - an `access_token` query parameter, the room credential of a comms adapter string
 //!   (`livekit:wss://host/room?access_token=<token>`);
-//! - a string field named `access_token`, `accessToken`, `privateKey`, `private_key` or
+//! - a string field named `token`, `access_token`, `accessToken`, `privateKey`, `private_key`,
+//!   `authorization`, `sig`, `X-Amz-Signature`, `X-Goog-Signature` or
 //!   `signature`, as JSON prints it (`"privateKey":"…"`), as `Debug` prints it inside another
 //!   string (`\"privateKey\":\"…\"`) or a struct (`signature: "…"`), or as an event field
 //!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
@@ -145,16 +146,29 @@ fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
 /// after `=` a bare value. A quote before the name with no closing quote after it opens the
 /// string the name starts, as in `Some("access_token=…")`, so the name is then read as bare.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
-    if at > 0
+    if matches!(name, "sig" | "token" | "basic" | "bearer")
+        && at > 0
         && (text.as_bytes()[at - 1].is_ascii_alphanumeric() || text.as_bytes()[at - 1] == b'_')
     {
         return None;
     }
     if matches!(name, "basic" | "bearer") {
+        if name == "basic" {
+            let prefix = text[..at].trim_end_matches([' ', '\t']);
+            let header = prefix
+                .strip_suffix([':', '='])?
+                .trim_end_matches([' ', '\t']);
+            if !header
+                .get(header.len().checked_sub("authorization".len())?..)?
+                .eq_ignore_ascii_case("authorization")
+            {
+                return None;
+            }
+        }
         let rest = &text[name_end..];
         let value = rest
             .strip_prefix("%20")
-            .unwrap_or_else(|| rest.trim_start());
+            .unwrap_or_else(|| rest.trim_start_matches([' ', '\t']));
         if value.len() == rest.len() {
             return None;
         }
@@ -164,9 +178,9 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
             start + value.find(ends_bare_value).unwrap_or(value.len()),
         ));
     }
-    let quote = quote_before(&text[..at]);
+    // The matched name may be a suffix of a longer JSON key.
     let rest = &text[name_end..];
-    let rest = rest.strip_prefix(quote).unwrap_or(rest).trim_start();
+    let rest = rest[opening_quote(rest).map_or(0, str::len)..].trim_start();
     let (separator, rest) = match rest.chars().next()? {
         c @ (':' | '=') => (c, rest[1..].trim_start()),
         _ => return None,
@@ -193,17 +207,7 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
     None
 }
 
-/// The quote that closes a name written in quotes: `"`, or the escaped `\"`, `\\\"` of a string
-/// that `Debug` printed once, twice. Empty for a name written bare.
-fn quote_before(before: &str) -> &str {
-    let Some(without_quote) = before.strip_suffix('"') else {
-        return "";
-    };
-    let backslashes = without_quote.len() - without_quote.trim_end_matches('\\').len();
-    &before[before.len() - 1 - backslashes..]
-}
-
-/// The quote that opens the string `rest` starts with, written as [`quote_before`] reads one.
+/// A plain quote or the escaped quote of a Debug-printed string.
 fn opening_quote(rest: &str) -> Option<&str> {
     let backslashes = rest.len() - rest.trim_start_matches('\\').len();
     rest[backslashes..]
@@ -338,28 +342,14 @@ mod tests {
     }
 
     #[test]
-    fn media_credentials_are_removed_from_crash_reports() {
-        assert_eq!(
-            scrubbed("https://user:p%40ss@host/video?token=abc&X-Amz-Signature=xyz&n=2"),
-            "https://REDACTED@host/video?token=REDACTED&X-Amz-Signature=REDACTED&n=2"
-        );
-        assert_eq!(
-            scrubbed("Authorization: bEaReR  secret.jwt next"),
-            "Authorization: bEaReR  REDACTED next"
-        );
-        assert_eq!(
-            scrubbed("Bearer abc Authorization: Basic bXk= authorization=Bearer%20secret"),
-            "Bearer REDACTED Authorization: Basic REDACTED authorization=Bearer%20REDACTED"
-        );
-        assert_eq!(
-            scrubbed("?Signature=a&sig=b&X-Goog-Signature=c"),
-            "?Signature=REDACTED&sig=REDACTED&X-Goog-Signature=REDACTED"
-        );
-        assert_eq!(
-            scrubbed("'https://host',user='a@b'"),
-            "'https://host',user='a@b'"
-        );
-        assert_eq!(scrubbed("https://host/a@b"), "https://host/a@b");
+    fn credential_examples_match_hud_and_browser_reports() {
+        let cases: Vec<[String; 2]> = serde_json::from_str(include_str!(
+            "../../../../../../library/explorer-core/test/credentialCases.json"
+        ))
+        .unwrap();
+        for [text, expected] in cases {
+            assert_eq!(scrubbed(&text), expected, "{text}");
+        }
     }
 
     #[test]

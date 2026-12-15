@@ -401,8 +401,9 @@ and `AutopilotPhase`.
     without one gets no row for it.
 - Both formats live once in `crates/perf_output/src/format.rs`; the desktop sinks and the page's
   stream take its bytes unchanged. The log layer first replaces every credential in a message or
-  a category with `REDACTED` (`crates/common/src/scrub.rs`): `access_token=` values, string
-  fields named `access_token`, `accessToken`, `privateKey`, `private_key` or `signature`, and
+  a category with `REDACTED` (`crates/common/src/scrub.rs`). This covers URL user information,
+  bearer and basic authorization, `token`, `access_token`, `accessToken`, `privateKey`,
+  `private_key`, `authorization`, `sig`, `signature`, `X-Amz-Signature`, `X-Goog-Signature`, and
   base64 blobs that decode to text naming a private key. The log is the run's artifact, so what
   logs it cannot leak a room token or an identity. On web a panic's block comes from the engine's
   panic hook through the same scrub (`perf_output::layer::panic_block`); the page's own blocks

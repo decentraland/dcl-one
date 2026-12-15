@@ -30,8 +30,8 @@ use crate::{
     gltf_resolver::GltfMeshResolver,
     update_world::{
         gltf_container::{
-            build_collider_shape, collider_shape_input, mesh_to_parry_shape, ColliderShapeInput,
-            GltfProcessing,
+            build_collider_shape, collider_shape_input, mesh_to_parry_shape, placeholder_collider,
+            ColliderShapeInput, GltfProcessing,
         },
         mesh_renderer::truncated_cone::TruncatedCone,
     },
@@ -195,9 +195,10 @@ impl ColliderShapes {
         mesh: AssetId<Mesh>,
         input: Option<ColliderShapeInput>,
     ) -> SharedShape {
-        let shape = input
-            .map(build_collider_shape)
-            .unwrap_or_else(|| SharedShape::ball(0.01));
+        let shape = input.map(build_collider_shape).unwrap_or_else(|| {
+            warn!("missing or invalid collider positions, using placeholder");
+            placeholder_collider()
+        });
         self.unscaled.insert(mesh, &shape);
         shape
     }
@@ -272,7 +273,7 @@ fn start_build(input: ColliderShapeInput) -> ShapeBuild {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_collider_shape(input)))
                 .unwrap_or_else(|_| {
                     warn!("building a collision shape failed; using placeholder collider");
-                    SharedShape::ball(0.01)
+                    placeholder_collider()
                 });
         let _ = built.set(shape);
     });

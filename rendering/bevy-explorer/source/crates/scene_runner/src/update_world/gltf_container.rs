@@ -321,9 +321,9 @@ pub struct GltfProcessed {
 #[derive(Component, Default)]
 pub(crate) struct GltfProcessing {
     /// The instance's nodes before this position, in `iter_instance_entities` order, are
-    /// processed or gone: each frame resumes there. Above 0, processing has started, and the
-    /// model goes before those that have not.
+    /// processed or gone. A nonzero cursor or completed node pass gives this model priority.
     next: usize,
+    /// All nodes have been visited. Only pending collider shapes remain, even if next is zero.
     nodes_complete: bool,
     /// Collider indices handed out so far, per collider name.
     collider_counter: HashMap<Option<String>, u32>,
@@ -2064,7 +2064,6 @@ pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInpu
     let Some(VertexAttributeValues::Float32x3(positions_ref)) =
         mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
-        warn!("gltf collider mesh POSITION is missing or not Float32x3");
         return None;
     };
 
@@ -2108,6 +2107,10 @@ pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInpu
     Some((positions_parry, indices_parry))
 }
 
+pub(crate) fn placeholder_collider() -> SharedShape {
+    SharedShape::ball(0.01)
+}
+
 /// The collision shape of a mesh's triangles: the costly part, which needs no world access.
 pub(crate) fn build_collider_shape((positions, indices): ColliderShapeInput) -> SharedShape {
     SharedShape::trimesh_with_flags(
@@ -2119,7 +2122,7 @@ pub(crate) fn build_collider_shape((positions, indices): ColliderShapeInput) -> 
     )
     .unwrap_or_else(|_| {
         warn!("empty indices, can't generate collider");
-        SharedShape::ball(0.01)
+        placeholder_collider()
     })
 }
 

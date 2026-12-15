@@ -4870,13 +4870,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (result === 'ok') pickDestination(dest)
           else {
             urlDestination.current = null
-            setFatalError({ message: realmCheckMessage(dest.realm, result), source: 'realm' })
+            const message = realmCheckMessage(dest.realm, result)
+            setFatalError((prev) => (prev?.source === 'runtime' || prev?.source === 'launch' ? prev : { message, source: 'realm' }))
             // a /hud_login's sign-in never ran: answered with that, its stored sign-in put back,
             // and it never runs later from the picker the dismissed dialog leads to (a person's
             // own link sign-in does), so the HUD goes back to its start page
             const runners = hudStored.current != null && !hudStored.current.landed
             restoreHudSignIn()
-            settleHudLogin(new Error(realmCheckMessage(dest.realm, result)))
+            settleHudLogin(new Error(message))
             if (runners) {
               guestPick.current = null
               pendingLogin.current = null
