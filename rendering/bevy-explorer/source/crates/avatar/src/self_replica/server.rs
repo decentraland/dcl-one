@@ -4,17 +4,17 @@
 //! `matches_player_state` drops it, so a player standing still goes silent; on each tick the
 //! observer is sent what changed since the state last sent to it, as a delta against that state,
 //! unreliable and sequenced. The first state goes out as the join, a resync is answered with the
-//! full state and a teleport goes out as one, all reliable. Several inputs between two ticks leave
-//! only the last. It serves the subject at the near tier: every [`TICK_SECS`], with the near tier's
-//! full deltas.
+//! full state and a teleport goes out as one, all reliable. The latest input supplies the movement
+//! delta and intervening animation changes ride that delta. The ghost uses the near tier.
 //!
 //! The server lives in another workspace, so this model restates what it needs of it. A change to
 //! the server in any of these places needs the same change here:
 //! - `services/catalyst/comms/src/pulse/snapshot.rs`, `PeerSnapshot::matches_player_state` and
 //!   `PeerSnapshot::publish_teleport`: the fields that `matches_player_state` below compares, and
 //!   the state [`Server::teleport`] leaves;
-//! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_SIMULATION_STEPS`: [`TICK_SECS`]
-//!   is its first step, 50 ms; the 100 and 200 ms tiers are not modelled;
+//! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_SIMULATION_STEPS`, and
+//!   `services/catalyst/comms/src/pulse/simulation/mod.rs`, `create_delta_message`: sweeps at
+//!   50, 100, and 200 ms, and the movement fields carried at each tier;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `resync_with_delta`: a resync here is
 //!   always answered with the full state;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `flush_delta_batch`, with the batch
@@ -58,6 +58,51 @@ const STANDING_SPEED: f32 = 0.05;
 /// The most scene-animation changes one delta lists; past it the oldest are left out.
 const MAX_ANIMATION_CHANGES: usize = 8;
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SweepTier {
+    Near,
+    Mid,
+    Far,
+}
+
+#[cfg(test)]
+impl SweepTier {
+    const fn divisor(self) -> u32 {
+        match self {
+            Self::Near => 1,
+            Self::Mid => 2,
+            Self::Far => 4,
+        }
+    }
+
+    pub const fn interval_secs(self) -> f64 {
+        TICK_SECS * self.divisor() as f64
+    }
+
+    /// Apply the tier's field mask to a near-tier delta.
+    fn project_delta(self, delta: &mut pulse::PlayerStateDeltaTier0) {
+        if self != Self::Near {
+            delta.slide_blend = None;
+            delta.head_yaw = None;
+            delta.head_pitch = None;
+        }
+        if self == Self::Far {
+            delta.velocity_x = None;
+            delta.velocity_y = None;
+            delta.velocity_z = None;
+            delta.movement_blend = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationEncoding {
+    Posed,
+    TimestampOnly,
+}
+
 /// One message the server sends the observer, and whether it goes reliable.
 pub type Outgoing = (pulse::ServerMessage, bool);
 
@@ -98,6 +143,12 @@ struct Awaited {
 
 pub struct Server {
     wallet: Address,
+    #[cfg(test)]
+    tier: SweepTier,
+    #[cfg(test)]
+    tick_count: u32,
+    #[cfg(test)]
+    animation_encoding: AnimationEncoding,
     latest: Option<Snapshot>,
     /// The sequence, state and animation last sent to the observer.
     sent: Option<(u32, pulse::PlayerState, Animation)>,
@@ -121,6 +172,12 @@ impl Server {
     pub fn new(wallet: Address) -> Self {
         Self {
             wallet,
+            #[cfg(test)]
+            tier: SweepTier::Near,
+            #[cfg(test)]
+            tick_count: 0,
+            #[cfg(test)]
+            animation_encoding: AnimationEncoding::Posed,
             latest: None,
             sent: None,
             resync_requested: false,
@@ -131,6 +188,13 @@ impl Server {
             moments: Vec::new(),
             awaited: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn configure(&mut self, tier: SweepTier, encoding: AnimationEncoding, phase: u32) {
+        self.tier = tier;
+        self.tick_count = phase % tier.divisor();
+        self.animation_encoding = encoding;
     }
 
     /// A scene file the subject registered, which arrived at `at_ms`, for its inputs to name by
@@ -320,11 +384,19 @@ impl Server {
         self.resync_requested = true;
     }
 
-    /// What one tick sends the observer, in order: the keys of the scene files its state names
-    /// that the observer has not been sent, reliable, then the state.
+    /// What one base tick sends the observer: reliable keys, then the state, when the tier's
+    /// sweep is due. A resync is answered on the next base tick.
     pub fn tick(&mut self) -> Vec<Outgoing> {
         use pulse::server_message::Message;
 
+        #[cfg(test)]
+        {
+            self.tick_count = self.tick_count.wrapping_add(1);
+            let resync = self.resync_requested && self.sent.is_some();
+            if !self.tick_count.is_multiple_of(self.tier.divisor()) && !resync {
+                return Vec::new();
+            }
+        }
         let Some(latest) = self.latest.as_ref() else {
             return Vec::new();
         };
@@ -379,6 +451,19 @@ impl Server {
                     .collect();
                 let mut delta = delta(*seq, from, latest);
                 delta.scene_animation_changes = animation_changes(from_animation, listed, latest);
+                #[cfg(test)]
+                {
+                    self.tier.project_delta(&mut delta);
+                    if self.animation_encoding == AnimationEncoding::TimestampOnly {
+                        for change in &mut delta.scene_animation_changes {
+                            *change = pulse::SceneAnimationChange {
+                                age_ms: change.age_ms,
+                                animation: change.animation.take(),
+                                ..Default::default()
+                            };
+                        }
+                    }
+                }
                 (Message::PlayerStateDelta(delta), false, named)
             }
         };
@@ -630,5 +715,105 @@ fn delta(
         point_at_z: s.point_at_z.filter(|_| from.point_at_z != s.point_at_z),
         // the caller lists them
         scene_animation_changes: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulse::server_message::Message;
+
+    #[test]
+    fn a_far_resync_bypasses_the_regular_sweep() {
+        let mut server = Server::new(Address::ZERO);
+        server.configure(SweepTier::Far, AnimationEncoding::Posed, 0);
+        server.input(5.0, pulse::PlayerState::default());
+        for _ in 0..3 {
+            assert!(server.tick().is_empty());
+        }
+        assert!(matches!(
+            server.tick().as_slice(),
+            [(
+                pulse::ServerMessage {
+                    message: Some(Message::PlayerJoined(_))
+                },
+                true
+            )]
+        ));
+
+        server.input(
+            205.0,
+            pulse::PlayerState {
+                position_x: 1,
+                ..Default::default()
+            },
+        );
+        server.resync(pulse::ResyncRequest::default());
+        assert!(matches!(
+            server.tick().as_slice(),
+            [(
+                pulse::ServerMessage {
+                    message: Some(Message::PlayerStateFull(_))
+                },
+                true
+            )]
+        ));
+
+        server.input(
+            255.0,
+            pulse::PlayerState {
+                position_x: 2,
+                ..Default::default()
+            },
+        );
+        for _ in 0..2 {
+            assert!(server.tick().is_empty());
+        }
+        assert!(matches!(
+            server.tick().as_slice(),
+            [(
+                pulse::ServerMessage {
+                    message: Some(Message::PlayerStateDelta(_))
+                },
+                false
+            )]
+        ));
+    }
+
+    #[test]
+    fn movement_delta_projects_fields_by_sweep_tier() {
+        let from = pulse::PlayerState::default();
+        let to = Snapshot {
+            seq: 2,
+            tick: 150,
+            state: pulse::PlayerState {
+                position_x: 3,
+                rotation_y: 4,
+                velocity_x: 5,
+                movement_blend: 6,
+                slide_blend: 7,
+                head_yaw: Some(8),
+                head_pitch: Some(9),
+                ..from.clone()
+            },
+            animation: Animation::default(),
+            made: None,
+            teleport: false,
+        };
+        for (tier, detailed, velocity) in [
+            (SweepTier::Near, true, true),
+            (SweepTier::Mid, false, true),
+            (SweepTier::Far, false, false),
+        ] {
+            let mut sent = delta(1, &from, &to);
+            tier.project_delta(&mut sent);
+            assert_eq!(sent.position_x, Some(3));
+            assert_eq!(sent.rotation_y, Some(4));
+            assert_eq!(sent.velocity_x, velocity.then_some(5));
+            assert_eq!(sent.movement_blend, velocity.then_some(6));
+            assert_eq!(sent.slide_blend, detailed.then_some(7));
+            assert_eq!(sent.head_yaw, detailed.then_some(8));
+            assert_eq!(sent.head_pitch, detailed.then_some(9));
+        }
     }
 }

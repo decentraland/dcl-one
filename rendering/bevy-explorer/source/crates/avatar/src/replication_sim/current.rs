@@ -25,7 +25,9 @@ use super::{
 };
 use crate::{
     animate::{animate, ActiveEmote},
-    foreign_dynamics::{add_flat_ground, add_playback_systems, RemoteTimeline},
+    foreign_dynamics::{
+        add_flat_ground, add_playback_systems, QueueChangesWithoutPoses, RemoteTimeline,
+    },
 };
 
 /// What arrived since the last frame, for the transport stand-in to raise as events.
@@ -109,6 +111,7 @@ pub struct CurrentReceiver {
     avatar: Entity,
     clock: Instant,
     placed: bool,
+    scene_clips_only: bool,
 }
 
 impl CurrentReceiver {
@@ -160,6 +163,7 @@ impl CurrentReceiver {
             avatar,
             clock,
             placed: false,
+            scene_clips_only: false,
         }
     }
 
@@ -168,6 +172,16 @@ impl CurrentReceiver {
     pub fn with_pulse_clips(mut self) -> Self {
         self.app.insert_resource(PulseCarriesSceneAnimation(true));
         self
+    }
+
+    /// For scene-clip timing, a locomotion fallback must not count as the requested clip.
+    pub fn measure_scene_clips(mut self) -> Self {
+        self.scene_clips_only = true;
+        self
+    }
+
+    pub fn queue_changes_without_poses(&mut self) {
+        self.app.insert_resource(QueueChangesWithoutPoses);
     }
 }
 
@@ -191,12 +205,15 @@ impl Receiver for CurrentReceiver {
         }
         let world = self.app.world();
         let transform = world.get::<Transform>(self.avatar)?;
-        let anim = world.get::<ActiveEmote>(self.avatar).map(|emote| {
-            (
-                Clip::of_urn(&emote.urn).unwrap_or(Clip::Other),
-                emote.transition_seconds(),
-            )
-        });
+        let anim = world
+            .get::<ActiveEmote>(self.avatar)
+            .filter(|emote| !self.scene_clips_only || emote.urn.scene_emote().is_some())
+            .map(|emote| {
+                (
+                    Clip::of_urn(&emote.urn).unwrap_or(Clip::Other),
+                    emote.transition_seconds(),
+                )
+            });
         Some(RemotePose {
             pos: transform.translation,
             yaw: transform.rotation.to_euler(EulerRot::YXZ).0,

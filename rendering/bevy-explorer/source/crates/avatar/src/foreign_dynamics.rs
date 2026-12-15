@@ -868,6 +868,11 @@ impl PendingSceneAnim {
     }
 }
 
+/// Keep clip changes in the test playback queue when the experiment omits their pose.
+#[cfg(test)]
+#[derive(Resource)]
+pub(crate) struct QueueChangesWithoutPoses;
+
 fn ingest_remote_samples(
     mut commands: Commands,
     mut move_events: EventReader<PlayerPositionEvent>,
@@ -879,6 +884,7 @@ fn ingest_remote_samples(
     playback: Res<RemotePlayback>,
     over_pulse: Res<PulseCarriesSceneAnimation>,
     real: Res<Time<Real>>,
+    #[cfg(test)] queue_without_poses: Option<Res<QueueChangesWithoutPoses>>,
 ) {
     let frame_dt_real = real.delta_secs_f64();
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
@@ -894,6 +900,11 @@ fn ingest_remote_samples(
         let clip = ev.scene_anim.as_ref().filter(|_| over_pulse.0);
         let animated = pending.as_ref().is_some_and(|slot| slot.animated)
             || clip.is_some_and(|clip| clip.anim.is_some());
+        #[cfg(test)]
+        let animation_only = queue_without_poses.is_some()
+            && ev
+                .receipt
+                .is_some_and(|receipt| receipt.kind == PulseSampleKind::Change);
         let Some(mut timeline) = timeline else {
             let (timeline, pending) = first_seen.entry(ev.player).or_insert_with(|| {
                 let mut timeline = RemoteTimeline::new();
@@ -901,6 +912,13 @@ fn ingest_remote_samples(
                 timeline.follow(&playback);
                 (timeline, PendingSceneAnim::default())
             });
+            #[cfg(test)]
+            if animation_only {
+                if let Some(clip) = clip {
+                    pending.queue(ev.timestamp, clip);
+                }
+                continue;
+            }
             let received = Received::from_event(ev, &real, animated || pending.animated);
             if timeline.starts_new_clock(&received.sample) {
                 pending.play_queued_now();
@@ -911,6 +929,13 @@ fn ingest_remote_samples(
             timeline.ingest(received, frame_dt_real, &mut pulse_clock);
             continue;
         };
+        #[cfg(test)]
+        if animation_only {
+            if let (Some(pending), Some(clip)) = (pending.as_deref_mut(), clip) {
+                pending.queue(ev.timestamp, clip);
+            }
+            continue;
+        }
         let received = Received::from_event(ev, &real, animated);
         if let Some(pending) = pending.as_deref_mut() {
             if timeline.starts_new_clock(&received.sample) {

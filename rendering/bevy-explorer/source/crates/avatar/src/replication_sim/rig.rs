@@ -15,8 +15,8 @@ use crate::{
     foreign_dynamics::PlaybackProbe,
     link_sim::SenderFrames,
     self_replica::{
-        loopback::Loopback,
-        server::{CLOCK_START_MS, TICK_SECS},
+        loopback::{DeltaBytes, Loopback},
+        server::{AnimationEncoding, SweepTier, CLOCK_START_MS, TICK_SECS},
     },
 };
 
@@ -97,7 +97,7 @@ pub fn run(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> Recording {
-    play(scenario, net, frames, seed, receiver, false).0
+    play(scenario, net, frames, seed, receiver, false, None).0
 }
 
 /// [`run`], with every delta that stops the source lost on the observer's hop besides the
@@ -109,7 +109,30 @@ pub fn run_losing_stops(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> (Recording, Probes) {
-    play(scenario, net, frames, seed, receiver, true)
+    let (recording, probes, _) = play(scenario, net, frames, seed, receiver, true, None);
+    (recording, probes)
+}
+
+/// Runs one arm of the experiment and reports the encoded deltas offered to the observer.
+pub fn run_animation_experiment(
+    scenario: &Scenario,
+    net: &Net,
+    frames: Frames,
+    seed: u64,
+    receiver: &mut impl Receiver,
+    tier: SweepTier,
+    encoding: AnimationEncoding,
+) -> (Recording, Vec<DeltaBytes>) {
+    let (recording, _, delta_bytes) = play(
+        scenario,
+        net,
+        frames,
+        seed,
+        receiver,
+        false,
+        Some((tier, encoding)),
+    );
+    (recording, delta_bytes)
 }
 
 fn play(
@@ -119,7 +142,8 @@ fn play(
     seed: u64,
     receiver: &mut impl Receiver,
     lose_stops: bool,
-) -> (Recording, Probes) {
+    experiment: Option<(SweepTier, AnimationEncoding)>,
+) -> (Recording, Probes, Vec<DeltaBytes>) {
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(
         SOURCE_WALLET,
@@ -129,6 +153,10 @@ fn play(
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
+    if let Some((tier, encoding)) = experiment {
+        // Vary the phase of the observer's sweep as well as the base tick's phase.
+        loopback = loopback.with_replication_sim(tier, encoding, seed as u32);
+    }
     if lose_stops {
         loopback.lose_stops();
     }
@@ -215,6 +243,7 @@ fn play(
             stops_lost: loopback.stops_lost(),
             at: probes,
         },
+        loopback.delta_bytes().to_vec(),
     )
 }
 

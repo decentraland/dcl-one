@@ -17,8 +17,12 @@ use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
 use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
+#[cfg(test)]
+use prost::Message as _;
 
 use super::server::Server;
+#[cfg(test)]
+use super::server::{AnimationEncoding, SweepTier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
@@ -51,6 +55,14 @@ pub struct LoopbackStats {
     pub resyncs_up: LinkStats,
     pub livekit_up: LinkStats,
     pub livekit_down: LinkStats,
+}
+
+/// The encoded protobuf ServerMessage for a movement delta, before network framing.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub struct DeltaBytes {
+    pub bytes: usize,
+    pub carries_animation: bool,
 }
 
 /// `spec` as the observer's own connection has it: with its stall, and the stall's repeats.
@@ -101,6 +113,10 @@ pub struct Loopback {
     /// The server time of each state the server took (seconds) and when the sender sent it
     /// (milliseconds), oldest first.
     published: VecDeque<(f64, f64)>,
+    #[cfg(test)]
+    delta_bytes: Option<Vec<DeltaBytes>>,
+    #[cfg(test)]
+    timestamp_only: bool,
     /// Whether the delta that stops the subject is lost on the observer's hop, whatever the
     /// link's own losses ([`Self::lose_stops`]).
     #[cfg(test)]
@@ -129,11 +145,35 @@ impl Loopback {
             clock,
             published: VecDeque::new(),
             #[cfg(test)]
+            delta_bytes: None,
+            #[cfg(test)]
+            timestamp_only: false,
+            #[cfg(test)]
             lose_stops: false,
             #[cfg(test)]
             stops_lost: 0,
             probes_sent: 0,
         }
+    }
+
+    /// Run with the supplied tier and animation encoding on the usual 50 ms base ticks.
+    #[cfg(test)]
+    pub fn with_replication_sim(
+        mut self,
+        tier: SweepTier,
+        encoding: AnimationEncoding,
+        sweep_phase: u32,
+    ) -> Self {
+        self.server.configure(tier, encoding, sweep_phase);
+        self.timestamp_only = encoding == AnimationEncoding::TimestampOnly;
+        self.delta_bytes = Some(Vec::new());
+        self
+    }
+
+    /// Every movement delta offered to the observer link, including those it drops.
+    #[cfg(test)]
+    pub fn delta_bytes(&self) -> &[DeltaBytes] {
+        self.delta_bytes.as_deref().unwrap_or_default()
     }
 
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
@@ -255,6 +295,15 @@ impl Loopback {
         let stop = self.lose_stops && self.server.stops();
         for (message, reliable) in self.server.tick() {
             #[cfg(test)]
+            if let (Some(bytes), Some(pulse::server_message::Message::PlayerStateDelta(delta))) =
+                (&mut self.delta_bytes, &message.message)
+            {
+                bytes.push(DeltaBytes {
+                    bytes: message.encoded_len(),
+                    carries_animation: !delta.scene_animation_changes.is_empty(),
+                });
+            }
+            #[cfg(test)]
             if stop && !reliable {
                 self.stops_lost += 1;
                 continue;
@@ -297,6 +346,12 @@ impl Loopback {
                     continue;
                 }
                 Delivered::Pulse(message, reliable) => (message, reliable),
+            };
+            #[cfg(test)]
+            let message = if self.timestamp_only {
+                expose_animation_ticks(message)
+            } else {
+                message
             };
             let at = self.instant(at_ms);
             for event in self.decoder.handle_received(message, at, at, reliable) {
@@ -369,6 +424,19 @@ impl Loopback {
     fn instant(&self, ms: f64) -> Instant {
         self.clock + Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default()
     }
+}
+
+/// Ask the existing decoder to emit each change at its own tick by marking its nested pose present.
+/// Packet sizes were recorded before this adapter. Test playback uses only the animation and tick
+/// from the resulting change event.
+#[cfg(test)]
+fn expose_animation_ticks(mut message: pulse::ServerMessage) -> pulse::ServerMessage {
+    if let Some(pulse::server_message::Message::PlayerStateDelta(delta)) = &mut message.message {
+        for change in &mut delta.scene_animation_changes {
+            change.position_x = Some(0);
+        }
+    }
+    message
 }
 
 #[cfg(test)]
@@ -486,6 +554,64 @@ mod tests {
                 (PulseSampleKind::Delta, 85.0, None),
             ]
         );
+    }
+
+    #[test]
+    fn a_timestamp_only_change_keeps_its_tick_and_the_delta_keeps_its_pose() {
+        let mut loopback = Loopback::new(&Net::N0, 1, WALLET, Instant::now()).with_replication_sim(
+            SweepTier::Near,
+            AnimationEncoding::TimestampOnly,
+            0,
+        );
+        loopback.register(
+            0.0,
+            pulse::SceneContentRegistration {
+                index: 1,
+                scene_hash: "scene".into(),
+                content_hash: "Run".into(),
+            },
+        );
+        loopback.send(0.0, Some(state(0.0)), None);
+        loopback.tick(50.0);
+        loopback.send(
+            60.0,
+            Some(pulse::PlayerState {
+                scene_animation: Some(pulse::SceneAnimation {
+                    clip: Some(1),
+                    ..Default::default()
+                }),
+                ..state(1.0)
+            }),
+            None,
+        );
+        loopback.tick(100.0);
+        let arrivals = loopback.deliver(120.0);
+        let [(_, Arrival::Movement { .. }), (
+            _,
+            Arrival::Movement {
+                movement: change,
+                timestamp: change_tick,
+                receipt: change_receipt,
+                ..
+            },
+        ), (
+            _,
+            Arrival::Movement {
+                movement: endpoint,
+                timestamp: endpoint_tick,
+                receipt: endpoint_receipt,
+                ..
+            },
+        )] = arrivals.as_slice()
+        else {
+            panic!("expected join, timestamped change and delta, got {arrivals:?}");
+        };
+        assert_eq!(change_receipt.kind, PulseSampleKind::Change);
+        assert_eq!(endpoint_receipt.kind, PulseSampleKind::Delta);
+        assert_eq!(change_tick, endpoint_tick);
+        assert!(change.scene_driven_animation.is_some());
+        assert!(endpoint.scene_driven_animation.is_none());
+        assert!((endpoint.position_x - 1.0).abs() < 0.05);
     }
 
     /// A clip the sender's inputs name before its file's registration reaches the server, with a
