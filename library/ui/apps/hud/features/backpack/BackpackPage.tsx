@@ -4,11 +4,11 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmoteSlot, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralUndo, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmoteSlot, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
-import { Chip, ColorPicker, Slot, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirmation, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
+import { Avatar, Chip, ColorPicker, Slot, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirmation, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
 import deleteImage from '../../assets/confirmation/delete.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
@@ -31,8 +31,10 @@ import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
-import { catalystThumbUrl } from '@explorer-core/lib/identity'
+import { catalystThumbUrl, shortAddr } from '@explorer-core/lib/identity'
 import { CatalystImg } from '../../components/CatalystImg'
+import { knownUserColor, useProfile } from '../session/profileStore'
+import { useItemCreator } from './itemCreatorStore'
 import { CategoryIcon } from './categoryIcons'
 import { AvatarDragSurface } from '../engine/AvatarDragSurface'
 import { EngineViewport } from '../engine/EngineViewport'
@@ -199,6 +201,46 @@ function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: bo
   )
 }
 
+// A rarity's maximum supply, which a Polygon collectible's issue numbers count up to.
+const MAX_SUPPLY: Readonly<Record<string, number>> = {
+  common: 100000,
+  uncommon: 10000,
+  rare: 5000,
+  epic: 1000,
+  legendary: 100,
+  exotic: 50,
+  mythic: 10,
+  unique: 1
+}
+
+function mintedCount(item: Wearable | Emote): { minted: number; total: number } | undefined {
+  const total = item.rarity != null ? MAX_SUPPLY[item.rarity] : undefined
+  return item.minted != null && total != null ? { minted: item.minted, total } : undefined
+}
+
+// The item form of an urn: a collectible's token id dropped, as the shop's catalogue names it.
+function itemUrnOf(urn: string): string {
+  const parts = urn.split(':')
+  return (parts[3] === 'collections-v1' || parts[3] === 'collections-v2') && parts.length > 6 ? parts.slice(0, 6).join(':') : urn
+}
+
+// The info card's CREATOR: the face and name of whoever published the item, once the shop's catalogue names them.
+function CreatorRow({ urn }: { urn: string }): React.JSX.Element | null {
+  const creator = useItemCreator(itemUrnOf(urn))
+  const profile = useProfile(creator ?? '')
+  if (creator == null) return null
+  const name = profile?.name ? profile.name : shortAddr(creator)
+  return (
+    <div className={styles.detailCreator}>
+      <div className={styles.detailDescLabel}>CREATOR</div>
+      <div className={styles.detailCreatorName}>
+        <Avatar src={profile?.picture} name={name} alt="" color={knownUserColor(creator, name)} size={32} />
+        <span>{name}</span>
+      </div>
+    </div>
+  )
+}
+
 function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Element {
   if (!item) {
     return (
@@ -221,8 +263,9 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
           <span>{item.name}</span>
         </div>
         <div className={styles.detailRarity}>
-          <RarityTag rarity={asRarity(rarity)} label={rarity} />
+          <RarityTag rarity={asRarity(rarity)} label={rarity} count={mintedCount(item)} />
         </div>
+        <CreatorRow urn={item.urn} />
         <div className={styles.detailDescLabel}>DESCRIPTION</div>
         <div className={styles.detailDesc}>
           {description !== '' ? description : `This ${category === 'emote' ? 'emote' : 'wearable'} does not have a description set.`}
@@ -257,10 +300,18 @@ function NameBanner(): React.JSX.Element {
           and 100 Voting Power in the DAO.
         </p>
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>
-        <a className={styles.nameBannerCta} href={NAMES_URL} target="_blank" rel="noopener noreferrer" onClick={() => track('outfit_click_name')}>
-          <NameSeal />
+        <Button
+          variant="primary"
+          size="xl"
+          className={styles.nameBannerCta}
+          href={NAMES_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          leadingIcon={<GeneralVerifiedOutline />}
+          onClick={() => track('outfit_click_name')}
+        >
           GET A NAME
-        </a>
+        </Button>
       </div>
       <img className={styles.nameBannerArt} src={nameBannerArt} alt="" />
     </div>
@@ -787,6 +838,7 @@ export function BackpackPage({
                           rarity={asRarity(w.rarity)}
                           equipped={w.equipped}
                           isSmart={w.isSmart}
+                          count={w.amount}
                           selected={selected != null && 'urn' in selected && selected.urn === w.urn}
                           selectedRing
                           size={120}
@@ -865,6 +917,7 @@ export function BackpackPage({
                           rarity={asRarity(e.rarity)}
                           equipped={e.slot != null}
                           slotNumber={e.slot ?? undefined}
+                          count={e.amount}
                           selected={selected != null && 'urn' in selected && selected.urn === e.urn}
                           selectedRing
                           size={120}

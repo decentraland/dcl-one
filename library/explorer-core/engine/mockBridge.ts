@@ -382,7 +382,7 @@ const MOCK_OFF_CATALOG_EQUIPPED: Wearable[] = [
 // collections-v1 item, whose slug urn needs the marketplace lookup to reach item 3. Base/off-chain
 // wearables have no listing and so never get one.
 const MOCK_COLLECTIBLE_EQUIPPED: Wearable[] = [
-  { urn: 'urn:decentraland:matic:collections-v2:0xa42e166edac870aa5351b098ae6458d39ca0fca6:0', name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hat'), equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0' },
+  { urn: 'urn:decentraland:matic:collections-v2:0xa42e166edac870aa5351b098ae6458d39ca0fca6:0', name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hat'), equipped: true, amount: 3, minted: 35, shopUrl: 'https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0' },
   { urn: 'urn:decentraland:ethereum:collections-v1:mf_sammichgamer:mf_animehair', name: 'Anime warrior hair', rarity: 'legendary', category: 'hair', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hair_anime_01'), equipped: true, shopUrl: 'https://decentraland.org/shop/item/0x30d3387ff3de2a21bef7032f82d00ff7739e403c/3' }
 ]
 let mockForceRender: string[] = []
@@ -2166,6 +2166,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       }
       ownEdits.push(msg)
       reply({ kind: 'profileSaved', requestId, ok: true, profile: ownProfile(o) })
+      return
+    }
+    if (msg.kind === 'getItemCreator') {
+      // Collectibles were published by Mojito; base and off-chain items have no creator.
+      const onChain = msg.urn.includes(':collections-v')
+      setTimeout(() => reply({ kind: 'itemCreator', urn: msg.urn, creator: onChain ? MOCK_NEARBY[0]!.address : null }), 200)
       return
     }
     if (msg.kind === 'getUserProfile') {

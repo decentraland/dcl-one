@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import type { Emote, Outfit, OutfitSlot, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { clickSound } from '../../features/sound/uiSounds'
+import { receiveItemCreator, setItemCreatorRequester } from '../../features/backpack/itemCreatorStore'
 import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
 
 const wearable = (over: Partial<Wearable> = {}): Wearable => ({
@@ -90,6 +91,29 @@ describe('backpack page clicks', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
     expect(screen.getByText('Keeps the sun off.')).toBeInTheDocument()
     expect(screen.queryByText(/does not have a description set/)).toBeNull()
+  })
+
+  it("the detail panel counts a collectible's copy out of its rarity's supply, and names its creator once known", async () => {
+    const urn = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000aa:1'
+    const asked: string[] = []
+    setItemCreatorRequester((item) => asked.push(item))
+    renderBackpack({ list: [wearable({ urn, rarity: 'legendary', minted: 35, amount: 3 })] })
+    expect(screen.getByText('x3')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(screen.getByText('35/100')).toBeInTheDocument()
+    expect(asked).toEqual([urn])
+    expect(screen.queryByText('CREATOR')).toBeNull()
+    act(() => receiveItemCreator(urn, '0x1234567890abcdef1234567890abcdef12345678'))
+    expect(screen.getByText('CREATOR')).toBeInTheDocument()
+    expect(screen.getByText('0x1234…5678')).toBeInTheDocument()
+    setItemCreatorRequester(null)
+  })
+
+  it('the detail panel names no creator for an item the catalogue has none for', async () => {
+    renderBackpack({ list: [wearable({ urn: 'urn:hat-base' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    act(() => receiveItemCreator('urn:hat-base', null))
+    expect(screen.queryByText('CREATOR')).toBeNull()
   })
 
   it.each([undefined, '', '   '])('the detail panel says a wearable has no description when it is %j', async (description) => {

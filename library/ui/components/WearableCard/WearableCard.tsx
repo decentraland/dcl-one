@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import rarityStyles from './rarity.module.css'
+import { ItemLabel } from '../ItemLabel/ItemLabel'
 import styles from './WearableCard.module.css'
 
 /** The rarities the foundations colour, and `base` for an item with none. */
@@ -185,10 +186,16 @@ export function WearableCard({
             <span className={styles.flapIcon}>{categoryIcon}</span>
           </span>
         )}
-        {isNew && <span className={styles.new}>{text.isNew}</span>}
+        {isNew && (
+          <ItemLabel variant="new" className={styles.new}>
+            {text.isNew}
+          </ItemLabel>
+        )}
         {isSmart && <span className={styles.smart}>{text.smart}</span>}
         {slotNumber != null && <span className={styles.slotNumber}>{slotNumber}</span>}
-        {count != null && count > 1 && <span className={styles.count}>{`x${count}`}</span>}
+        {count != null && count > 1 && (
+          <ItemLabel variant="amount" className={styles.count}>{`x${count}`}</ItemLabel>
+        )}
         {covered && (
           <span className={styles.incompatibleCover}>
             <span className={`${styles.incompatibleNote} ${styles.shownNote}`}>{coverNote}</span>

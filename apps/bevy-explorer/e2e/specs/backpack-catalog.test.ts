@@ -63,7 +63,10 @@ const NO_MATCH = 'zzqx automation nothing'
 /** The panel beside the grid (BackpackPage DetailPanel). */
 const DETAIL = { name: 'Item details', role: 'complementary' } as const
 /** Its text: the name, the rarity, then DESCRIPTION and the description (and HIDES, when it hides any). */
-const DETAIL_TEXT = /^(.+) (base|common|uncommon|rare|epic|legendary|mythic|unique|exotic) DESCRIPTION (.+)$/i
+// <name> <rarity>, a collectible's copy out of its supply (35/100), its CREATOR once the shop names one, then
+// DESCRIPTION <description>.
+const DETAIL_TEXT =
+  /^(.+?) (base|common|uncommon|rare|epic|legendary|mythic|unique|exotic)(?: \d+\/\d+)?(?: CREATOR .+?)? DESCRIPTION (.+)$/i
 const ALL_ITEMS = 'All Items'
 const SMART_ONLY = 'Smart Wearables Only'
 const PORTABLES = { name: 'Portable experiences', role: 'button' } as const
@@ -114,7 +117,7 @@ async function detailOf(explorer: Explorer, card: Card): Promise<{ name: string;
     { timeoutMs: CONTROL_TIMEOUT_MS, intervalMs: 250, what: `the side panel to show "${card.name}"` }
   )
   const match = DETAIL_TEXT.exec(panel!.text)
-  assert.ok(match, `the side panel should read <name> <rarity> DESCRIPTION <description>: "${panel!.text}"`)
+  assert.ok(match, `the side panel should read <name> <rarity> [CREATOR <creator>] DESCRIPTION <description>: "${panel!.text}"`)
   return { name: match[1]!, rarity: match[2]!.toLowerCase(), description: match[3]! }
 }
 

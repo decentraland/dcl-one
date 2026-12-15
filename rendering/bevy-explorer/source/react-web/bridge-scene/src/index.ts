@@ -26,6 +26,7 @@ import { registerNearbyMutes } from './domains/nearbyMutes'
 import { registerUiSound } from './domains/uiSound'
 import { registerEmotes } from './domains/emotes'
 import { registerWearables, sendEquipped } from './domains/wearables'
+import { registerItemCreators } from './domains/marketplace'
 import { registerCatalog } from './domains/catalog'
 import { registerGifting } from './domains/gifting'
 import { registerOutfits } from './domains/outfits'
@@ -82,6 +83,7 @@ export function main(): void {
     registerVoiceChat(ctx)
     registerEmotes(ctx)
     registerWearables(ctx)
+    registerItemCreators(ctx)
     registerCatalog(ctx)
     registerGifting(ctx)
     registerOutfits(ctx)
