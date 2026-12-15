@@ -93201,8 +93201,18 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:dynamic"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
