@@ -3670,8 +3670,12 @@ mod tests {
     fn a_file_url_that_names_a_host_is_no_local_path() {
         assert_eq!(super::file_url_path("file://evil.example/share/x"), None);
         assert_eq!(super::file_url_path("file://10.0.0.1/share/x"), None);
-        assert!(super::file_url_path("file://localhost/tmp/x").is_some());
-        assert!(super::file_url_path("file:///tmp/x").is_some());
+        // built from a real path: Windows accepts a local file url only with a drive letter
+        let path = std::env::temp_dir().join("x");
+        let local = url::Url::from_file_path(&path).unwrap().to_string();
+        assert_eq!(super::file_url_path(&local), Some(path.clone()));
+        let named = local.replacen("file:///", "file://localhost/", 1);
+        assert_eq!(super::file_url_path(&named), Some(path));
     }
 
     // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
