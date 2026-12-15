@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
-import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
+import type { EngineCrashHost, LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
@@ -3525,14 +3525,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     // Same-document engine (no iframe): the crash watchdog in engine/boot.js calls this directly
     // instead of rendering any overlay — React owns the error UI.
-    const w = window as Window & {
-      __onEngineCrash?: (message: string, source: string) => void
+    const w = window as EngineCrashHost & {
       __onScenePolicyMissing?: (message: string) => void
     }
-    w.__onEngineCrash = (message, source) => {
-      // The watchdog may escalate a stall while its modal is still open.
+    w.__onEngineCrash = (message) => {
+      // boot.js decides when a crash supersedes an earlier report. Launch failures require a reload.
       setFatalError((prev) => {
-        if (prev && !(prev.source === 'runtime' && (source === 'panic' || source === 'gpu'))) return prev
+        if (prev?.source === 'launch') return prev
         return { message: message || 'The engine stopped responding.', source: 'runtime' }
       })
     }

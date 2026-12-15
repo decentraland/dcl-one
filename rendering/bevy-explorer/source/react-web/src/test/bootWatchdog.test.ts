@@ -4,6 +4,7 @@
 // boot.js is imported as the page does, over a stand-in for the engine module, with the stream the
 // host asked for (`window.__bevyPerfStream`). Its watchdog ticks on fake timers.
 
+import type { EngineCrashHost } from '@explorer-core/engine/engineRpc'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // boot.js reads window.__serviceUrl as it is evaluated: the host defines it there
 import '../lib/baseDomain'
@@ -30,7 +31,7 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
 }))
 
 type PageStream = { crash(source: string): unknown; panicked?(block: string): unknown }
-type PageWindow = Window & {
+type PageWindow = EngineCrashHost & {
   __bevyPerfStream?: { path: string; csv: boolean }
   __perfStream?: PageStream
   __perfAppend?: (name: string, text: string) => void
@@ -40,7 +41,6 @@ type PageWindow = Window & {
   __engineHeartbeat?: () => void
   reportEngineError?: (err: unknown, source?: string) => void
   __rearmCrashWatchdog?: () => void
-  __onEngineCrash?: (message: string, source: string) => void
 }
 const page = window as PageWindow
 
@@ -292,6 +292,17 @@ describe('an engine panic', () => {
 })
 
 describe('a stall', () => {
+  it('cannot replace a panic already shown to the host', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    const panic = 'panicked at src/lib.rs:5:9:\nworker failed'
+    console.error(panic)
+    tick()
+    vi.advanceTimersByTime(60_000)
+    expect(host).toHaveBeenCalledExactlyOnceWith(panic, 'panic')
+  })
+
   it('that an error corroborates is shown at once, and ends the benchmark run only once it lasts as long as a hang', () => {
     const crash = vi.fn()
     const host = vi.fn()

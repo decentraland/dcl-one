@@ -8,7 +8,23 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
-type EngineWindow = Window & {
+export type EngineCrashSource =
+  | 'panic'
+  | 'gpu'
+  | 'watchdog'
+  | 'runtime'
+  | 'boot'
+  | 'error'
+  | 'unhandledrejection'
+  | 'sandbox policy'
+  | 'preview sandbox policy'
+  | `${string} worker`
+
+export type EngineCrashHost = Window & {
+  __onEngineCrash?: (message: string, source: EngineCrashSource) => void
+}
+
+type EngineWindow = EngineCrashHost & {
   engine_console_command?: (line: string) => Promise<string>
   __bevyReadyToLaunch?: boolean
   __bevyLaunch?: (realm?: string, position?: string, host?: LaunchHostOptions) => void

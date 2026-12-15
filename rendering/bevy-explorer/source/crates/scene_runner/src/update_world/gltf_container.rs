@@ -324,6 +324,7 @@ pub(crate) struct GltfProcessing {
     /// processed or gone: each frame resumes there. Above 0, processing has started, and the
     /// model goes before those that have not.
     next: usize,
+    nodes_complete: bool,
     /// Collider indices handed out so far, per collider name.
     collider_counter: HashMap<Option<String>, u32>,
     has_animations: bool,
@@ -1687,7 +1688,7 @@ pub(crate) fn update_ready_gltfs(
         ) in models.iter_mut()
         {
             let part = part.copied();
-            if (processing.next > 0) != in_progress {
+            if (processing.nodes_complete || processing.next > 0) != in_progress {
                 continue;
             }
             let Some(instance) = loaded.0 else {
@@ -1698,8 +1699,6 @@ pub(crate) fn update_ready_gltfs(
                     .try_remove::<(GltfReady, GltfProcessing)>();
                 continue;
             };
-            // every node is processed: only the shapes are left
-            let shapes_only = processing.next == usize::MAX;
             // a model in progress was ready when its processing started
             if !has_time(processed_any)
                 || !in_progress && !scene_spawner.instance_is_really_ready(instance)
@@ -1743,55 +1742,57 @@ pub(crate) fn update_ready_gltfs(
                 part,
             };
 
-            // resume where the last frame stopped
-            let started = Instant::now();
-            let mut processed_now = 0;
-            let mut complete = true;
-            for (position, spawned_ent) in scene_spawner
-                .iter_instance_entities(instance)
-                .enumerate()
-                .skip(processing.next)
-            {
-                // processed nodes have a ContainerEntity, and lights are despawned
-                if !unprocessed_nodes.contains(spawned_ent) {
+            if !processing.nodes_complete {
+                // resume where the last frame stopped
+                let started = Instant::now();
+                let mut processed_now = 0;
+                let mut complete = true;
+                for (position, spawned_ent) in scene_spawner
+                    .iter_instance_entities(instance)
+                    .enumerate()
+                    .skip(processing.next)
+                {
+                    // processed nodes have a ContainerEntity, and lights are despawned
+                    if !unprocessed_nodes.contains(spawned_ent) {
+                        continue;
+                    }
+                    if !has_time(processed_any) {
+                        // every node before this one is processed or gone
+                        processing.next = position;
+                        complete = false;
+                        break;
+                    }
+                    processed_now += 1;
+                    processed_any = true;
+                    let processed = node_processing.process(
+                        &mut commands,
+                        model,
+                        spawned_ent,
+                        &mut processing,
+                        &mut resource_lookup,
+                        &mut tracker,
+                    );
+                    if processed.is_err() {
+                        failed.push((bevy_scene_entity, instance));
+                        break 'outer;
+                    }
+                }
+                slowest.record(ProcessedModel {
+                    container: bevy_scene_entity,
+                    nodes: processed_now,
+                    time: started.elapsed(),
+                });
+                if !complete {
+                    // out of time: the rest waits for the next frame
                     continue;
                 }
-                if !has_time(processed_any) {
-                    // every node before this one is processed or gone
-                    processing.next = position;
-                    complete = false;
-                    break;
+                if !processing.waiting_nodes.is_empty() {
+                    // the pending colliders are inserted through commands: they show next frame
+                    processing.nodes_complete = true;
+                    continue;
                 }
-                processed_now += 1;
-                processed_any = true;
-                let processed = node_processing.process(
-                    &mut commands,
-                    model,
-                    spawned_ent,
-                    &mut processing,
-                    &mut resource_lookup,
-                    &mut tracker,
-                );
-                if processed.is_err() {
-                    failed.push((bevy_scene_entity, instance));
-                    break 'outer;
-                }
-            }
-            slowest.record(ProcessedModel {
-                container: bevy_scene_entity,
-                nodes: processed_now,
-                time: started.elapsed(),
-            });
-            if !complete {
-                // out of time: the rest waits for the next frame
-                continue;
             }
             if !processing.waiting_nodes.is_empty() {
-                if !shapes_only {
-                    // the pending colliders are inserted through commands: they show next frame
-                    processing.next = usize::MAX;
-                    continue;
-                }
                 processing
                     .waiting_nodes
                     .retain(|node| !node_processing.finish_collider(&mut commands, *node));
@@ -2048,14 +2049,6 @@ fn _node_graph(
     format!("{dot:?}")
 }
 
-/// A mesh's collision shape, or a small placeholder for a mesh with no positions.
-pub(crate) fn collider_shape(mesh_data: &Mesh) -> SharedShape {
-    mesh_to_parry_shape(mesh_data).unwrap_or_else(|| {
-        warn!("gltf mesh has no positions; using placeholder collider");
-        SharedShape::ball(0.01)
-    })
-}
-
 /// Returns None when the mesh has no POSITION attribute — a crafted glTF can produce
 /// such a primitive (the lenient fork loader accepts accessors with no bufferView), and
 /// panicking here would abort the shared engine and every co-tenant scene.
@@ -2068,10 +2061,10 @@ pub(crate) type ColliderShapeInput = (Vec<Point<f64>>, Vec<[u32; 3]>);
 
 /// The copy of a mesh a collision shape is built from; None as [`mesh_to_parry_shape`].
 pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInput> {
-    let VertexAttributeValues::Float32x3(positions_ref) =
-        mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)?
+    let Some(VertexAttributeValues::Float32x3(positions_ref)) =
+        mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
-        warn!("gltf collider mesh POSITION is not Float32x3; skipping");
+        warn!("gltf collider mesh POSITION is missing or not Float32x3");
         return None;
     };
 

@@ -546,12 +546,11 @@ fn collider_shape_of(app: &App, node: Entity) -> SharedShape {
 fn a_model_stays_hidden_while_its_collision_shape_is_built() {
     let mut app = app();
 
-    let (container, build) = model_awaiting_its_shape(&mut app);
+    let (container, _) = model_awaiting_its_shape(&mut app);
 
     assert!(!is_processed(&app, container));
     assert_eq!(node_visibility(&app, container), Some(Visibility::Hidden));
     assert!(!has_collider(&mut app, PRIMITIVE));
-    assert!(build.upgrade().is_some());
 }
 
 #[test]

@@ -1,3 +1,4 @@
+import type { EngineCrashHost } from '@explorer-core/engine/engineRpc'
 import { expectConsoleOutput } from '@explorer-core/test/console'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
@@ -158,6 +159,9 @@ describe('session domain', () => {
           source: 'realm'
         })
       )
+      const page = window as EngineCrashHost
+      act(() => page.__onEngineCrash?.('worker panic', 'panic'))
+      expect(h.session().fatalError).toEqual({ message: 'worker panic', source: 'runtime' })
       expect(driver.launches).toHaveLength(0)
     } finally {
       fetchSpy.mockRestore()
@@ -282,10 +286,10 @@ describe('session domain', () => {
     expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 3 }])
   })
 
-  it.each(['panic', 'gpu'])('shows a %s that supersedes an open stall', async (source) => {
+  it.each(['panic', 'gpu'] as const)('shows a %s that supersedes an open stall', async (source) => {
     const h = renderSession({ userId: null })
     await enterAsGuest(h)
-    const page = window as Window & { __onEngineCrash?: (m: string, s: string) => void }
+    const page = window as EngineCrashHost
     act(() => page.__onEngineCrash?.('engine stalled', 'watchdog'))
     expect(h.session().fatalError?.message).toBe('engine stalled')
     act(() => page.__onEngineCrash?.('worker failed', source))
@@ -297,7 +301,7 @@ describe('session domain', () => {
     await enterAsGuest(h)
     // Same-document engine: boot.js's crash watchdog calls window.__onEngineCrash directly.
     act(() => {
-      ;(window as Window & { __onEngineCrash?: (m: string, s: string) => void }).__onEngineCrash?.('engine stalled', 'watchdog')
+      ;(window as EngineCrashHost).__onEngineCrash?.('engine stalled', 'watchdog')
     })
     await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'engine stalled', source: 'runtime' }))
     // Dismiss must re-arm the watchdog (reset its `shown` flag) + clear the stashed panic,
@@ -324,6 +328,9 @@ describe('session domain', () => {
         source: 'launch'
       })
     )
+    const page = window as EngineCrashHost
+    act(() => page.__onEngineCrash?.('worker panic', 'panic'))
+    expect(h.session().fatalError?.source).toBe('launch')
   })
 
   it('a boot panic surfacing after launch returns (async wasm init) is caught by the poll as fatal launch', async () => {

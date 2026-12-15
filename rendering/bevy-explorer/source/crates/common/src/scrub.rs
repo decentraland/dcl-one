@@ -1,7 +1,7 @@
 //! [`credentials`] replaces the value of every credential the engine's strings are known to
 //! carry, keeping the rest of the text:
 //!
-//! - URL user information, bearer authorization, signed URL tokens and signatures;
+//! - URL user information, basic and bearer authorization, signed URL tokens and signatures;
 //! - an `access_token` query parameter, the room credential of a comms adapter string
 //!   (`livekit:wss://host/room?access_token=<token>`);
 //! - a string field named `access_token`, `accessToken`, `privateKey`, `private_key` or
@@ -25,9 +25,11 @@ use base64::{
 /// What replaces a credential's value.
 const REDACTED: &str = "REDACTED";
 
-/// The names whose string value is a credential, in lower case: names are matched in any case.
+/// Credential field names and authorization schemes, matched case-insensitively.
 const FIELDS: &[&str] = &[
-    "://",
+    "basic",
+    "bearer",
+    "x-goog-signature",
     "authorization",
     "x-amz-signature",
     "token",
@@ -36,11 +38,20 @@ const FIELDS: &[&str] = &[
     "privatekey",
     "private_key",
     "signature",
+    "sig",
 ];
 
 /// The names that, unlike the others, also carry their value bare in a URL's query:
 /// `access_token=<value>`, which ends at the next character [`ends_bare_value`] accepts.
-const QUERY_FIELDS: &[&str] = &["access_token", "accesstoken", "token", "x-amz-signature"];
+const QUERY_FIELDS: &[&str] = &[
+    "access_token",
+    "accesstoken",
+    "token",
+    "x-amz-signature",
+    "x-goog-signature",
+    "signature",
+    "sig",
+];
 
 /// A base64 run shorter than this cannot hold the text of an identity.
 const MIN_BLOB: usize = 24;
@@ -48,6 +59,9 @@ const MIN_BLOB: usize = 24;
 /// `text` with the value of every credential replaced; borrowed when it holds none.
 pub fn credentials(text: &str) -> Cow<'_, str> {
     let mut current = Cow::Borrowed(text);
+    if let Some(changed) = redact_userinfo(&current) {
+        current = Cow::Owned(changed);
+    }
     if let Some(changed) = redact_fields(&current) {
         current = Cow::Owned(changed);
     }
@@ -65,6 +79,29 @@ fn ends_bare_value(c: char) -> bool {
             c,
             '&' | '#' | '"' | '\'' | '`' | '\\' | '<' | '>' | ')' | ']' | '}' | ',' | ';'
         )
+}
+
+fn redact_userinfo(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in text.match_indices("://") {
+        let start = at + 3;
+        let authority = text[start..]
+            .split(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '"' | '<' | '>' | '\'' | ',' | ')')
+            })
+            .next()?;
+        if let Some(end) = authority.rfind('@').filter(|&end| end > 0) {
+            out.push_str(&text[copied..start]);
+            out.push_str(REDACTED);
+            copied = start + end;
+        }
+    }
+    (copied > 0).then(|| {
+        out.push_str(&text[copied..]);
+        out
+    })
 }
 
 fn redact_fields(text: &str) -> Option<String> {
@@ -108,11 +145,24 @@ fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
 /// after `=` a bare value. A quote before the name with no closing quote after it opens the
 /// string the name starts, as in `Some("access_token=…")`, so the name is then read as bare.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
-    if name == "://" {
-        let authority = text[name_end..]
-            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '<' | '>'))
-            .next()?;
-        return Some((name_end, name_end + authority.rfind('@')?));
+    if at > 0
+        && (text.as_bytes()[at - 1].is_ascii_alphanumeric() || text.as_bytes()[at - 1] == b'_')
+    {
+        return None;
+    }
+    if matches!(name, "basic" | "bearer") {
+        let rest = &text[name_end..];
+        let value = rest
+            .strip_prefix("%20")
+            .unwrap_or_else(|| rest.trim_start());
+        if value.len() == rest.len() {
+            return None;
+        }
+        let start = text.len() - value.len();
+        return Some((
+            start,
+            start + value.find(ends_bare_value).unwrap_or(value.len()),
+        ));
     }
     let quote = quote_before(&text[..at]);
     let rest = &text[name_end..];
@@ -133,16 +183,6 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
                 .map_or(text.len(), |close| start + close)
         };
         return Some((start, end));
-    }
-    if name == "authorization" && rest.get(..6)?.eq_ignore_ascii_case("bearer") {
-        let value = rest[6..].trim_start();
-        if value.len() < rest.len() - 6 {
-            let start = text.len() - value.len();
-            return Some((
-                start,
-                start + value.find(ends_bare_value).unwrap_or(value.len()),
-            ));
-        }
     }
     if separator == '=' && QUERY_FIELDS.contains(&name) {
         let end = rest
@@ -306,6 +346,18 @@ mod tests {
         assert_eq!(
             scrubbed("Authorization: bEaReR  secret.jwt next"),
             "Authorization: bEaReR  REDACTED next"
+        );
+        assert_eq!(
+            scrubbed("Bearer abc Authorization: Basic bXk= authorization=Bearer%20secret"),
+            "Bearer REDACTED Authorization: Basic REDACTED authorization=Bearer%20REDACTED"
+        );
+        assert_eq!(
+            scrubbed("?Signature=a&sig=b&X-Goog-Signature=c"),
+            "?Signature=REDACTED&sig=REDACTED&X-Goog-Signature=REDACTED"
+        );
+        assert_eq!(
+            scrubbed("'https://host',user='a@b'"),
+            "'https://host',user='a@b'"
         );
         assert_eq!(scrubbed("https://host/a@b"), "https://host/a@b");
     }

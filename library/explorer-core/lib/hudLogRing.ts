@@ -34,9 +34,10 @@ const ENGINE_WASM_LOG_RE = /^%c(?:TRACE|DEBUG|INFO|WARN|ERROR)%c/
 // Anchored on the keyword (no leading wildcard prefix) to avoid quadratic backtracking on long
 // backslash runs, and never matches across newlines so an unclosed quote stays single-line.
 const FIELD_RE =
-  /(\b(?:access_token|accesstoken|privatekey|private_key|signature)(?:\\*")?\s*[:=]\s*)((?:\\*"))(?:\\[^\r\n]|[^"\\\r\n])*?(?:\2|(?=\r|\n|$))/gi
-const QUERY_RE = /(\b(?:access_token|accesstoken)=)([^\s&#"'`\\<>)\]},;]+)/gi
-const BEARER_RE = /(\bBearer\s+)([^\s"'`\\<>)\]},;]+)/gi
+  /(\b(?:access_token|accesstoken|privatekey|private_key|signature|sig|token|authorization|x-amz-signature|x-goog-signature)(?:\\*")?\s*[:=]\s*)((?:\\*"))(?:\\[^\r\n]|[^"\\\r\n])*?(?:\2|(?=\r|\n|$))/gi
+const QUERY_RE = /(\b(?:access_token|accesstoken|token|signature|sig|x-amz-signature|x-goog-signature)\s*=\s*)([^\s&#"'`\\<>)\]},;]+)/gi
+const USERINFO_RE = /:\/\/([^\s/?#"'<>,)]+)@/g
+const AUTH_RE = /(\b(?:Bearer|Basic)(?:\s+|%20))([^\s&#"'`\\<>)\]},;]+)/gi
 const BASE64_RE = /[A-Za-z0-9+/_-]{24,}={0,2}/g
 
 // Single-pass match for \r\n, lone \r, C0/C1 controls (except \t and \n), line/paragraph
@@ -59,13 +60,14 @@ function decodesPrivateKey(blob: string): boolean {
 /** Replaces known credential values (tokens, private keys, signatures, identity blobs) with `REDACTED`. */
 export function scrubCredentials(text: string): string {
   if (!text) return text
-  let out = text.replace(FIELD_RE, (match, prefix: string, quote: string) => {
+  let out = text.replace(USERINFO_RE, `://${REDACTED}@`)
+  out = out.replace(FIELD_RE, (match, prefix: string, quote: string) => {
     const endsWithQuote = match.endsWith(quote) && match.length >= prefix.length + quote.length * 2
     const inner = match.slice(prefix.length + quote.length, endsWithQuote ? match.length - quote.length : match.length)
     return inner.length === 0 ? match : `${prefix}${quote}${REDACTED}${endsWithQuote ? quote : ''}`
   })
   out = out.replace(QUERY_RE, `$1${REDACTED}`)
-  out = out.replace(BEARER_RE, `$1${REDACTED}`)
+  out = out.replace(AUTH_RE, `$1${REDACTED}`)
   out = out.replace(BASE64_RE, (blob) => (decodesPrivateKey(blob) ? REDACTED : blob))
   return out
 }

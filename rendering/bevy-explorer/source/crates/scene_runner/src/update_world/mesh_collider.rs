@@ -30,8 +30,8 @@ use crate::{
     gltf_resolver::GltfMeshResolver,
     update_world::{
         gltf_container::{
-            build_collider_shape, collider_shape, collider_shape_input, mesh_to_parry_shape,
-            ColliderShapeInput, GltfProcessing,
+            build_collider_shape, collider_shape_input, mesh_to_parry_shape, ColliderShapeInput,
+            GltfProcessing,
         },
         mesh_renderer::truncated_cone::TruncatedCone,
     },
@@ -183,27 +183,34 @@ impl ColliderShapes {
         mesh: AssetId<Mesh>,
         meshes: &Assets<Mesh>,
     ) -> Option<SharedShape> {
-        if let Some(shape) = self.shared(mesh) {
+        if let Some(ShapeRequest::Ready(shape)) = self.cached(mesh) {
             return Some(shape);
         }
-        Some(self.build_inline(mesh, main_world_mesh(meshes, mesh)?))
+        let input = collider_shape_input(main_world_mesh(meshes, mesh)?);
+        Some(self.build_inline(mesh, input))
     }
 
-    fn build_inline(&mut self, mesh: AssetId<Mesh>, mesh_data: &Mesh) -> SharedShape {
-        let shape = collider_shape(mesh_data);
+    fn build_inline(
+        &mut self,
+        mesh: AssetId<Mesh>,
+        input: Option<ColliderShapeInput>,
+    ) -> SharedShape {
+        let shape = input
+            .map(build_collider_shape)
+            .unwrap_or_else(|| SharedShape::ball(0.01));
         self.unscaled.insert(mesh, &shape);
         shape
     }
 
-    /// The copy something still holds, or the one a build in flight has finished.
-    fn shared(&mut self, mesh: AssetId<Mesh>) -> Option<SharedShape> {
+    fn cached(&mut self, mesh: AssetId<Mesh>) -> Option<ShapeRequest> {
         if let Some(shape) = self.unscaled.get(&mesh) {
-            return Some(shape);
+            return Some(ShapeRequest::Ready(shape));
         }
         let build = self.building.get(&mesh)?.upgrade()?;
-        let shape = build.shape.get()?.clone();
-        self.unscaled.insert(mesh, &shape);
-        Some(shape)
+        Some(match self.built(mesh, &build) {
+            Some(shape) => ShapeRequest::Ready(shape),
+            None => ShapeRequest::Building(build),
+        })
     }
 
     /// The shape of `mesh` once `build` has it: the copy every caller shares.
@@ -220,24 +227,15 @@ impl ColliderShapes {
     /// As [`Self::unscaled_shape`], but a large mesh's shape is built on a compute thread, for
     /// as long as a caller holds the build.
     pub(crate) fn request(&mut self, mesh: AssetId<Mesh>, meshes: &Assets<Mesh>) -> ShapeRequest {
-        if let Some(shape) = self.shared(mesh) {
-            return ShapeRequest::Ready(shape);
-        }
-        if let Some(build) = self.building.get(&mesh).and_then(Weak::upgrade) {
-            return ShapeRequest::Building(build);
+        if let Some(request) = self.cached(mesh) {
+            return request;
         }
         let Some(mesh_data) = main_world_mesh(meshes, mesh) else {
             return ShapeRequest::Unavailable;
         };
-        let triangles = mesh_data
-            .indices()
-            .map_or(mesh_data.count_vertices(), |indices| indices.len())
-            / 3;
-        let input = (triangles >= ASYNC_SHAPE_TRIANGLES)
-            .then(|| collider_shape_input(mesh_data))
-            .flatten();
-        let Some(input) = input else {
-            return ShapeRequest::Ready(self.build_inline(mesh, mesh_data));
+        let input = match collider_shape_input(mesh_data) {
+            Some(input) if input.1.len() >= ASYNC_SHAPE_TRIANGLES => input,
+            input => return ShapeRequest::Ready(self.build_inline(mesh, input)),
         };
         let build = Arc::new(start_build(input));
         self.building.retain(|_, build| build.strong_count() > 0);
@@ -3348,6 +3346,22 @@ pub(crate) mod scaled_shape_tests {
     }
 
     #[test]
+    fn a_large_mesh_without_positions_uses_one_shared_placeholder() {
+        let mut mesh = large_mesh();
+        mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION);
+        let mut meshes = Assets::<Mesh>::default();
+        let handle = meshes.add(mesh);
+        let mut shapes = ColliderShapes::default();
+        let ShapeRequest::Ready(shape) = shapes.request(handle.id(), &meshes) else {
+            panic!("expected an inline placeholder");
+        };
+        assert!(shape.as_ball().is_some());
+        let again = shapes.unscaled_shape(handle.id(), &meshes).unwrap();
+        assert!(Arc::ptr_eq(&shape.0, &again.0));
+        assert!(shapes.building.is_empty());
+    }
+
+    #[test]
     fn a_large_mesh_gets_its_shape_from_a_build_off_the_thread() {
         bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         let mut meshes = Assets::<Mesh>::default();
@@ -3431,11 +3445,14 @@ pub(crate) mod scaled_shape_tests {
         let h_mesh = meshes.add(large_mesh());
         let mut shapes = ColliderShapes::default();
         let build = building(shapes.request(h_mesh.id(), &meshes));
-        let held = Arc::downgrade(&build);
 
         drop(build);
 
-        assert!(held.upgrade().is_none());
+        assert!(shapes
+            .building
+            .get(&h_mesh.id())
+            .and_then(Weak::upgrade)
+            .is_none());
         assert_eq!(shapes.builds_in_flight(), 0);
     }
 

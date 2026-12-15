@@ -13651,7 +13651,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "7b7aa6708fab189d5dc054e7b8e3b33f26b2162b15b543a47b41d8b4365f906d"
+      "sha256": "76fc3647b41dd2f916e8c1bf09507df5bbbbbe587774560e78f013d5500f72b2"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14055,7 +14055,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "3700de4211f54fecac53895246cea162a9185a5cc341c7729542c3f8501509ee"
+      "sha256": "7e784fd2b8fd206f814e4e45cecf2dc169a54bdcb0ae21ca652166d3f9f18e3b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14331,7 +14331,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "5e93180fa9c8c5fe8de6de87a9348a8e03743b7ae05bd653d40238a566164e88"
+      "sha256": "ced1ab8e1f9ab19841240a62646f77f4da1e0138734e9f344becea08efdf9414"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
@@ -14569,7 +14569,7 @@
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "57584c0c98a8ee4cee0c64c4ae0d62fd11086b962efb2119632c2ca0f3bca9a2"
+      "sha256": "6aef2c1ab307115d9b67d07a57c619d18c071c87eb66c5257eae37000c91a9b1"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -15005,7 +15005,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
-      "sha256": "e073897793b5282e5ce86edaff49dafb8b3d51b609c2971067c11b945f13f70d"
+      "sha256": "1f90c3466752dfe015118d034e7f3ff14246f2cbbcb973225efaadbbfa780b01"
     },
     {
       "path": "library/explorer-core/lib/hudScale.ts",
@@ -15241,7 +15241,7 @@
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
-      "sha256": "39083e9351097b4860654b555cffd8508f458affc8c86bd28a575b6d968809df"
+      "sha256": "4c0a666c8ed10dcfa4bb5842570b2cf4a7a9c0c55ae7a052793327d3c838448e"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -18405,7 +18405,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "8e3210a777284e1d5b1894cce08bbc6287f5691773a6c5db63cd1a8f6dc58f9b"
+      "sha256": "7142a8e322739ec49caf671f7c74c62d3ef7bcf2b4478766eb471cf02f563ad6"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",

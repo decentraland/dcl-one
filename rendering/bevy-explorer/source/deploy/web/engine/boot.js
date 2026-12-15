@@ -178,7 +178,7 @@ publish()
 
   // Re-arm from a clean slate (host dismissed the modal, or frames resumed).
   function rearm() {
-    // A dismiss can arrive between a worker panic and the next watchdog tick.
+    // A dismiss can clear __bevyPanic before the next tick. Keep an unreported panic in lastError.
     if (lastError?.source !== 'panic' || latchedSource === 'panic') {
       lastError = null
       window.__bevyPanic = undefined
