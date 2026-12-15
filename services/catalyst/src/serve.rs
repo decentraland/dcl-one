@@ -1566,16 +1566,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &config.social.communities_upstream_url,
         "COMMUNITIES_UPSTREAM_URL",
     )? {
-        let thumbnail_base =
-            explore::MirrorSource::checked(&config.social.communities_mirror_thumbnail_url, &local)
-                .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?;
         social.communities.set_mirror_source(upstream.base());
         communities::mirror::spawn_job(
             social.communities.clone(),
             http_client.clone(),
             communities::mirror::MirrorConfig {
                 source: upstream,
-                thumbnail_base,
                 interval: Duration::from_secs(
                     config.social.communities_mirror_interval_secs.max(1),
                 ),
