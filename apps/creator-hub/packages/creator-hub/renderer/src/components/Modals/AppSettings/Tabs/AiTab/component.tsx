@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import Button from '@ui/atoms/Button';
-import Checkbox from '@ui/atoms/Checkbox';
-import IconButton from '@ui/atoms/IconButton';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
-import TextField from '@ui/atoms/TextField';
+import Checkbox from '/@/atoms/Checkbox';
+import IconButton from '/@/atoms/IconButton';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
+import TextField from '/@/atoms/TextField';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { ai, misc } from '#preload';
 
 import { cliSetup, type AiProviderInfo } from '/shared/types/ai';
 import { t } from '/@/modules/store/translation/utils';
-import { ContentCopyIcon, KeyboardArrowDownIcon } from '@ui/atoms/icons-material';
+import { ContentCopyIcon, InfoOutlinedIcon, KeyboardArrowDownIcon } from '/@/atoms/icons-material';
 import { useCliSignIn } from '/@/hooks/useCliSignIn';
 import { SignInCodeField } from '/@/components/SignInCodeField';
 import { ToggleRow } from '../../ToggleRow';
@@ -25,22 +25,25 @@ function Accordion({
   title,
   expanded,
   onToggle,
+  compact = false,
   children,
 }: {
   title: ReactNode;
   expanded: boolean;
   onToggle: () => void;
+  /** The smaller header of a section inside another one. */
+  compact?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className="SettingsAccordion">
+    <div className={`SettingsAccordion${compact ? ' compact' : ''}`}>
       <button
         type="button"
         className="SettingsAccordionHeader"
+        aria-expanded={expanded}
         onClick={onToggle}
       >
         <KeyboardArrowDownIcon
-          fontSize="small"
           className={`SettingsAccordionChevron${expanded ? ' expanded' : ''}`}
         />
         <span className="SettingsAccordionTitle">{title}</span>
@@ -50,37 +53,75 @@ function Accordion({
   );
 }
 
-/** A read-only command line with a copy button and an optional label above it. */
-function CommandField({ label, value }: { label?: string; value: string }) {
+/** An icon-only copy button: its tip shows the confirmation and a live region announces it. */
+function CopyButton({
+  className,
+  value,
+  label,
+  copiedLabel,
+}: {
+  className: string;
+  value: string;
+  label: string;
+  copiedLabel: string;
+}) {
   const [copied, setCopied] = useState(false);
+  const [pointed, setPointed] = useState(false);
   const copy = useCallback(() => {
     void misc.copyToClipboard(value).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setTimeout(() => setCopied(false), 2000);
     });
   }, [value]);
+  return (
+    <>
+      <Tooltip
+        label={copied ? copiedLabel : label}
+        open={pointed || copied}
+        onOpenChange={setPointed}
+        side="top"
+        portal
+      >
+        <IconButton
+          size="small"
+          className={className}
+          aria-label={label}
+          onClick={copy}
+        >
+          <ContentCopyIcon tone={copied ? 'primary' : 'inherit'} />
+        </IconButton>
+      </Tooltip>
+      {/* A changed aria-label is not announced on a focused button, so the confirmation is said here. */}
+      <span
+        role="status"
+        className="CopyStatus"
+      >
+        {copied ? copiedLabel : ''}
+      </span>
+    </>
+  );
+}
+
+/** A read-only command line with a copy button and an optional label above it. */
+function CommandField({ label, value }: { label?: string; value: string }) {
   return (
     <div className="CommandFieldWrapper">
       {label !== undefined && (
         <Text
           variant="caption"
-          tone="secondary"
+          className="CommandFieldLabel"
         >
           {label}
         </Text>
       )}
       <div className="CommandField">
         <code>{value}</code>
-        <IconButton
-          size="small"
-          aria-label={t('modal.app_settings.fields.ai_connect.copy')}
-          onClick={copy}
-        >
-          <ContentCopyIcon
-            fontSize="small"
-            tone={copied ? 'primary' : 'inherit'}
-          />
-        </IconButton>
+        <CopyButton
+          className="CommandFieldCopy"
+          value={value}
+          label={t('modal.app_settings.fields.ai_connect.copy')}
+          copiedLabel={t('popup.copied_to_clipboard')}
+        />
       </div>
     </div>
   );
@@ -145,6 +186,7 @@ function AgentConnect({
         {info.available ? (
           info.managedSignIn === true && (
             <Tooltip
+              {...LIGHT_REGULAR_TOOLTIP}
               label={t('modal.app_settings.fields.ai_connect.sign_out_shared', {
                 agent: info.label,
               })}
@@ -243,6 +285,7 @@ function AgentConnect({
         </Text>
       )}
       <Accordion
+        compact
         title={t('modal.app_settings.fields.ai_connect.via_terminal')}
         expanded={terminalOpen}
         onToggle={() => setTerminalOpen(o => !o)}
@@ -263,7 +306,8 @@ function AgentConnect({
           className="AgentGuideLink"
           onClick={() => void misc.openExternal(cmds.guideUrl)}
         >
-          {t('editor.ai.setup.install_guide', { provider: info.label })}
+          <InfoOutlinedIcon />
+          <span>{t('editor.ai.setup.install_guide', { provider: info.label })}</span>
         </button>
       </Accordion>
       {info.needsLogin === true && (
@@ -336,7 +380,6 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
   }, [settings.aiAssistant, recheckProviders]);
 
   const [mcpInfo, setMcpInfo] = useState<{ url: string; token: string } | null>(null);
-  const [mcpCopied, setMcpCopied] = useState(false);
   useEffect(() => {
     if (!settings.exposeMcpServer) {
       setMcpInfo(null);
@@ -374,17 +417,9 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
       2,
     );
 
-  const handleCopyMcpConfig = useCallback(() => {
-    if (mcpConfigSnippet === null || mcpConfigSnippet === undefined) return;
-    void misc.copyToClipboard(mcpConfigSnippet).then(() => {
-      setMcpCopied(true);
-      setTimeout(() => setMcpCopied(false), 2000);
-    });
-  }, [mcpConfigSnippet]);
-
   return (
     <div className="FormContainer AiTab">
-      <div className="AiField">
+      <div className="AiField SettingsToggleField">
         <ToggleRow
           checked={!!settings.aiAssistant}
           label={t('modal.app_settings.fields.ai_assistant.label')}
@@ -392,41 +427,43 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
         />
         <Text
           variant="body2"
-          tone="secondary"
-          className="AiHint"
+          className="AiHint SettingsHint"
         >
           {t('modal.app_settings.fields.ai_assistant.help')}
         </Text>
 
         {settings.aiAssistant && (
           <div className="AiNestedField">
-            <Checkbox
-              className="SettingsCheckbox"
-              checked={!!settings.useApiKeyFromEnv}
-              onChange={handleUseApiKeyFromEnvChange}
-            >
-              {t('modal.app_settings.fields.ai_api_key.label')}
-            </Checkbox>
-            <Text
-              variant="caption"
-              tone="secondary"
-              className="AiHint"
-            >
-              {t('modal.app_settings.fields.ai_api_key.help')}
-            </Text>
+            <div className="AiApiKeyField">
+              <Checkbox
+                className="SettingsCheckbox SettingsCheckboxStrong"
+                checked={!!settings.useApiKeyFromEnv}
+                onChange={handleUseApiKeyFromEnvChange}
+              >
+                {t('modal.app_settings.fields.ai_api_key.label')}
+              </Checkbox>
+              <Text
+                variant="caption"
+                className="AiApiKeyNote SettingsNote"
+              >
+                {t('modal.app_settings.fields.ai_api_key.help')}
+              </Text>
+            </div>
 
             <Accordion
               title={t('modal.app_settings.fields.ai_connect.title')}
               expanded={connectOpen}
               onToggle={() => setConnectOpen(o => !o)}
             >
-              {providers.map(info => (
-                <AgentConnect
-                  key={info.id}
-                  info={info}
-                  onRecheck={recheckProviders}
-                />
-              ))}
+              <div className="AgentConnectList">
+                {providers.map(info => (
+                  <AgentConnect
+                    key={info.id}
+                    info={info}
+                    onRecheck={recheckProviders}
+                  />
+                ))}
+              </div>
             </Accordion>
           </div>
         )}
@@ -435,7 +472,7 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
       {/* Not nested under the assistant: outside agents are a separate grant, so the switch
           that revokes it must stay visible whatever the assistant setting is. */}
       <hr className="AiDivider" />
-      <div className="AiField">
+      <div className="AiField SettingsToggleField">
         <ToggleRow
           checked={!!settings.exposeMcpServer}
           label={t('modal.app_settings.fields.mcp_server.label')}
@@ -443,8 +480,7 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
         />
         <Text
           variant="body2"
-          tone="secondary"
-          className="AiHint"
+          className="AiHint SettingsHint"
         >
           {t('modal.app_settings.fields.mcp_server.help')}
         </Text>
@@ -453,29 +489,25 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
             {mcpConfigSnippet !== null && mcpConfigSnippet !== undefined ? (
               <>
                 <TextField
+                  className="McpConfigField"
                   aria-label={t('modal.app_settings.fields.mcp_server.label')}
                   value={mcpConfigSnippet}
                   multiline
                   fullWidth
                   minRows={7}
                   readOnly
+                  endAdornment={
+                    <CopyButton
+                      className="McpConfigCopy"
+                      value={mcpConfigSnippet}
+                      label={t('modal.app_settings.fields.mcp_server.copy')}
+                      copiedLabel={t('modal.app_settings.fields.mcp_server.copied')}
+                    />
+                  }
                 />
-                <Button
-                  className="AiCopyButton"
-                  variant="text"
-                  tone="neutral"
-                  size="sm"
-                  startIcon={<ContentCopyIcon fontSize="small" />}
-                  onClick={handleCopyMcpConfig}
-                >
-                  {mcpCopied
-                    ? t('modal.app_settings.fields.mcp_server.copied')
-                    : t('modal.app_settings.fields.mcp_server.copy')}
-                </Button>
                 <Text
                   variant="caption"
-                  tone="secondary"
-                  className="AiHint"
+                  className="AiHint McpConfigNote"
                 >
                   {t('modal.app_settings.fields.mcp_server.note')}
                 </Text>

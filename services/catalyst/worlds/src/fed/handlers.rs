@@ -397,6 +397,18 @@ pub async fn refresh_federation_mirror(
                 local_name_collisions_error: Some(NOT_PROBED_POLL_FAILED.to_string()),
                 error: Some(e),
             },
+            // The poller began after this refresh and applies the peer's
+            // listing: the peer is being refreshed, by that poll.
+            PollOutcome::Superseded => FederationRefreshPeerResult {
+                peer_id: peer_id.as_str().to_string(),
+                ok: true,
+                worlds_observed: 0,
+                entries_skipped: 0,
+                truncated: false,
+                local_name_collisions: None,
+                local_name_collisions_error: Some(super::poll::SUPERSEDED_REASON.to_string()),
+                error: None,
+            },
         })
         .collect();
 

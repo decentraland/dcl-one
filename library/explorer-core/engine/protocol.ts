@@ -8,6 +8,7 @@
 // forward SystemApi results verbatim.
 
 import type {
+  AutoGraphicsNotice,
   Color3,
   CommunityVoiceStatus,
   ConnectivitySnapshot,
@@ -20,14 +21,18 @@ import type {
   PortableInfo,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   TextureOptimizationStatus,
   VoiceChatAction,
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  FeatureFlag,
   ItemPurchaseItem,
   ItemPurchaseState,
+  ShopRefusal,
+  ShopSection,
 } from './generated'
 import type { AvatarLook } from './avatarEquip'
 
@@ -106,6 +111,8 @@ export interface SendChatReactionRequest {
   messageId: string
   emoji: string
   remove: boolean
+  /** Whether another player already used this emoji on the message, when the caller can tell. */
+  participated?: boolean
 }
 
 /** React with an emoji, shown over the local user's avatar (page → engine via the scene's
@@ -127,7 +134,9 @@ export interface ChatBubbleTextRequest {
 
 /** Reload a scene: the one under the player (the `/reload` chat command), or `scene`, a live scene's
  *  hash such as a preview's scene id (the texture optimization toast's Reload). The scene runs the
- *  engine's `reload <hash>`, which drops the live scene as a preview file save does. */
+ *  engine's `reload <hash>`, which drops the live scene as a preview file save does. Outside a
+ *  preview, the scene under the player also puts the player back on its spawn point once it has
+ *  loaded again; a reload by `scene` moves nobody. */
 export interface ReloadSceneRequest {
   kind: 'reloadScene'
   scene?: string
@@ -205,6 +214,7 @@ export type PageToScene =
   | DmHistoryRequest
   | DmDeleteRequest
   | GetMutualFriendsRequest
+  | GetFriendCountRequest
   | GetSettingsRequest
   | SetSettingRequest
   | GetBindingsRequest
@@ -232,11 +242,15 @@ export type PageToScene =
   | PreviewAvatarRequest
   | PreviewFocusRequest
   | PreviewStageRequest
+  | PreviewNametagRequest
   | PreviewEmoteRequest
   | PreviewRotateRequest
   | PreviewZoomRequest
+  | PreviewScrollRequest
+  | PreviewPanRequest
   | PassportPreviewRequest
   | PassportPreviewDragRequest
+  | PassportPreviewZoomRequest
   | PassportPreviewEmoteRequest
   | GetOutfitsRequest
   | SaveOutfitRequest
@@ -244,6 +258,7 @@ export type PageToScene =
   | EquipOutfitRequest
   | PreviewOutfitRequest
   | RestoreOutfitPreviewRequest
+  | ShowOutfitsRequest
   | RandomizeOutfitRequest
   | UndoOutfitRequest
   | RedoOutfitRequest
@@ -266,15 +281,20 @@ export type PageToScene =
   | ManageCommunityRequestRequest
   | UnbanCommunityMemberRequest
   | GetCommunityPostsRequest
+  | GetCommunityEventsRequest
   | CreateCommunityPostRequest
   | DeleteCommunityPostRequest
   | LikeCommunityPostRequest
   | GetCommunityInvitesRequest
   | GetCommunityInvitesCountRequest
   | GetCommunityMemberSectionRequest
+  | GetCommunityMembersRequest
   | GetInvitableCommunitiesRequest
   | InviteToCommunityRequest
   | GetCommunityDetailRequest
+  | GetCommunityPhotosRequest
+  | GetCommunityNotificationsRequest
+  | SetCommunityNotificationsRequest
   | GetCommunityChannelsRequest
   | SetCommunityChannelsRequest
   | GetCommunityOnlineMembersRequest
@@ -296,6 +316,7 @@ export type PageToScene =
   | AcceptWelcomeRequest
   | OpenLegalRequest
   | OpenExternalUrlRequest
+  | CheckPlatformBanRequest
   | GetSatelliteTileRequest
   | TeleportRequest
   | ChangeRealmRequest
@@ -306,13 +327,14 @@ export type PageToScene =
   | GetPermissionRulesRequest
   | WorldPasswordResolveRequest
   | ItemPurchaseStateRequest
+  | ShopRequestRefusedRequest
   | EditorSceneRequest
   | EngineViewportRequest
   | InteractableAreaMessage
   | GetGalleryRequest
-  | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | GetFeatureFlagsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -603,6 +625,20 @@ export interface MutualFriendsMessage {
   friends: { address: string; name: string; picture?: string }[]
 }
 
+/** How many friends `address` has (page → scene), answered by FriendCountMessage when the social
+ *  service tells: a service without the count answers nothing. */
+export interface GetFriendCountRequest {
+  kind: 'getFriendCount'
+  address: string
+}
+
+/** The friend count of `address` (scene → page): a whole number, zero or more. */
+export interface FriendCountMessage {
+  kind: 'friendCount'
+  address: string
+  total: number
+}
+
 /** A friend came online after startup (scene → page), for the "is online" toast. */
 export interface FriendOnlineMessage {
   kind: 'friendOnline'
@@ -704,9 +740,13 @@ export interface Badge {
   id: string
   name: string
   description?: string
+  /** The badges service's category for it ('Explorer', 'Collector', …): the Badges tab's sections. */
+  category?: string
   /** The latest reached tier's name, e.g. 'Bronze' — for the tier ring. */
   tier?: string
   image?: string
+  /** The 3D picture's textures, for an untiered badge (a tiered badge's are on its tiers). */
+  textures3d?: BadgeTextures3d
   /** Unix millis when the badge (or, for tiered badges, its latest tier) was unlocked. */
   unlockedAt?: number
   /** Not earned yet. Only your own passport lists these. */
@@ -715,6 +755,8 @@ export interface Badge {
   progress?: { done: number; target: number }
   /** Every tier in order, for tiered badges. */
   tiers?: BadgeTier[]
+  /** A tiered badge whose tiers come in a later copy of the profile: they are on their way. */
+  tiersPending?: boolean
 }
 
 export interface BadgeTier {
@@ -722,8 +764,17 @@ export interface BadgeTier {
   name: string
   description: string
   image?: string
+  textures3d?: BadgeTextures3d
   /** Unix millis when it was reached; absent while locked. */
   unlockedAt?: number
+}
+
+/** The badges service's `assets.3d`: the textures the passport lights and animates its big badge with. */
+export interface BadgeTextures3d {
+  baseColor: string
+  normal: string
+  /** Height (R), roughness (G) and metallic (B). */
+  hrm: string
 }
 
 /** The about-me field grid on the passport (all optional). */
@@ -874,6 +925,9 @@ export interface NotificationsMessage {
 export interface NotificationsNewMessage {
   kind: 'notificationsNew'
   notifications: AppNotification[]
+  /** Set when the list fetch failed and this is the first poll since: the unread ones may be from before the
+   *  session, so they toast but open no reward or gift popup. */
+  backlog?: true
 }
 
 export interface GetNotificationsRequest {
@@ -896,6 +950,10 @@ export interface Emote {
   description?: string
   thumbnail?: string
   rarity?: string
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base
+   *  emotes have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -922,6 +980,8 @@ export interface MicMessage {
   sceneBlocked?: boolean
   /** Counts the mic opens the scene refused. */
   refusals?: number
+  /** A press of the mic key is holding the nearby mic open. */
+  keyHeld?: boolean
 }
 
 export interface SetMicRequest {
@@ -1055,6 +1115,8 @@ export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   satelliteView: SatelliteView | null
+  /** A scene preview's realm, which has no place to link to. */
+  preview?: boolean
 }
 
 /** Title of the scene the player is standing in, for the minimap header. Resolved by parcel
@@ -1064,6 +1126,14 @@ export interface RealmInfoMessage {
 /** The lobby stage and its avatar have been drawn (scene → page), so the page's stand-in can go. */
 export interface LobbyStageReadyMessage {
   kind: 'lobbyStageReady'
+}
+
+/** The lobby stage looks this session offers (scene → page), by `LOBBY_STAGE_PRESETS` id, the
+ *  default one first. Sent once the engine has read its feature flags, and again with each hello
+ *  and each report of the lobby's region. A stored choice that is not among them shows the first. */
+export interface LobbyStagePresetsMessage {
+  kind: 'lobbyStagePresets'
+  ids: string[]
 }
 
 /** The sign-in stage (its background and the new account's avatar podium) has been drawn (scene →
@@ -1246,6 +1316,35 @@ export interface PlatformBanMessage {
   ban: PlatformBanNotice
 }
 
+/** What Auto Graphics lowered for the session, when it starts lowering graphics and when it stops
+ *  (scene → page). Not repeated on `hello`. */
+export interface AutoGraphicsMessage {
+  kind: 'autoGraphics'
+  notice: AutoGraphicsNotice
+}
+
+/** Check the platform ban now (a click on a ban notification). Answered by a
+ *  PlatformBanCheckedMessage once the engine's check ends. */
+export interface CheckPlatformBanRequest {
+  kind: 'checkPlatformBan'
+  requestId: number
+}
+
+/** What the engine knows after the check a `checkPlatformBan` asked for: a failed check keeps a
+ *  ban it already knew. `ban` is null when the engine gave no answer. */
+export interface PlatformBanCheckedMessage {
+  kind: 'platformBanChecked'
+  requestId: number
+  ban: PlatformBanNotice | null
+}
+
+/** The local user's scene or world ban for the scene they stand in, whole on subscribe and on every
+ *  change (scene → page). `scope` is null while the scene's room has not refused them as banned. */
+export interface SceneBanMessage {
+  kind: 'sceneBan'
+  ban: SceneBanNotice
+}
+
 /** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
@@ -1275,6 +1374,24 @@ export interface ItemPurchaseStateRequest {
   kind: 'itemPurchaseState'
   id: number
   state: ItemPurchaseState
+}
+
+/** A scene asked to open the Shop on one of its sections (scene → page). The engine has applied its
+ *  gates. A HUD that opens it reports the Shop in uiFocus's `menu`, which is the engine's answer to
+ *  the scene; one that does not answers with shopRequestRefused. */
+export interface ShopRequestMessage {
+  kind: 'shopRequest'
+  /** Engine-assigned request id, echoed in a shopRequestRefused. */
+  id: number
+  section: ShopSection
+}
+
+/** The HUD did not open the Shop for a shop request (page → scene → SystemApi): `unavailable` where
+ *  this host has no Shop with these sections, `busy` where another HUD surface holds the screen. */
+export interface ShopRequestRefusedRequest {
+  kind: 'shopRequestRefused'
+  id: number
+  reason: ShopRefusal
 }
 
 /** Which scope an Allow/Deny applies to. `once` = just this request (dismissing the prompt);
@@ -1364,7 +1481,8 @@ export interface EngineViewportRequest {
   /** Avatar preview region only: the box (same units) the page shows the preview in; the scene draws none
    *  of the preview outside it. Absent: all of `rect`. */
   clip?: { x: number; y: number; width: number; height: number }
-  /** A `LOBBY_STAGE_PRESETS` id; lobby region only. */
+  /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id or `NO_STAGE_CHOICE`; lobby region only.
+   *  The scene shows it while the session offers it, else the session's default look. */
   stagePreset?: string
   /** Lobby region only: the pages that borrow the stage leave the avatar still. */
   idleEmotes?: boolean
@@ -1430,6 +1548,14 @@ export interface RequestFailedMessage {
 export interface AvatarSaveFailedMessage {
   kind: 'avatarSaveFailed'
   message: string
+}
+
+export type BackpackSource = 'explore' | 'lobby'
+
+/** A changed Backpack look was deployed for the current player. */
+export interface AvatarSavedMessage {
+  kind: 'avatarSaved'
+  source: BackpackSource
 }
 
 /** The communities the user is a member of: My Communities (scene → page). */
@@ -1631,6 +1757,7 @@ export type CommunityAction =
   | 'createPost'
   | 'deletePost'
   | 'likePost'
+  | CommunityNotificationsAction
 
 /** Lift a member's ban, from the card's Banned section (page → scene → signed DELETE
  *  /v1/communities/{id}/members/{address}/bans). */
@@ -1689,6 +1816,9 @@ export interface GetCommunityInvitesCountRequest {
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
   count: number
+  /** The join requests each private community the user owns or moderates received, by community
+   *  id, for its My Communities row; a community whose read failed is left out. */
+  received?: Record<string, number>
 }
 /** The answer to GetCommunityInvitesRequest (scene → page). `failed` names the lists that could not
  *  be read; those are empty. */
@@ -1706,19 +1836,51 @@ export interface CommunityInvitesMessage {
  *  join requests (private communities) and invites sent. */
 export type CommunityMemberSection = 'banned' | 'requests' | 'invites'
 
-/** Read one Members tab section (page → scene → signed social-api GET). */
+/** Read a page of one Members tab section (page → scene → signed social-api GET,
+ *  COMMUNITY_MEMBERS_PAGE a page). */
 export interface GetCommunityMemberSectionRequest {
   kind: 'getCommunityMemberSection'
   id: string
   section: CommunityMemberSection
+  /** 1-based. */
+  page: number
 }
-/** One Members tab section (scene → page). A banned row's `requestId` is ''. */
+/** A page of one Members tab section (scene → page). A banned row's `requestId` is ''. */
 export interface CommunityMemberSectionMessage {
   kind: 'communityMemberSection'
   id: string
   section: CommunityMemberSection
+  page: number
   members: CommunityRequestMember[]
+  /** Every row the section has. */
   total: number
+  /** `members` are every page up to `page`, read again after a change: they replace the list. */
+  whole?: boolean
+  failed?: boolean
+}
+
+/** How many rows a page of the card's members, and of each Members tab section, holds. */
+export const COMMUNITY_MEMBERS_PAGE = 20
+
+/** Read a page of a community's members (page → scene → signed GET
+ *  /v2/communities/{id}/members, COMMUNITY_MEMBERS_PAGE a page). */
+export interface GetCommunityMembersRequest {
+  kind: 'getCommunityMembers'
+  id: string
+  /** 1-based. */
+  page: number
+}
+/** A page of a community's members (scene → page). */
+export interface CommunityMembersMessage {
+  kind: 'communityMembers'
+  id: string
+  page: number
+  members: CommunityMember[]
+  /** Every member the community has. */
+  total: number
+  /** `members` are every page up to `page`, read again after a change: they replace the list. */
+  whole?: boolean
+  /** The page could not be read: the list keeps what it has. */
   failed?: boolean
 }
 
@@ -1767,7 +1929,15 @@ export interface CommunityMember {
   role: string
   picture?: string
   hasClaimedName?: boolean
+  /** The colour a claimed name's owner chose for it, 0–1 floats. */
+  nameColor?: { r: number; g: number; b: number }
+  /** The signed-in user's friendship with them as the members service read it with the row; the
+   *  card uses it until the friends list has answered. */
+  friendship?: CommunityFriendship
 }
+
+/** The signed-in user's friendship with a community member, from the member's row. */
+export type CommunityFriendship = 'none' | 'requested' | 'incoming' | 'friend' | 'blocked'
 
 /** A place shared by a community (Places tab). */
 export interface CommunityPlace {
@@ -1871,19 +2041,47 @@ export interface CommunityPostLikedMessage {
   ok: boolean
 }
 
-/** An upcoming event (right-hand sidebar). */
-export interface CommunityEvent {
+/** Read a page of the events a community holds that have not finished, live ones included (page →
+ *  scene → signed GET {events}/api/events?community_id=…, COMMUNITY_EVENTS_PAGE a page). */
+export interface GetCommunityEventsRequest {
+  kind: 'getCommunityEvents'
   id: string
-  name: string
-  thumbnail?: string
-  startsAt: number
+  /** 1-based. */
+  page: number
 }
 
-/** A camera-reel photo shared in the community (Photos tab). */
-export interface CommunityPhoto {
+/** A page of a community's events (scene → page), each as the Events page holds it: with the
+ *  signed-in user's reminder and who is there now. */
+export interface CommunityEventsMessage {
+  kind: 'communityEvents'
   id: string
-  url: string
-  thumbnail?: string
+  page: number
+  events: EventData[]
+  /** Every event the list has. */
+  total: number
+  /** The read failed; `events` is empty. */
+  failed?: boolean
+}
+
+/** A page of the public photos taken at a community's places, newest first (page → scene → signed
+ *  POST camera-reel /api/places/images with the community's place ids). */
+export interface GetCommunityPhotosRequest {
+  kind: 'getCommunityPhotos'
+  id: string
+  offset: number
+  limit: number
+}
+
+/** The answer to GetCommunityPhotosRequest, naming the offset it is for (scene → page). */
+export interface CommunityPhotosMessage {
+  kind: 'communityPhotos'
+  id: string
+  offset: number
+  photos: GalleryPhoto[]
+  /** How many photos the community's places have in all. */
+  total: number
+  /** The read failed; `photos` is empty. */
+  failed?: boolean
 }
 
 /** Request the per-community detail when the modal opens. */
@@ -1894,10 +2092,39 @@ export interface GetCommunityDetailRequest {
 export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
-  members: CommunityMember[]
   places: CommunityPlace[]
-  events: CommunityEvent[]
-  photos: CommunityPhoto[]
+  /** The places could not be read: `places` is empty, and the card offers to read them again
+   *  instead of saying there are none. */
+  failed?: boolean
+}
+
+/** The failures of the card's Notifications toggle, each with its own text: the read of whether the
+ *  user receives a community's notifications, and the switch on or off. */
+export type CommunityNotificationsAction = 'checkNotifications' | 'subscribeNotifications' | 'unsubscribeNotifications'
+
+/** Whether the user receives a community's notifications (page → scene → signed GET
+ *  {notifications}/subscription/opt-outs/community/{id}), read when its card opens for a member. */
+export interface GetCommunityNotificationsRequest {
+  kind: 'getCommunityNotifications'
+  id: string
+}
+
+/** Receive a community's notifications or stop (page → scene): on is a signed DELETE of the
+ *  opt-out, off a signed POST {notifications}/subscription/opt-outs with
+ *  `{scope: 'community', scopeId}`. */
+export interface SetCommunityNotificationsRequest {
+  kind: 'setCommunityNotifications'
+  id: string
+  subscribed: boolean
+}
+
+/** Whether the user receives a community's notifications (scene → page): the answer to the read,
+ *  and to a switch that went through. A read that failed answers `subscribed: true` beside its
+ *  `communityActionFailed`. */
+export interface CommunityNotificationsMessage {
+  kind: 'communityNotifications'
+  id: string
+  subscribed: boolean
 }
 
 // ---- community chat --------------------------------------------------------
@@ -1960,8 +2187,20 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" and "received"
- *  popups showing (`giftPopup`). */
+ *  taken or the emoji panel opening, and a gift's "sent" and "received" popups showing
+ *  (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
+ *  `buttonClose` for one that closes or dismisses), the pointer coming onto one (`buttonHover`),
+ *  a tab or page selected (`tabSelect`), a switch or checkbox turned on or off (`toggleOn`,
+ *  `toggleOff`), a slider moved (`sliderStep`) and a menu opened from its button
+ *  (`contextMenuOpen`). The HUD's surfaces as they open and close: the full-screen pages
+ *  (`menuOpen`, `menuClose`), the emotes wheel (`emoteWheelOpen`, `emoteWheelClose`) and the
+ *  friends panel (`friendsOpen`, `friendsClose`). A search field's text changing (`searchInput`).
+ *  The backpack: an item, an emote or an outfit going on (`backpackEquip`) and one coming off
+ *  (`backpackUnequip`). The map: the pointer coming onto a marker (`mapHover`), a click on a
+ *  marker or a parcel (`mapClick`) and a zoom step (`mapZoomIn`, `mapZoomOut`). A toast as it
+ *  shows: a friend request (`toastFriendRequest`), a request accepted (`toastFriendAccepted`),
+ *  a badge or a completed Credits goal (`toastReward`), a gift (`toastGift`) and a friend
+ *  coming online (`toastFriendOnline`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -1972,7 +2211,30 @@ export type UiSound =
   | 'buttonPress'
   | 'buttonHover'
   | 'buttonClose'
+  | 'tabSelect'
+  | 'toggleOn'
+  | 'toggleOff'
+  | 'sliderStep'
+  | 'contextMenuOpen'
+  | 'menuOpen'
+  | 'menuClose'
+  | 'emoteWheelOpen'
+  | 'emoteWheelClose'
+  | 'friendsOpen'
+  | 'friendsClose'
   | 'giftPopup'
+  | 'searchInput'
+  | 'backpackEquip'
+  | 'backpackUnequip'
+  | 'mapHover'
+  | 'mapClick'
+  | 'mapZoomIn'
+  | 'mapZoomOut'
+  | 'toastFriendRequest'
+  | 'toastFriendAccepted'
+  | 'toastReward'
+  | 'toastGift'
+  | 'toastFriendOnline'
 export interface PlayUiSoundRequest {
   kind: 'playUiSound'
   sound: UiSound
@@ -2059,9 +2321,23 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
-/** Native only: the web page has nothing to close. */
-export interface QuitRequest {
-  kind: 'quit'
+export type { FeatureFlag, FeatureFlagVariant, FeatureFlagPayload } from './generated'
+
+/** The named feature flags, as the engine has them after its `ff` launch overrides (page → scene).
+ *  Answered once the engine has read its flags. */
+export interface GetFeatureFlagsRequest {
+  kind: 'getFeatureFlags'
+  requestId: number
+  names: string[]
+}
+
+/** `flags` follows the order asked; a name the engine doesn't read is off with no variant, and so is
+ *  every flag when the engine's flags read failed. It is null when the engine could not answer (an
+ *  older engine without the call, or the call threw). */
+export interface FeatureFlagsMessage {
+  kind: 'featureFlags'
+  requestId: number
+  flags: FeatureFlag[] | null
 }
 
 /** One page of the local player's camera reel (signed, so private photos are included), newest
@@ -2126,7 +2402,7 @@ export interface MapPlayer {
   z: number
 }
 
-/** The Skybox menu opens or closes; while it is open the scene reports the time of day, at once
+/** The minimap's Night/Day footer shows or goes; while it shows the scene reports the time of day, at once
  *  and then once a second. */
 export interface WatchSkyTimeRequest {
   kind: 'watchSkyTime'
@@ -2261,6 +2537,9 @@ export interface CatalogPageMessage {
   catalog: CatalogKind
   items: Wearable[]
   total: number
+  /** The page could not be read (the catalyst request failed, or there is no player yet): its empty
+   *  `items` say nothing about the inventory. */
+  failed: boolean
   requestId: number
 }
 
@@ -2318,6 +2597,7 @@ export interface EquipRequest {
 /** The Backpack closed: deploy its look if it changed (page → scene → BevyApi.setAvatar). */
 export interface CommitAvatarRequest {
   kind: 'commitAvatar'
+  source?: BackpackSource
 }
 
 /** Drop the Backpack's look after a failed deploy and put back the last one that deployed. */
@@ -2348,14 +2628,35 @@ export interface PreviewStageRequest {
   kind: 'previewStage'
   rect: { x: number; y: number; width: number; height: number } | null
   framing?: PreviewStageFraming
+  theme?: PreviewStageTheme
 }
+
+/** The stage image a campaign's theme puts behind the avatar: `holidays` is the night stage (the scene's
+ *  images/shop-stage-holidays.jpg, the in-world Shop's assets/stage-holidays.jpg). Absent, the Shop's own stage. */
+export type PreviewStageTheme = 'holidays'
 
 /** How the Shop's page draws its avatar: the catalogue's whole body, or Names' (smaller and lower, with room
  *  over the head for the nametag). */
 export type PreviewStageFraming = 'catalog' | 'names'
 
-/** Play an emote on the preview avatar once (the Shop trying one on); asked again, it plays again.
- *  `null` stops it. */
+/** The Shop's nametag over its preview avatar: the Explorer's own tag, which the engine draws over the head and
+ *  what the avatar wears, at the size the Shop's design draws it. `null` takes it away. */
+export interface PreviewNametagRequest {
+  kind: 'previewNametag'
+  nametag: PreviewNametag | null
+}
+
+/** What the Shop's nametag reads. A claimed NAME carries the verified badge; one that isn't is followed by `#`
+ *  and the end of the player's address. `color` is the name's (a claimed NAME's chosen one), else the engine's
+ *  for that name. */
+export interface PreviewNametag {
+  name: string
+  claimed: boolean
+  color?: { r: number; g: number; b: number }
+}
+
+/** Play an emote on the preview avatar (the Shop trying one on, the Backpack showing the selected one);
+ *  asked again, it plays again. `null` stops it. */
 export interface PreviewEmoteRequest {
   kind: 'previewEmote'
   urn: string | null
@@ -2370,13 +2671,29 @@ export interface PreviewRotateRequest {
   stage?: 'lobby'
 }
 
-/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, up to
- *  PREVIEW_MAX_ZOOM), keeping what is at `anchor` where it is: a height in the camera's view, 0 its top and 1
- *  its bottom (the pointer's, as the page's wheel over the avatar asks). The view stays inside the framing. */
+/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, PREVIEW_MIN_ZOOM to
+ *  PREVIEW_MAX_ZOOM). Zoomed in, what is at `anchor` stays where it is: a height in the camera's view, 0 its top and
+ *  1 its bottom (the pointer's, as the page's wheel over the avatar asks), and the view stays inside the framing.
+ *  Zoomed out, the view widens about the avatar's feet, which stay on the stage's floor where the framing puts them. */
 export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
   anchor: number
+}
+
+/** The wheel over the Backpack's preview avatar: `delta` is how far it turned, PREVIEW_SCROLL_PER_NOTCH a
+ *  notch, positive to zoom in. The scene owns the camera: it zooms between its own bounds whatever the
+ *  category framed, follows the wheel smoothly, and brings the view back to the whole body as it zooms out. */
+export interface PreviewScrollRequest {
+  kind: 'previewScroll'
+  delta: number
+}
+
+/** A drag up or down over the Backpack's preview avatar (the right button's): `dy` pixels down, measured on the
+ *  1080-high menu canvas. The scene moves the view with it while it is zoomed in, between its own bounds. */
+export interface PreviewPanRequest {
+  kind: 'previewPan'
+  dy: number
 }
 
 /** On screen, in CSS pixels of the viewport. */
@@ -2387,7 +2704,9 @@ export interface ScreenRect {
   height: number
 }
 
-export type PassportBackground = 'overview' | 'photos' | 'creations'
+/** The passport tab's background under its avatar, or `purchase`: the in-world purchase dialog's preview panel, the
+ *  Shop's dialog colour (Brand/Purple Dark) under the panel's 20% black. */
+export type PassportBackground = 'overview' | 'photos' | 'creations' | 'purchase'
 
 /** The passport's avatar: the scene draws `look` in `rect` (the passport's avatar column, which the page
  *  leaves see-through), over the part of the panel's `background` that lies there. It is a stage of its
@@ -2415,14 +2734,26 @@ export interface PassportPreviewDragRequest {
   seconds: number
 }
 
-/** Play an emote on the passport's avatar once; asked again, it plays again. */
+/** Zoom the passport's camera to `zoom` × its whole-body view (PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM; the purchase
+ *  dialog's wheel, as the Shop's TRY ON zooms). Zoomed in, the height at `anchor` (a height in the rect: 0 its top, 1 its
+ *  bottom) stays where it is, and the view stays inside the whole-body one; zoomed out, it widens about the feet, which
+ *  stay where they were. A new `id` starts at the whole body again. */
+export interface PassportPreviewZoomRequest {
+  kind: 'passportPreviewZoom'
+  id: number
+  zoom: number
+  anchor: number
+}
+
+/** Play an emote on the passport's avatar once; asked again, it plays again. `null` stops it (the purchase dialog's
+ *  STOP). */
 export interface PassportPreviewEmoteRequest {
   kind: 'passportPreviewEmote'
   id: number
-  urn: string
+  urn: string | null
 }
 
-export type PassportPreviewMessage = PassportPreviewRequest | PassportPreviewDragRequest | PassportPreviewEmoteRequest
+export type PassportPreviewMessage = PassportPreviewRequest | PassportPreviewDragRequest | PassportPreviewZoomRequest | PassportPreviewEmoteRequest
 
 /** The passport's avatar has loaded and been drawn (`ready`), or cannot be (`failed`: its load ended in an
  *  error or never ended), so the page shows the picture it has instead. */
@@ -2434,6 +2765,12 @@ export interface PassportPreviewStateMessage {
 
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
+
+/** The furthest it zooms out: a view 2.5× the whole body's, for an emote whose props reach well past the avatar. */
+export const PREVIEW_MIN_ZOOM = 0.4
+
+/** What one notch of the wheel counts for in previewScroll's `delta`. */
+export const PREVIEW_SCROLL_PER_NOTCH = 6
 
 /** RGB color, components 0..1 (matches PBAvatarBase / the deployed avatar entity). */
 export interface RGBColor {
@@ -2456,6 +2793,12 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** Present only when this reply confirms that a new outfit was saved. */
+  savedWearables?: string[]
+}
+
+export interface OutfitEquippedMessage {
+  kind: 'outfitEquipped'
 }
 
 /** A save or delete of a saved outfit was refused, so the outfits stay as they were (scene → page). */
@@ -2508,6 +2851,13 @@ export interface PreviewOutfitRequest {
 /** Put back the look from before the first outfit preview, unless an outfit was equipped since. */
 export interface RestoreOutfitPreviewRequest {
   kind: 'restoreOutfitPreview'
+}
+
+/** Whether the Backpack's Saved Outfits are on screen. While they are, the scene pictures each saved
+ *  outfit that has none, off screen (re-emits outfits per picture). */
+export interface ShowOutfitsRequest {
+  kind: 'showOutfits'
+  shown: boolean
 }
 
 /** Put a random look from the owned and base wearables on the Backpack's look, keeping the body
@@ -2603,8 +2953,9 @@ export interface CaptureInputRequest {
  *  Scroll for the HUD to drive the hovered panel. `covered`: a full-screen HUD surface (a
  *  menu page, the loading overlay) hides the world — the engine tells scenes they are hidden
  *  (EngineInfo.scene_hidden). `menu`: the open full-screen menu page, named by the engine
- *  SystemAction that toggles it ('Map', 'Backpack', ...), else null — the engine answers a
- *  scene's openExplorerUi from it and writes the page's opened/closed events. */
+ *  SystemAction that toggles it ('Map', 'Backpack', ...) or 'Shop', which has none, else null —
+ *  the engine answers a scene's openExplorerUi from it and writes the page's opened/closed
+ *  events. */
 export interface UiFocusMessage {
   kind: 'uiFocus'
   ui: boolean
@@ -2653,10 +3004,12 @@ export interface SystemActionMessage {
   pressed: boolean
 }
 
-/** The engine's full binding table (sent on request and after every set/reset). */
+/** The engine's full binding table (sent on request and after every set/reset), and its default
+ *  table (`InputMap::default()`), which Settings reads for the inputs two actions share on purpose. */
 export interface BindingsMessage {
   kind: 'bindings'
   bindings: BindingEntry[]
+  defaults: BindingEntry[]
 }
 
 /** Result of a CaptureInputRequest: the input that was pressed, tagged with the request id. */
@@ -2730,8 +3083,9 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
-  /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
+  /** The time of day for the minimap's Night/Day footer, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }
   | { kind: 'connectivityRetry'; requestId: string; error?: string }
   | BridgeUnavailableMessage
@@ -2762,6 +3116,7 @@ export type SceneToPage =
   | FriendActionFailedMessage
   | FriendActionDoneMessage
   | MutualFriendsMessage
+  | FriendCountMessage
   | FriendOnlineMessage
   | DmUserStateMessage
   | DmHistoryMessage
@@ -2791,6 +3146,7 @@ export type SceneToPage =
   | NearbyMutesMessage
   | CommunityActionFailedMessage
   | CommunityPostsMessage
+  | CommunityEventsMessage
   | CommunityPostCreatedMessage
   | CommunityPostLikedMessage
   | CommunitySaveResultMessage
@@ -2798,13 +3154,18 @@ export type SceneToPage =
   | CommunityDeletedMessage
   | TravelResultMessage
   | AvatarSaveFailedMessage
+  | AvatarSavedMessage
+  | OutfitEquippedMessage
   | RequestFailedMessage
   | CommunityDetailMessage
+  | CommunityPhotosMessage
+  | CommunityNotificationsMessage
   | CommunityInvitesMessage
   | CommunityInvitesCountMessage
   | CommunityJoinRequestMessage
   | CommunityRequestSettledMessage
   | CommunityMemberSectionMessage
+  | CommunityMembersMessage
   | InvitableCommunitiesMessage
   | CommunityInviteSentMessage
   | CommunityChannelsMessage
@@ -2830,6 +3191,7 @@ export type SceneToPage =
   | RealmInfoMessage
   | SceneInfoMessage
   | LobbyStageReadyMessage
+  | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
   | PassportPreviewStateMessage
@@ -2846,7 +3208,11 @@ export type SceneToPage =
   | WorldPasswordRequestMessage
   | WorldPasswordWithdrawnMessage
   | ItemPurchaseRequestMessage
+  | ShopRequestMessage
   | PlatformBanMessage
+  | AutoGraphicsMessage
+  | PlatformBanCheckedMessage
+  | SceneBanMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

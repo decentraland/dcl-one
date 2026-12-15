@@ -91,7 +91,7 @@ a.location:hover {
   gap: var(--dcl-space-12);
 }
 
-.copyNotice {
+.actionNotice {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   overflow-wrap: anywhere;
 }
@@ -177,6 +177,11 @@ a.location:hover {
     position: static;
     display: block;
     height: 220px;
+  }
+
+  .page .hero,
+  .page .body {
+    background: transparent;
   }
 
   .heroShade {

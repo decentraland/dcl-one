@@ -6,6 +6,7 @@ import {
   AnimatedBackground,
   Button,
   CheckboxLabel,
+  FieldError,
   GeneralClose,
   GeneralDecentralandColor,
   InputWebCreatorTools,
@@ -157,15 +158,35 @@ function FileUpload({
         Add File
       </Button>
       {problem && (
-        <p className={styles.error} role="alert">
-          {problem}
-        </p>
+        <div role="alert">
+          <FieldError>{problem}</FieldError>
+        </div>
       )}
     </div>
   );
 }
 
 export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
+  const [params] = useSearchParams();
+  const reportedParam = params.get("reported_address") ?? "";
+  const target = isEthAddress(reportedParam) ? reportedParam.trim().toLowerCase() : reportedParam;
+  const attemptedRestore = useRef(false);
+
+  // Only a page entry can resume sign-in. Switching targets must not consume a saved draft.
+  function takeInitialDraft(returnTo: string) {
+    if (attemptedRestore.current) return null;
+    attemptedRestore.current = true;
+    return takeSignInDraft(returnTo);
+  }
+
+  return <TargetReport key={target} trackCtx={trackCtx} reportedParam={reportedParam} takeInitialDraft={takeInitialDraft} />;
+}
+
+function TargetReport({ trackCtx, reportedParam, takeInitialDraft }: {
+  trackCtx: TrackContext;
+  reportedParam: string;
+  takeInitialDraft: typeof takeSignInDraft;
+}) {
   const navigate = useNavigate();
   const { pathname, search, hash } = useLocation();
   const returnTo = pathname + search + hash;
@@ -174,7 +195,6 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
   const submitReport = useMemo(() => buildSubmitReport(identity), [identity]);
 
   const playerParam = params.get("player_address") ?? "";
-  const reportedParam = params.get("reported_address") ?? "";
   const reportedAddressLocked = isEthAddress(reportedParam);
   const wallet = address ?? "";
 
@@ -199,15 +219,8 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
     if (confirmingSignIn) cancelSignIn.current?.focus();
   }, [confirmingSignIn]);
 
-  const lastReportedParam = useRef(reportedParam);
-  useEffect(() => {
-    if (lastReportedParam.current === reportedParam) return;
-    lastReportedParam.current = reportedParam;
-    if (reportedParam) setReportedAddress(reportedParam);
-  }, [reportedParam]);
-
   const restoreSignInDraft = useEffectEvent(() => {
-    const saved = takeSignInDraft(returnTo);
+    const saved = takeInitialDraft(returnTo);
     if (!saved) return;
     setReportedAddress(reportedAddressLocked ? reportedParam : saved.reportedAddress);
     setReason(saved.reason);
@@ -291,6 +304,9 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
   }, [submitAttempts]);
 
   const busy = useRef(false);
+  useEffect(() => () => {
+    busy.current = false;
+  }, []);
   const submit = async () => {
     if (busy.current) return;
     setSubmitAttempts((attempts) => attempts + 1);
@@ -310,7 +326,7 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
         draft,
       });
       track("report_completed", { reason, report_id: result.reportId, evidence_count: evidence.length }, trackCtx);
-      navigate("/report/success", { state: { submitted: true } });
+      if (busy.current) navigate("/report/success", { state: { submitted: true } });
     } catch (err) {
       track("report_failed", { reason: err instanceof ReportSubmitError ? err.step : "request" }, trackCtx);
       setFailure(err instanceof ReportSubmitError && SHOWN_STEPS.includes(err.step) ? err.message : SUBMIT_FAILED);
@@ -439,11 +455,7 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
                 }}
               />
               {reattachEvidence && <p className={`${textClasses.bodySm} ${styles.evidenceHelp}`}>Add your evidence files again after signing in.</p>}
-              {shown(errors.evidence) && (
-                <p id="report-field-5-error" className={styles.error}>
-                  {shown(errors.evidence)}
-                </p>
-              )}
+              <FieldError id="report-field-5-error">{shown(errors.evidence)}</FieldError>
             </div>
 
             <div className={styles.inputGroup}>
@@ -468,11 +480,7 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
                 aria-invalid={!!shown(errors.confirm)}
                 aria-describedby={shown(errors.confirm) ? "report-confirm-error" : undefined}
               />
-              {shown(errors.confirm) && (
-                <p id="report-confirm-error" className={styles.error}>
-                  {errors.confirm}
-                </p>
-              )}
+              <FieldError id="report-confirm-error">{shown(errors.confirm)}</FieldError>
             </div>
 
             {failure && (

@@ -81,6 +81,12 @@ unknown fields. Whether a param is trusted is the front end's concern (`lib/laun
 not the engine's. A **web-only** switch is not a `LaunchOptions` field at all: it is a page
 param handed to a wasm export, like `?guest=`.
 
+A launch option or console command that sets a player setting holds for that run only, and the
+config file keeps the player's value: set it with `AppConfig::override_for_run` and a
+`ConfigValue` for the field, never by writing the field, and disable the setting while
+`AppConfig::is_overridden` holds for it (`AppSetting::is_disabled`). `/run_overrides` lists and
+clears them.
+
 ## A new console command
 
 `app.add_console_command::<FooCommand, _>(foo_system)` with a `bevy_console::Command` struct.
@@ -142,10 +148,14 @@ the defs; a material extension's defs do not reach a separate material.
 ## A pipeline-compile test for a shader
 
 Every shader change gets a test that compiles every pipeline variant off-screen, `#[ignore]`d
-because CI has no GPU. The `pipeline_test` crate holds the setup these tests share:
+because it needs a GPU. The Linux test job of `bevy-explorer-ci.yml` runs them on Mesa's Vulkan
+driver, one step per crate that checks each test's `ok` line; add a new test to its crate's step.
+The `pipeline_test` crate holds the setup these tests share:
 
-1. `headless_app()`: a `DefaultPlugins` app with `WinitPlugin`, `LogPlugin` and
-   `PipelinedRenderingPlugin` disabled, no primary window and the embedded assets.
+1. `headless_app()`: a `DefaultPlugins` app with `WinitPlugin`, `LogPlugin`,
+   `GilrsPlugin` and `PipelinedRenderingPlugin` disabled, no primary window and
+   the embedded assets. The graphics-only harness skips gamepad discovery so
+   GPU tests can run without access to the host's input devices.
    `web_limited_app()` is the same held to WebGPU's default limits, with meshes batched on the
    CPU as on the web, so a material that binds more than the web allows fails natively too.
 2. A camera rendering to `render_target(&mut app)`, with `DepthPrepass` and `NormalPrepass`,

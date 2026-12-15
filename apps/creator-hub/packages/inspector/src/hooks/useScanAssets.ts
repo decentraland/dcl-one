@@ -63,7 +63,11 @@ async function getDclIgnorePatterns(
 
 export interface UseCleanAssetsResult {
   assets: AssetFile[];
+  /** The last scan read all of the scene's code. */
+  codeScanned: boolean;
   isScanning: boolean;
+  /** The last scan could not read the scene's files, so `assets` says nothing about them. */
+  scanFailed: boolean;
   scanAssets: () => Promise<AssetFile[]>;
 }
 
@@ -79,6 +83,8 @@ export function useScanAssets(ignoredPatterns: string[] = []): UseCleanAssetsRes
   const sdk = useSdk();
   const [isScanning, setIsScanning] = useState(false);
   const [assets, setAssets] = useState<AssetFile[]>([]);
+  const [codeScanned, setCodeScanned] = useState(false);
+  const [scanFailed, setScanFailed] = useState(false);
 
   const scanAssets = useCallback(async () => {
     if (!sdk) return [];
@@ -87,6 +93,8 @@ export function useScanAssets(ignoredPatterns: string[] = []): UseCleanAssetsRes
     if (!dataLayer) return [];
 
     let assets: AssetFile[] = [];
+    let codeScanned = false;
+    let failed = false;
     try {
       setIsScanning(true);
 
@@ -100,12 +108,15 @@ export function useScanAssets(ignoredPatterns: string[] = []): UseCleanAssetsRes
       });
 
       if (files.length > 0) {
-        assets = await scanForUnusedAssets(sdk, files, dataLayer);
+        ({ assets, codeScanned } = await scanForUnusedAssets(sdk, files, dataLayer));
       }
     } catch (err) {
       console.error('Error scanning assets:', err);
+      failed = true;
     } finally {
       setAssets(assets);
+      setCodeScanned(codeScanned);
+      setScanFailed(failed);
       setIsScanning(false);
     }
     return assets;
@@ -113,7 +124,9 @@ export function useScanAssets(ignoredPatterns: string[] = []): UseCleanAssetsRes
 
   return {
     assets,
+    codeScanned,
     isScanning,
+    scanFailed,
     scanAssets,
   };
 }

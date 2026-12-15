@@ -97,20 +97,25 @@ impl Credits {
             &["consumed"]
         };
         let statuses: Vec<String> = statuses.iter().map(|s| s.to_string()).collect();
+        let mut tx = self.read_snapshot().await?;
         let total: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM credits.authorization_lines l JOIN credits.authorizations a ON a.id = l.authorization_id \
              WHERE a.address = $1 AND a.status = ANY($2)",
         )
         .bind(address)
         .bind(&statuses)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         let rows = sqlx::query(
             "SELECT a.id, a.status, a.created_at, a.submitted_tx_hash, l.position, l.charged_cents, l.trade_id, l.contract_address, l.item_id, l.registered_name, \
                     (SELECT SUM(s.value_wei)::text FROM credits.usage_settlements s WHERE s.authorization_id = a.id) AS settled_wei, \
                     (SELECT u.tx_hash FROM credits.usage_settlements s JOIN credits.usages u \
                         ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
-                     WHERE s.authorization_id = a.id ORDER BY s.block_number, s.log_index LIMIT 1) AS tx_hash \
+                     WHERE s.authorization_id = a.id ORDER BY s.block_number, s.log_index LIMIT 1) AS tx_hash, \
+                    (SELECT s.kind = 'name_route_other_credit' FROM credits.usage_settlements s \
+                     WHERE s.authorization_id = a.id ORDER BY s.block_number, s.log_index LIMIT 1) AS route_spend, \
+                    (SELECT s.route_name FROM credits.usage_settlements s \
+                     WHERE s.authorization_id = a.id ORDER BY s.block_number, s.log_index LIMIT 1) AS route_name \
              FROM credits.authorization_lines l JOIN credits.authorizations a ON a.id = l.authorization_id \
              WHERE a.address = $1 AND a.status = ANY($2) \
              ORDER BY a.created_at DESC, a.id, l.position \
@@ -120,8 +125,9 @@ impl Credits {
         .bind(&statuses)
         .bind(limit)
         .bind(offset)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let purchases = rows
             .into_iter()
             .map(|r| {
@@ -129,12 +135,24 @@ impl Credits {
                 let position: i32 = r.get("position");
                 let charged: i64 = r.get("charged_cents");
                 let status: String = r.get("status");
+                // First spent through a NAME route issued for another
+                // credit (`settlement::NAME_ROUTE_OTHER_CREDIT`): the line's
+                // item was never bought, so it reads as what the credit paid,
+                // a NAME registration, named when this node issued the route.
+                let route_spend = r.get::<Option<bool>, _>("route_spend") == Some(true);
+                let item = |column: &str| -> Option<String> {
+                    if route_spend { None } else { r.get(column) }
+                };
                 PurchaseOut {
                     id: format!("{salt}:{position}"),
-                    trade_id: r.get("trade_id"),
-                    contract_address: r.get("contract_address"),
-                    item_id: r.get("item_id"),
-                    registered_name: r.get("registered_name"),
+                    trade_id: item("trade_id"),
+                    contract_address: item("contract_address"),
+                    item_id: item("item_id"),
+                    registered_name: if route_spend {
+                        r.get("route_name")
+                    } else {
+                        r.get("registered_name")
+                    },
                     usd_cents: charged,
                     credits: UsdCents::new(charged).credits_ceil(),
                     status: intent_status(&status),
@@ -159,11 +177,12 @@ impl Credits {
         gifts_limit: i64,
         gifts_offset: i64,
     ) -> Result<CreditOrdersOut, ApiError> {
+        let mut tx = self.read_snapshot().await?;
         let total: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM credits.purchases WHERE address = $1 AND method = 'card'",
         )
         .bind(address)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         let rows = sqlx::query(
             "SELECT id, order_id, stripe_payment_intent, sku, floor(credits)::bigint AS credits, amount_cents, refunded_cents, status, created_at \
@@ -172,8 +191,9 @@ impl Credits {
         .bind(address)
         .bind(limit)
         .bind(offset)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let orders = rows
             .into_iter()
             .map(|r| {

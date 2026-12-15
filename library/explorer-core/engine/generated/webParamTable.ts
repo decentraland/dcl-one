@@ -75,12 +75,6 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD meshes); absent = `https://abgen-cdn.<base>`"
   },
   {
-    "name": "storage",
-    "kind": "string",
-    "delivery": "resolved",
-    "doc": "World storage; absent = `https://storage.<base>`. https only: an http instance is never signed for (the delegation claim must not go out in cleartext)"
-  },
-  {
     "name": "ethereumRpc",
     "kind": "string",
     "delivery": "resolved",
@@ -115,6 +109,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "resolved",
     "doc": "Map tile api, used by the HUD; absent = `https://api.<base>`"
+  },
+  {
+    "name": "satelliteMaps",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Genesis City satellite map; absent = `https://satellite-maps.<base>`"
   },
   {
     "name": "cameraReel",
@@ -207,10 +207,22 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Log the frame rate to the console"
   },
   {
+    "name": "computeThreads",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count. The server a web page runs has no compute workers and ignores it"
+  },
+  {
     "name": "portables",
     "kind": "string",
     "delivery": "launch",
-    "doc": "`;`-separated portable/startup scene sources; absent = `movecontroller.dcl.eth` (DEFAULT_PORTABLES)"
+    "doc": "`;`-separated portable/startup scene sources; absent = the movement scene the host ships (`bundledPortables`: the web pages and the desktop client), else `movecontroller.dcl.eth` (DEFAULT_PORTABLES: the headless binaries, the npm engine, a build without the export)"
+  },
+  {
+    "name": "bundledPortables",
+    "kind": "string",
+    "delivery": "host",
+    "doc": "The movement scene the build ships, run when `portables` is absent. The web pages pass it; the desktop client finds the export in `assets/movement-scene` itself, and this flag replaces what it finds. The headless binaries look for none"
   },
   {
     "name": "contentServer",
@@ -229,12 +241,6 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "number",
     "delivery": "launch",
     "doc": "Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited"
-  },
-  {
-    "name": "computeThreads",
-    "kind": "number",
-    "delivery": "launch",
-    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count"
   },
   {
     "name": "autopilot",
@@ -267,6 +273,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Load no realm scenes and join no realm comms (Pulse still connects) until the first successful realm change request. For a lobby shown before entering the world. Set by the host page"
   },
   {
+    "name": "bounds",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Keep the player on these parcels (a LAND or an estate): invisible walls stand just outside the edges of the set, a landing anywhere else moves to its first parcel, any realm change is refused, and so are a teleport and a scene's move or walk off the set. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it only holds the player back. Absent = no walls"
+  },
+  {
     "name": "sessionId",
     "kind": "string",
     "delivery": "host",
@@ -277,6 +289,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "host",
     "doc": "The landing page's Segment anonymous id, stamped on every analytics event so the warehouse joins this session to the web visit it came from"
+  },
+  {
+    "name": "referrer",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Inviter wallet (`0x` + 40 hex digits; anything else is ignored) from the launcher or web URL"
   },
   {
     "name": "ff",

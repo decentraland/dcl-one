@@ -1,7 +1,7 @@
 // Design system — tokens (src/styles/tokens.css) + base primitives.
 // Rebuilt in TS + CSS Modules, design referencing eordano/dcl-react-ui.
 
-export { ArmedButton, ARM_MS } from './ArmedButton'
+export { ArmedButton, ARM_MS, useArmed } from './ArmedButton'
 export { IconButton } from './IconButton'
 export { ControlButton } from './ControlButton'
 export { ColorPicker } from './ColorPicker'
@@ -13,6 +13,7 @@ export { Icon, type IconName } from './icons'
 
 // Ported from eordano/dcl-react-ui (reimplemented in TS + CSS Modules + our tokens).
 export { Modal, ModalTitle, ModalActions, ModalShell } from './Modal'
+export { ConfirmationDialog, type ConfirmationDialogProps, type ConfirmationUser } from './ConfirmationDialog'
 export { SearchField } from './SearchField'
 export { TextInput, type TextInputProps } from './TextInput'
 export { TextArea, type TextAreaProps } from './TextArea'
@@ -21,9 +22,9 @@ export { Submenu, type SubmenuProps } from './Submenu'
 export { KebabMenu } from './KebabMenu'
 export { Dropdown, type DropdownProps } from './Dropdown'
 export { Tabs, type TabItem, type TabsProps } from './Tabs'
-export { PopupHost, openPopup, closeTopPopup, hasOpenPopup, subscribePopups, topPopupOrder, showDialog, showConfirm, resetPopups, type DialogAction, type DialogOptions, type ConfirmOptions, type PopupOptions } from './popups'
+export { PopupHost, openPopup, closeTopPopup, hasOpenPopup, subscribePopups, topPopupOrder, showDialog, showConfirm, showConfirmation, resetPopups, type DialogAction, type DialogOptions, type ConfirmOptions, type ConfirmationOptions, type PopupOptions } from './popups'
 export * from './Glyphs'
-export { rarityOf, rarityPanel, rarityTile } from './rarityArt'
+export { preloadRarityPanels, rarityOf, rarityPanel, rarityTile } from './rarityArt'
 export { Chip } from './Chip'
 export { Pager } from './Pager'
 export { OptionMenu, type OptionSection } from './OptionMenu'

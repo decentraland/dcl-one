@@ -1,10 +1,11 @@
 import { useEffect, useId, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
+import Button from '/@/atoms/Button';
+import IconButton from '/@/atoms/IconButton';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
 import { Tooltip } from '@dcl/one-ui';
-import { ChevronRightIcon, DeleteOutlineIcon } from '@ui/atoms/icons-material';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
+import { ChevronRightIcon, DeleteOutlineIcon } from '/@/atoms/icons-material';
 
 import { hasSharingConsent } from '/shared/types/ai-sharing';
 
@@ -230,7 +231,10 @@ export function AiSharingSection() {
                     <p className={`${styles.line} ${styles.gray}`}>
                       {when(turn.startedAt)} · {turn.prompt.text}
                     </p>
-                    <Tooltip label={label('viewer_delete')}>
+                    <Tooltip
+                      {...LIGHT_REGULAR_TOOLTIP}
+                      label={label('viewer_delete')}
+                    >
                       <span>
                         <IconButton
                           size="small"

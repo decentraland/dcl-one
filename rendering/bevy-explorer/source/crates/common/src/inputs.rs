@@ -74,9 +74,10 @@ impl From<SystemAction> for Action {
     }
 }
 
-/// The HUD's full-screen menu pages. Named after the SystemAction that toggles each, so the
-/// HUD's uiFocus report (`menu`) is that action's name; `action()` is the edge to synthesize to
-/// open the page from the engine side (OpenExplorerUi).
+/// The HUD's full-screen menu pages, as its uiFocus report (`menu`) names them. A page a
+/// SystemAction toggles is named after that action; `action()` is the edge to synthesize to
+/// open it from the engine side (OpenExplorerUi). The Shop has no such action: the engine asks
+/// for it on the shop request stream.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Hash, Debug)]
 pub enum HudPanel {
     Settings,
@@ -86,18 +87,20 @@ pub enum HudPanel {
     Communities,
     Places,
     Events,
+    Shop,
 }
 
 impl HudPanel {
-    pub fn action(self) -> SystemAction {
+    pub fn action(self) -> Option<SystemAction> {
         match self {
-            Self::Settings => SystemAction::Settings,
-            Self::Map => SystemAction::Map,
-            Self::Backpack => SystemAction::Backpack,
-            Self::Gallery => SystemAction::Gallery,
-            Self::Communities => SystemAction::Communities,
-            Self::Places => SystemAction::Places,
-            Self::Events => SystemAction::Events,
+            Self::Settings => Some(SystemAction::Settings),
+            Self::Map => Some(SystemAction::Map),
+            Self::Backpack => Some(SystemAction::Backpack),
+            Self::Gallery => Some(SystemAction::Gallery),
+            Self::Communities => Some(SystemAction::Communities),
+            Self::Places => Some(SystemAction::Places),
+            Self::Events => Some(SystemAction::Events),
+            Self::Shop => None,
         }
     }
 }
@@ -484,7 +487,7 @@ impl Default for InputMap {
                     Action::System(SystemAction::HideNames),
                     vec![InputIdentifier::Key(KeyCode::KeyN)],
                 ),
-                // unbound by default: KeyT/KeyG are used for Microphone/Gallery
+                // unbound by default: KeyT, RollLeft's old default, is the Microphone's
                 (Action::System(SystemAction::RollLeft), vec![]),
                 (Action::System(SystemAction::RollRight), vec![]),
                 (
@@ -598,45 +601,78 @@ impl Default for InputMap {
                         InputDirection::Right,
                     )],
                 ),
+                // the digits 1 to 4 are shared with IaAction3 to IaAction6: a quick emote plays
+                // only while the emotes wheel is open, and scenes get neither the press nor the
+                // release of a key pressed while it is (`InputManager::scene_edges`)
                 (
                     Action::System(SystemAction::QuickEmote0),
-                    vec![InputIdentifier::Key(KeyCode::Numpad0)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad0),
+                        InputIdentifier::Key(KeyCode::Digit0),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote1),
-                    vec![InputIdentifier::Key(KeyCode::Numpad1)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad1),
+                        InputIdentifier::Key(KeyCode::Digit1),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote2),
-                    vec![InputIdentifier::Key(KeyCode::Numpad2)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad2),
+                        InputIdentifier::Key(KeyCode::Digit2),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote3),
-                    vec![InputIdentifier::Key(KeyCode::Numpad3)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad3),
+                        InputIdentifier::Key(KeyCode::Digit3),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote4),
-                    vec![InputIdentifier::Key(KeyCode::Numpad4)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad4),
+                        InputIdentifier::Key(KeyCode::Digit4),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote5),
-                    vec![InputIdentifier::Key(KeyCode::Numpad5)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad5),
+                        InputIdentifier::Key(KeyCode::Digit5),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote6),
-                    vec![InputIdentifier::Key(KeyCode::Numpad6)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad6),
+                        InputIdentifier::Key(KeyCode::Digit6),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote7),
-                    vec![InputIdentifier::Key(KeyCode::Numpad7)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad7),
+                        InputIdentifier::Key(KeyCode::Digit7),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote8),
-                    vec![InputIdentifier::Key(KeyCode::Numpad8)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad8),
+                        InputIdentifier::Key(KeyCode::Digit8),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::QuickEmote9),
-                    vec![InputIdentifier::Key(KeyCode::Numpad9)],
+                    vec![
+                        InputIdentifier::Key(KeyCode::Numpad9),
+                        InputIdentifier::Key(KeyCode::Digit9),
+                    ],
                 ),
                 (
                     Action::System(SystemAction::Places),
@@ -656,7 +692,7 @@ impl Default for InputMap {
                 ),
                 (
                     Action::System(SystemAction::Gallery),
-                    vec![InputIdentifier::Key(KeyCode::KeyG)],
+                    vec![InputIdentifier::Key(KeyCode::KeyK)],
                 ),
                 (
                     Action::System(SystemAction::Settings),

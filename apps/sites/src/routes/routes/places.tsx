@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ComponentProps } from "react";
 import { dehydrate, HydrationBoundary, QueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, useRouteLoaderData } from "react-router";
 
@@ -12,6 +12,7 @@ import {
   PlaceGrid,
   PlacesMessage,
   PlacesPage,
+  Toast,
   type PlaceCardData,
   type PlaceCardLabels,
 } from "@dcl/one-ui";
@@ -25,12 +26,16 @@ import type { StoryId } from "@/core/lib/telemetry/story-id";
 import { track } from "@/core/lib/telemetry/track";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
 import { useAuth } from "@/data/lib/auth/context";
+import { withDeadline } from "@/data/lib/request-deadline";
+import { readJumpTarget } from "@/data/lib/catalyst/jump/jump";
+import { loadJumpPlace } from "@/data/lib/catalyst/jump/place-lookup";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import {
   browsePlacesQuery,
   CATEGORY_OPTIONS,
   effectiveSearch,
   liveFeedQuery,
+  LIVE_NOW_LIMIT,
   liveMinUsersFrom,
   parseCategory,
   parseSection,
@@ -42,15 +47,18 @@ import { dappsFlagsAnswer, isUnread } from "@/data/lib/feature-flags.server";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { detectPlatform, type DetectedPlatform } from "@/features/download/options";
 import { modalPlace, placeCard, placeJumpIn, type CreatorProfiles } from "@/features/places/cards";
+import { usePlaceDetailViewer } from "@/features/places/usePlaceViewer";
+import { PlaceCardActions, type ActionNotice } from "@/features/places/PlaceCardActions";
 import { PLACES_PAGE_VIEW } from "@/features/places/page-view";
-import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators } from "@/features/places/hooks";
+import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators, usePlacesHydrated } from "@/features/places/hooks";
 
-import { PLACES_SECTION, destinationMeta, sectionCard } from "../lib/destination-meta";
+import { PLACES_SECTION, destinationMeta, parcelCard, sectionCard, worldCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/places";
 
 const STORY: StoryId = "misc/browse-places";
 const SEARCH_DEBOUNCE_MS = 300;
+const MAX_SEARCH_SUGGESTIONS = 5;
 /** Placeholder cards while a section loads: one row on the widest grid. */
 const SKELETONS = 4;
 
@@ -75,6 +83,7 @@ const BAND_LABELS: ExploreBandLabels = {
   sectionsGroup: "Places sections",
   search: "Search places",
   searchPlaceholder: "Search places",
+  clearSearch: "Clear search",
   category: "Category",
   filters: "Filters",
   closeFilters: "Close",
@@ -83,10 +92,7 @@ const BAND_LABELS: ExploreBandLabels = {
 const MODAL_LABELS = {
   close: "Close",
   jumpIn: "Jump in",
-  copyLink: "Copy link",
   copied: "Copied!",
-  by: "By",
-  whatToExpect: "What to expect",
 };
 const COPY = {
   live: "Live Now",
@@ -103,8 +109,9 @@ const COPY = {
   loadMore: "Load more places",
 };
 
-export function meta({ matches }: Route.MetaArgs) {
-  return destinationMeta(sectionCard(PLACES_SECTION), { url: absoluteUrl(publicBase(matches), "/places") });
+export function meta({ loaderData, matches }: Route.MetaArgs) {
+  const share = loaderData && "share" in loaderData && !loaderData.unavailable ? loaderData.share : null;
+  return destinationMeta(share?.card ?? sectionCard(PLACES_SECTION), { url: absoluteUrl(publicBase(matches), share?.path ?? "/places") });
 }
 
 export const handle = { agentMarkdown: "placesIndex" } satisfies AgentMarkdownHandle;
@@ -122,6 +129,31 @@ function readView(params: URLSearchParams): View {
 /** Search collapses Live Now; a category or a member section leaves it in place (source, 2026-10-13). */
 function showsLive(view: View): boolean {
   return view.section !== "all" || !view.search;
+}
+
+async function selectedPlace(request: Request) {
+  const input = new URL(request.url).searchParams;
+  const positions = input.getAll("position");
+  const worlds = input.getAll("world");
+  if (positions.length + worlds.length !== 1) return null;
+  const value = (positions[0] ?? worlds[0])?.trim();
+  if (!value) return null;
+  const key = worlds.length ? "world" : "position";
+  const target = readJumpTarget(new URLSearchParams({ [key]: value }));
+  if (!target.validPosition || !target.validRealm || (key === "world" && !target.realm)) return null;
+  if (target.realm && (target.realm.length > 255 || target.realm.split(".").some((label) => !label))) return null;
+  try {
+    // A share preview must not hold up a healthy catalogue during an outage.
+    const row = await withDeadline((signal) => loadJumpPlace(target, { signal }), 1000, request.signal);
+    if (!row) return null;
+    const position = target.coordinates.join(",");
+    const card = target.realm ? worldCard(target.realm, row) : parcelCard(position, row);
+    return { card, path: "/places?" + new URLSearchParams({ [key]: target.realm ?? position }) };
+  } catch (error) {
+    if (request.signal.aborted) throw error;
+    console.warn("Places share lookup failed");
+    return null;
+  }
 }
 
 /**
@@ -142,6 +174,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     () => null,
   );
   const reads = Promise.all([
+    selectedPlace(request),
     view.section === "all"
       ? client.fetchInfiniteQuery(browsePlacesQuery(view)).catch(() => {
           // A visitor who left aborted the read: that is not an outage.
@@ -154,15 +187,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const cancel = () => void client.cancelQueries();
   if (request.signal.aborted) cancel();
   else request.signal.addEventListener("abort", cancel, { once: true });
+  let share: Awaited<ReturnType<typeof selectedPlace>>;
   try {
-    await reads;
+    [share] = await reads;
   } finally {
     request.signal.removeEventListener("abort", cancel);
   }
   const dehydratedState = dehydrate(client);
   client.clear();
   return wrap(
-    { sid, platform: detectPlatform(request.headers.get("user-agent")), dehydratedState, unavailable, liveMinUsers: await minUsers },
+    { sid, share, platform: detectPlatform(request.headers.get("user-agent")), dehydratedState, unavailable, liveMinUsers: await minUsers },
     { status: unavailable ? 503 : 200 },
   );
 }
@@ -200,7 +234,6 @@ export function resetPlacesFlagsRead(): void {
   flagsRead = null;
 }
 
-const subscribeHydration = () => () => {};
 
 export default function Places({ loaderData }: Route.ComponentProps) {
   const server = loaderData && "dehydratedState" in loaderData ? loaderData : undefined;
@@ -223,16 +256,18 @@ export default function Places({ loaderData }: Route.ComponentProps) {
 
 type ExplorerProps = { loaderSid?: string; loaderPlatform?: DetectedPlatform; unavailable: boolean; liveMinUsers: number };
 
+function CardDetail(props: Pick<ComponentProps<typeof JumpInModal>, "place" | "onClose" | "onJumpIn">) {
+  const { identity, isConnected } = useAuth();
+  const viewer = usePlaceDetailViewer(isConnected ? identity : null, props.place.id);
+  return <JumpInModal {...props} labels={MODAL_LABELS} viewerActions={viewer} />;
+}
+
 function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }: ExplorerProps) {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const view = readView(params);
   const rawSearch = params.get("search") ?? "";
-  const hydrated = useSyncExternalStore(
-    subscribeHydration,
-    () => true,
-    () => false,
-  );
+  const hydrated = usePlacesHydrated();
   const [platform] = useState<DetectedPlatform>(
     () => loaderPlatform ?? (typeof navigator === "undefined" ? { kind: "unknown" } : detectPlatform(navigator.userAgent)),
   );
@@ -241,6 +276,14 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   const auth = useAuth();
   const identity = auth.isConnected ? auth.identity : null;
+  const [notice, setNotice] = useState<(ActionNotice & { id: number }) | null>(null);
+  const nextNotice = useRef(0);
+  function showNotice(message: ActionNotice) {
+    setNotice({ ...message, id: ++nextNotice.current });
+  }
+  const renderActions = (card: PlaceCardData, reached: boolean, knownFavorite = false) => (
+    <PlaceCardActions key={identity?.signer.toLowerCase() ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={knownFavorite} onNotice={showNotice} />
+  );
 
   // A document the server answered 503 shows the error at once for the view it was asked for; Retry, not
   // hydration, reads that feed again, and any other category or search reads normally.
@@ -255,6 +298,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
+  const liveLoading = showsLive(view) && live.isPending;
   // Under a category the grid is the complete filtered result, so Live Now takes nothing out of it.
   const exploreRows = useMemo(() => {
     if (view.category !== "all") return browse.rows;
@@ -293,6 +337,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   // Search types into the field at once and reaches the URL (and the feed) once typing pauses.
   const [searchInput, setSearchInput] = useState(rawSearch);
+  const searchResultsReady = view.search && view.search === effectiveSearch(searchInput) && !held;
+
   const lastPushed = useRef(rawSearch);
   useEffect(() => {
     // Back and forward bring another search: the field follows the URL.
@@ -351,7 +397,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     const place = places.get(card.id);
     const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
-    else void navigate(card.href);
+    else void navigate(card.href, { state: { fromPlaces: true } });
   };
   // On desktop, as source: an empty Explore card opens JUMP IN in place and a busy one the place page;
   // Favourites and My places always open JUMP IN (source reads their rows as empty); Live Now cards always
@@ -375,17 +421,19 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   }
 
   return (
-    <SitesLayout active="explore">
+    <SitesLayout active="explore" shadeOnScroll>
       <PlacesPage
         title="Places"
         status={status}
         live={
-          liveCards.length ? (
+          liveLoading || liveCards.length ? (
             <LiveNow
               title={COPY.live}
               cards={liveCards}
+              skeletons={liveLoading ? LIVE_NOW_LIMIT : 0}
               cardLabels={CARD_LABELS}
               labels={{ previous: "Previous live places", next: "More live places", goTo: (n, title) => `Show ${title} (${n})` }}
+              renderActions={renderActions}
               onOpen={onOpenLive}
               onJumpIn={onJumpIn}
             />
@@ -399,6 +447,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
             switched.current = true;
             setParam("tab", section === "all" ? null : section);
           }}
+          suggestions={{ places: searchResultsReady ? sectionCards.slice(0, MAX_SEARCH_SUGGESTIONS) : [], onOpen: onOpenLive }}
           search={searchInput}
           onSearch={setSearchInput}
           category={view.category}
@@ -410,10 +459,15 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
           {view.section === "all" ? exploreResults() : memberResults()}
         </ExploreBand>
       </PlacesPage>
+      <Toast role="status" aria-label="Place action confirmation" variant="confirmation" messageKey={notice?.id} onClose={() => setNotice(null)}>
+        {notice && !notice.error && <span key={notice.id}>{notice.message}</span>}
+      </Toast>
+      <Toast role="alert" aria-label="Place action error" variant="error" messageKey={notice?.id} onClose={() => setNotice(null)}>
+        {notice?.error && <span key={notice.id}>{notice.message}</span>}
+      </Toast>
       {modal ? (
-        <JumpInModal
+        <CardDetail
           place={modalPlace(modal.place, modal.card, window.location.origin)}
-          labels={MODAL_LABELS}
           onClose={() => setModal(null)}
           onJumpIn={(event) => jumpIn(modal.place, event)}
         />
@@ -433,7 +487,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (!browse.rows.length && !browse.hasNextPage) return <PlacesMessage message={COPY.empty} />;
     return (
       <>
-        <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={BAND_LABELS.sections.all} onOpen={onOpen} onJumpIn={onJumpIn} />
+        <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={BAND_LABELS.sections.all} renderActions={renderActions} onOpen={onOpen} onJumpIn={onJumpIn} />
         {browse.isFetchNextPageError ? (
           <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void browse.fetchNextPage() }} />
         ) : (
@@ -466,6 +520,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     }
     if (member.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={label} />;
     if (!sectionCards.length) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
-    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
+    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
   }
 }

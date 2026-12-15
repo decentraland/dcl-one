@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import { Menu, MenuItem } from '@ui/atoms/Menu';
+import Button from '/@/atoms/Button';
+import { Menu, MenuItem } from '/@/atoms/Menu';
 import { Tooltip } from '@dcl/one-ui';
-import { AddIcon, FileDownloadOutlinedIcon } from '@ui/atoms/icons-material';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
+import { AddIcon, FileDownloadOutlinedIcon } from '/@/atoms/icons-material';
 
 import arrowDown from '/assets/images/arrow-down.svg';
 import { useMatchMedia } from '/@/hooks/useMatchMedia';
@@ -56,9 +57,9 @@ export function CreateButton() {
         ref={anchorRef}
       >
         <Tooltip
+          {...LIGHT_REGULAR_TOOLTIP}
           label={t('navbar.create.label')}
           side="bottom"
-          tipClassName="AccountTooltip"
           portal
           disabled={!iconOnly}
         >

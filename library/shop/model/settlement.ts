@@ -4,10 +4,12 @@
 
 import type { EvmAddress } from "./address";
 import { assetKey, type AssetId, type AssetKind, type ContractRef, type NameLabel } from "./asset";
-import type { ChainId } from "./chain";
+import { nativeGasRequired, type ChainId } from "./chain";
+import type { PaymentMethod, Quote, Reason, WalletGuidance } from "./payment";
+
+export type { MissingFact, PaymentMethod, Quote, Reason, WalletGuidance } from "./payment";
 import type { ManaWei, UsdCents } from "./money";
 
-export type PaymentMethod = "credits" | "mana";
 /** In the order `PaymentMethod` sorts in Rust: credits before MANA. */
 export const PAYMENT_METHODS: readonly PaymentMethod[] = ["credits", "mana"];
 
@@ -41,33 +43,35 @@ export function hasWallet(session: Session): boolean {
   return session.kind === "web3";
 }
 
+/**
+ * `Session::pays_mana_on`: whether this session may pay MANA settling on `chainId`. A web3 wallet anywhere; a web2
+ * (managed) account only where the payment is relayed (Polygon, no native gas), since its in-app signer signs EIP-712 data
+ * and holds no gas. For a MANA-only line the route must also be one the relay takes (`present`'s `relayed`). The rule's
+ * half: whether a buyer is OFFERED it is `offersMana`.
+ */
+export function paysManaOn(session: Session, chainId: ChainId): boolean {
+  if (session.kind === "web3") return true;
+  return session.kind === "web2" && !nativeGasRequired(chainId);
+}
+
+/**
+ * Whether this buyer is shown MANA (the MANA equivalent, a MANA payment, Credits and MANA together): a web3 wallet, or
+ * a web2 account that holds MANA (`manaBalance`, on the chain it would pay on, above zero). A web2 account without MANA,
+ * or whose balance isn't known yet, sees Credits only, as before.
+ */
+export function offersMana(session: Session, manaBalance: bigint | null | undefined): boolean {
+  if (session.kind === "web3") return true;
+  return session.kind === "web2" && manaBalance != null && manaBalance > 0n;
+}
+
 export function sessionAccount(session: Session): EvmAddress | null {
   if (session.kind === "web2") return session.account;
   if (session.kind === "web3") return session.wallet;
   return null;
 }
 
-export type Reason =
-  | "creditsFirst"
-  | "manaSecond"
-  | "signInForCredits"
-  | "secondarySale"
-  | "landOrRental"
-  | "notDecentralandItem"
-  | "bundle"
-  | "creditsChainUnsupported"
-  | "unsupportedCombination";
-
 /** The reasons that present credits; a MANA-only line never carries one. */
 export const CREDIT_REASONS: readonly Reason[] = ["creditsFirst", "manaSecond", "signInForCredits"];
-
-/** For a session without a web3 wallet on a MANA-only purchase. It never suggests credits. */
-export type WalletGuidance = {
-  chainId: ChainId;
-  nativeGasRequired: boolean;
-  /** The signed-in account whose wallet to set up; null when signed out. */
-  account: EvmAddress | null;
-};
 
 /** `policy::Eligibility`: which methods a line offers, in presentation order. */
 export type Eligibility = {
@@ -76,11 +80,6 @@ export type Eligibility = {
   reasons: Reason[];
   guidance: WalletGuidance | null;
 };
-
-export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate";
-
-/** `policy::Quote`: what one line costs in its chosen method. */
-export type Quote = { method: "credits"; quoted: UsdCents } | { method: "mana"; amount: ManaWei };
 
 /** `policy::GroupTotal`: `charged` sums each line's whole-credit charge. */
 export type GroupTotal = { method: "credits"; quoted: UsdCents; charged: UsdCents } | { method: "mana"; amount: ManaWei };

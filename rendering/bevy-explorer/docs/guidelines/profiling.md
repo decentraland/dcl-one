@@ -48,9 +48,10 @@ numbers.
   carries the windows of its sampled time summed (`snapshot.hudMainThreadCost`, `null` when none
   arrived).
 - **Hiccup threshold.** The larger of 50 ms and two target frame times: 50 ms at 60 FPS and
-  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the session override
-  (`/session_graphics fps`), else the configured one, capped at the monitor's refresh rate under
-  vsync.
+  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the configured one, or the run's
+  override (`--fps`, `/fps`, `/session_graphics fps`), capped at the monitor's refresh rate under
+  vsync. A field has one override: the debug panel's 30 FPS limit shows and ends whichever fps
+  override is in force, a launch flag's included, and ending it gives the player's target back.
 - **Frame time breakdown.** Where the previous frame's wall time went, smoothed: the main world's
   schedules (`First` through `Last`), the scene loop until its deadline, the frame limiter's sleep
   (native), the render world's CPU time from `ExtractCommands` on (extraction and the swapchain wait
@@ -161,11 +162,14 @@ to the same spans the in-app profiler reads:
 just native-tracy --realm <realm>
 ```
 
+The runtime log filter (`/log_filter`) filters Tracy and the scope profiler too: keep `bevy`
+and `webgpu_build` at their startup levels or above while profiling, or the frame marks and
+spans disappear.
+
 Tracy shows the main thread's schedules and systems, the task pool's systems, the render world's
 nodes and, on Vulkan and DX12, GPU zones per pass (`bevy_render`'s `tracy_gpu`); each frame ends
 at Bevy's frame mark after present. `trace_tracy_memory` (a Bevy feature, add it to the `tracy`
-feature list to use it) attributes allocations. For a Chrome-format trace instead, build with
-Bevy's `trace_chrome` and set `TRACE_CHROME=<file>`; open it in `chrome://tracing`.
+feature list to use it) attributes allocations.
 
 ## The benchmark's numbers
 

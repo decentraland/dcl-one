@@ -12,6 +12,9 @@ declare global {
       docsBase?: string;
       commitHash?: string;
       pulseServer?: string;
+      abgenCdn?: string;
+      nodeNetworkId?: number;
+      nodeLambdasUrl?: string;
     };
   }
 }

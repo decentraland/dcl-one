@@ -1,11 +1,10 @@
-import type { ShopClient } from "../api/shop";
-import { getUsdBalance, type UsdBalance } from "./credits";
+import type { UsdBlock } from "./credits";
 
 export const CREDITS_BALANCE_QUERY_KEY = "shop-usd-balance";
 
 const POLL_MS = 15_000;
 
-export function nextBalancePoll(balance: UsdBalance | undefined, now: number = Date.now()): number | false {
+export function nextBalancePoll(balance: UsdBlock | undefined, now: number = Date.now()): number | false {
   const held = balance?.held;
   if (!held) return false;
   const eta = held.releasesAtSeconds;
@@ -14,18 +13,9 @@ export function nextBalancePoll(balance: UsdBalance | undefined, now: number = D
   return untilDue > 0 ? Math.min(untilDue, POLL_MS) : POLL_MS;
 }
 
-type BalanceState = { state: { data: UsdBalance | undefined } };
-
 /** Both Sites and Shop observe this account key so purchases invalidate the same balance. */
-export function creditsBalanceQuery(address: string | null | undefined, client: ShopClient) {
-  return {
-    queryKey: [CREDITS_BALANCE_QUERY_KEY, address?.toLowerCase() ?? null],
-    enabled: !!address,
-    staleTime: 30_000,
-    refetchOnWindowFocus: (query: BalanceState) => !!query.state.data?.held,
-    refetchInterval: (query: BalanceState) => nextBalancePoll(query.state.data),
-    queryFn: ({ signal }: { signal: AbortSignal }) => getUsdBalance(address!, client, signal),
-  };
+export function creditsBalanceKey(address: string | null | undefined) {
+  return [CREDITS_BALANCE_QUERY_KEY, address?.toLowerCase() ?? null] as const;
 }
 
 /** Whole credits with digit grouping. */

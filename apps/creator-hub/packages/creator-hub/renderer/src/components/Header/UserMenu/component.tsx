@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react';
-import AvatarFace from '@ui/atoms/AvatarFace';
-import Button from '@ui/atoms/Button';
-import { Menu, MenuItem } from '@ui/atoms/Menu';
+import AvatarFace from '/@/atoms/AvatarFace';
+import Button from '/@/atoms/Button';
+import { Menu, MenuItem } from '/@/atoms/Menu';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 import { t } from '/@/modules/store/translation/utils';
 import type { Props } from './types';
 
@@ -23,9 +24,9 @@ export function UserMenu({ avatar, isSignedIn, onClickSignOut, onClickSignIn }: 
   return isSignedIn ? (
     <>
       <Tooltip
+        {...LIGHT_REGULAR_TOOLTIP}
         label={t('navbar.user_menu.account_tooltip')}
         side="bottom"
-        tipClassName="AccountTooltip"
         portal
         labelChild
       >
