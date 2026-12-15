@@ -247,6 +247,25 @@ async fn dispatch(
 }
 
 impl Route {
+    fn interrupted(&self, outcome: &anyhow::Result<Duration>) -> bool {
+        let Some(guard) = &self.guard else {
+            return false;
+        };
+        if guard.lost().is_cancelled() {
+            return true;
+        }
+        // A successor can claim the next generation before the keeper sees
+        // the disconnect. A failed database query alone cannot prove that.
+        let Err(error) = outcome else {
+            return false;
+        };
+        matches!(
+            error.downcast_ref::<super::FenceError>(),
+            Some(super::FenceError::Fenced { name, held, .. })
+                if name == &self.name && *held == guard.fence().generation()
+        )
+    }
+
     async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
         self.earliest_wake = None;
         if let Some(leases) = leases
@@ -303,10 +322,23 @@ impl Route {
             }
         };
         cancel.cancel();
-        // A lease loss can race the handler's own cancellation or fence check.
-        // Drain it above, then let dispatch reacquire without charging a retry
-        // or clearing the previous failure streak. Still report handler panics.
-        if result.is_ok() && self.guard.as_ref().is_some_and(|g| g.lost().is_cancelled()) {
+        // Panics always count as failures, even during a takeover.
+        if let Ok(outcome) = &result
+            && self.interrupted(outcome)
+        {
+            // A real delivery error can coincide with cancellation. Keep its
+            // details visible without changing the handler's retry history.
+            if let Err(error) = outcome {
+                tracing::warn!(route = %self.name, error = %format_args!("{error:#}"),
+                    "notification handler returned an error during lease loss");
+            }
+            measure.finish("interrupted", started.elapsed());
+            self.trace.lock().state = Some(super::JobState::Standby);
+            if let Some(guard) = self.guard.take()
+                && !guard.lost().is_cancelled()
+            {
+                guard.release().await;
+            }
             return self;
         }
         let now = Instant::now();
@@ -516,10 +548,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_fence_interrupts_the_pass_before_keepalive_detects_session_loss() {
+        use anyhow::Context;
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("fence-{}", uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        // Drive the route without a background keeper so the old owner can
+        // only learn about the takeover from the transaction's fence check.
+        let owner = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let successor = Arc::new(Leases::new(pool.clone(), settings));
+        let guard = owner.try_acquire("mail").await.unwrap().unwrap();
+        let pid = owner.backend_pid().await.unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1,3000)")
+            .bind(pid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let next = successor.try_acquire("mail").await.unwrap().unwrap();
+        assert!(!guard.lost().is_cancelled());
+
+        let jobs = Jobs::new();
+        jobs.register_delivery(
+            "mail",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let pool = pool.clone();
+                async move {
+                    let mut tx = pool.begin().await?;
+                    ctx.check_fence(&mut tx).await.context("committing mail")?;
+                    tx.commit().await?;
+                    Ok(())
+                }
+            },
+        );
+        let mut route = jobs.deliveries.lock().pending.pop().unwrap();
+        route.guard = Some(guard);
+        let db_error = crate::FenceError::Database(sqlx::Error::PoolTimedOut);
+        assert!(!route.interrupted(&Err(db_error.into())));
+        route.failures = 2;
+        route.trace.lock().last_error = Some("previous failure".into());
+        let due = route.due;
+        let ctx = JobContext {
+            cancel: jobs.root_token().child_token(),
+            trace: Arc::default(),
+            name: Arc::from(NAME),
+            lease: None,
+        };
+        let route = route.run(ctx, Some(owner.clone())).await;
+        assert!(route.guard.is_none());
+        assert!(owner.held().is_empty());
+        assert_eq!(route.failures, 2);
+        assert_eq!(route.due, due);
+        let report = &jobs.delivery_reports()[0];
+        assert_eq!(report.state, crate::JobState::Standby);
+        assert_eq!(report.passes, 0);
+        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
+        next.release().await;
+    }
+
+    #[tokio::test]
     async fn session_loss_rearms_idle_and_busy_routes_and_shutdown_releases_idle_first() {
         let Some(pool) = catalyst_db::scratch::pool(4).await else {
             return;
         };
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
         let jobs = Jobs::with_leases(
             pool.clone(),
             LeaseSettings {
@@ -583,6 +684,11 @@ mod tests {
                 .unwrap();
             assert_eq!(busy.passes, 0, "a cancelled pass did not complete");
             assert!(busy.last_error.is_none());
+            let metrics = recorder.handle().render();
+            assert!(
+                metrics.contains(r#"dcl_job_runs_total{worker="busy",outcome="interrupted"} 1"#)
+            );
+            assert!(!metrics.contains(r#"dcl_job_runs_total{worker="busy",outcome="error"}"#));
             let drain = async {
                 while leases.held().iter().any(|n| n == "idle") {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -655,7 +761,7 @@ mod tests {
         owner.start_notification_dispatcher();
         tokio::time::timeout(Duration::from_secs(5), async {
             while ws.lock().lease_error.is_some() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

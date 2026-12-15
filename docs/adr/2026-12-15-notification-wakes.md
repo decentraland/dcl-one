@@ -45,10 +45,18 @@ console lists the local dispatcher and labels its held leases as `handler`.
 Each handler has its own status, pass count, progress and last error.
 A successful pass clears the handler error. A successful lease poll clears
 a connection error even when another server owns the lease. Losing a
-session preserves the existing failure count and retry deadline. A pass
-cancelled by lease loss drains without adding a failure or resetting the count.
-The console also reports standby and ineligible handlers. Metrics keep
-their original names. Each lease acquisition applies the startup jitter.
+session preserves the existing failure count and retry deadline. The console
+also reports standby and ineligible handlers. Each lease acquisition applies
+the startup jitter.
+
+The dispatcher recognizes a lost lease when the keeper reports it or when a
+transaction finds that another owner has claimed the handler’s lease. Either
+can happen first. The dispatcher returns the handler to standby and records
+`dcl_job_runs_total` with `outcome="interrupted"`. The interrupted pass leaves
+the completed pass count and retry history unchanged. If the handler returned
+an error, a warning includes the handler name and error details. Panics still
+count as failures. A database error checking the lease, on its own, follows
+the normal failure and retry path.
 
 Keep the sender and signing configuration consistent on all replicas
 eligible for Social email and on all Credits writers. With the existing
