@@ -33,13 +33,14 @@ async function preview(backend, missingCache = false, files = null, initialise =
   let onEngineEvent = null;
   const window = {
     innerWidth: 700, innerHeight: 700,
+    get sessionStorage() { return engine.sessionStorage; },
     addEventListener(type, listener) { listeners[type] = listener; },
     postMessage(message) { messages.push(message); },
   };
   window.parent = window;
   const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
-    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance, atob,
+    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance: engine.performance ?? performance, atob,
     fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
@@ -53,6 +54,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
       setItem: (key, value) => { stored[key] = String(value); },
     },
   });
+  if (engine.random) context.Math = Object.assign(Object.create(Math), { random: engine.random });
   const source = files ? previewSource.replace('const FILES = null;', `const FILES = ${JSON.stringify(files)};`) : previewSource;
   assert.notEqual(source.includes('const FILES = null;'), Boolean(files));
   const module = new SourceTextModule(source, {
@@ -68,7 +70,8 @@ async function preview(backend, missingCache = false, files = null, initialise =
         assert.match(url, /\/dcl_avatar_preview\.js$/);
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
           this.setExport('default', initialise);
-          this.setExport('start', (canvas, baseDomain, onEvent) => {
+          this.setExport('start', (canvas, baseDomain, onEvent, flags) => {
+            engine.onFlags?.(flags);
             if (throws) throw throws;
             onEngineEvent = onEvent;
             // the engine reports `started` from its first frame, after `start()` has returned
@@ -120,6 +123,45 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const windowError = (event) => listeners.error(event);
   return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
 }
+
+test('timings stay in the preview and retain only the last mark of each kind', async () => {
+  const marks = [];
+  const engine = {
+    sessionStorage: { getItem: key => key === 'avatar-preview-timings' ? '1' : null },
+    onFlags: flags => assert.equal(flags, 'nobloom,timings'),
+    performance: {
+      clearMarks(name) {
+        const index = marks.indexOf(name);
+        if (index >= 0) marks.splice(index, 1);
+      },
+      mark: name => marks.push(name),
+    },
+  };
+  const page = await preview('webgpu', false, null, undefined, '&flags=nobloom&disableDefaultEmotes=true', null, {}, engine);
+  await page.boot();
+  for (let i = 0; i < 2; i++) {
+    await page.update({ urns: [] });
+    page.engine({ type: 'timing', name: 'sampling' });
+    page.engine({ type: 'load' });
+  }
+  assert.deepEqual(marks, ['boot', 'module', 'started', 'update', 'metadata', 'dispatch', 'sampling', 'load'].map(stage => `avatar-preview:${stage}`));
+  assert.equal(page.messages.some(message => message.type === 'timing'), false);
+});
+
+test('blocked storage keeps timings off unless the preview URL enables them', async () => {
+  for (const enabled of [false, true]) {
+    const marks = [];
+    const engine = {
+      get sessionStorage() { throw new Error('storage is disabled'); },
+      onFlags: flags => assert.equal(flags, enabled ? 'timings' : null),
+      performance: { clearMarks() {}, mark: name => marks.push(name) },
+    };
+    const page = await preview('webgl2', false, null, undefined, enabled ? '&flags=timings' : '', null, {}, engine);
+    await page.boot();
+    assert.equal(page.started(), true);
+    assert.equal(marks.includes('avatar-preview:boot'), enabled);
+  }
+});
 
 for (const backend of ['webgpu', 'webgl2']) {
   test(`${backend} installs the cache page functions before starting without a service worker`, async () => {
@@ -1632,6 +1674,48 @@ test('spring bone params reach a draft sent in blobs', async () => {
   page.request('physics', 'setSpringBonesParams', ['d-hair', { Hair_springBone_1: { stiffness: 1, gravityPower: 1, gravityDir: [0, -1, 0], drag: 0.5, isRoot: true } }]);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(page.commands.slice(from).filter((command) => command.op === 'springBones').map((command) => command.urn), [draftUrn('d-hair')]);
+});
+
+test('a host without a mode keeps its random guest picks and normal framing', async () => {
+  let picks = 0;
+  const page = await preview('webgpu', false, null, undefined,
+    '&profile=default&disableDefaultEmotes=true', profileFetch(notFound), {},
+    { random: () => picks++ / 159 });
+  await page.boot();
+  await page.update({ profile: 'default' });
+  assert.deepEqual(stockRequests(page).map(url => url.split('/').pop()), ['default1', 'default2']);
+  assert.ok(outfitOf(page.commands).every(c => !c.marketplace));
+});
+
+test('one marketplace frame keeps its guest pick across items and reads the current shopper outfit', async () => {
+  let picks = 0;
+  let outfit = 'urn:coat';
+  const fetchFor = url => {
+    if (url.endsWith('/active')) return { ok: true, json: async () => [] };
+    const shirt = url.endsWith('/shopper') ? outfit : 'urn:stock';
+    return { ok: true, json: async () => ({ avatars: [{ avatar: { wearables: [shirt] } }] }) };
+  };
+  const open = () => preview('webgpu', false, null, undefined,
+    '&mode=marketplace&profile=default&urn=urn:hat&disableDefaultEmotes=true', fetchFor, {},
+    { random: () => picks++ / 159 });
+  const page = await open();
+  await page.boot();
+  await page.update({ profile: 'default', urns: ['urn:boots'] });
+  await page.update({ profile: 'shopper', urns: ['urn:hat'] });
+  outfit = 'urn:jacket';
+  await page.update({ profile: 'shopper', urns: ['urn:boots'] });
+  await page.update({ profile: 'default', urns: ['urn:scarf'] });
+  const profiles = p => p.fetches.filter(([url]) => url.includes('/profiles/')).map(([url]) => url.split('/').pop());
+  assert.deepEqual(profiles(page), ['default1', 'default1', 'shopper', 'shopper', 'default1']);
+  const outfits = page.commands.filter(c => c.op === 'outfit');
+  assert.ok(outfits.every(c => c.marketplace));
+  assert.deepEqual(outfits.map(c => c.wearables), [
+    ['urn:hat', 'urn:stock'], ['urn:boots', 'urn:stock'], ['urn:hat', 'urn:coat'],
+    ['urn:boots', 'urn:jacket'], ['urn:scarf', 'urn:stock'],
+  ]);
+  const next = await open();
+  await next.boot();
+  assert.deepEqual(profiles(next), ['default2']);
 });
 
 test('the Shop profile and URN start together during boot and are reused once the engine starts', async () => {
