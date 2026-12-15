@@ -260,7 +260,7 @@ export interface DialogOptions {
   /** The footer buttons, left→right. One for an alert, two for a confirm, more for a custom dialog. */
   actions: DialogAction[]
   width?: number
-  /** Equal-width buttons (see ModalShell). Defaults on for a 2-button dialog. */
+  /** Equal-width buttons (see ModalShell). Defaults on for one or two buttons: a lone button spans the card. */
   actionsEqual?: boolean
   /** `false` → no × and a backdrop click does nothing, so a stray click can't make the choice; only
    *  the actions and Escape (which resolves `null`) close it. Default true. */
@@ -294,9 +294,11 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
           onClose={close}
           closeButton={opts.dismissible ?? true}
           width={opts.width ?? 420}
-          actionsEqual={opts.actionsEqual ?? opts.actions.length === 2}
+          actionsEqual={opts.actionsEqual ?? opts.actions.length <= 2}
           actions={opts.actions.map((a) => (
+            // The Explorer modal's button: 48px with 12px corners.
             <Button appearance="hud"
+              size="dialog"
               key={a.id}
               variant={a.variant === 'secondary' ? 'dark' : (a.variant ?? 'primary')}
               onClick={() => {

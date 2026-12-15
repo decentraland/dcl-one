@@ -62,15 +62,15 @@ export function CrashModal({
         role="alertdialog"
         ariaLabel={title}
         closeButton={false}
-        actionsAlign="center"
+        actionsEqual
         actions={
           <>
             {onDismiss && (
-              <Button appearance="hud" variant="ghost" className={styles.btn} onClick={onDismiss}>
+              <Button appearance="hud" variant="ghost" size="dialog" onClick={onDismiss}>
                 Dismiss
               </Button>
             )}
-            <Button appearance="hud" variant="primary" className={styles.btn} onClick={onReload}>
+            <Button appearance="hud" variant="primary" size="dialog" onClick={onReload}>
               Reload
             </Button>
           </>

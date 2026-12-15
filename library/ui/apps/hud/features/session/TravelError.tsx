@@ -7,7 +7,7 @@ import { Button } from '@dcl/one-ui'
 export function openTravelError(message: string, onClose: () => void): () => void {
   return openPopup(
     (close) => (
-      <ModalShell title="Can't travel there" width={400} closeButton={false} ariaLabel="Can't travel there" actionsAlign="center" actions={<Button appearance="hud" onClick={close}>OK</Button>}>
+      <ModalShell title="Can't travel there" width={400} closeButton={false} ariaLabel="Can't travel there" actionsEqual actions={<Button appearance="hud" size="dialog" onClick={close}>OK</Button>}>
         <p>{message}</p>
       </ModalShell>
     ),

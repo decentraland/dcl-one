@@ -16,9 +16,9 @@ export function openEntryParamsDialog(unrecognised: string[]): () => void {
       ariaLabel="Unrecognised link parameters"
       width={560}
       onClose={close}
-      actionsAlign="center"
+      actionsEqual
       actions={
-        <Button appearance="hud" variant="primary" onClick={close}>
+        <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
           OK
         </Button>
       }

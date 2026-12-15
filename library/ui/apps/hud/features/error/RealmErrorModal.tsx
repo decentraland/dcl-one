@@ -42,9 +42,9 @@ export function openRealmError(opts: { title: string; message: string; onDismiss
         role="alertdialog"
         ariaLabel={opts.title}
         closeButton={false}
-        actionsAlign="center"
+        actionsEqual
         actions={
-          <Button appearance="hud" variant="primary" className={styles.btn} onClick={close}>
+          <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
             OK
           </Button>
         }

@@ -22,11 +22,6 @@
   line-height: 1.45;
   color: var(--ink-7);
 }
-/* Footer buttons: centered by the shell (actionsAlign), kept comfortably wide. */
-.btn {
-  min-width: 150px;
-}
-
 /* The raw panic / crash message, monospaced + scrollable. */
 .detail {
   margin: 0;

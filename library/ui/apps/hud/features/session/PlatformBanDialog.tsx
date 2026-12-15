@@ -73,10 +73,10 @@ export function openPlatformBanDialog(
         role="alertdialog"
         ariaLabel={PLATFORM_BAN_TITLE}
         closeButton={false}
-        actionsAlign="center"
+        actionsEqual
         actions={
           <>
-            <Button appearance="hud" variant="secondary" onClick={() => {
+            <Button appearance="hud" variant="dark" size="dialog" onClick={() => {
               track('open_support')
               openSupport()
             }}>
@@ -84,6 +84,7 @@ export function openPlatformBanDialog(
             </Button>
             {signOut != null ? (
               <Button appearance="hud"
+                size="dialog"
                 onClick={() => {
                   close()
                   signOut()
@@ -92,7 +93,7 @@ export function openPlatformBanDialog(
                 Sign Out
               </Button>
             ) : (
-              <Button appearance="hud" onClick={dismiss}>OK</Button>
+              <Button appearance="hud" size="dialog" onClick={dismiss}>OK</Button>
             )}
           </>
         }
