@@ -154,12 +154,11 @@ across workers:
 
 ## glTF and images
 
-- Settings on the first load of a path decide what `Gltf::source` retains. Use
-  `include_document` for scene names and wearable emissive strengths.
+- `GltfLoaderSettings::include_document` retains the document for scene names and
+  wearable emissive strengths. The first load sets the policy for that path.
   With `include_source` off, the loader moves the BIN chunk into temporary buffers.
   With it on, the loader clones the chunk and retains both document and BIN in the
   asset, even when `include_document` is also set.
-
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names

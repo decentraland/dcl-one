@@ -103,8 +103,8 @@ impl GltfDefinition {
 
 /// The mesh/skin/material/animation names a scene sees in `GltfContainerLoadingState`.
 ///
-/// Cache these four lists for later containers sharing the asset. Once the names are
-/// cached we can release the source document to avoid retaining its parsed metadata.
+/// The source document is released once the names are cached for later containers
+/// sharing this asset.
 #[derive(Clone, Default)]
 pub struct GltfNames {
     pub meshes: Vec<String>,

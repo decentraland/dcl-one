@@ -18,7 +18,7 @@ index fe3303dd810595e14483d1a11a3f65df116f16c3..5393e63f78c78aa94d81883bad4b5b15
  }
  
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index 74447cf1e7952725f29e5ab02475cce0dba7537c..44bb7b9a394a9f60c9e13adbeb117d66160166e1 100644
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..d92c651a6a3fb888743f3056c88bdc3e86910c70 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
 @@ -262,8 +262,11 @@ pub struct GltfLoaderSettings {
@@ -113,10 +113,48 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..44bb7b9a394a9f60c9e13adbeb117d66
                  } else {
                      return Err(GltfError::MissingBlob);
                  }
-@@ -2433,6 +2454,114 @@ mod test {
-         app
+@@ -2406,6 +2427,16 @@ mod test {
      }
  
+     fn load_gltf_into_app(gltf_path: &str, gltf: &str) -> App {
++        let dir = Dir::default();
++        dir.insert_asset_text(Path::new(gltf_path), gltf);
++        load_with_settings(dir, gltf_path, |_| {}).0
++    }
++
++    fn load_with_settings(
++        dir: Dir,
++        path: &str,
++        settings: impl Fn(&mut super::GltfLoaderSettings) + Send + Sync + 'static,
++    ) -> (App, Handle<Gltf>) {
+         #[expect(
+             dead_code,
+             reason = "This struct is used to keep the handle alive. As such, we have no need to handle the handle directly."
+@@ -2413,14 +2444,12 @@ mod test {
+         #[derive(Resource)]
+         struct GltfHandle(Handle<Gltf>);
+ 
+-        let dir = Dir::default();
+-        dir.insert_asset_text(Path::new(gltf_path), gltf);
+         let mut app = test_app(dir);
+         app.update();
+         let asset_server = app.world().resource::<AssetServer>().clone();
+-        let handle: Handle<Gltf> = asset_server.load(gltf_path.to_string());
++        let handle: Handle<Gltf> = asset_server.load_with_settings(path.to_string(), settings);
+         let handle_id = handle.id();
+-        app.insert_resource(GltfHandle(handle));
++        app.insert_resource(GltfHandle(handle.clone()));
+         app.update();
+         run_app_until(&mut app, |_world| {
+             let load_state = asset_server.get_load_state(handle_id).unwrap();
+@@ -2430,7 +2459,102 @@ mod test {
+                 _ => None,
+             }
+         });
+-        app
++        (app, handle)
++    }
++
 +    #[test]
 +    fn glb_source_settings_preserve_mesh_data() {
 +        use bevy_mesh::{Mesh, VertexAttributeValues};
@@ -179,22 +217,9 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..44bb7b9a394a9f60c9e13adbeb117d66
 +            .unwrap();
 +            let dir = Dir::default();
 +            dir.insert_asset(Path::new("triangle.glb"), bytes);
-+            let mut app = test_app(dir);
-+            app.update();
-+            let server = app.world().resource::<AssetServer>().clone();
-+            let handle: Handle<Gltf> = server.load_with_settings(
-+                "triangle.glb",
-+                move |settings: &mut super::GltfLoaderSettings| {
-+                    if document || full {
-+                        settings.include_document = document;
-+                        settings.include_source = full;
-+                    }
-+                },
-+            );
-+            run_app_until(&mut app, |_| match server.get_load_state(handle.id()) {
-+                Some(LoadState::Loaded) => Some(()),
-+                Some(LoadState::Failed(err)) => panic!("{err}"),
-+                _ => None,
++            let (app, handle) = load_with_settings(dir, "triangle.glb", move |settings| {
++                settings.include_document = document;
++                settings.include_source = full;
 +            });
 +            let world = app.world();
 +            let asset = world.resource::<Assets<Gltf>>().get(&handle).unwrap();
@@ -223,8 +248,6 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..44bb7b9a394a9f60c9e13adbeb117d66
 +            };
 +            assert_eq!(actual.as_slice(), positions);
 +        }
-+    }
-+
+     }
+ 
      #[test]
-     fn single_node() {
-         let gltf_path = "test.gltf";
