@@ -909,9 +909,8 @@ async fn without_read_through_a_miss_answers_as_before_and_nothing_is_asked() {
     assert_eq!(node.deployments(&fx.id).await, 0);
 }
 
-/// An isolated node serves its local publication and selected import from storage after restart.
-/// Upstream-only entities and files stay absent on the Content routes and the shared Worlds
-/// blob handler.
+/// Recreate Content API state over the same database and storage. Active entity reads and
+/// both blob mounts continue serving local data and leave upstream-only data absent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabled_read_through_serves_held_content_without_contacting_either_source() {
     let peer = start_fake().await;
@@ -1053,7 +1052,8 @@ async fn disabled_read_through_serves_held_content_without_contacting_either_sou
                 }
             }
         }
-        // This fixture's in-memory denial has to be reapplied after opening a new Storage.
+        // Cover local denial independently of the read-through switch. This fixture's
+        // in-memory denylist must be repopulated after opening a new Storage.
         storage.denylist().add(&published.file_hash);
         let mut unavailable = vec![&published.file_hash];
         if restarted {
