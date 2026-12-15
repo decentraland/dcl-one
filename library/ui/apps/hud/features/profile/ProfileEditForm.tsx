@@ -345,9 +345,9 @@ export function ProfileLinksEditor({
       </p>
       <div ref={list} className={passportStyles.links}>
         {drafts.map((link, i) => (
-          <span key={link.id} className={`${passportStyles.link} ${styles.chip}`}>
-            <GeneralLink size={22} className={passportStyles.linkIcon} aria-hidden="true" />
-            {link.title}
+          <span key={link.id} className={styles.chip}>
+            <GeneralLink size={20} className={styles.chipIcon} aria-hidden="true" />
+            <span className={styles.chipTitle}>{link.title}</span>
             <ControlButton
               size="xs"
               variant="solid"

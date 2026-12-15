@@ -31,8 +31,9 @@ suite drives these pages with every service faked; see its README.
   draft is never sent to the preview iframe as a URL, which it would read unsigned: the editor's preview takes every
   dressed draft's model files for the avatar's body shape from memory (`hooks/useDraftPreviewFiles.ts`, sharing
   those reads), keeps its loader up while the selected one's load and shows an error if one of them can't be read. The selected draft goes as
-  `blob` and the other dressed drafts as `blobs`, which a wearable-preview without that option ignores, drawing only
-  the selected one; a draft whose files can't be read is left out. A published item's files keep their plain storage
+  `blob` and the other dressed drafts as `blobs`, which the Bevy preview wears together (a wearable-preview without
+  that option ignores them, drawing only the selected one); a draft whose files can't be read is left out. Every
+  unpublished item is such a draft, on every host. A published item's files keep their plain storage
   URLs.
 - **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
   ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
@@ -100,7 +101,8 @@ suite drives these pages with every service faked; see its README.
 - **One hidden preview iframe per modal measures each file in turn.** It sits behind the dialog at opacity 0.01,
   never off-screen or at opacity 0, where Chrome throttles a cross-origin iframe (Unity took about ten times longer).
   A run gets 45s to see its model load on a fresh iframe (20s after) and 75s to read it; on overrun the iframe is
-  remounted, and a second overrun fails that file and moves on.
+  remounted, and a second overrun fails that file and moves on. A fresh Bevy iframe's 45s start when its engine module
+  has downloaded (`module_loaded`); the download before that gets 300s, longer than the frame's own allowance.
 - **Zip budgets:** at most 500 entries, about 259MB inflated in total, and per-type caps (wearable 3MB, skin 9MB,
   emote 3MB, thumbnail 1MB). One wrapping folder is stripped, never `male/` or `female/`.
 - **Social emotes (an `Armature_Other` armature) are rejected at import**: they are not supported on the platform yet.
@@ -119,13 +121,39 @@ suite drives these pages with every service faked; see its README.
 
 ## Item editor
 
-- **The URL holds the selection** (`?collection=&item=&reviewing=true&unity=false`). A missing or unknown `item`
+- **The URL holds the selection** (`?collection=&item=&reviewing=true`). A missing or unknown `item`
   selects the first wearable, else the first item. `reviewing=true` applies only to committee members.
 - **The preview iframe never reloads for a change**: `AvatarPreview` mounts it once and sends every later change,
   items included, as UPDATE messages, re-sent after each boot.
-- **Renderer:** `?unity=false` → Babylon; `unity-wearable-preview` flag off → Babylon; data saver, a measured link under
-  10 Mbps, under 4GB of memory or a high-DPR low-core device → Babylon; else Unity, phones included. The link is
-  measured by timing the second half of an incompressible 512KiB download.
+- **Renderer:** every preview (the editor, the live preview, the thumbnail editor, the hidden draft processor) draws
+  with the Bevy avatar preview this site serves at `/avatar-preview/`, on every device, with no flag or link check. A
+  Bevy frame that sends `error` before it comes up (`started`, the page's message that its engine is running, or its
+  first `load`), or does not come up within 45 seconds of visible time from its `module_loaded` (the page's message that
+  its engine module has downloaded; up to 240 seconds of visible time are allowed for that download, so a slow link is
+  not taken for a device that cannot draw), failed to start: every preview on the page mounts again under the
+  fallback, decided once per page load. The clock stops at `started` or the first `load`, not at `ready`, which the
+  page posts before it downloads and starts its engine; hidden time does not count.
+  The Unity fallback never sends `started`: for it the clock stops at its first `load` or `error`, and an `error` before
+  its first `load` is a failed start. The fallback is wearable-preview's Unity renderer, only with the
+  `unity-wearable-preview` flag on and on a capable device (no data saver, a measured link of at least 10 Mbps, 4GB of
+  memory or more, and not a high-DPR low-core device; phones included); otherwise none: the editor and the live preview
+  say the preview cannot be shown on this device or browser, the thumbnail editor shows its load-failed message, and the
+  draft processor fails each file as unable to run the preview here (`preview_unavailable`). The link is measured, only
+  then, by timing the second half of an incompressible 512KiB download. An `error` from a Bevy frame after it came up,
+  before or after its first `load` (a model that fails, a profile lookup that fails), is not a failed start: that
+  preview shows its load-failed state and the page stays on Bevy, unless the page marks it `fatal: true` (a panic in
+  the engine or an error thrown from the engine's module: the renderer is gone). Such an error before `started` is a
+  failed start. One after `started`, before or after the frame's first `load`, means that frame's engine is gone and
+  may come from the content (a model that makes the engine panic), so the preview mounts a fresh Bevy frame once for
+  the content it was showing or was sent next, without failing the start, and sends nothing more to the dead frame. If
+  the fresh frame dies after `started` too, the content fails: the editor and the live preview show their load-failed
+  state for it, the thumbnail editor its load-failed message, and the draft processor fails the file as an invalid
+  model (`error`); the page stays on Bevy and other content mounts a fresh Bevy frame. A fresh frame that dies before
+  `started` is a failed start. The same holds for a Unity frame's `error` after its first `load`. In the draft
+  processor, a Bevy `error` that names the draft's own model fails that file at once as an invalid model, and the
+  batch goes on; one naming an earlier draft is ignored; any other (a failed profile lookup) mounts a fresh frame and
+  runs the draft again, once, before the file fails as timed out, or as an invalid model when that frame dies after
+  `started` before drawing. Each pick is reported as `bd_preview_renderer_picked`.
 - **Review mode is read-only and complete**: the properties panel is always shown, disabled, so a curator reads every
   item's metadata, not only its model.
 - **Name and description:** at most 32 and 64 characters, no `:` (both are fields of the on-chain metadata). Rarity is

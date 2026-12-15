@@ -5,7 +5,7 @@
 // the members, the Members tab's sections, the photos and the events are read a page at a time.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Avatar, ControlButton, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -83,6 +83,16 @@ function compact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
   return String(n)
+}
+
+function Loading({ count, className, list = styles.loadingList }: { count: number; className: string; list?: string }): React.JSX.Element {
+  return (
+    <div className={list} role="status" aria-label="Loading" aria-busy="true">
+      {Array.from({ length: count }, (_, i) => (
+        <Skeleton key={i} tone="overlay" className={className} />
+      ))}
+    </div>
+  )
 }
 
 /** The description at its full size when it fits its box, and smaller, down to `DESC_MIN` px, when
@@ -304,7 +314,7 @@ export const NO_PLACES = 'No Places linked to this Community yet.'
 export const NO_PHOTOS = 'No photos here yet!'
 
 function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { photos: CommunityPhotos | null; manager: boolean; onOpen: (index: number) => void; onLoadMore: () => void; onRetry: () => void; onEdit?: () => void }): React.JSX.Element {
-  if (photos == null || photos.loading) return <div className={styles.empty}>Loading…</div>
+  if (photos == null || photos.loading) return <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
   if (photos.failed) {
     return <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: onRetry }]} />
   }
@@ -999,7 +1009,11 @@ export function CommunityModal({
             ) : <div className={styles.empty}>No members to show.</div>}
             </>
           ) : loading ? (
-            <div className={styles.empty}>Loading…</div>
+            tab === 'places' ? (
+              <Loading count={3} className={styles.loadingPlace} list={styles.placeGrid} />
+            ) : (
+              <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
+            )
           ) : detail.failed === true ? (
             // the photos are those of the places, so both tabs wait on that read
             <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onReloadDetail?.() }]} />
@@ -1047,8 +1061,8 @@ export function CommunityModal({
                 )}
               </div>
             ) : (
-              <Button appearance="hud" size="sm" variant="accent" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
-                <MaskIcon src={streamIcon} size={14} /> START VOICE STREAM
+              <Button appearance="hud" size="bare" variant="clear" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
+                <MaskIcon src={streamIcon} size={24} /> START COMMUNITY VOICE STREAM
               </Button>
             )}
           </section>
@@ -1056,9 +1070,9 @@ export function CommunityModal({
         <div className={styles.eventsTitle}>
           <div className={styles.eventsHead}>Upcoming Events</div>
           {canModify && onCreateEvent != null && (
-            <ControlButton variant="solid" size="lg" aria-label="Create event" onClick={onCreateEvent}>
-              <Plus size={16} />
-            </ControlButton>
+            <Button appearance="hud" size="bare" variant="clear" className={styles.eventsPlus} aria-label="Create event" onClick={onCreateEvent}>
+              <img src={addPlaceIcon} alt="" className={styles.eventsPlusIcon} />
+            </Button>
           )}
         </div>
         <div className={styles.eventsScroll}>
@@ -1066,7 +1080,7 @@ export function CommunityModal({
           {!allowed ? (
             <EmptyState className={`${styles.eventsEmpty} ${styles.eventsPrivate}`} icon={<img src={eventsEmptyImage} alt="" className={styles.sectionEmptyImage} />} subtitle={PRIVATE_EVENTS_TEXT} />
           ) : events == null || events.loading ? (
-            <div className={styles.empty}>Loading…</div>
+            <Loading count={3} className={styles.loadingEvent} />
           ) : events.failed === true ? (
             <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onLoadEvents?.() }]} />
           ) : events.events.length > 0 ? (

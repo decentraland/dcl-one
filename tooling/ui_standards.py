@@ -45,6 +45,19 @@ ceiling. After removing a component, `--write-kit-ceiling` records the current
 counts; it refuses one above the recorded or the base ceiling. A count below the
 ceiling passes, so two changes that lower the same ceiling cannot fail the
 default branch together (docs/adr/2026-11-24-library-ui-single-source.md).
+
+`--control-ceiling` is the same check for the raw controls of the app code under
+CONTROL_PATHS (the web Shop, which builds its controls from @dcl/one-ui): it
+counts each `<button>`, `<input>`, `<select>` and `<textarea>` element and each
+hand-built ARIA widget role (button, textbox, dialog, tabs, switch, listbox, tooltip
+and the like)
+in the tracked component files, tests aside, and fails when a path's total is
+above what tooling/ui-control-ceiling.json records or above its total at the base
+revision, and when that file records a higher ceiling than the base revision's.
+A failure names the files that gained raw controls. Moving a control between
+files passes. After removing raw controls, `--write-control-ceiling` records the
+current totals; it refuses one above the recorded or the base ceiling. The count
+reads source text with comments removed, so it is a measure, not a parser.
 """
 import argparse
 import json
@@ -909,10 +922,10 @@ def read_kit_ceiling(text):
     return ceiling
 
 
-def base_kit_ceiling(base):
-    """The ceiling the base revision records, or None when it records none."""
+def base_kit_ceiling(base, file=KIT_FILE):
+    """The ceiling the base revision records in `file`, or None when it records none."""
     try:
-        text = git('show', f'{base}:{KIT_FILE}')
+        text = git('show', f'{base}:{file}')
     except subprocess.CalledProcessError:
         return None
     return read_kit_ceiling(text)
@@ -973,6 +986,122 @@ def kit_ceiling(base, write=False):
     return kit_issues(recorded, current) + raised_ceilings(earlier, recorded) + grown
 
 
+CONTROL_FILE = 'tooling/ui-control-ceiling.json'
+# App code that builds its controls from @dcl/one-ui and still holds raw ones it is moving off
+# (docs/adr/2026-11-24-library-ui-single-source.md). Each path's total may only go down.
+CONTROL_PATHS = ('apps/sites/src/features/shop',)
+CONTROL_TEST = re.compile(r'\.(?:test|spec|stories|browser)\.[jt]sx$')
+# A raw form element: JSX names the tag right after `<`, so a comparison such as `i < input.length` is not one.
+RAW_CONTROL = re.compile(r'<(?:button|input|select|textarea)(?=[\s/>])')
+# A hand-built ARIA widget: a role that a @dcl/one-ui component (Button, InputField, Modal, Tabs, Switch, Dropdown,
+# Radio, Checkbox, Tooltip, SearchBar, Slider) provides. Live regions and landmarks (status, alert, group, region) are
+# not widgets.
+WIDGET_ROLE = re.compile(
+    r'(?<![\w-])role\s*=\s*\{?\s*([\'"`])(?:alertdialog|button|checkbox|combobox|dialog|listbox|menu|menuitem|'
+    r'menuitemcheckbox|menuitemradio|option|radio|radiogroup|searchbox|slider|switch|tab|tablist|tabpanel|textbox|'
+    r'tooltip)\1')
+
+
+def without_comments(text):
+    """The source with its comments blanked and its string literals kept."""
+    return TOKEN.sub(lambda match: ' ' if match.lastgroup == 'comment' else match.group(), text)
+
+
+def control_count(text):
+    """The raw form elements and hand-built ARIA widgets in a component's source."""
+    body = without_comments(text)
+    return len(RAW_CONTROL.findall(body)) + len(WIDGET_ROLE.findall(body))
+
+
+def control_path(name, paths=CONTROL_PATHS):
+    """The control path a component file counts under, or None for a file outside them, a test or a non-component."""
+    if not name.endswith(COMPONENT_EXTENSIONS) or CONTROL_TEST.search(name):
+        return None
+    return next((path for path in paths if name.startswith(path + '/')), None)
+
+
+def control_file_counts(sources, paths=CONTROL_PATHS):
+    """The raw controls of each component file under the paths, from a mapping of file names to their source."""
+    return {name: control_count(text) for name, text in sources.items() if control_path(name, paths)}
+
+
+def control_totals(file_counts, paths=CONTROL_PATHS):
+    """The raw controls under each path."""
+    totals = dict.fromkeys(paths, 0)
+    for name, count in file_counts.items():
+        totals[control_path(name, paths)] += count
+    return totals
+
+
+def tracked_control_sources(paths=CONTROL_PATHS):
+    """The tracked component files under the paths that are in the working tree, so the count is what CI sees."""
+    files = sorted(name for name in names(('ls-files',), '--', *paths)
+                   if control_path(name, paths) and (ROOT / name).is_file())
+    return {name: (ROOT / name).read_text(encoding='utf-8', errors='replace') for name in files}
+
+
+def base_control_sources(base, paths=CONTROL_PATHS):
+    """The component files under the paths at the base revision."""
+    files = [name for name in git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0')
+             if control_path(name, paths)]
+    return {name: git('show', f'{base}:{name}') for name in files}
+
+
+def gained_controls(path, before, current, paths=CONTROL_PATHS):
+    """The files under a path that hold more raw controls than at the base revision, as a message suffix."""
+    gained = [f'{name}: {count}, the base revision {before.get(name, 0)}'
+              for name, count in sorted(current.items())
+              if control_path(name, paths) == path and count > before.get(name, 0)]
+    return f" ({'; '.join(gained)})" if gained else ''
+
+
+def control_issues(ceiling, totals, before, current, paths=CONTROL_PATHS):
+    """Each path whose raw controls rose above its ceiling and each ceiling entry that names no control path.
+    A path below its ceiling passes, as a kit does (kit_issues)."""
+    issues = [f'{name}: the ceiling records a path that is not in CONTROL_PATHS; run --write-control-ceiling'
+              for name in sorted(ceiling.keys() - totals.keys())]
+    for name, count in sorted(totals.items()):
+        recorded = ceiling.get(name, 0)
+        if count > recorded:
+            issues.append(f'{name}: {count} raw controls, the ceiling is {recorded}; build them from the '
+                          f'@dcl/one-ui components instead{gained_controls(name, before, current, paths)}')
+    return issues
+
+
+def grown_controls(earlier, before, current, totals, paths=CONTROL_PATHS):
+    """Each path the base revision already capped that now holds more raw controls than it did there, so a path
+    cannot grow back into the room a removal left under its ceiling."""
+    base_totals = control_totals(before, paths)
+    return [f'{name}: {count} raw controls, the base revision has {base_totals[name]}; raw controls only go down'
+            f'{gained_controls(name, before, current, paths)}'
+            for name, count in sorted(totals.items()) if name in earlier and count > base_totals[name]]
+
+
+def control_ceiling(base, write=False):
+    """The issues of the control ceiling check against the working tree and the base revision. With `write`,
+    record the current totals instead when none of them is above the recorded or the base ceiling."""
+    file = ROOT / CONTROL_FILE
+    recorded = read_kit_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
+    earlier = base_kit_ceiling(base, CONTROL_FILE) or {}
+    current = control_file_counts(tracked_control_sources())
+    totals = control_totals(current)
+    if write:
+        limits = dict(earlier)
+        for name, count in (recorded or {}).items():
+            limits[name] = min(count, limits.get(name, count))
+        issues = raised_ceilings(limits, totals)
+        if not issues:
+            file.write_text(json.dumps(totals, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        return issues
+    if recorded is None:
+        raise ValueError(f'{CONTROL_FILE} is missing')
+    before = control_file_counts(base_control_sources(base))
+    # A path above its ceiling is reported once, by control_issues.
+    within = {name: count for name, count in totals.items() if count <= recorded.get(name, 0)}
+    grown = grown_controls(earlier, before, current, within) if earlier else []
+    return control_issues(recorded, totals, before, current) + raised_ceilings(earlier, recorded) + grown
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', help='Compare changes with this Git revision (default: merge base with origin/main)')
@@ -989,7 +1118,24 @@ def main():
                         help='Check that the component kits under KIT_PATHS have not grown')
     parser.add_argument('--write-kit-ceiling', action='store_true',
                         help='Record the current kit sizes as the ceiling')
+    parser.add_argument('--control-ceiling', action='store_true',
+                        help='Check that the raw controls under CONTROL_PATHS have not grown')
+    parser.add_argument('--write-control-ceiling', action='store_true',
+                        help='Record the current raw control totals as the ceiling')
     args = parser.parse_args()
+    if args.write_control_ceiling or args.control_ceiling:
+        try:
+            base = resolve_base(args.base) if args.base else default_base()
+            issues = control_ceiling(base, write=args.write_control_ceiling)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f'UI standards control ceiling could not run: {error}', file=sys.stderr)
+            return 2
+        if issues:
+            print('\n'.join(issues), file=sys.stderr)
+            return 1
+        if args.control_ceiling:
+            print(f"UI standards: control ceiling holds for {', '.join(CONTROL_PATHS)}")
+        return 0
     if args.write_kit_ceiling or args.kit_ceiling:
         try:
             base = resolve_base(args.base) if args.base else default_base()
