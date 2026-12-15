@@ -83,12 +83,11 @@ describe('passport creations', () => {
     // The Shop page's own link: the deployment's /shop on dcl-one, the marketplace upstream.
     expect(within(hat).getByRole('link', { name: 'Buy' }).getAttribute('href')).toBe(marketplaceUrl(HAT as unknown as ShopItem))
     expect(within(hat).getByRole('link', { name: 'Open Neon Hat on the web' }).getAttribute('href')).toBe(marketplaceUrl(HAT as unknown as ShopItem))
-    expect(within(hat).getByText('On sale')).toBeInTheDocument()
+    expect(within(hat).queryByText('On sale')).toBeNull()
 
     const shirt = screen.getByText('Old Shirt').closest('article') as HTMLElement
     expect(within(shirt).queryByText(/credits/i)).toBeNull()
     expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
-    expect(within(shirt).queryByText('On sale')).toBeNull()
     expect(within(shirt).getAllByRole('link')).toHaveLength(1)
 
     // On sale without a Credits price: Buy, but no price line.

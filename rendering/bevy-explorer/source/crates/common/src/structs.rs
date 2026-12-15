@@ -2413,6 +2413,27 @@ pub struct SpawnPoint {
     #[serde(default)]
     pub default: bool,
     pub position: SpawnPosition,
+    /// `cameraTarget`: the point, relative to the scene's base parcel, the player faces on
+    /// landing here. Kept as raw json so a value of another shape never fails the scene.json;
+    /// read through [`SpawnPoint::camera_target`].
+    #[serde(default, rename = "cameraTarget")]
+    camera_target: Option<serde_json::Value>,
+}
+
+impl SpawnPoint {
+    /// The `cameraTarget` in Decentraland scene coordinates, or None when it is absent or is not
+    /// an object with finite numeric `x`, `y` and `z`.
+    pub fn camera_target(&self) -> Option<Vec3> {
+        let target = self.camera_target.as_ref()?;
+        let axis = |key: &str| {
+            target
+                .get(key)?
+                .as_f64()
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+        };
+        Some(Vec3::new(axis("x")?, axis("y")?, axis("z")?))
+    }
 }
 
 #[derive(Deserialize, Debug)]

@@ -143,7 +143,7 @@ describe('community card events', () => {
   it('says it is loading until the first page arrives', () => {
     renderCard({ events: null })
     expect(screen.queryByText(NO_EVENTS)).toBeNull()
-    expect(within(screen.getByRole('complementary')).getByText('Loading…')).toBeInTheDocument()
+    expect(within(screen.getByRole('complementary')).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
   })
 
   it.each(['owner', 'moderator'])('offers Create event to the %s', async (role) => {

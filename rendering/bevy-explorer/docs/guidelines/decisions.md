@@ -865,6 +865,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   restart on either side. A listener refused at the handshake backs off from 10 s to one attempt a
   minute; one accepted and then refused on an update retries every 10 s, since the acceptance
   resets the backoff.
+- **A landing on a spawn point faces its `cameraTarget`, with two cases kept apart from
+  unity-explorer.** The avatar, level with the ground, and the camera turn to the target, which is
+  relative to the scene's base parcel as the spawn position is. A `--bounds` landing that gives
+  the spawn point way drops its target, where unity-explorer keeps the target of a landing it
+  moves. A target at the landing spot turns nothing, and one straight above or below it turns only
+  the camera, where unity-explorer looks north. A reload hold keeps the facing.
 - **Teleports and emotes are paced.** The client lets out 10 a second with a burst of 8, half of
   what both servers allow for them, and keeps only the latest teleport and the latest emote command
   while that is spent. Overrunning the servers' budget ends the session for good, and a scene that
@@ -1617,18 +1623,36 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
-- **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
-  an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
-  its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
-  ribbon and the panel holds its Credits price, BUY and a square link to its page, else VIEW. The
-  equipped items ask the catalogue once which of them are on sale, and stay on VIEW when it does
-  not answer; a card with no listing does not lift. These differ. BUY opens the item in the
+- **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
+  keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
+  its 3D textures on a plane under one point light, floats and turns in the idle loop while
+  unlocked, rests while locked (and with reduced motion), and holds a spinner while its textures
+  load, a tiered badge's until its tiers arrive. It is a WebGL2 canvas in the HUD, not an engine
+  render as the passport's avatar is: one lit plane needs no scene, camera or cut-out of the
+  engine's, and the hero stays a plain part of the page on every host. The cost is the desktop
+  app, whose HUD browser runs with the GPU off and so always shows the flat picture. Three things
+  differ. unity-explorer's preview takes
+  its ambient light and reflections from the world it renders in; here they are a fixed soft
+  gradient, so a metallic badge can read brighter or darker. A locked badge there is its image at
+  20% alpha; here it keeps the passport's locked style (grayscale, dimmed), so the hero matches the
+  grid's locked cards. The colour is written straight out, with no tonemapping or other
+  post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
+  the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
+- **The passport's item cards keep their actions inside the card, and BUY opens the Shop.**
+  unity-explorer's equipped item or creation is a 150x214 card that grows by a tenth under the
+  pointer, over its neighbours, into a framed panel: while the item is on primary sale it wears an
+  ON SALE ribbon and the panel holds its Credits price, BUY and a square link to its page, else
+  VIEW. Here the card is the design system's shop card at its medium size (150x254): the rarity
+  tag and, for an item on primary sale, its Credits price stand in the card, and under the pointer
+  or keyboard focus BUY and the square link, or VIEW, take their place inside it. Nothing grows or
+  covers a neighbour, and no ribbon is drawn. The equipped items ask the catalogue once which of
+  them are on sale, and stay on VIEW when it does not answer; a card with no listing offers no
+  action. These differ too. BUY opens the item in the
   in-world Shop, where the purchase is made, on a host that has it, and VIEW does too;
   unity-explorer opens a purchase dialog from BUY and the web page from VIEW. On a host without
   the in-world Shop both are the web link, and BUY and the square then lead to the same page: the
-  pair stays, so a card on sale reads the same on every host. Keyboard focus lifts a card as the
-  pointer does. The rarity colours are the design tokens, and the ribbon is the darker Primary
-  Dark 2, on which its white words read at 5.3:1 (3.6:1 on the ruby). The price is the
+  pair stays, so a card on sale reads the same on every host. The rarity is drawn by the design
+  system's rarity tag. The price is the
   catalogue's own (`priceCredits` of `/v3/catalog/items`), and the catalogue is all the passport
   reads: a sale the creator is running on the listing comes from the listings feed, which the
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
@@ -1960,9 +1984,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own velocity choice). Remote avatars get this exit only when the animation reaches them
   before the emote's stop. The sender ends a
   looping emote with an explicit stop over Pulse within a frame or two, which the receiver
-  applies at once, while the receiver holds a scene animation about one packet interval so it
-  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
-  the transition of the clip the avatar already holds.
+  applies at once, while the receiver holds a scene animation back so it lands with the
+  interpolated body: where the Pulse server carries the animation it plays at its server time, the
+  playback delay behind, and otherwise about one packet interval after it arrives. When the stop
+  arrives first, the remote
+  emote fades out over the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
