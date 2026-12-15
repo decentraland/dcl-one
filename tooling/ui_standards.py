@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check mechanically detectable violations in changed web UI files.
+r"""Check mechanically detectable violations in changed web UI files.
 
 The changed-files gate checks CSS-in-JS imports, same-name component stylesheets
 and local paint on direct CSS Module classes passed to shared buttons. See
@@ -66,6 +66,8 @@ character, whether code, an operator or a keyword (`x// …`, `ok &&// …`,
 `return/* … */`), is read as code and its controls count. A `/*` right after a
 bracket inside a regex literal (`/[/*]/`) opens a comment that can hide a later
 real control. A quote in JSX text that closes on the same line can be misread.
+An unmatched backtick in a regex literal or JSX text opens a template literal
+that can run on past later lines, so the controls after it may not be counted.
 """
 import argparse
 import json
@@ -1021,8 +1023,9 @@ WIDGET_ROLE = re.compile(
 # of a line or after whitespace, a bracket, `;`, `,` or `=`, so the `//` or `/*` inside a regex literal after other
 # characters (`/^https:\/\//`, `/\/*$/`) or in JSX text (a URL) stays code. A single quote opens a string only where no
 # word ends, so an apostrophe in JSX text (`Don't`) cannot pair with a later one and keep a real comment between them as
-# text. The limits are in the module's docstring: a comment right after an operator or a keyword stays code too, and a
-# `/*` right after a bracket in a regex literal (`/[/*]/`) still opens one.
+# text. The limits are in the module's docstring: a comment right after an operator or a keyword stays code too, a
+# `/*` right after a bracket in a regex literal (`/[/*]/`) still opens one, and an unmatched backtick there or in JSX
+# text opens a template literal that can hide the controls after it.
 CONTROL_TOKEN = re.compile(
     r"(?P<comment>(?:^|(?<=[\s{}()\[\];,=]))(?://[^\n]*|/\*.*?(?:\*/|\Z)))"
     r"|(?P<string>(?<![\w$])'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`)"

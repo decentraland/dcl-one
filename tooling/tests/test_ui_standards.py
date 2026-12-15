@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -387,6 +388,13 @@ class TokensReportTest(unittest.TestCase):
                   'const k = <div role="button" tabIndex={0} onClick={buy}>Buy</div>\n'
                   'const l = <div contentEditable role="textbox" />\n')
         self.assertEqual(ui_standards.control_count(source), 8)
+
+    def test_the_script_compiles_with_warnings_as_errors(self):
+        # An invalid escape in a string, such as a `\/` in the docstring, warns on every run from Python 3.12 and is a
+        # SyntaxError under -W error. The source is compiled here directly, never through an import cache.
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            compile(SCRIPT.read_text(encoding='utf-8'), str(SCRIPT), 'exec')
 
     def test_control_count_keeps_regex_literals_and_jsx_text_that_look_like_comments(self):
         # A `//` in a regex literal or a URL in JSX text opens no comment, so the control after it on the line counts.
