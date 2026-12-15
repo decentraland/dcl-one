@@ -44,7 +44,7 @@ import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from 
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { GeneralVerified, ShopJumpInIcon } from "@dcl/one-ui";
+import { GeneralJumpIn, GeneralVerified } from "@dcl/one-ui";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -600,9 +600,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                     {TEXT.goToBackpack}
                   </DialogLinkButton>
                 ) : (
-                  <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose}>
+                  <DialogLinkButton variant="primary" href={jumpUrl()} target="_blank" rel="noreferrer" onClick={onClose} trailingIcon={<GeneralJumpIn size={20} aria-hidden="true" />}>
                     {TEXT.tryInWorld}
-                    <ShopJumpInIcon />
                   </DialogLinkButton>
                 )}
               </DialogCtas>

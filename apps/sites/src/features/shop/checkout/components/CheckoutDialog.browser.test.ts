@@ -321,6 +321,36 @@ describe("the success screen's purchased items", () => {
   }, 30_000);
 });
 
+describe("the success screen's Try in world", () => {
+  it.each([390, 1440])("at %i px centres its jump-in icon on its label's line, inside the button", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=complete&n=1");
+      const got = await page.evaluate<{ offset: number; inside: boolean; icon: number; gap: number }>(`(() => {
+        const button = document.querySelector("[data-testid=long]");
+        const label = button.querySelector("[data-button-label]").getBoundingClientRect();
+        const icon = button.querySelector("svg").getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        const mid = (r) => r.top + r.height / 2;
+        return {
+          offset: Math.abs(mid(icon) - mid(label)),
+          inside: icon.left >= box.left && icon.right <= box.right && icon.top >= box.top && icon.bottom <= box.bottom,
+          icon: Math.round(icon.width),
+          gap: Math.round(icon.left - label.right),
+        };
+      })()`);
+      expect(got.offset).toBeLessThanOrEqual(1);
+      expect(got.inside).toBe(true);
+      // The button sizes its icon slot (1.25em of its label): about the label's cap height, never the old 28px box.
+      expect(got.icon).toBeGreaterThanOrEqual(16);
+      expect(got.icon).toBeLessThanOrEqual(24);
+      expect(got.gap).toBeGreaterThan(0);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
 describe("the processing screen's bar", () => {
   it("slides its band, and holds it still for a reader who asked for less motion", async () => {
     const read = () =>

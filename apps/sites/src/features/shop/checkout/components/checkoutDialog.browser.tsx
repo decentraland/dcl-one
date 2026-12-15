@@ -24,7 +24,7 @@ import "@dcl/one-ui/foundations/typography/inter.css";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { CreditsPack, Modal } from "@dcl/one-ui";
+import { CreditsPack, GeneralJumpIn, Modal } from "@dcl/one-ui";
 import { CompleteBody, DialogAsset, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "./CheckoutDialog";
 import styles from "./CheckoutDialog.module.css";
 import { manaWei } from "@shop/model/money";
@@ -70,7 +70,7 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
             <DialogButton variant="secondary" onClick={onClose} data-testid="cancel">
               Continue shopping
             </DialogButton>
-            <DialogLinkButton variant="primary" href="https://decentraland.org/jump" target="_blank" rel="noreferrer" data-testid="long">
+            <DialogLinkButton variant="primary" href="https://decentraland.org/jump" target="_blank" rel="noreferrer" data-testid="long" trailingIcon={<GeneralJumpIn size={20} aria-hidden="true" />}>
               Try in world
             </DialogLinkButton>
           </DialogCtas>

@@ -558,10 +558,13 @@ export function DialogButton({ variant, full, children, ...rest }: { variant: Va
   );
 }
 
-/** A link drawn as a dialog button (Try in world, Go to backpack, the transaction). */
-export function DialogLinkButton({ variant, href, children, ...rest }: { variant: Variant; href: string; children: Label } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
+/**
+ * A link drawn as a dialog button (Try in world, Go to backpack, the transaction); `trailingIcon`, a decorative icon
+ * after its label in the button's own icon slot, sized and aligned by the button.
+ */
+export function DialogLinkButton({ variant, href, children, trailingIcon, ...rest }: { variant: Variant; href: string; children: Label; trailingIcon?: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
   return (
-    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]}>
+    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]} trailingIcon={trailingIcon}>
       {children}
     </Button>
   );
