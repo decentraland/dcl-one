@@ -558,6 +558,16 @@ fn apply_player_move(
                         arrival_rotation: requested_rotation,
                     },
                 });
+                // A timed move turns the camera at once and the avatar on arrival. From the move's
+                // own origin: a scene's is checked again in `move_camera`.
+                if let Some(camera_rotation) = camera_rotation {
+                    commands.send_event(RpcCallEvent {
+                        origin,
+                        call: RpcCall::MoveCamera {
+                            facing: camera_rotation,
+                        },
+                    });
+                }
             } else {
                 player_transform.translation = world_target;
                 commands.entity(player_entity).try_insert(PlacedByScene);
@@ -570,28 +580,17 @@ fn apply_player_move(
                     r.send(true);
                 }
 
-                if let Some(rotation) = requested_rotation {
-                    dynamics.velocity =
-                        rotation * player_transform.rotation.inverse() * dynamics.velocity;
-                    player_transform.rotation = rotation;
-                }
-                // Hold the placement against the scene-driven movement pipeline: ignore any
-                // AvatarMovement initiated up to now, giving the controller scene time to read
-                // the new transform. Its velocity was for where the player was, and an imposed
-                // facing is held until the scene echoes it back. Without this, the next
-                // apply_movement re-applies the scene's stale orientation and the avatar
-                // snaps back (e.g. a keeper placed facing the kicker).
-                movement_control.accept_movement_after = now;
-            }
-
-            if let Some(camera_rotation) = camera_rotation {
-                // from the move's own origin: a scene's is checked again in `move_camera`
-                commands.send_event(RpcCallEvent {
+                // the facing, the camera and the hold of the placement, from the move's own origin
+                common::rpc::impose_facing(
+                    commands,
+                    movement_control,
+                    &mut player_transform,
+                    Some(&mut *dynamics),
                     origin,
-                    call: RpcCall::MoveCamera {
-                        facing: camera_rotation,
-                    },
-                });
+                    requested_rotation,
+                    camera_rotation,
+                    now,
+                );
             }
         }
 

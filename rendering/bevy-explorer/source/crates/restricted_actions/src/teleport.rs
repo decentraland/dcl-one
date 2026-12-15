@@ -6,7 +6,10 @@ use bevy::{
 };
 use common::{
     partition::vec3_to_parcel,
-    rpc::{avatar_facing_toward, camera_facing_toward, RpcCall, RpcCallEvent, RpcResultSender},
+    rpc::{
+        avatar_facing_toward, camera_facing_toward, impose_facing, RpcCall, RpcCallEvent,
+        RpcOrigin, RpcResultSender,
+    },
     runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{
         AvatarDynamicState, EngineMovementControl, Landing, PermissionType, PlayerBounds,
@@ -393,7 +396,15 @@ pub(crate) fn handle_out_of_world(
         ),
         With<SceneHash>,
     >,
-    mut player: Query<(Entity, &mut Transform, &OutOfWorld), With<PrimaryUser>>,
+    mut player: Query<
+        (
+            Entity,
+            &mut Transform,
+            &OutOfWorld,
+            Option<&mut AvatarDynamicState>,
+        ),
+        With<PrimaryUser>,
+    >,
     pointers: Res<ScenePointers>,
     live_scenes: Res<LiveScenes>,
     foreign_players: Query<&GlobalTransform, With<ForeignPlayer>>,
@@ -405,7 +416,7 @@ pub(crate) fn handle_out_of_world(
     mut movement_info: ResMut<AvatarMovementInfo>,
     time: Res<Time>,
 ) {
-    let Ok((player, mut t, out_of_world)) = player.single_mut() else {
+    let Ok((player, mut t, out_of_world, mut dynamics)) = player.single_mut() else {
         return;
     };
 
@@ -546,24 +557,26 @@ pub(crate) fn handle_out_of_world(
             };
             debug!("chose {position}");
             t.translation = position;
-            // A spawn point's `cameraTarget` turns the avatar and the camera as `movePlayerTo`'s
-            // does (`RpcCall::move_player`): the camera by the engine's `MoveCamera`, and the
-            // facing held against the controller scene's ticks sent before now, which would
-            // otherwise put the old orientation back.
-            // A target at the landing spot, or straight above or below it for the avatar, has no
-            // direction to face: that turn is skipped, not reset.
+            // A spawn point's `cameraTarget` turns the avatar and the camera, and holds the
+            // facing, as a `movePlayerTo` teleport does (`impose_facing`). A target at the landing
+            // spot, or straight above or below it for the avatar, has no direction to face: that
+            // turn is skipped, not reset.
             if let Some(target) = facing_target {
                 let to_target = target - position;
                 let min = super::MIN_FACED_TRAVEL.powi(2);
                 if to_target.length_squared() > min {
-                    commands.send_event(RpcCallEvent::engine(RpcCall::MoveCamera {
-                        facing: camera_facing_toward(position, target),
-                    }));
-                    movement_control.accept_movement_after = time.elapsed_secs_f64();
                     let level = to_target * Vec3::new(1.0, 0.0, 1.0);
-                    if level.length_squared() > min {
-                        t.rotation = avatar_facing_toward(position, target);
-                    }
+                    impose_facing(
+                        &mut commands,
+                        &mut movement_control,
+                        &mut t,
+                        dynamics.as_deref_mut(),
+                        RpcOrigin::Engine,
+                        (level.length_squared() > min)
+                            .then(|| avatar_facing_toward(position, target)),
+                        Some(camera_facing_toward(position, target)),
+                        time.elapsed_secs_f64(),
+                    );
                 }
             }
             end_landing(
