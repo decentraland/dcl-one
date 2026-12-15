@@ -18,7 +18,7 @@ index fe3303dd810595e14483d1a11a3f65df116f16c3..5393e63f78c78aa94d81883bad4b5b15
  }
  
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index 74447cf1e7952725f29e5ab02475cce0dba7537c..bc17716db996c2c32ba0a926214670dd084bc01b 100644
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..44bb7b9a394a9f60c9e13adbeb117d66160166e1 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
 @@ -262,8 +262,11 @@ pub struct GltfLoaderSettings {
@@ -113,7 +113,7 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..bc17716db996c2c32ba0a926214670dd
                  } else {
                      return Err(GltfError::MissingBlob);
                  }
-@@ -2433,6 +2454,108 @@ mod test {
+@@ -2433,6 +2454,114 @@ mod test {
          app
      }
  
@@ -144,10 +144,15 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..bc17716db996c2c32ba0a926214670dd
 +            (true, false, UriFirst),
 +            (false, true, UriFirst),
 +        ] {
++            let view_buffer = match layout {
++                Single => 0,
++                Repeated => 1,
++                UriFirst => 2,
++            };
 +            let mut json = serde_json::json!({
 +                "asset": {"version": "2.0"},
 +                "buffers": [{"byteLength": 36}],
-+                "bufferViews": [{"buffer": usize::from(!matches!(layout, Single)), "byteLength": 36}],
++                "bufferViews": [{"buffer": view_buffer, "byteLength": 36}],
 +                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
 +                    "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
 +                "meshes": [{"name": "Triangle", "primitives": [{"attributes": {"POSITION": 0}}]}]
@@ -157,6 +162,7 @@ index 74447cf1e7952725f29e5ab02475cce0dba7537c..bc17716db996c2c32ba0a926214670dd
 +            } else if matches!(layout, UriFirst) {
 +                json["buffers"] = serde_json::json!([
 +                    {"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4},
++                    {"byteLength":36},
 +                    {"byteLength":36}
 +                ]);
 +            }
