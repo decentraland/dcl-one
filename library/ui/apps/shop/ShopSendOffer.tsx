@@ -192,7 +192,15 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           Cancel
         </Button>,
         <Button key="send" size="lg" viewport="responsive" type="submit" form={formId} disabled={!step.canSend || busy}>
-          {busy ? 'Sending…' : step.amount ? `Offer ${step.amount} MANA` : 'Send offer'}
+          {busy ? (
+            'Sending…'
+          ) : step.amount ? (
+            <span className={styles.offer}>
+              Offer <ShopManaMark network={step.network} size={18} tip={false} /> {step.amount} MANA
+            </span>
+          ) : (
+            'Send offer'
+          )}
         </Button>
       ]}
     >

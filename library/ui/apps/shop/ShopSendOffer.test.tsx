@@ -60,7 +60,9 @@ describe('when the offer dialog shows its form', () => {
     expect(screen.getByRole('button', { name: 'Send offer' })).toBeDisabled()
     const ready = form({ price: '2500', amount: '2,500', canSend: true })
     rerender(<ShopSendOffer item={ITEM} step={ready} onClose={() => {}} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Offer 2,500 MANA' }))
+    const send = screen.getByRole('button', { name: 'Offer 2,500 MANA' })
+    expect(send.querySelector('[data-network="polygon"]')).toHaveAttribute('aria-hidden', 'true')
+    fireEvent.click(send)
     expect(ready.onSend).toHaveBeenCalledOnce()
   })
 

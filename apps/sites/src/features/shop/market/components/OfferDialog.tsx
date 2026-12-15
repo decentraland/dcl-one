@@ -72,7 +72,7 @@ export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pi
 /** The exact amount for the button, or none when it is too long to fit there: the field above still has it. */
 function buttonAmount(wei: ManaWei | null): string | undefined {
   const text = wei === null ? "" : formatMana(wei, { group: true });
-  return text && text.length <= 10 ? text : undefined;
+  return text && text.length <= 8 ? text : undefined;
 }
 
 /** MANA in dollars at the marketplace's own rate, or none while it isn't known. */

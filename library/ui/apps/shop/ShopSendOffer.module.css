@@ -30,6 +30,14 @@
     align-items: start;
   }
 
+  /* The MANA mark level with the words on either side. */
+  .offer {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    white-space: nowrap;
+  }
+
   .price {
     display: inline-flex;
     flex-wrap: wrap;
