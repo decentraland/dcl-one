@@ -86,7 +86,8 @@ understand the change in one sitting.
   mermaid block both render on GitHub. A reviewer reads a diagram in a minute and a 400-line
   diff in an hour.
 - Screenshots before and after for rendering changes. There is no visual regression suite for
-  the 3D side.
+  the 3D side. A change that should alter nothing visible needs none: say so, and how you
+  checked.
 - Measurements in the description or an ADR describe the merged code: re-run them at the head
   after the last change to the measured path, merged with main.
 - Explain the chosen behavior, constants, alternatives and verification in this engine's own

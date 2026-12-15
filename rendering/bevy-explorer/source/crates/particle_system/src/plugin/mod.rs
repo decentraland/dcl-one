@@ -12,7 +12,7 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
-        mesh::{Indices, MeshTag, PrimitiveTopology},
+        mesh::{Indices, MeshTag, PrimitiveTopology, RenderZeroScaleMesh},
         primitives::Aabb,
         render_asset::RenderAssetUsages,
         render_resource::BufferUsages,
@@ -305,6 +305,8 @@ fn sync_emitters(
                     Mesh3d(particle_meshes.get(mesh_quads(0, capacity), &mut meshes)),
                     MeshMaterial3d(material.clone()),
                     MeshTag(0),
+                    // the shader sizes particles without the emitter's scale
+                    RenderZeroScaleMesh,
                 ));
                 apply_bounds(&mut child, &config);
                 child.insert(ParticleEmitter {

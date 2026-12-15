@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000
 Subject: Record a zero scale below a transform and leave meshes under one out of rendering
-Date: 2026-12-15T12:10:16+00:00
+Date: 2026-12-15T13:33:55+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
-index 4f4b0d7490312f896e1c379341c5353eaf6804ab..9f2b0ea77261c248d02e789e41b1f34651c7d0af 100644
+index 4f4b0d7490312f896e1c379341c5353eaf6804ab..9876656721a6e905cd4b05e29dc6b57cda761f76 100644
 --- a/crates/bevy_pbr/src/render/light.rs
 +++ b/crates/bevy_pbr/src/render/light.rs
 @@ -27,7 +27,7 @@ use bevy_render::{
@@ -50,7 +50,7 @@ index 4f4b0d7490312f896e1c379341c5353eaf6804ab..9f2b0ea77261c248d02e789e41b1f346
                  cascade_visible_entities.insert(
                      entity,
                      v.iter()
-@@ -529,15 +529,19 @@ pub fn extract_lights(
+@@ -529,15 +529,15 @@ pub fn extract_lights(
  }
  
  fn create_render_visible_mesh_entities(
@@ -65,17 +65,13 @@ index 4f4b0d7490312f896e1c379341c5353eaf6804ab..9f2b0ea77261c248d02e789e41b1f346
 -                let render_entity = mapper.get(*e).unwrap_or(Entity::PLACEHOLDER);
 -                (render_entity, MainEntity::from(*e))
 +            .filter_map(|e| {
-+                let render_entity = match mapper.get(*e) {
-+                    Ok((_, cull)) if cull.culled() => return None,
-+                    Ok((render_entity, _)) => render_entity,
-+                    Err(_) => Entity::PLACEHOLDER,
-+                };
++                let render_entity = ZeroScaleCull::drawn_entity(mapper.get(*e))?;
 +                Some((render_entity, MainEntity::from(*e)))
              })
              .collect(),
      }
 diff --git a/crates/bevy_render/src/camera/camera.rs b/crates/bevy_render/src/camera/camera.rs
-index 03eee69669141120258b165be53766916f8356f6..45c2ce5631c5d407b45983bd56a1cca0eee9fd9b 100644
+index 03eee69669141120258b165be53766916f8356f6..7f6813b8d4e4f036531d12dd305682afc542cdf2 100644
 --- a/crates/bevy_render/src/camera/camera.rs
 +++ b/crates/bevy_render/src/camera/camera.rs
 @@ -6,6 +6,7 @@ use super::{ClearColorConfig, Projection};
@@ -91,11 +87,11 @@ index 03eee69669141120258b165be53766916f8356f6..45c2ce5631c5d407b45983bd56a1cca0
      primary_window: Extract<Query<Entity, With<PrimaryWindow>>>,
      gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
 -    mapper: Extract<Query<&RenderEntity>>,
-+    mapper: Extract<Query<(&RenderEntity, ZeroScaleCull)>>,
++    mapper: Extract<Query<(RenderEntity, ZeroScaleCull)>>,
  ) {
      let primary_window = primary_window.iter().next();
      for (
-@@ -1169,13 +1170,13 @@ pub fn extract_cameras(
+@@ -1169,13 +1170,10 @@ pub fn extract_cameras(
                      .map(|(type_id, entities)| {
                          let entities = entities
                              .iter()
@@ -107,20 +103,17 @@ index 03eee69669141120258b165be53766916f8356f6..45c2ce5631c5d407b45983bd56a1cca0
 -                                    .unwrap_or(Entity::PLACEHOLDER);
 -                                (render_entity, (*entity).into())
 +                            .filter_map(|entity| {
-+                                let render_entity = match mapper.get(*entity) {
-+                                    Ok((_, cull)) if cull.culled() => return None,
-+                                    Ok((render_entity, _)) => render_entity.id(),
-+                                    Err(_) => Entity::PLACEHOLDER,
-+                                };
++                                let render_entity =
++                                    ZeroScaleCull::drawn_entity(mapper.get(*entity))?;
 +                                Some((render_entity, (*entity).into()))
                              })
                              .collect();
                          (*type_id, entities)
 diff --git a/crates/bevy_render/src/mesh/components.rs b/crates/bevy_render/src/mesh/components.rs
-index 000de324e3702df259d824503ebe5e70dc044946..a869ed3275fb6b255ccaccf9660f1f40d1862159 100644
+index 000de324e3702df259d824503ebe5e70dc044946..e9274be7f693b06581248a7150d65d24fd5e417f 100644
 --- a/crates/bevy_render/src/mesh/components.rs
 +++ b/crates/bevy_render/src/mesh/components.rs
-@@ -1,16 +1,20 @@
+@@ -1,16 +1,21 @@
  use crate::{
 -    mesh::Mesh,
 +    mesh::{skinning::SkinnedMesh, Mesh},
@@ -133,8 +126,9 @@ index 000de324e3702df259d824503ebe5e70dc044946..a869ed3275fb6b255ccaccf9660f1f40
 -    reflect::ReflectComponent, system::Query,
 +    change_detection::DetectChangesMut,
 +    component::Component,
++    entity::Entity,
 +    event::EventReader,
-+    query::{Has, QueryData},
++    query::{Has, QueryData, QueryEntityError},
 +    reflect::ReflectComponent,
 +    system::Query,
  };
@@ -145,7 +139,7 @@ index 000de324e3702df259d824503ebe5e70dc044946..a869ed3275fb6b255ccaccf9660f1f40
  use derive_more::derive::From;
  
  /// A component for 2D meshes. Requires a [`MeshMaterial2d`] to be rendered, commonly using a [`ColorMaterial`].
-@@ -102,6 +106,38 @@ impl AsAssetId for Mesh2d {
+@@ -102,6 +107,52 @@ impl AsAssetId for Mesh2d {
  #[component(on_add = view::add_visibility_class::<Mesh3d>)]
  pub struct Mesh3d(pub Handle<Mesh>);
  
@@ -181,11 +175,25 @@ index 000de324e3702df259d824503ebe5e70dc044946..a869ed3275fb6b255ccaccf9660f1f40
 +    }
 +}
 +
++impl ZeroScaleCull {
++    /// The render entity that the list of what a view draws holds for a visible entity, from the
++    /// entity's lookup, or `None` if the list leaves it out.
++    pub fn drawn_entity(
++        found: Result<(Entity, ZeroScaleCullItem), QueryEntityError>,
++    ) -> Option<Entity> {
++        match found {
++            Ok((_, cull)) if cull.culled() => None,
++            Ok((render_entity, _)) => Some(render_entity),
++            Err(_) => Some(Entity::PLACEHOLDER),
++        }
++    }
++}
++
  impl From<Mesh3d> for AssetId<Mesh> {
      fn from(mesh: Mesh3d) -> Self {
          mesh.id()
 diff --git a/crates/bevy_render/src/mesh/mod.rs b/crates/bevy_render/src/mesh/mod.rs
-index 5c0c490047ee0307785a2a9751598d9dec77e8b6..a2a1f33ffb3560d4b70205c362d7aaaa4a403390 100644
+index 5c0c490047ee0307785a2a9751598d9dec77e8b6..f617fd24f5bbdd9d2fcc41cbdcc1bec39d99bc5a 100644
 --- a/crates/bevy_render/src/mesh/mod.rs
 +++ b/crates/bevy_render/src/mesh/mod.rs
 @@ -20,7 +20,10 @@ use bevy_ecs::{
@@ -195,7 +203,7 @@ index 5c0c490047ee0307785a2a9751598d9dec77e8b6..a2a1f33ffb3560d4b70205c362d7aaaa
 -pub use components::{mark_3d_meshes_as_changed_if_their_assets_changed, Mesh2d, Mesh3d, MeshTag};
 +pub use components::{
 +    mark_3d_meshes_as_changed_if_their_assets_changed, Mesh2d, Mesh3d, MeshTag,
-+    RenderZeroScaleMesh, ZeroScaleCull, ZeroScaleCullItem,
++    RenderZeroScaleMesh, ZeroScaleCull,
 +};
  use wgpu::IndexFormat;
  
@@ -209,7 +217,7 @@ index 5c0c490047ee0307785a2a9751598d9dec77e8b6..a2a1f33ffb3560d4b70205c362d7aaaa
              .register_type::<Vec<Entity>>()
              .add_plugins(MeshBuildersPlugin)
 diff --git a/crates/bevy_transform/src/components/global_transform.rs b/crates/bevy_transform/src/components/global_transform.rs
-index 06500b07c8367bc4058e5579099625e2aa02c638..dffddf71e1d9061d426338be06e430c20380bf92 100644
+index 06500b07c8367bc4058e5579099625e2aa02c638..687431f4ab5bf27bbf72ac35d96e8fefd9c1273d 100644
 --- a/crates/bevy_transform/src/components/global_transform.rs
 +++ b/crates/bevy_transform/src/components/global_transform.rs
 @@ -1,6 +1,6 @@
@@ -220,7 +228,7 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..dffddf71e1d9061d426338be06e430c2
  use bevy_math::{ops, Affine3A, Dir3, Isometry3d, Mat4, Quat, Vec3, Vec3A};
  use derive_more::derive::From;
  
-@@ -298,6 +298,34 @@ impl GlobalTransform {
+@@ -298,6 +298,79 @@ impl GlobalTransform {
      pub fn mul_transform(&self, transform: Transform) -> Self {
          Self(self.0 * sanitized_affine(&transform))
      }
@@ -242,15 +250,60 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..dffddf71e1d9061d426338be06e430c2
 +                zero_scaled,
 +            )
 +        } else if transform.scale == Vec3::ZERO {
-+            let mut global = self.mul_transform(transform.with_scale(Vec3::ONE));
-+            let axes = &mut global.0.matrix3;
-+            axes.x_axis = axes.x_axis.normalize_or(Vec3A::X) * f32::EPSILON;
-+            axes.y_axis = axes.y_axis.normalize_or(Vec3A::Y) * f32::EPSILON;
-+            axes.z_axis = axes.z_axis.normalize_or(Vec3A::Z) * f32::EPSILON;
-+            (global, ZeroScaled(true))
++            let global = self.mul_transform(transform.with_scale(Vec3::ONE));
++            (global.with_epsilon_axes(), ZeroScaled(true))
 +        } else {
 +            (self.mul_transform(*transform), zero_scaled)
 +        }
++    }
++
++    /// The global transform that a chain of transforms gives its first entity, from the entity's
++    /// own transform up to its root's. It follows the rule of
++    /// [`mul_transform_with_zero_scale`](Self::mul_transform_with_zero_scale), so it matches
++    /// transform propagation but for float rounding.
++    ///
++    /// `chain` is walked a second time only if it holds a scale of zero.
++    pub fn try_from_chain<E, I: Iterator<Item = Result<Transform, E>>>(
++        chain: impl Fn() -> I,
++    ) -> Result<Self, E> {
++        let mut global = Self::IDENTITY;
++        let mut first_zero = None;
++        for (height, transform) in chain().enumerate() {
++            let transform = transform?;
++            if transform.scale == Vec3::ZERO {
++                first_zero = Some(height);
++            }
++            global = transform * global;
++        }
++        // the zero nearest the root, the first that propagation meets
++        let Some(first_zero) = first_zero else {
++            return Ok(global);
++        };
++
++        let mut below = Self::IDENTITY;
++        let mut global = Self::IDENTITY;
++        for (height, transform) in chain().enumerate() {
++            let transform = transform?;
++            if height < first_zero {
++                below = transform.with_scale(Vec3::ONE) * below;
++            } else if height == first_zero {
++                global = Self::from(transform.with_scale(Vec3::ONE));
++            } else {
++                global = transform * global;
++            }
++        }
++        Ok(global.with_epsilon_axes() * below)
++    }
++
++    /// This transform with each axis set to a length of `f32::EPSILON`. An axis too short or too
++    /// long to have a direction becomes the matching unit axis first.
++    #[inline]
++    fn with_epsilon_axes(mut self) -> Self {
++        let axes = &mut self.0.matrix3;
++        axes.x_axis = axes.x_axis.normalize_or(Vec3A::X) * f32::EPSILON;
++        axes.y_axis = axes.y_axis.normalize_or(Vec3A::Y) * f32::EPSILON;
++        axes.z_axis = axes.z_axis.normalize_or(Vec3A::Z) * f32::EPSILON;
++        self
 +    }
  }
  
@@ -293,49 +346,100 @@ index 0ea9e1930f366834622be40c6fd27240b5ed698a..5937a88c1e034cf094ee594a63e051d0
 +)]
 +pub struct ZeroScaled(pub bool);
 diff --git a/crates/bevy_transform/src/helper.rs b/crates/bevy_transform/src/helper.rs
-index d13822847fc407b94fe4f8a65b2901d068cbe8c1..cc5bbad4ceb83bb45345aa6859420f1c440c6255 100644
+index d13822847fc407b94fe4f8a65b2901d068cbe8c1..11be8c7901bbb136a2df0baaaea73f8e211f9631 100644
 --- a/crates/bevy_transform/src/helper.rs
 +++ b/crates/bevy_transform/src/helper.rs
-@@ -8,7 +8,10 @@ use bevy_ecs::{
- };
- use thiserror::Error;
- 
--use crate::components::{GlobalTransform, Transform};
-+use alloc::vec;
-+use bevy_math::Vec3;
-+
-+use crate::components::{GlobalTransform, Transform, ZeroScaled};
- 
- /// System parameter for computing up-to-date [`GlobalTransform`]s.
- ///
-@@ -33,15 +36,24 @@ impl<'w, 's> TransformHelper<'w, 's> {
-             .get(entity)
-             .map_err(|err| map_error(err, false))?;
- 
+@@ -28,23 +28,20 @@ impl<'w, 's> TransformHelper<'w, 's> {
+         &self,
+         entity: Entity,
+     ) -> Result<GlobalTransform, ComputeGlobalTransformError> {
+-        let transform = self
+-            .transform_query
+-            .get(entity)
+-            .map_err(|err| map_error(err, false))?;
+-
 -        let mut global_transform = GlobalTransform::from(*transform);
 -
-+        // Folded from the root down, as transform propagation does, so that a zero scale gives
-+        // the same global.
-+        let mut transforms = vec![transform];
-         for entity in self.parent_query.iter_ancestors(entity) {
-             let transform = self
+-        for entity in self.parent_query.iter_ancestors(entity) {
+-            let transform = self
++        GlobalTransform::try_from_chain(|| {
++            let own = self
                  .transform_query
                  .get(entity)
-                 .map_err(|err| map_error(err, true))?;
- 
+-                .map_err(|err| map_error(err, true))?;
+-
 -            global_transform = *transform * global_transform;
-+            transforms.push(transform);
-+        }
-+
-+        let root = transforms.pop().unwrap_or(transform);
-+        let mut global_transform = GlobalTransform::from(*root);
-+        let mut zero_scaled = ZeroScaled(root.scale == Vec3::ZERO);
-+        for transform in transforms.into_iter().rev() {
-+            (global_transform, zero_scaled) =
-+                global_transform.mul_transform_with_zero_scale(zero_scaled, transform);
-         }
+-        }
+-
+-        Ok(global_transform)
++                .copied()
++                .map_err(|err| map_error(err, false));
++            let ancestors = self.parent_query.iter_ancestors(entity).map(|entity| {
++                self.transform_query
++                    .get(entity)
++                    .copied()
++                    .map_err(|err| map_error(err, true))
++            });
++            core::iter::once(own).chain(ancestors)
++        })
+     }
+ }
  
-         Ok(global_transform)
+@@ -114,7 +111,41 @@ mod tests {
+         ]);
+     }
+ 
++    #[test]
++    fn match_transform_propagation_systems_with_zero_scale() {
++        let transform = |scale| {
++            Transform::from_xyz(1., 2., 3.)
++                .with_rotation(Quat::from_rotation_z(TAU / 5.))
++                .with_scale(scale)
++        };
++        let uneven = Vec3::new(2., 0.5, 1.);
++        for scales in [
++            vec![Vec3::ZERO, uneven],
++            vec![uneven, Vec3::ZERO],
++            vec![uneven, Vec3::ZERO, uneven, uneven],
++            vec![uneven, Vec3::ZERO, uneven, Vec3::ZERO, Vec3::splat(1.0e8)],
++            vec![uneven, Vec3::ZERO, Vec3::new(1.0e-20, 1.0e8, 1.)],
++        ] {
++            let (propagated, computed) =
++                propagated_and_computed(scales.iter().copied().map(transform).collect());
++            let (propagated, computed) = (propagated.affine(), computed.affine());
++            // the axes are about `f32::EPSILON` long
++            assert!(
++                propagated.matrix3.abs_diff_eq(computed.matrix3, 1.0e-12)
++                    && propagated
++                        .translation
++                        .abs_diff_eq(computed.translation, 1.0e-5),
++                "{scales:?}: {propagated:?} {computed:?}"
++            );
++        }
++    }
++
+     fn match_transform_propagation_systems_inner(transforms: Vec<Transform>) {
++        let (propagated, computed) = propagated_and_computed(transforms);
++        approx::assert_abs_diff_eq!(propagated.affine(), computed.affine());
++    }
++
++    fn propagated_and_computed(transforms: Vec<Transform>) -> (GlobalTransform, GlobalTransform) {
+         let mut app = App::new();
+         app.add_plugins(TransformPlugin);
+ 
+@@ -139,8 +170,9 @@ mod tests {
+         let mut state = SystemState::<TransformHelper>::new(app.world_mut());
+         let helper = state.get(app.world());
+ 
+-        let computed_transform = helper.compute_global_transform(leaf_entity).unwrap();
+-
+-        approx::assert_abs_diff_eq!(transform.affine(), computed_transform.affine());
++        (
++            transform,
++            helper.compute_global_transform(leaf_entity).unwrap(),
++        )
+     }
+ }
 diff --git a/crates/bevy_transform/src/plugins.rs b/crates/bevy_transform/src/plugins.rs
 index ac4b04bfdc123abd5c8fefa886288037313931e4..a1137e3911dec50ff12252abe5f511ddcbca92e2 100644
 --- a/crates/bevy_transform/src/plugins.rs
@@ -349,7 +453,7 @@ index ac4b04bfdc123abd5c8fefa886288037313931e4..a1137e3911dec50ff12252abe5f511dd
  
          app.add_systems(
 diff --git a/crates/bevy_transform/src/systems.rs b/crates/bevy_transform/src/systems.rs
-index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..8813cc3c241e90b21aac8fdd4e7cb6493c3505ec 100644
+index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..d70580db991e8c97e584fb5ed7e01aba569670ee 100644
 --- a/crates/bevy_transform/src/systems.rs
 +++ b/crates/bevy_transform/src/systems.rs
 @@ -1,5 +1,6 @@
@@ -648,7 +752,7 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..8813cc3c241e90b21aac8fdd4e7cb649
  
      #[test]
      fn correct_parent_removed() {
-@@ -962,4 +1013,87 @@ mod test {
+@@ -962,4 +1013,88 @@ mod test {
              *world.entity(child).get::<GlobalTransform>().unwrap()
          );
      }
@@ -724,10 +828,11 @@ index f0a732bb0f6ba1257511b5a64a8d2110c04504f3..8813cc3c241e90b21aac8fdd4e7cb649
 +        // which the helper computes as well
 +        let mut helper = SystemState::<TransformHelper>::new(&mut world);
 +        let helper = helper.get(&world);
-+        assert_eq!(
-+            helper.compute_global_transform(child).unwrap(),
-+            global(&world, child)
-+        );
++        assert!(helper
++            .compute_global_transform(child)
++            .unwrap()
++            .affine()
++            .abs_diff_eq(global(&world, child).affine(), 1.0e-12));
 +
 +        world.get_mut::<Transform>(parent).unwrap().scale = Vec3::ONE;
 +        world.get_mut::<Transform>(lone).unwrap().scale = Vec3::ONE;
