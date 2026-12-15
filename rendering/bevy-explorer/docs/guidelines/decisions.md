@@ -1638,6 +1638,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   grid's locked cards. The colour is written straight out, with no tonemapping or other
   post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
   the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
+- **The passport's header says how many friends the player has.** unity-explorer's passport
+  shows only the friends you share with the player. Here the row starts with the player's own
+  count ("34 Friends"), on another player's passport and on your own, then the shared friends.
+  The count is the total of that player's friends list, read from the social service's
+  `GET /v1/users/{address}/friend-count`, a route of this repository's `catalyst` that
+  social-service-ea does not have. It is asked when the passport opens and again when your
+  friendship with the player changes. A service without the route, or a request that fails,
+  leaves the count out and the row as unity-explorer draws it; a count is never guessed.
 - **The passport's item cards keep their actions inside the card, and BUY opens the Shop.**
   unity-explorer's equipped item or creation is a 150x214 card that grows by a tenth under the
   pointer, over its neighbours, into a framed panel: while the item is on primary sale it wears an

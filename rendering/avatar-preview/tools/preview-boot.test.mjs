@@ -1669,3 +1669,47 @@ test('drafts in blobs, like the other inline definitions, wait for the engine in
   assert.ok(page.commands.some((command) => command.op === 'collectible' && command.urn === draftUrn('d-hat')));
   assert.ok(outfitOf(page.commands).at(-1).wearables.includes(draftUrn('d-hat')));
 });
+
+// a catalyst whose stock profiles are there
+const stockProfiles = profileFetch(() => ({ ok: false, status: 404 }));
+
+// The Unity renderer's drag: half a turn for a drag across the panel's height, in every mode.
+for (const mode of ['', 'builder', 'marketplace', 'profile']) {
+  test(`a drag turns the subject half a turn a panel height${mode ? ` in ${mode} mode` : ''}`, async () => {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${mode ? `&mode=${mode}` : ''}`, stockProfiles);
+    await page.boot();
+    const cameras = page.commands.filter((command) => command.op === 'camera' && command.dragSpeed !== undefined);
+    assert.ok(cameras.length > 0);
+    for (const camera of cameras) assert.equal(camera.dragSpeed, Math.PI);
+  });
+}
+
+// wearable-preview's `shadow` and `glow` options, as the creators' thumbnail editor passes them
+const floorOf = (commands) => {
+  const lights = commands.filter((command) => command.op === 'light');
+  return { shadow: lights.findLast((light) => light.shadow !== undefined)?.shadow, glow: lights.findLast((light) => light.glow !== undefined)?.glow };
+};
+
+test('shadow=off and glow=off take the floor away, and the floor comes back without them', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&shadow=off&glow=off');
+  await page.boot();
+  assert.deepEqual(floorOf(page.commands), { shadow: 0, glow: 0 });
+  await page.update({ shadow: undefined, glow: undefined });
+  assert.deepEqual(floorOf(page.commands), { shadow: 0.35, glow: 1 });
+  // either one alone (an update replaces the last one's options: the URL's shadow=off is cleared too)
+  await page.update({ shadow: undefined, glow: 'off' });
+  assert.deepEqual(floorOf(page.commands), { shadow: 0.35, glow: 0 });
+});
+
+test('a value other than off keeps the floor, as wearable-preview reads it, and leaves the rig its own shadow', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&shadow=on&glow=true&mode=builder');
+  await page.boot();
+  // the shadow is left to the light rig: never sent
+  assert.deepEqual(floorOf(page.commands), { shadow: undefined, glow: 1 });
+});
+
+test('the profile modes keep the shadow alone, and shadow=off takes it away there too', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=profile&profile=default1&shadow=off', stockProfiles);
+  await page.boot();
+  assert.deepEqual(floorOf(page.commands), { shadow: 0, glow: 0 });
+});

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check mechanically detectable violations in changed web UI files.
+r"""Check mechanically detectable violations in changed web UI files.
 
 The changed-files gate checks CSS-in-JS imports, same-name component stylesheets
 and local paint on direct CSS Module classes passed to shared buttons. See
@@ -49,15 +49,25 @@ default branch together (docs/adr/2026-11-24-library-ui-single-source.md).
 `--control-ceiling` is the same check for the raw controls of the app code under
 CONTROL_PATHS (the web Shop, which builds its controls from @dcl/one-ui): it
 counts each `<button>`, `<input>`, `<select>` and `<textarea>` element and each
-hand-built ARIA widget role (button, textbox, dialog, tabs, switch, listbox, tooltip
-and the like)
-in the tracked component files, tests aside, and fails when a path's total is
-above what tooling/ui-control-ceiling.json records or above its total at the base
-revision, and when that file records a higher ceiling than the base revision's.
+hand-built ARIA widget role (button, textbox, dialog, tab, tablist, tabpanel,
+switch, listbox, tooltip and the like) in the tracked component files, tests
+aside, and fails when a path's total is above what tooling/ui-control-ceiling.json
+records or above its total at the base revision, and when that file records a
+higher ceiling than the base revision's, even if the current total fits under it.
 A failure names the files that gained raw controls. Moving a control between
 files passes. After removing raw controls, `--write-control-ceiling` records the
 current totals; it refuses one above the recorded or the base ceiling. The count
-reads source text with comments removed, so it is a measure, not a parser.
+reads source text with comments removed (CONTROL_TOKEN): a comment opens only at
+a line's start or after whitespace, a bracket, `;`, `,` or `=`, so a `//` or `/*`
+inside a regex literal after other characters (`/^https:\/\//`) or a URL in JSX
+text is code, and a single quote right after a word (an apostrophe in JSX text)
+opens no string. It is a measure, not a parser. A comment right after any other
+character, whether code, an operator or a keyword (`x// …`, `ok &&// …`,
+`return/* … */`), is read as code and its controls count. A `/*` right after a
+bracket inside a regex literal (`/[/*]/`) opens a comment that can hide a later
+real control. A quote in JSX text that closes on the same line can be misread.
+An unmatched backtick in a regex literal or JSX text opens a template literal
+that can run on past later lines, so the controls after it may not be counted.
 """
 import argparse
 import json
@@ -913,22 +923,23 @@ def tracked_kit_files(paths=KIT_PATHS):
     return sorted(name for name in names(('ls-files',), '--', *paths) if (ROOT / name).is_file())
 
 
-def read_kit_ceiling(text):
-    """The recorded ceiling, or ValueError when it is not an object of whole, non-negative counts."""
+def read_ceiling(text):
+    """A recorded ceiling (KIT_FILE or CONTROL_FILE), or ValueError when it is not an object of whole, non-negative
+    counts."""
     ceiling = json.loads(text)
     if not isinstance(ceiling, dict) or not all(
             type(count) is int and count >= 0 for count in ceiling.values()):
-        raise ValueError('expected an object that maps each kit path to a whole number')
+        raise ValueError('expected an object that maps each path to a whole number')
     return ceiling
 
 
-def base_kit_ceiling(base, file=KIT_FILE):
+def base_ceiling(base, file):
     """The ceiling the base revision records in `file`, or None when it records none."""
     try:
         text = git('show', f'{base}:{file}')
     except subprocess.CalledProcessError:
         return None
-    return read_kit_ceiling(text)
+    return read_ceiling(text)
 
 
 def kit_issues(ceiling, current):
@@ -946,7 +957,7 @@ def kit_issues(ceiling, current):
 
 
 def raised_ceilings(limits, values):
-    """Each kit whose value is above the limit recorded for it. A kit without a limit is new and passes."""
+    """Each path whose value is above the limit recorded for it. A path without a limit is new and passes."""
     return [f'{name}: {value} is above the recorded ceiling of {limits[name]}; a ceiling is never raised'
             for name, value in sorted(values.items()) if name in limits and value > limits[name]]
 
@@ -954,6 +965,18 @@ def raised_ceilings(limits, values):
 def base_kit_counts(base, paths=KIT_PATHS):
     """The component files each kit holds at the base revision."""
     return kit_counts(git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0'), paths)
+
+
+def write_ceiling(file, recorded, earlier, values):
+    """Record `values` in `file` unless one is above its limit, the lower of the recorded and the base revision's
+    ceiling, so a writer raises neither. The issues that refused it, or none."""
+    limits = dict(earlier)
+    for name, count in (recorded or {}).items():
+        limits[name] = min(count, limits.get(name, count))
+    issues = raised_ceilings(limits, values)
+    if not issues:
+        file.write_text(json.dumps(values, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    return issues
 
 
 def grown_kits(earlier, before, current):
@@ -967,17 +990,11 @@ def kit_ceiling(base, write=False):
     """The issues of the kit ceiling check against the working tree and the base revision. With `write`,
     record the current counts instead when none of them is above the recorded or the base ceiling."""
     file = ROOT / KIT_FILE
-    recorded = read_kit_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
-    earlier = base_kit_ceiling(base) or {}
+    recorded = read_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
+    earlier = base_ceiling(base, KIT_FILE) or {}
     current = kit_counts(tracked_kit_files())
     if write:
-        limits = dict(earlier)
-        for name, count in (recorded or {}).items():
-            limits[name] = min(count, limits.get(name, count))
-        issues = raised_ceilings(limits, current)
-        if not issues:
-            file.write_text(json.dumps(current, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        return issues
+        return write_ceiling(file, recorded, earlier, current)
     if recorded is None:
         raise ValueError(f'{KIT_FILE} is missing')
     # A kit above its ceiling is reported once, by kit_issues.
@@ -993,18 +1010,33 @@ CONTROL_PATHS = ('apps/sites/src/features/shop',)
 CONTROL_TEST = re.compile(r'\.(?:test|spec|stories|browser)\.[jt]sx$')
 # A raw form element: JSX names the tag right after `<`, so a comparison such as `i < input.length` is not one.
 RAW_CONTROL = re.compile(r'<(?:button|input|select|textarea)(?=[\s/>])')
-# A hand-built ARIA widget: a role that a @dcl/one-ui component (Button, InputField, Modal, Tabs, Switch, Dropdown,
-# Radio, Checkbox, Tooltip, SearchBar, Slider) provides. Live regions and landmarks (status, alert, group, region) are
-# not widgets.
+# A hand-built ARIA widget: a role a @dcl/one-ui component provides, such as Button, InputWebCreatorTools, WebTextarea,
+# SearchBar, Modal, Tabs, Switch, Dropdown (a selection), Radio, Checkbox, Tooltip or Slider. A menu role may have no
+# one replacement. Live regions and landmarks (status, alert, group, region) are not widgets.
 WIDGET_ROLE = re.compile(
     r'(?<![\w-])role\s*=\s*\{?\s*([\'"`])(?:alertdialog|button|checkbox|combobox|dialog|listbox|menu|menuitem|'
     r'menuitemcheckbox|menuitemradio|option|radio|radiogroup|searchbox|slider|switch|tab|tablist|tabpanel|textbox|'
     r'tooltip)\1')
 
 
+# The control count's comment stripper, apart from TOKEN, which the import checks read. A comment opens only at the start
+# of a line or after whitespace, a bracket, `;`, `,` or `=`, so the `//` or `/*` inside a regex literal after other
+# characters (`/^https:\/\//`, `/\/*$/`) or in JSX text (a URL) stays code. A single quote opens a string only where no
+# word ends, so an apostrophe in JSX text (`Don't`) cannot pair with a later one and keep a real comment between them as
+# text. The limits are in the module's docstring: a comment right after an operator or a keyword stays code too, a
+# `/*` right after a bracket in a regex literal (`/[/*]/`) still opens one, and an unmatched backtick there or in JSX
+# text opens a template literal that can hide the controls after it.
+CONTROL_TOKEN = re.compile(
+    r"(?P<comment>(?:^|(?<=[\s{}()\[\];,=]))(?://[^\n]*|/\*.*?(?:\*/|\Z)))"
+    r"|(?P<string>(?<![\w$])'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`)"
+    r"|(?P<other>[\w$]+|.)",
+    re.S | re.M,
+)
+
+
 def without_comments(text):
-    """The source with its comments blanked and its string literals kept."""
-    return TOKEN.sub(lambda match: ' ' if match.lastgroup == 'comment' else match.group(), text)
+    """The source with its comments blanked and its string literals kept, as the control count reads it."""
+    return CONTROL_TOKEN.sub(lambda match: ' ' if match.lastgroup == 'comment' else match.group(), text)
 
 
 def control_count(text):
@@ -1041,10 +1073,44 @@ def tracked_control_sources(paths=CONTROL_PATHS):
 
 
 def base_control_sources(base, paths=CONTROL_PATHS):
-    """The component files under the paths at the base revision."""
-    files = [name for name in git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0')
-             if control_path(name, paths)]
-    return {name: git('show', f'{base}:{name}') for name in files}
+    """The component files under the paths at the base revision, read in one `git cat-file --batch` by object id, so
+    a file's name never reaches the batch's line protocol. A blob the batch does not answer is an error."""
+    blobs = {}
+    for entry in git('ls-tree', '-r', '-z', base, '--', *paths).split('\0'):
+        if not entry:
+            continue
+        meta, name = entry.split('\t', 1)
+        _, kind, oid = meta.split()
+        if kind == 'blob' and control_path(name, paths):
+            blobs[name] = oid
+    if not blobs:
+        return {}
+    oids = list(dict.fromkeys(blobs.values()))
+    out = subprocess.run(['git', 'cat-file', '--batch'], cwd=ROOT, check=True, capture_output=True,
+                         input=''.join(f'{oid}\n' for oid in oids).encode('ascii')).stdout
+    texts = {}
+    at = 0
+    for oid in oids:
+        def missing(detail):
+            return ValueError(f'git cat-file did not return blob {oid} of {base}: {detail}')
+        # Each record is `<oid> blob <size>\n`, the size's bytes, then `\n`.
+        end = out.find(b'\n', at)
+        if end < 0:
+            raise missing(f'no line end after its header {out[at:at + 80]!r}')
+        header = out[at:end].split()
+        if len(header) != 3 or header[0] != oid.encode('ascii') or header[1] != b'blob' or not header[2].isdigit():
+            raise missing(repr(out[at:end]))
+        size = int(header[2])
+        start, stop = end + 1, end + 1 + size
+        if stop > len(out):
+            raise missing(f'it declares {size} bytes and {len(out) - start} follow')
+        if out[stop:stop + 1] != b'\n':
+            raise missing(f'no line end after its {size} bytes')
+        # Read as git() reads `git show` and read_text a working-tree file: UTF-8, with surrogateescape for bytes that
+        # are not, and universal newlines, so a CRLF or a lone CR ends a line (and a line comment) in all three.
+        texts[oid] = out[start:stop].decode('utf-8', errors='surrogateescape').replace('\r\n', '\n').replace('\r', '\n')
+        at = stop + 1
+    return {name: texts[oid] for name, oid in blobs.items()}
 
 
 def gained_controls(path, before, current, paths=CONTROL_PATHS):
@@ -1081,18 +1147,12 @@ def control_ceiling(base, write=False):
     """The issues of the control ceiling check against the working tree and the base revision. With `write`,
     record the current totals instead when none of them is above the recorded or the base ceiling."""
     file = ROOT / CONTROL_FILE
-    recorded = read_kit_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
-    earlier = base_kit_ceiling(base, CONTROL_FILE) or {}
+    recorded = read_ceiling(file.read_text(encoding='utf-8')) if file.exists() else None
+    earlier = base_ceiling(base, CONTROL_FILE) or {}
     current = control_file_counts(tracked_control_sources())
     totals = control_totals(current)
     if write:
-        limits = dict(earlier)
-        for name, count in (recorded or {}).items():
-            limits[name] = min(count, limits.get(name, count))
-        issues = raised_ceilings(limits, totals)
-        if not issues:
-            file.write_text(json.dumps(totals, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        return issues
+        return write_ceiling(file, recorded, earlier, totals)
     if recorded is None:
         raise ValueError(f'{CONTROL_FILE} is missing')
     before = control_file_counts(base_control_sources(base))

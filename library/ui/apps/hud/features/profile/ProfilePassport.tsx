@@ -602,6 +602,7 @@ export function ProfilePassport({
   onGift,
   inviteItems = [],
   mutuals,
+  friendCount,
   onClose,
   onDirtyChange,
   photoActions,
@@ -644,6 +645,8 @@ export function ProfilePassport({
   /** The Invite to Community submenu's communities; the option shows only when there are some. */
   inviteItems?: ContextMenuItem[]
   mutuals?: MutualFriend[]
+  /** How many friends the player has; absent while the social service has not told, and the count is not shown. */
+  friendCount?: number
   onClose: () => void
   /** Announce unsaved edits, so the popup layer can refuse to close on a stray backdrop click. */
   onDirtyChange?: (dirty: boolean) => void
@@ -955,7 +958,17 @@ export function ProfilePassport({
               <span className={styles.addr}>{shortWallet(profile.address)}</span>
               <CopyButton value={profile.address} label="address" copied="User ID copied!" />
             </div>
-            {!isSelf && <MutualFriends list={mutuals} size={28} emphasis className={styles.mutual} />}
+            {(friendCount != null || (!isSelf && mutuals != null && mutuals.length > 0)) && (
+              <div className={styles.friendsRow}>
+                {friendCount != null && (
+                  <span className={styles.friendCount}>
+                    <span className={styles.friendCountNumber}>{friendCount.toLocaleString('en-US')}</span>{' '}
+                    {friendCount === 1 ? 'Friend' : 'Friends'}
+                  </span>
+                )}
+                {!isSelf && <MutualFriends list={mutuals} size={28} emphasis />}
+              </div>
+            )}
           </div>
           <div className={styles.headActions}>
             {/* Tips open below: the panel clips at its top edge, which a tip above these buttons would cross. */}
