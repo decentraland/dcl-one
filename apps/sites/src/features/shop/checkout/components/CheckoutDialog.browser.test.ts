@@ -341,10 +341,9 @@ describe("the success screen's Try in world", () => {
       })()`);
       expect(got.offset).toBeLessThanOrEqual(1);
       expect(got.inside).toBe(true);
-      // The button sizes its icon slot (1.25em of its label): about the label's cap height, never the old 28px box.
-      expect(got.icon).toBeGreaterThanOrEqual(16);
-      expect(got.icon).toBeLessThanOrEqual(24);
-      expect(got.gap).toBeGreaterThan(0);
+      // Figma jump-in-button: 20px, 8px after the label.
+      expect(got.icon).toBe(20);
+      expect(got.gap).toBe(8);
     } finally {
       await page.send("Emulation.clearDeviceMetricsOverride");
     }

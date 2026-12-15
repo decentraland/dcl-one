@@ -564,7 +564,7 @@ export function DialogButton({ variant, full, children, ...rest }: { variant: Va
  */
 export function DialogLinkButton({ variant, href, children, trailingIcon, ...rest }: { variant: Variant; href: string; children: Label; trailingIcon?: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children" | "href" | "type" | "dangerouslySetInnerHTML">) {
   return (
-    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]} trailingIcon={trailingIcon}>
+    <Button {...rest} href={href} size="lg" viewport="responsive" variant={LOOK[variant]} trailingIcon={trailingIcon} className={trailingIcon ? styles.iconLink : undefined}>
       {children}
     </Button>
   );

@@ -655,6 +655,43 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'confirmation',
+        title:
+          "ModalCard `confirmation`: the confirmation dialog's card, with Button's two dialog fills",
+        render: () => (
+          <div className={layout.hudHost}>
+            <ModalCard
+              look="confirmation"
+              ariaLabel="Are you sure you want to delete this Outfit?"
+              modal={false}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 51 }}>
+                <p
+                  style={{
+                    margin: 0,
+                    minHeight: 48,
+                    fontSize: 20,
+                    fontWeight: 600,
+                    lineHeight: 1.21,
+                    textAlign: 'center'
+                  }}
+                >
+                  Are you sure you want to delete this Outfit?
+                </p>
+                <div style={{ display: 'flex', gap: 16 }}>
+                  <Button appearance="hud" variant="dialogCancel" size="modal" style={{ flex: 1 }}>
+                    Cancel
+                  </Button>
+                  <Button appearance="hud" variant="dialogConfirm" size="modal" style={{ flex: 1 }}>
+                    Yes
+                  </Button>
+                </div>
+              </div>
+            </ModalCard>
+          </div>
+        )
+      },
+      {
         id: 'card',
         title: 'ModalCard with its own layout: a title and a column of actions',
         render: () => (

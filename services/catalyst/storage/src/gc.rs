@@ -725,7 +725,7 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     (
         "social.community_mirror.thumbnail_url",
-        "a URL (the upstream CDN's thumbnail of a mirrored community)",
+        "a legacy upstream URL retained for rollback",
     ),
     (
         "social.referral_reward_images.reward_image_url",
