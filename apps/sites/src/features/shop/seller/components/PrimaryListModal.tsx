@@ -55,8 +55,9 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         actions={
           <>
             <Button
-              size="md"
-              variant="outline"
+              size="lg"
+              viewport="responsive"
+              variant="secondary"
               href={itemHref}
               onClick={(e) => {
                 openItem(e);
@@ -65,7 +66,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
             >
               View in the Shop
             </Button>
-            <Button size="md" onClick={onClose}>
+            <Button size="lg" viewport="responsive" onClick={onClose}>
               Close
             </Button>
           </>
@@ -87,10 +88,10 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
       onClose={onClose}
       actions={
         <>
-          <Button size="md" variant="outline" disabled={write.busy} onClick={onClose}>
+          <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button size="md" type="submit" form={formId} disabled={!valid || write.busy}>
+          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
             {write.busy ? "Publishing…" : "Put on sale"}
           </Button>
         </>

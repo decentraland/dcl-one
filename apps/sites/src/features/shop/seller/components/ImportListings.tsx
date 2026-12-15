@@ -117,23 +117,23 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const actions =
     creations.length === 0 ? (
       <>
-        <Button size="md" variant="outline" onClick={onClose}>
+        <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
           Close
         </Button>
-        <Button size="md" href={shopPath("myItems")}>
+        <Button size="lg" viewport="responsive" href={shopPath("myItems")}>
           My items
         </Button>
       </>
     ) : allListed ? (
-      <Button size="md" onClick={onClose}>
+      <Button size="lg" viewport="responsive" onClick={onClose}>
         Close
       </Button>
     ) : (
       <>
-        <Button size="md" variant="outline" disabled={running} onClick={onClose}>
+        <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={onClose}>
           Cancel
         </Button>
-        <Button size="md" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
+        <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
           {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
         </Button>
       </>
@@ -204,10 +204,15 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                       <span className={styles.importName}>{o.name}</span>
                       <span className={styles.importMana}>{wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}</span>
                     </span>
-                    {o.tokenId ? (
+                    {o.tokenId && !running ? (
                       <Link className="mk-link" to={shopPath("tokenSell", { contractAddress: o.contractAddress, tokenId: o.tokenId })}>
                         Change price
                       </Link>
+                    ) : o.tokenId ? (
+                      // No way out of the dialog while a run is going: the busy dialog cannot be dismissed either.
+                      <span className={styles.note} aria-disabled="true">
+                        Change price
+                      </span>
                     ) : (
                       <span />
                     )}
@@ -230,9 +235,34 @@ export default function ImportListings() {
   const { account } = useShopWallet();
   const marketplace = useMarketplace("web3");
   const query = useImportable(account);
-  const [open, setOpen] = useState(false);
+  // The dialog works on what it opened with, until it is closed: a refresh after a run (an import changes the listings
+  // it read) may update the panel, but must not take away a row, its outcome or the warning of an item left unlisted.
+  const [session, setSession] = useState<{ account: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
+  const open = session && account && session.account === account.toLowerCase() ? session : null;
+  const dialog = open ? <ImportListingsView creations={open.creations} owned={open.owned} onClose={() => setSession(null)} /> : null;
   if (!account) return null;
-  if (query.isPending) return <Loading label="Looking for listings to move…" />;
+  // The dialog keeps its place whatever the panel shows, so a panel that changes under it never remounts it.
+  return (
+    <>
+      <ImportPanel query={query} marketplace={marketplace} hidden={!!dialog} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
+      {dialog}
+    </>
+  );
+}
+
+function ImportPanel({
+  query,
+  marketplace,
+  hidden,
+  onOpen,
+}: {
+  query: ReturnType<typeof useImportable>;
+  marketplace: boolean;
+  /** A dialog open over the panel: a first read in flight shows no spinner under it. */
+  hidden: boolean;
+  onOpen: (creations: ImportItem[], owned: ImportItem[]) => void;
+}) {
+  if (query.isPending) return hidden ? null : <Loading label="Looking for listings to move…" />;
   if (query.isError) return <LoadFailure error={query.error} what="Your listings" onRetry={() => void query.refetch()} />;
   const { creations, owned } = query.data;
   const resales = marketplace ? owned.length : 0;
@@ -247,10 +277,9 @@ export default function ImportListings() {
           ? `${creations.length} of your ${creations.length === 1 ? "creations is" : "creations are"} listed in MANA only. Price ${creations.length === 1 ? "it" : "them"} in Credits to list ${creations.length === 1 ? "it" : "them"} in the Shop.`
           : `${resales} of your resales ${resales === 1 ? "stays" : "stay"} in MANA.`}
       </p>
-      <Button size="md" onClick={() => setOpen(true)}>
+      <Button size="md" onClick={() => onOpen(creations, owned)}>
         {creations.length > 0 ? "Review and list" : "See resales"}
       </Button>
-      {open ? <ImportListingsView creations={creations} owned={owned} onClose={() => setOpen(false)} /> : null}
     </div>
   );
 }

@@ -51,7 +51,7 @@ export function IssueModal({
         titleIcon={<GeneralVerified size={32} />}
         onClose={onClose}
         actions={
-          <Button size="md" onClick={onClose}>
+          <Button size="lg" viewport="responsive" onClick={onClose}>
             Close
           </Button>
         }
@@ -72,10 +72,10 @@ export function IssueModal({
       onClose={onClose}
       actions={
         <>
-          <Button size="md" variant="outline" onClick={onClose} disabled={write.busy}>
+          <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose} disabled={write.busy}>
             Cancel
           </Button>
-          <Button size="md" type="submit" form={formId} disabled={!valid || write.busy}>
+          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
             {write.busy ? "Issuing…" : `Issue ${total} ${total === 1 ? "copy" : "copies"}`}
           </Button>
         </>

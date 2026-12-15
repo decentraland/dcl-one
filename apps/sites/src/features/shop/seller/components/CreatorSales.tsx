@@ -123,7 +123,7 @@ export function CreatorSaleModal({
         titleIcon={<GeneralVerified size={32} />}
         onClose={onClose}
         actions={
-          <Button size="md" onClick={onClose}>
+          <Button size="lg" viewport="responsive" onClick={onClose}>
             Close
           </Button>
         }
@@ -174,19 +174,19 @@ export function CreatorSaleModal({
       actions={
         shown ? (
           <>
-            <Button size="md" variant="outline" disabled={write.busy} onClick={() => setReviewedFor(null)}>
+            <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={() => setReviewedFor(null)}>
               Back
             </Button>
-            <Button size="md" disabled={write.busy || shown.discounted === 0} onClick={submit}>
+            <Button size="lg" viewport="responsive" disabled={write.busy || shown.discounted === 0} onClick={submit}>
               {write.busy ? "Starting…" : "Start discount"}
             </Button>
           </>
         ) : (
           <>
-            <Button size="md" variant="outline" onClick={onClose}>
+            <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
               Cancel
             </Button>
-            <Button size="md" disabled={!collection || !!problem} onClick={() => setReviewedFor(target)}>
+            <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => setReviewedFor(target)}>
               Review discount
             </Button>
           </>
