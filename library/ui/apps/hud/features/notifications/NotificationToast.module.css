@@ -59,6 +59,10 @@
   background: var(--fill-3);
   overflow: hidden;
 }
+/* a Credits notification's whole picture: the type icon, round, with no frame */
+.typeIcon {
+  flex: none;
+}
 .img {
   width: 100%;
   height: 100%;

@@ -465,16 +465,11 @@ struct Completed<'a> {
 fn goal_completed_notification(
     address: &str,
     completed: &Completed<'_>,
-    cdn_url: &str,
     now: NaiveDateTime,
 ) -> Result<(String, crate::shared::notifications::NewNotification), ApiError> {
     let key = format!(
         "{address}-{}-{}-{}",
         completed.goal, completed.season.id, completed.week
-    );
-    let image = crate::shared::notifications::cdn_asset(
-        cdn_url,
-        super::admin_store::CREDITS_NOTIFICATION_ICON_PATH,
     );
     let notification = crate::shared::notifications::NewNotification {
         id: Uuid::new_v5(&NOTIFICATION_NAMESPACE, key.as_bytes()),
@@ -482,7 +477,7 @@ fn goal_completed_notification(
             .map_err(|_| ApiError::Internal("invalid goal owner".into()))?,
         kind: "credits_goal_completed".into(),
         occurred_at: now,
-        metadata: json!({"goalId":completed.goal,"creditsObtained":mana_number(completed.amount)?,"image":image,"title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"}),
+        metadata: json!({"goalId":completed.goal,"creditsObtained":mana_number(completed.amount)?,"title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"}),
     };
     Ok((key, notification))
 }
@@ -547,12 +542,7 @@ async fn grant(
     sqlx::query("INSERT INTO credits.goal_grants(address,season_id,week_id,goal_id,salt,chain_id,contract,credit_hash,amount_wei,signature,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,$10,$11,$12)")
         .bind(address).bind(season.id).bind(week).bind(goal).bind(format!("{salt:#x}")).bind(state.settings.usage.chain_id).bind(format!("{manager:#x}"))
         .bind(format!("{:#x}", credit.credit_hash())).bind(amount).bind(signature).bind(now).bind(expires).execute(&mut *conn).await?;
-    let (key, notification) = goal_completed_notification(
-        address,
-        &completed,
-        &state.settings.notifications_cdn_url,
-        now,
-    )?;
+    let (key, notification) = goal_completed_notification(address, &completed, now)?;
     crate::shared::notifications::insert_keyed_notification(conn, &key, &notification).await?;
     Ok(())
 }

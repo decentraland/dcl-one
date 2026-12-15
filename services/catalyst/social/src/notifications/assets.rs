@@ -15,7 +15,6 @@ macro_rules! pngs {
 }
 
 const ICONS: &[(&str, &[u8])] = pngs![
-    "credits/notification-icon.png",
     "referral/referral-invited-user-accepted-icon.png",
     "streaming/streaming-notification.png",
 ];
@@ -51,25 +50,38 @@ pub(super) async fn get(Path(path): Path<String>) -> Result<impl IntoResponse, S
     ))
 }
 
-/// Resolve only known icons in a copy of inbox or outbox metadata. Other images
-/// (including reward art on the same hosts) and navigation links keep their URLs.
+/// Icons the node no longer has. Credits notifications stored before they stopped carrying an icon still name the
+/// old one, so they show none instead.
+const RETIRED: &[&str] = &["credits/notification-icon.png"];
+
+const ICON_HOSTS: [&str; 5] = [
+    DEFAULT_CDN_URL,
+    "https://assets-cdn.decentraland.org",
+    "https://assets-cdn.decentraland.zone",
+    "http://assets-cdn.decentraland.org",
+    "http://assets-cdn.decentraland.zone",
+];
+
+/// Resolve only known icons in a copy of inbox or outbox metadata, and drop a retired one, also one stored under
+/// this node's own `base`. Other images (including reward art on the same hosts) and navigation links keep their URLs.
 pub(crate) fn resolve_icon(metadata: &mut Value, base: &str) {
-    let Some(Value::String(image)) = metadata.get_mut("image") else {
+    let Some(Value::String(image)) = metadata.get("image") else {
         return;
     };
-    let Some(path) = [
-        DEFAULT_CDN_URL,
-        "https://assets-cdn.decentraland.org",
-        "https://assets-cdn.decentraland.zone",
-        "http://assets-cdn.decentraland.org",
-        "http://assets-cdn.decentraland.zone",
-    ]
-    .into_iter()
-    .find_map(|prefix| image.strip_prefix(prefix)?.strip_prefix('/')) else {
+    let Some(path) = ICON_HOSTS
+        .into_iter()
+        .chain([base.trim().trim_end_matches('/')])
+        .find_map(|prefix| image.strip_prefix(prefix)?.strip_prefix('/'))
+    else {
         return;
     };
-    if ICONS.iter().any(|(name, _)| *name == path) {
-        *image = cdn_asset(base, path);
+    if RETIRED.contains(&path) {
+        if let Some(fields) = metadata.as_object_mut() {
+            fields.remove("image");
+        }
+    } else if ICONS.iter().any(|(name, _)| *name == path) {
+        let resolved = cdn_asset(base, path);
+        metadata["image"] = resolved.into();
     }
 }
 
@@ -81,13 +93,7 @@ mod tests {
     #[test]
     fn notification_artwork_only_projects_exact_icons() {
         for &(path, _) in ICONS {
-            for prefix in [
-                DEFAULT_CDN_URL,
-                "https://assets-cdn.decentraland.org",
-                "https://assets-cdn.decentraland.zone",
-                "http://assets-cdn.decentraland.org",
-                "http://assets-cdn.decentraland.zone",
-            ] {
+            for prefix in ICON_HOSTS {
                 let url = format!("{prefix}/{path}");
                 let mut data = json!({"image":url, "url":url});
                 resolve_icon(&mut data, "https://cdn.example.org/icons/");
@@ -98,8 +104,9 @@ mod tests {
             }
         }
         for mut data in [
-            json!({"image":"https://assets-cdn.decentraland.org/credits/notification-icon.png?custom"}),
+            json!({"image":"https://assets-cdn.decentraland.org/streaming/streaming-notification.png?custom"}),
             json!({"image":"https://assets-cdn.decentraland.org/rewards/1.png"}),
+            json!({"image":"https://assets-cdn.decentraland.org.example.com/streaming/streaming-notification.png"}),
             json!({"image":"https://assets-cdn.decentraland.org.example.com/credits/notification-icon.png"}),
             json!({"image":null}),
             json!({}),
@@ -108,6 +115,29 @@ mod tests {
             let original = data.clone();
             resolve_icon(&mut data, "https://node.example.org/notifications/assets");
             assert_eq!(data, original);
+        }
+    }
+
+    #[test]
+    fn a_retired_icon_leaves_the_notification_without_an_image() {
+        for &path in RETIRED {
+            assert!(
+                !ICONS.iter().any(|(name, _)| *name == path),
+                "{path} is still served"
+            );
+            for prefix in ICON_HOSTS
+                .into_iter()
+                .chain(["https://icons.example.org/n"])
+            {
+                let url = format!("{prefix}/{path}");
+                let mut data =
+                    json!({"image":url, "title":"Credits added to your account", "url":url});
+                resolve_icon(&mut data, "https://icons.example.org/n/");
+                assert_eq!(
+                    data,
+                    json!({"title":"Credits added to your account", "url":url})
+                );
+            }
         }
     }
 

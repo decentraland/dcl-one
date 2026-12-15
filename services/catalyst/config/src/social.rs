@@ -730,7 +730,7 @@ pub struct SocialConfig {
     #[arg(long, env = "FIRST_WEAR_IMAGE_BASE")]
     pub first_wear_image_base: Option<String>,
 
-    /// Credits, referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
+    /// Referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
     #[arg(long, env = "NOTIFICATIONS_CDN_URL", default_value = "")]
     pub notifications_cdn_url: String,
 
