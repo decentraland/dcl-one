@@ -86,7 +86,7 @@ describe("the payment method step", () => {
     expect(credits()).not.toHaveAccessibleDescription(/Not enough Credits/);
   });
 
-  it("a MANA row that cannot pay carries its reason in its name, read once", () => {
+  it("a MANA row that cannot pay carries its reason in its description, read once", () => {
     step({ ...NONE, credits: CREDITS });
     expect(mana()).toHaveAttribute("aria-disabled", "true");
     // Named by its label alone; the reason is its description, as the Credits row's.

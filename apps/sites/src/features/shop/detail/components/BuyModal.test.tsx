@@ -661,7 +661,7 @@ describe("Buy now's dialog", () => {
     const mana = within(step).getByRole("checkbox", { name: /^Polygon MANA/ });
     expect(credits).toBeChecked();
     expect(mana).not.toBeChecked();
-    expect(credits).toHaveAccessibleDescription(/^Credits Balance:\s*10K\s*Credits\s*12\s*Credits$/);
+    expect(credits).toHaveAccessibleDescription(/^Credits Balance:\s*10,000\s*Credits\s*12\s*Credits$/);
     expect(mana).toHaveAccessibleDescription(/^MANA Balance:\s*1,000\s*MANA\s*2\.3\s*MANA$/);
     await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
   });

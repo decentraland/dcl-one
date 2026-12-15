@@ -120,6 +120,21 @@ describe('ShopPaymentMethodStep', () => {
     expect(manaRow()).toBeChecked()
   })
 
+  it('should show a compact Credits balance and keep it exact on hover and for a reader', () => {
+    step({ credits: { credits: 10_004 }, mana: null, combined: null }, { priceCredits: 10_004, balanceCredits: 10_001 })
+    const balance = credits().closest('label')!.querySelector('[id$="-balance"]')!
+    expect(balance.querySelector('[title="10,001"]')).toHaveTextContent('10K')
+    // Read whole and once, with the unit PaymentOption adds; the compact figure is drawn, not read.
+    expect(credits()).toHaveAccessibleDescription(/^Credits Balance:\s*10,001\s*Credits\s/)
+  })
+
+  it('should show a balance it could not read as a dash, with no figure or title', () => {
+    step({ credits: null, mana: { manaWei: mana(10) }, combined: null }, { balanceCredits: null })
+    const balance = credits().closest('label')!.querySelector('[id$="-balance"]')!
+    expect(credits()).toHaveAccessibleDescription(/^Credits Balance:\s*—/)
+    expect(balance.querySelector('[title]')).toBeNull()
+  })
+
   it('should not claim a shortfall for a Credits balance it could not read', () => {
     step({ credits: null, mana: { manaWei: mana(10) }, combined: null }, { balanceCredits: null })
     expect(credits()).not.toHaveAccessibleDescription(/Not enough Credits/)

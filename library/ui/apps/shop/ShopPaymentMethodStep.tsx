@@ -248,8 +248,17 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
           onCheckedChange={() => toggle('credits')}
           label={TEXT.credits}
           balanceLabel={TEXT.creditsBalance}
+          // Compact on screen ("10K"), whole on hover and for a reader ("10,001"), so a balance next to a price as
+          // close stays exact; one that could not be read is a dash, with no figure at all.
           balance={
-            props.balanceCredits === null ? '—' : formatCredits(props.balanceCredits)
+            props.balanceCredits === null ? (
+              '—'
+            ) : (
+              <span title={formatCreditsFull(props.balanceCredits)}>
+                <span aria-hidden="true">{formatCredits(props.balanceCredits)}</span>
+                <span className={styles.srOnly}>{formatCreditsFull(props.balanceCredits)}</span>
+              </span>
+            )
           }
           price={
             <span data-testid="pay-with-credits-amount" title={formatCreditsFull(creditsLeg)}>
