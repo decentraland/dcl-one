@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PreviewProjection } from '@dcl/schemas'
 import { WearablePreview, createWearablePreviewController } from '../WearablePreview'
+import { DOWNLOAD_TIMEOUT_MS, START_TIMEOUT_MS } from '../WearablePreview/WearablePreview'
 import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import { Env, config } from '@/data/lib/creators/config'
 import { track } from '@/data/lib/creators/analytics'
@@ -27,10 +28,11 @@ const MAX_ATTEMPTS = 4
 const RETRY_DELAY_MS = 750
 // A scene that never loads wedges the instance for every later draft, so a run that overruns its budget
 // remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first:
-// a Bevy frame's boot is timed from its engine module's arrival (`onModuleLoaded`), and the download before it gets
-// longer than the frame's own allowance for it (240 s), so a module that never arrives fails the frame's start first.
-export const BOOT_BUDGET_MS = 45_000
-export const DOWNLOAD_BUDGET_MS = 300_000
+// a Bevy frame's boot is timed from its engine module's arrival (`onModuleLoaded`), with the frame's own allowance, and
+// the download before it gets a minute more than the frame's allowance for it, so a module that never arrives fails
+// the frame's start first.
+export const BOOT_BUDGET_MS = START_TIMEOUT_MS
+export const DOWNLOAD_BUDGET_MS = DOWNLOAD_TIMEOUT_MS + 60_000
 export const RUN_BUDGET_MS = 20_000
 // Once the model's LOAD is in, the reads may still wait out Unity reloads (up to 30s each) and retries.
 export const READ_BUDGET_MS = 75_000
@@ -145,6 +147,9 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   const rendererRef = useRef(renderer)
   // Whether this renderer's frame reported a failed start.
   const startFailedRef = useRef(false)
+  // The error WearablePreview reports right after a death this processor handled itself (a fresh frame for the
+  // draft, or the draft failed): it is not to be handled again.
+  const dropErrorRef = useRef(false)
   if (rendererRef.current !== renderer) {
     rendererRef.current = renderer
     startFailedRef.current = false
@@ -316,6 +321,10 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             attempt()
           }}
           onError={error => {
+            if (dropErrorRef.current) {
+              dropErrorRef.current = false
+              return
+            }
             const run = runRef.current
             if (run.done || startFailedRef.current) return
             if (renderer === 'bevy') {
@@ -344,14 +353,18 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             renderer === 'bevy'
               ? (fatal, detail) => {
                   const run = runRef.current
-                  // A frame mounted again for this same draft whose engine came up (`started`) and then died before
-                  // drawing points at the draft's model, not at the renderer: the draft fails, the page stays on
-                  // Bevy, and a fresh frame takes the next draft. The error that follows finds the run done. One that
-                  // died before its engine was up (its module, its render device) is the renderer's, although the
-                  // draft already went out to it on `ready`.
-                  if (fatal && detail?.started && run.mounts > 1 && !run.done) {
-                    fail(run, 'error')
-                    setMountCount(count => count + 1)
+                  // A frame whose engine came up (`started`) and then died before drawing may have died on the
+                  // draft's model: the draft runs again on a fresh frame, once. A frame mounted again for this same
+                  // draft that dies that way too points at the model, not at the renderer: the draft fails, the page
+                  // stays on Bevy, and a fresh frame takes the next draft. One that died before its engine was up
+                  // (its module, its render device) is the renderer's, although the draft already went out to it on
+                  // `ready`.
+                  if (fatal && detail?.started && !run.done) {
+                    dropErrorRef.current = true
+                    if (run.mounts > 1) {
+                      fail(run, 'error')
+                      setMountCount(count => count + 1)
+                    } else remountOrGiveUp(run)
                     return
                   }
                   // The error that comes with it is the renderer's, not the draft's: the draft runs again elsewhere.

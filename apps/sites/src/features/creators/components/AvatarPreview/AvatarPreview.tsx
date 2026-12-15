@@ -9,7 +9,8 @@ import {
 } from '../WearablePreview'
 import { config } from '@/data/lib/creators/config'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { useBevyFrameFailures } from '../../hooks/useBevyFrameFailures'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 import {
@@ -45,14 +46,30 @@ type Props = {
   testId?: string
 }
 
+const blobIds = new WeakMap<Blob, number>()
+let nextBlobId = 1
+
+/** The subject as a value that changes with it: its items and definition, a file told apart by its identity. */
+function contentKey(source: AvatarPreviewSource): string {
+  return JSON.stringify(source, (_key, value: unknown) => {
+    if (!(value instanceof Blob)) return value
+    let id = blobIds.get(value)
+    if (!id) blobIds.set(value, (id = nextBlobId++))
+    return `blob:${id}`
+  })
+}
+
 /**
  * The shared avatar preview. Mounts the WearablePreview with the page's renderer (`usePreviewRenderer`) and a frozen
  * snapshot of the URL-bound options, and pushes every later change through `lib/previewBridge`, so avatar and item
  * changes never reload the iframe. A Bevy frame that fails to start moves the page to the next renderer, which mounts
- * afresh; with none left, the preview shows its load-failed state.
+ * afresh; with none left, the preview shows its load-failed state. A Bevy frame that dies after its engine started,
+ * before drawing, is mounted again once; a second such death is this subject's failure (`useBevyFrameFailures`).
  */
 export function AvatarPreview(props: Props) {
   const renderer = usePreviewRenderer()
+  const content = useMemo(() => contentKey(props.source), [props.source])
+  const failures = useBevyFrameFailures(content)
   const testId = props.testId ?? 'avatar-preview'
   if (renderer === 'none') return <FailedPreview testId={testId} />
   if (renderer === undefined) {
@@ -64,7 +81,14 @@ export function AvatarPreview(props: Props) {
       </div>
     )
   }
-  return <MountedPreview key={renderer} {...props} renderer={renderer} />
+  return (
+    <MountedPreview
+      key={`${renderer}-${failures.attempt}`}
+      {...props}
+      renderer={renderer}
+      failures={renderer === 'bevy' ? failures : undefined}
+    />
+  )
 }
 
 /**
@@ -100,8 +124,9 @@ function MountedPreview({
   isPending = false,
   error,
   children,
-  testId = 'avatar-preview'
-}: Props & { renderer: FrameRenderer }) {
+  testId = 'avatar-preview',
+  failures
+}: Props & { renderer: FrameRenderer; failures?: ReturnType<typeof useBevyFrameFailures> }) {
   const [snapshot] = useState(() => ({ ...avatar, emote, emoteSubject: isEmoteSubject(source) }))
   const [isLoading, setLoading] = useState(true)
   const bridgeRef = useRef<PreviewBridge | null>(null)
@@ -180,10 +205,12 @@ function MountedPreview({
           onLoadRef.current?.(renderer)
         }}
         onError={error => {
+          // the error of a frame that is mounted again: not this subject's yet
+          if (failures?.dropsError()) return
           setLoading(false)
           onErrorRef.current?.(error)
         }}
-        onRendererFailed={renderer === 'bevy' ? reportBevyFailed : undefined}
+        onRendererFailed={failures?.onRendererFailed}
       />
       {error ? (
         <div className={styles.error}>

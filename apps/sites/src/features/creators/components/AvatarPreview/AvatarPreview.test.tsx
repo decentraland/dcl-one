@@ -11,7 +11,7 @@ import { useAvatarPreview } from '../../store/avatarPreview'
 type PreviewProps = Record<string, unknown> & {
   id: string
   onLoad?: () => void
-  onRendererFailed?: () => void
+  onRendererFailed?: (fatal?: Error, detail?: { started: boolean }) => void
   onError?: (error: Error) => void
 }
 const previewProps: PreviewProps[] = []
@@ -144,6 +144,58 @@ describe('AvatarPreview', () => {
     expect(reportBevyFailed).not.toHaveBeenCalled()
     expect(iframe()).toBe(bevyFrame)
     expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
+  })
+
+  /** WearablePreview's report of a fatal error before the frame's first `load`: the failed start, then the error. */
+  function frameDies(started: boolean, message = 'panicked at bevy_render: unreachable') {
+    act(() => {
+      const props = previewProps[previewProps.length - 1]
+      props.onRendererFailed?.(new Error(message), { started })
+      props.onError?.(new Error(message))
+    })
+  }
+
+  it('mounts a fresh Bevy frame once, without failing the renderer, when the frame dies after it started', () => {
+    const onError = vi.fn()
+    render(<AvatarPreview id="preview" source={source} avatar={avatar} onError={onError} />)
+    const first = iframe()
+
+    frameDies(true)
+
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(iframe()).not.toBe(first)
+    expect(previewProps[previewProps.length - 1]).toMatchObject({ renderer: 'bevy' })
+  })
+
+  it('fails only this content when the fresh frame dies after it started too, and mounts Bevy again for new content', () => {
+    const onError = vi.fn()
+    const { rerender } = render(<AvatarPreview id="preview" source={source} avatar={avatar} onError={onError} />)
+    frameDies(true)
+    const second = iframe()
+
+    frameDies(true)
+
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(iframe()).toBe(second)
+
+    // other content: a fresh Bevy frame, and the rule starts over for it
+    const other = { kind: 'items' as const, items: [{ id: 'another-item' } as Item] }
+    rerender(<AvatarPreview id="preview" source={other} avatar={avatar} onError={onError} />)
+    const third = iframe()
+    expect(third).not.toBe(second)
+    expect(previewProps[previewProps.length - 1]).toMatchObject({ renderer: 'bevy' })
+    frameDies(true)
+    expect(iframe()).not.toBe(third)
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+  })
+
+  it('reports the failed start for a frame that dies before it started, the fresh one included', () => {
+    render(<AvatarPreview id="preview" source={source} avatar={avatar} />)
+    frameDies(true)
+    frameDies(false)
+    expect(reportBevyFailed).toHaveBeenCalledTimes(1)
   })
 
   it('takes back the controller it handed out when the page has no renderer left', () => {

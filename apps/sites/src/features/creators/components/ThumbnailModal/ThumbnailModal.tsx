@@ -10,7 +10,8 @@ import {
   type WearablePreviewController
 } from '../WearablePreview'
 import { ZoomControls } from '../ZoomControls'
-import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { useBevyFrameFailures } from '../../hooks/useBevyFrameFailures'
 import { Env, config } from '@/data/lib/creators/config'
 import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -103,6 +104,8 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
     () => (contents ? (isEmote ? toEmoteWithBlobs(contents) : toWearableWithBlobs(contents)) : null),
     [isEmote, contents]
   )
+  // A Bevy frame that dies after its engine started is mounted again once; a second death is this item's failure.
+  const failures = useBevyFrameFailures(blob)
 
   // One controller, created as soon as the iframe exists and shared with the preview controls: every
   // createController call drops the requests in flight, and a late one (in onLoad, or a control
@@ -112,7 +115,7 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
   useEffect(() => {
     setController(isMounted ? createWearablePreviewController(PREVIEW_ID) : null)
     setLoaded(false)
-  }, [isMounted, drawer])
+  }, [isMounted, drawer, failures.attempt])
 
   function errorText(err: unknown): string {
     const { key, params } = getThumbnailErrorMessage(err)
@@ -173,7 +176,7 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
           )}
           {isMounted && drawer && (
             <WearablePreview
-              key={drawer}
+              key={`${drawer}-${failures.attempt}`}
               id={PREVIEW_ID}
               renderer={drawer}
               blob={blob}
@@ -193,8 +196,10 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
                   }
                 : {})}
               onLoad={() => setLoaded(true)}
-              onError={() => setFailedRenderer(drawer)}
-              onRendererFailed={drawer === 'bevy' ? reportBevyFailed : undefined}
+              onError={() => {
+                if (!failures.dropsError()) setFailedRenderer(drawer)
+              }}
+              onRendererFailed={drawer === 'bevy' ? failures.onRendererFailed : undefined}
             />
           )}
           <div className={styles.frame} aria-hidden data-testid="thumbnail-frame" />

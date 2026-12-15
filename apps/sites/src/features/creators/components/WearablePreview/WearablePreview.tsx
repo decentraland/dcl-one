@@ -14,7 +14,7 @@ const UPDATE_DEBOUNCE_MS = 500
  * a renderer that cannot start does not always say so. The Bevy page comes up when it posts `started` (its engine is
  * running) or its first `load`, and its clock starts when it posts `module_loaded` (the engine's module is in: `ready`
  * comes before that download), so a slow link is not taken for a broken device. Unity, which never posts `started`,
- * comes up at its first `load` or `error`, its clock starting at the mount.
+ * comes up at its first `load`, its clock starting at the mount; an `error` before that is a failed start.
  */
 export const START_TIMEOUT_MS = 45_000
 
@@ -99,9 +99,10 @@ export function WearablePreview({
   const ready = useRef(false)
   // What the iframe already has. The mount URL carries everything but a blob and `blobs`.
   const delivered = useRef(options.blob || 'blobs' in options ? null : serialized)
-  // Whether the renderer has come up (Bevy: `started` or its first `load`; Unity: its first `load` or `error`), whether
-  // it has drawn (its first `load`), and whether its start was reported as failed. An `error` before it came up is a
-  // start failure; after, an error of this mount, except a Bevy one marked `fatal` before the first `load`.
+  // Whether the renderer has come up (Bevy: `started` or its first `load`; Unity: its first `load`, or the `error`
+  // that fails its start), whether it has drawn (its first `load`), and whether its start was reported as failed. An
+  // `error` before it came up is a start failure; after, an error of this mount, except a Bevy one marked `fatal`
+  // before the first `load`.
   const start = useRef({ answered: false, started: false, loaded: false, failed: false })
   const failRenderer = useRef((_fatal?: Error) => undefined as void)
   failRenderer.current = (fatal?: Error) => {

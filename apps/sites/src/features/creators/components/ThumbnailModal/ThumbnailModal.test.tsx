@@ -23,7 +23,7 @@ type PreviewProps = {
   dev?: boolean
   onLoad?: () => void
   onError?: (error: Error) => void
-  onRendererFailed?: () => void
+  onRendererFailed?: (fatal?: Error, detail?: { started: boolean }) => void
 }
 let previewProps: PreviewProps | null = null
 const getScreenshot = vi.fn()
@@ -183,6 +183,40 @@ describe('ThumbnailModal', () => {
     expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
     expect(document.getElementById('thumbnail-editor')).toBeNull()
     expect(reportBevyFailed).not.toHaveBeenCalled()
+  })
+
+  /** WearablePreview's report of a fatal error before the frame's first `load`: the failed start, then the error. */
+  function frameDies(started: boolean) {
+    act(() => {
+      const props = previewProps
+      props?.onRendererFailed?.(new Error('panicked'), { started })
+      props?.onError?.(new Error('panicked'))
+    })
+  }
+
+  it('mounts a fresh Bevy frame once when the frame dies after it started, then shows the load-failed state, keeping Bevy', () => {
+    renderer = 'bevy'
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+    const first = screen.getByTestId('thumbnail-preview').querySelector('iframe')
+
+    frameDies(true)
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('thumbnail-load-error')).not.toBeInTheDocument()
+    const second = screen.getByTestId('thumbnail-preview').querySelector('iframe')
+    expect(second).toBeTruthy()
+    expect(second).not.toBe(first)
+
+    frameDies(true)
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
+  })
+
+  it('reports the failed start for a frame that dies before it started, the fresh one included', () => {
+    renderer = 'bevy'
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+    frameDies(true)
+    frameDies(false)
+    expect(reportBevyFailed).toHaveBeenCalledTimes(1)
   })
 
   it('shows the load-failed state and mounts no frame when no renderer can draw, leaving the upload', () => {

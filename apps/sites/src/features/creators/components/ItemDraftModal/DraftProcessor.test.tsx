@@ -62,6 +62,7 @@ vi.mock('@/data/lib/creators/monitoring', () => ({ captureError }))
 
 const { config, Env } = await import('@/data/lib/creators/config')
 const { DraftProcessor, BOOT_BUDGET_MS, DOWNLOAD_BUDGET_MS, READ_BUDGET_MS, RUN_BUDGET_MS } = await import('./DraftProcessor')
+const { DOWNLOAD_TIMEOUT_MS } = await import('../WearablePreview/WearablePreview')
 
 const REAL_METRICS = { triangles: 708, materials: 3, meshes: 5, textures: 4, bodies: 5, entities: 1 }
 const EMPTY_SCENE_METRICS = { triangles: 0, materials: 0, meshes: 0, textures: 0, bodies: 0, entities: 1 }
@@ -276,7 +277,7 @@ describe('DraftProcessor', () => {
     render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={vi.fn()} onError={onError} />)
     const first = document.querySelector('iframe')
 
-    expect(DOWNLOAD_BUDGET_MS).toBeGreaterThan(240_000)
+    expect(DOWNLOAD_BUDGET_MS).toBeGreaterThan(DOWNLOAD_TIMEOUT_MS)
     await elapse(DOWNLOAD_BUDGET_MS - 1_000)
     expect(document.querySelector('iframe')).toBe(first)
     await elapse(1_000)
@@ -571,11 +572,47 @@ describe('DraftProcessor', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
-  it('still reports a failed start for a fatal error on the first frame of a draft', async () => {
+  it("mounts a fresh frame for the draft, without failing the renderer, when its first frame dies after it started", async () => {
+    getMetrics.mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    render(<DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" onResult={onResult} onError={onError} />)
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await bevyPanicsBeforeLoad(true)
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(mounts).toEqual(['bevy', 'bevy'])
+
+    // the fresh frame draws it
+    await iframeLoads()
+    expect(onResult).toHaveBeenCalledWith('draft-1', expect.anything())
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('fails only the draft whose fresh frame dies after it started too, and takes the next draft on Bevy', async () => {
+    getMetrics.mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    const { rerender } = render(<DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" onResult={onResult} onError={onError} />)
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await bevyPanicsBeforeLoad(true)
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await bevyPanicsBeforeLoad(true)
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('draft-1', 'error')
+
+    rerender(<DraftProcessor draft={wearableDraft('draft-2')} flow="add_items" onResult={onResult} onError={onError} />)
+    expect(mounts).toEqual(['bevy', 'bevy', 'bevy'])
+    await iframeLoads()
+    expect(onResult).toHaveBeenCalledWith('draft-2', expect.anything())
+  })
+
+  it('reports a failed start for a fatal error on the first frame of a draft before its engine started', async () => {
     const onError = vi.fn()
     render(<DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" onResult={vi.fn()} onError={onError} />)
     await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
-    await bevyPanicsBeforeLoad(true)
+    await bevyPanicsBeforeLoad(false)
     expect(reportBevyFailed).toHaveBeenCalledTimes(1)
     expect(onError).not.toHaveBeenCalled()
     expect(mounts).toEqual(['bevy', 'unity'])
