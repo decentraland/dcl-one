@@ -3,8 +3,11 @@
 //! `content.local_entities` row, and a world scene with no `mirror_source`) is
 //! handed to the external abgen function named by
 //! `ABGEN_LAMBDA_FUNCTION`, by an asynchronous Lambda invocation ([`lambda`]).
-//! Entities synced from other catalysts and mirrored worlds are never queued.
-//! Off while the setting is empty. A send that Lambda accepts is not a
+//! Active Genesis scenes, wearables and emotes synced from other catalysts are
+//! queued too ([`reconcile_synced`]), so the results address holds every entity
+//! the node serves, not only its own: a synced entity is sent only when the
+//! results address does not already hold its result (below). Mirrored worlds are
+//! never queued. Off while the setting is empty. A send that Lambda accepts is not a
 //! conversion: the node then verifies the result on the asset-bundle CDN
 //! ([`cdn`], `ABGEN_RESULT_CDN`) and sends again when none appears.
 //!
@@ -81,6 +84,15 @@
 //! answered so (`answered = sends - 1`). After a send ended by the window the function
 //! may still hold or run it, and a later failure manifest may be its, so it counts as
 //! not yet.
+//!
+//! A synced entity's row is queued by the catch-up reconcile alone, newest first and
+//! only while fewer than [`RECONCILE_LIMIT`] rows are open, so the node's own entities
+//! never wait behind a long backlog of synced ones. Before its first send the job reads
+//! the results address for the entity's manifests ([`Worker::present`]): a result
+//! already there (a copy of the upstream's results, or a conversion of an earlier node)
+//! ends the row `converted` with no invocation and is published like any other; a
+//! missing one, or a failure tombstone, sends it; no answer gives the claim back and
+//! ends the pass, so an unreachable CDN never turns into a send of every synced entity.
 //!
 //! A claimed row is checked before its send ([`Worker::held`]): an entity on the
 //! content denylist, a Genesis entity with a pointer on it, a world an operator
@@ -193,7 +205,7 @@ const CHANNELS: [&str; 2] = ["new_deployment", "world_authority"];
 
 const SENDS: CounterFamily<1> = CounterFamily::new(
     "abgen_conversion_sends_total",
-    "Asset-bundle function invocations by outcome: sent, retried (the function or the network failed; sending pauses), blocked (the configuration was refused; sending pauses) or failed; skipped counts entities held back without an invocation.",
+    "Asset-bundle function invocations by outcome: sent, retried (the function or the network failed; sending pauses), blocked (the configuration was refused; sending pauses) or failed; skipped counts entities held back without an invocation, present synced entities whose result the CDN already held.",
     None,
     &["outcome"],
 );
@@ -276,6 +288,31 @@ LIMIT $1 \
 ON CONFLICT (entity_id) DO NOTHING"
 );
 
+/// Active Genesis scenes, wearables and emotes this node synced from other catalysts: no
+/// `content.local_entities` row, not overwritten, and not on the operator's denylist table by
+/// id (a denied pointer is found when the row is claimed, [`Worker::held`], which skips it).
+/// The newest first, and only as many as keep the open rows below `$1`, so a backlog of
+/// synced entities never queues ahead of more than that many of the node's own. The owner is
+/// as for [`QUEUE_CONTENT`]. `content.deployments_active_converted_idx` holds the rows read.
+const QUEUE_SYNCED: &str = concat!(
+    "\
+INSERT INTO ops.abgen_conversion (entity_id, kind, owner) \
+SELECT d.entity_id, 'content', \
+       lower(d.deployer_address) || CASE WHEN d.entity_type = 'scene' THEN '' ELSE $2 END \
+FROM content.deployments d \
+WHERE d.deleter_deployment IS NULL \
+  AND d.entity_type IN ",
+    converted_types!(),
+    " \
+  AND NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = d.entity_id) \
+  AND NOT EXISTS (SELECT 1 FROM content.denylist dl WHERE dl.id = d.entity_id) \
+  AND NOT EXISTS (SELECT 1 FROM ops.abgen_conversion q WHERE q.entity_id = d.entity_id) \
+ORDER BY d.local_timestamp DESC, d.entity_id \
+LIMIT GREATEST($1 - (SELECT count(*) FROM ops.abgen_conversion \
+                     WHERE status IN ('queued', 'sending')), 0) \
+ON CONFLICT (entity_id) DO NOTHING"
+);
+
 /// World scenes this node hosts as its own publish: a replaced or undeployed
 /// scene has no row, and a mirrored one has a `mirror_source`. A world an
 /// operator blocked (`worlds.worlds.blocked_since`) is left out until it is
@@ -295,7 +332,8 @@ ON CONFLICT (entity_id) DO NOTHING";
 
 /// The `sent`, `converted` and `failed` rows of entities that are no longer
 /// active (the negation of
-/// [`QUEUE_CONTENT`] and [`QUEUE_WORLDS`]) and the `skipped` rows last updated
+/// [`QUEUE_CONTENT`], [`QUEUE_SYNCED`] and [`QUEUE_WORLDS`]: a Genesis entity is active
+/// while its deployment is not overwritten and, when this node published it, not unpublished) and the `skipped` rows last updated
 /// before `$2`.
 const SWEEP: &str = concat!(
     "\
@@ -305,10 +343,10 @@ WHERE entity_id IN ( \
   WHERE (c.status = 'skipped' AND c.updated_at < $2) \
      OR (c.status IN ('sent', 'converted', 'failed') \
     AND ((c.kind = 'content' AND NOT EXISTS ( \
-            SELECT 1 FROM content.local_entities le \
-            JOIN content.deployments d ON d.entity_id = le.entity_id \
-            WHERE le.entity_id = c.entity_id \
-              AND le.tombstoned_at IS NULL \
+            SELECT 1 FROM content.deployments d \
+            LEFT JOIN content.local_entities le ON le.entity_id = d.entity_id \
+            WHERE d.entity_id = c.entity_id \
+              AND (le.entity_id IS NULL OR le.tombstoned_at IS NULL) \
               AND d.deleter_deployment IS NULL \
               AND d.entity_type IN ",
     converted_types!(),
@@ -350,6 +388,17 @@ pub(crate) async fn reconcile(pool: &PgPool, limit: i64) -> sqlx::Result<Reconci
         .await?
         .rows_affected();
     Ok(Reconciled { content, worlds })
+}
+
+/// Queues up to `limit` less the open rows of active synced Genesis entities that have no
+/// row yet, the newest first ([`QUEUE_SYNCED`]). Answers the rows inserted.
+pub(crate) async fn reconcile_synced(pool: &PgPool, limit: i64) -> sqlx::Result<u64> {
+    Ok(sqlx::query(QUEUE_SYNCED)
+        .bind(limit)
+        .bind(ITEMS_OWNER_SUFFIX)
+        .execute(pool)
+        .await?
+        .rows_affected())
 }
 
 /// Deletes up to `limit` rows, the oldest first: `sent`, `converted` or `failed` rows whose
@@ -469,6 +518,19 @@ struct Claimed {
     /// The accepted sends when the row was claimed: with `attempts`, the claim's identity,
     /// since a resend starts the attempts over.
     sends: i32,
+    /// A Genesis entity this node synced: its deployment is here and it has no
+    /// `content.local_entities` row.
+    synced: bool,
+}
+
+/// What the results address holds for a synced entity before its first send ([`Worker::present`]).
+enum Presence {
+    /// Its result: the row ended `converted` (or another claim took it), nothing to send.
+    Converted,
+    /// No result, or a failure tombstone: send it.
+    Absent,
+    /// No answer: the claim was given back and the pass ends.
+    Unknown,
 }
 
 impl Worker {
@@ -540,6 +602,18 @@ impl Worker {
                         ctx.error(format!("reconcile: {e}"));
                     }
                 }
+                // Synced entities only on the catch-up: their scan reads every active
+                // one, and the node's own notices must not repeat it.
+                if catch_up {
+                    match reconcile_synced(&self.pool, RECONCILE_LIMIT).await {
+                        Ok(0) => {}
+                        Ok(synced) => ctx.progress(format!("queued {synced} synced")),
+                        Err(e) => {
+                            tracing::error!(job = JOB, error = %e, "the synced reconcile failed");
+                            ctx.error(format!("reconcile synced: {e}"));
+                        }
+                    }
+                }
             }
             if ticked {
                 if let Err(e) = self.send_due(&ctx.cancel).await {
@@ -592,6 +666,13 @@ impl Worker {
                     tracing::warn!(job = JOB, entity_id = %row.entity_id, attempts = row.attempts, "discarded a stale skip: the claim had been taken again");
                 }
                 continue;
+            }
+            if row.synced && row.sends == 0 && row.attempts <= MAX_ATTEMPTS {
+                match self.present(&row, cancel).await? {
+                    Presence::Converted => continue,
+                    Presence::Absent => {}
+                    Presence::Unknown => break,
+                }
             }
             let outcome = if row.attempts > MAX_ATTEMPTS {
                 // The last allowed send never recorded its outcome (its worker
@@ -671,7 +752,7 @@ impl Worker {
         // A row whose owner already has the cap of rows awaiting a result is skipped, so other
         // owners' rows are claimed, and so is a wearable or an emote while items hold their cap
         // of those rows. Both counts read the `sent` rows, at most `MAX_AWAITING` of them.
-        let row: Option<(String, String, i32, i32)> = sqlx::query_as(
+        let row: Option<(String, String, i32, i32, bool)> = sqlx::query_as(
             "UPDATE ops.abgen_conversion \
              SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
              WHERE entity_id = (SELECT entity_id FROM ops.abgen_conversion \
@@ -684,7 +765,12 @@ impl Worker {
                                        SELECT count(*) FROM ops.abgen_conversion \
                                        WHERE status = 'sent' AND owner LIKE ('%' || $5)) < $4) \
                                 ORDER BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) \
-             RETURNING entity_id, kind, attempts, sends",
+             RETURNING entity_id, kind, attempts, sends, \
+                       kind = 'content' \
+                       AND EXISTS (SELECT 1 FROM content.deployments d \
+                                   WHERE d.entity_id = ops.abgen_conversion.entity_id) \
+                       AND NOT EXISTS (SELECT 1 FROM content.local_entities le \
+                                       WHERE le.entity_id = ops.abgen_conversion.entity_id)",
         )
         .bind(now)
         .bind(now + chrono::Duration::from_std(SEND_LEASE).unwrap_or_default())
@@ -693,17 +779,19 @@ impl Worker {
         .bind(ITEMS_OWNER_SUFFIX)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(entity_id, kind, attempts, sends)| Claimed {
+        Ok(row.map(|(entity_id, kind, attempts, sends, synced)| Claimed {
             entity_id,
             kind,
             attempts,
             sends,
+            synced,
         }))
     }
 
     /// Why the entity is not sent, when it is held back: its id is on the
     /// content denylist; for a Genesis entity, a pointer of its deployment is on it
-    /// (compared case-insensitively) or it is no longer an active local scene, wearable or emote; for a
+    /// (compared case-insensitively) or it is no longer an active scene, wearable or emote
+    /// (overwritten, or unpublished when this node published it); for a
     /// world scene, every local world scene hosting it is in a world an operator
     /// blocked or one on the name deny list, or none hosts it any more. The node
     /// would refuse the function the entity or its files, so an invocation would only
@@ -720,9 +808,9 @@ impl Worker {
             // last send and that the sweep has not deleted: the queueing predicate again,
             // which also yields the pointers the node refuses when the operator denied one.
             let pointers: Option<Vec<String>> = sqlx::query_scalar(concat!(
-                "SELECT d.entity_pointers FROM content.local_entities le \
-                 JOIN content.deployments d ON d.entity_id = le.entity_id \
-                 WHERE le.entity_id = $1 AND le.tombstoned_at IS NULL \
+                "SELECT d.entity_pointers FROM content.deployments d \
+                 LEFT JOIN content.local_entities le ON le.entity_id = d.entity_id \
+                 WHERE d.entity_id = $1 AND (le.entity_id IS NULL OR le.tombstoned_at IS NULL) \
                    AND d.deleter_deployment IS NULL AND d.entity_type IN ",
                 converted_types!()
             ))
@@ -783,6 +871,58 @@ impl Worker {
         .await?
         .rows_affected();
         Ok(written > 0)
+    }
+
+    /// Reads the results address for a claimed synced entity's manifests before its first
+    /// send, [`Worker::verify_gap`] after the read so a backlog of present entities is no
+    /// burst. A result ends the row `converted`, its attempt uncounted, and is published as a
+    /// verified one is; a failure tombstone counts as no result, since no send of this node's
+    /// can be its; no answer gives the claim back, its attempt uncounted. Fenced as
+    /// [`Worker::finish`] is.
+    async fn present(&self, row: &Claimed, cancel: &CancellationToken) -> sqlx::Result<Presence> {
+        let seen = tokio::select! {
+            _ = cancel.cancelled() => Seen::Unknown("the job is stopping".to_string()),
+            seen = self.cdn.seen(&row.entity_id, NaiveDateTime::MAX) => seen,
+        };
+        let presence = match seen {
+            Seen::Converted(manifests) => {
+                let written = sqlx::query(
+                    "UPDATE ops.abgen_conversion \
+                     SET status = 'converted', attempts = attempts - 1, next_attempt_at = $3, \
+                         last_error = NULL, updated_at = $3 \
+                     WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $4",
+                )
+                .bind(&row.entity_id)
+                .bind(row.attempts)
+                .bind(now())
+                .bind(row.sends)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+                if written == 0 {
+                    tracing::warn!(job = JOB, entity_id = %row.entity_id, attempts = row.attempts, "discarded a stale presence check: the claim had been taken again");
+                } else {
+                    SENDS.handle(["present"]).increment(1);
+                    tracing::info!(job = JOB, entity_id = %row.entity_id, "synced entity already converted at the results address");
+                    if let Some(published) = &self.published {
+                        let keys = manifests.into_iter().map(|(key, _)| key).collect();
+                        self.spawn_publication(&row.entity_id, published.clone(), keys, cancel.clone());
+                    }
+                }
+                Presence::Converted
+            }
+            Seen::Absent | Seen::Failed => Presence::Absent,
+            Seen::Unknown(reason) => {
+                tracing::warn!(job = JOB, entity_id = %row.entity_id, %reason, "the results address did not answer for a synced entity");
+                self.release(row, &reason).await?;
+                Presence::Unknown
+            }
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(self.verify_gap) => {}
+            _ = cancel.cancelled() => {}
+        }
+        Ok(presence)
     }
 
     async fn send(&self, row: &Claimed) -> Outcome {

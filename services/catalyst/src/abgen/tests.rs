@@ -114,8 +114,8 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     deployment(&pool, "emote", &emote, None).await;
     local(&pool, &emote, false).await;
 
-    // Never queued: synced from a peer (no provenance row; a scene, a wearable
-    // and an emote), a profile with a provenance row (a type the hand-off does
+    // Never queued by this reconcile: synced from a peer (no provenance row; a scene, a
+    // wearable and an emote, which the synced reconcile queues), a profile with a provenance row (a type the hand-off does
     // not convert, whatever records provenance), a local scene and a local
     // wearable a newer deployment overwrote, and a scene that was unpublished.
     deployment(&pool, "scene", &id("bafysynced"), None).await;
@@ -2888,4 +2888,162 @@ async fn a_subscription_whose_session_ended_is_made_again() {
         .unwrap();
     assert!(woken().await, "the new session hears the channels");
     listener.abort();
+}
+
+async fn deny(pool: &PgPool, entity_id: &str) {
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+        .bind(entity_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_synced_reconcile_queues_active_synced_entities_newest_first_below_the_open_cap() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let older = id("bafysyncedolder");
+    deployment(&pool, "scene", &older, None).await;
+    sqlx::query(
+        "UPDATE content.deployments SET local_timestamp = local_timestamp - interval '1 day' \
+         WHERE entity_id = $1",
+    )
+    .bind(&older)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let wearable = id("bafysyncedwearable");
+    deployment(&pool, "wearable", &wearable, None).await;
+    let emote = id("bafysyncedemote");
+    deployment(&pool, "emote", &emote, None).await;
+    // Not queued by it: the node's own scene, an overwritten synced scene, a synced profile
+    // (a type the hand-off does not convert) and a synced scene on the operator's denylist table.
+    let own = id("bafyownscene");
+    let own_row = deployment(&pool, "scene", &own, None).await;
+    local(&pool, &own, false).await;
+    deployment(&pool, "scene", &id("bafysyncedoverwritten"), Some(own_row)).await;
+    deployment(&pool, "profile", &id("bafysyncedprofile"), None).await;
+    let denied = id("bafysynceddenied");
+    deployment(&pool, "scene", &denied, None).await;
+    deny(&pool, &denied).await;
+
+    // The newest first, as many as keep the open rows below the bound.
+    assert_eq!(reconcile_synced(&pool, 2).await.unwrap(), 2);
+    let mut expected = vec![
+        (wearable.clone(), "content".to_string(), "queued".to_string()),
+        (emote.clone(), "content".to_string(), "queued".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(queued(&pool).await, expected);
+    // Both still open: nothing more until they are not.
+    assert_eq!(reconcile_synced(&pool, 2).await.unwrap(), 0);
+    set_status(&pool, &wearable, "converted").await;
+    set_status(&pool, &emote, "sent").await;
+    assert_eq!(reconcile_synced(&pool, 2).await.unwrap(), 1);
+    assert_eq!(reconcile_synced(&pool, 100).await.unwrap(), 0);
+    let ids: Vec<String> = queued(&pool).await.into_iter().map(|(id, _, _)| id).collect();
+    let mut want = vec![older, wearable, emote];
+    want.sort();
+    assert_eq!(ids, want);
+    // The node's own scene is still the local reconcile's.
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 1,
+            worlds: 0
+        }
+    );
+}
+
+/// A synced entity is sent only when the results address lacks its result: one already
+/// there (a copy of the upstream's results) ends `converted` with no invocation and its
+/// attempt uncounted, and a failure tombstone, whatever its date, is no result.
+#[tokio::test]
+async fn a_synced_entity_is_sent_only_when_the_results_address_lacks_its_result() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let lambda = lambda::fake::Fake::start(202).await;
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, &lambda.origin), &cdn.origin);
+    let (present, missing, tombstoned) =
+        (cid("bafypresent"), cid("bafymissing"), cid("bafytombstoned"));
+    for entity in [&present, &missing, &tombstoned] {
+        deployment(&pool, "scene", entity, None).await;
+    }
+    assert_eq!(reconcile_synced(&pool, 100).await.unwrap(), 3);
+    cdn.publish(&present, "mac", 0);
+    cdn.publish(&present, "windows", 0);
+    cdn.publish_modified(&tombstoned, "windows", 5, &http_date(-10));
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(row(&pool, &present).await, ("converted".into(), 0, None));
+    assert_eq!(row(&pool, &missing).await, ("sent".into(), 1, None));
+    assert_eq!(row(&pool, &tombstoned).await, ("sent".into(), 1, None));
+    assert_eq!(lambda.hits(), 2);
+}
+
+/// A results address that cannot answer sends no synced entity: the claim is given back,
+/// its attempt uncounted, and the pass ends at the first such entity.
+#[tokio::test]
+async fn a_results_address_that_cannot_answer_sends_no_synced_entity() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let lambda = lambda::fake::Fake::start(202).await;
+    let cdn = cdn::fake::Fake::start().await;
+    cdn.fall_back_to(503);
+    let worker = with_cdn(worker(&pool, &lambda.origin), &cdn.origin);
+    let (first, second) = (cid("bafyunanswered"), cid("bafyunanswered"));
+    for entity in [&first, &second] {
+        deployment(&pool, "scene", entity, None).await;
+    }
+    assert_eq!(reconcile_synced(&pool, 100).await.unwrap(), 2);
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(lambda.hits(), 0);
+    assert_eq!(cdn.hits(), 1, "the pass ends at the first entity it could not check");
+    for entity in [&first, &second] {
+        let (status, attempts, _) = row(&pool, entity).await;
+        assert_eq!((status.as_str(), attempts), ("queued", 0), "{entity}");
+    }
+}
+
+/// The node's own entity is sent without a check of the results address.
+#[tokio::test]
+async fn a_local_entity_is_sent_without_a_presence_check() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let lambda = lambda::fake::Fake::start(202).await;
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, &lambda.origin), &cdn.origin);
+    let entity = cid("bafylocal");
+    queue_active(&pool, &entity).await;
+    cdn.publish(&entity, "mac", 0);
+    cdn.publish(&entity, "windows", 0);
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(row(&pool, &entity).await, ("sent".into(), 1, None));
+    assert_eq!((lambda.hits(), cdn.hits()), (1, 0));
+}
+
+#[tokio::test]
+async fn the_sweep_keeps_an_active_synced_entitys_row_and_deletes_an_overwritten_ones() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let active = id("bafysyncedactive");
+    let newer = deployment(&pool, "scene", &active, None).await;
+    let overwritten = id("bafysyncedgone");
+    deployment(&pool, "scene", &overwritten, Some(newer)).await;
+    for entity in [&active, &overwritten] {
+        queue(&pool, entity, "content").await;
+        set_status(&pool, entity, "converted").await;
+    }
+    assert_eq!(sweep(&pool, 100).await.unwrap(), 1);
+    assert_eq!(
+        queued(&pool).await,
+        vec![(active, "content".to_string(), "converted".to_string())]
+    );
 }

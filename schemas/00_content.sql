@@ -351,6 +351,13 @@ CREATE INDEX deployments_full_snapshots_ix ON content.deployments USING btree (d
 -- existing database by the object pass of `catalyst schema migrate`.
 -- Measured in METRICS.md ("Snapshot inactive-entities count").
 CREATE INDEX deployments_active_entity_timestamp_idx ON content.deployments USING btree (entity_timestamp) INCLUDE (entity_id) WHERE deleter_deployment IS NULL;
+-- The asset-bundle hand-off's synced reconcile (services/catalyst/src/abgen.rs
+-- QUEUE_SYNCED: the active scenes, wearables and emotes, newest first, anti-joined
+-- to content.local_entities and ops.abgen_conversion), run once a minute while the
+-- hand-off is on: an index-only scan of the active entities of those types, not of
+-- every deployment and profile. Built concurrently on an existing database
+-- (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX deployments_active_converted_idx ON content.deployments USING btree (local_timestamp DESC, entity_id) INCLUDE (entity_type, deployer_address) WHERE deleter_deployment IS NULL AND entity_type IN ('scene', 'wearable', 'emote');
 CREATE INDEX deployments_local_timestamp_lower_entity_id_idx ON content.deployments USING btree (local_timestamp DESC, lower(entity_id) DESC);
 CREATE INDEX deployments_type_entity_ts_idx ON content.deployments USING btree (entity_type, entity_timestamp DESC, entity_id DESC);
 CREATE INDEX deployments_type_local_ts_idx ON content.deployments USING btree (entity_type, local_timestamp DESC, lower(entity_id) DESC);

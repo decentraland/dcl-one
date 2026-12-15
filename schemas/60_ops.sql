@@ -1123,8 +1123,8 @@ CREATE TABLE credits.usage_index_cursor (
 -- sends it again; the catch-up reconcile deletes, a bounded batch at a time,
 -- those rows of entities that are no longer active (the queueing predicates,
 -- negated), never a `queued` or `sending` row. The sweep reads the table by a
--- scan, which stays small: the node's active local scenes, wearables and emotes
--- plus the open rows.
+-- scan, which stays small: a row for each active scene, wearable and emote the
+-- node serves (its own and synced) plus the open rows.
 -- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts,
 -- sends and answered 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
 -- one of its pointers on the content denylist, a world an operator blocked or

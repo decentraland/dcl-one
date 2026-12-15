@@ -7,8 +7,11 @@
 
 Scenes, wearables and emotes are converted to asset bundles by abgen, an external generator that
 runs as an AWS Lambda function. The function reads an entity from a content server's address and
-writes its bundles. It has to learn which entities this node published itself: an entity synced
-from another catalyst or mirrored from another worlds server is that server's to convert.
+writes its bundles. It has to learn which entities to convert. The function publishes to the
+node's own results address (`ABGEN_RESULT_CDN`), which can differ from where the catalysts the node
+syncs from publish theirs (a sub-path of the same bucket, say). A node whose results address holds
+only its own publishes has no result for the scenes, wearables and emotes it serves by sync, so it
+converts those too. An entity mirrored from another worlds server is that server's to convert.
 
 The node already commits each local publish in one database transaction and announces it on the
 `new_deployment` and `world_authority` channels. It has no message-bus client for the hand-off and
@@ -34,9 +37,23 @@ credentials.
 with `content.deployments` (the scenes, wearables and emotes), and over `worlds.world_scenes` rows
 with no `mirror_source`. The publish path writes no queue row: it records the provenance row the
 reconcile reads, for a scene, a wearable and an emote. The job wakes at once on the node's own notifications and also
-reconciles every minute: a notification only wakes it, and the reconcile reads the tables. Entities
-synced from other catalysts and mirrored worlds are never queued, nor are scenes of a world an
-operator blocked.
+reconciles every minute: a notification only wakes it, and the reconcile reads the tables. Mirrored
+worlds are never queued, nor are scenes of a world an operator blocked.
+
+**Synced Genesis entities are queued too, and sent only when the results address lacks their
+result.** The every-minute reconcile alone (not a notification, which the sync raises for every
+deployment) also queues the active scenes, wearables and emotes that have no
+`content.local_entities` row, newest first, and only while fewer than 100 rows are open, so a
+backlog of synced entities never holds more than that many of the node's own behind it. The scan
+reads `content.deployments_active_converted_idx`, a partial index of the active deployments of those
+types. Before a synced entity's first send the job reads the results address for its two manifests,
+as a verification does: a standing result (a copy of the upstream's results, or an earlier
+conversion) ends the row `converted` with no invocation and is published like a verified one; no
+result, or a failure tombstone, sends it; no answer gives the claim back, its attempt uncounted, and
+ends the pass, so an unreachable CDN never becomes a send of every synced entity. A synced entity is
+active while its deployment is not overwritten; one the node published is also active only while
+not unpublished. The function must not list the node's sync sources among the content servers whose
+entities it refuses (below), or every synced entity without a result ends `failed`.
 
 **Held entities are not sent.** After a row is claimed and before the invocation, the job skips an
 entity whose id or one of whose pointers is on the content denylist, and a world scene whose world is blocked by an operator
@@ -139,12 +156,16 @@ not share state, and both can ask for the same entity: each converter treats an 
   are deployment configuration.
 - A terminal row of an active entity is kept, since deleting it would queue the entity again. The
   catch-up reconcile sweeps, a bounded batch at a time, the terminal rows of entities that are no
-  longer active, so the table holds the node's active local scenes, wearables and emotes plus the open rows. An operator
+  longer active, so the table holds a row for each active scene, wearable and emote the node serves
+(its own and synced) plus the open rows. An operator
   requeues a `failed` row by updating it.
 - A deploy to the write API records `content.local_entities` provenance for a scene, a wearable and
   an emote, so the hand-off covers those and world scenes. A profile, a store and an outfits entity
-  record none and are never queued. An entity deployed before its type recorded provenance has no
-  row and is not queued until it is deployed again.
+  are never queued. An entity deployed before its type recorded provenance has no row and is queued
+  as a synced one: checked on the results address first, sent when its result is missing.
+- A node's first run with synced entities queues its whole active set over time, about 100 rows a
+  minute: a check of the results address for each, a send for each one missing. Entities whose
+  result the results address already holds cost one or two `GET`s and no conversion.
 - Provenance of a wearable or an emote changes no other reader. The history prune and the sync
   check for an overtaken entity keep their rule for scenes only
   ([content history retention](2026-11-20-content-history-retention.md)): a superseded local wearable
@@ -158,7 +179,8 @@ not share state, and both can ask for the same entity: each converter treats an 
   unreachable function costs one bounded send each pause, the pause doubling to ten minutes. How many conversions run at once is
   the dedicated function's reserved concurrency, not the send gap; events above it wait in Lambda.
 - Moving the node's public host needs the function's content host allowlist updated first.
-- The `abgen_conversion_*` series report sends and verifications by outcome, the open rows, the
+- The `abgen_conversion_*` series report sends and verifications by outcome (`present` counts a
+  synced entity whose result was already there), the open rows, the
   rows awaiting a result, the oldest open row's age and the failed rows
   ([metrics](../../services/catalyst/docs/metrics/abgen.md)).
 - Verification depends on an external CDN, so the [design feasibility gate](../design-feasibility.md)

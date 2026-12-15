@@ -2897,6 +2897,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.trade_listing_legs_offer_item",
     "explore.place_source_fetched_idx",
     "explore.place_local_upstream_idx",
+    "content.deployments_active_converted_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.
