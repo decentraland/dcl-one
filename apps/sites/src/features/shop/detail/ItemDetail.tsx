@@ -842,6 +842,7 @@ export default function ItemDetail() {
           owner: token?.owner ?? null,
           rarity: current.rarity ?? null,
           creator: current.creator || null,
+          price: current.onSale ? parseManaWei(current.manaWei ?? null) : null,
           href: isTokenRoute ? shopPath("tokenDetail", params2) : shopPath("itemDetail", { contractAddress, itemId: pageItemId! }),
         }
       : null;

@@ -15,6 +15,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
 import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
+import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
 import type { WalletGuidance } from "@shop/model/settlement";
 import { RARITIES } from "@shop/discovery/lib/rarity";
 import { shopPath } from "@shop/route-pages";
@@ -45,7 +46,14 @@ export type BidSubject = {
   rarity?: string | null;
   /** The item's creator, for the card's creator line. */
   creator?: string | null;
+  /** What the item or token sells for now in MANA, when it is on sale: the card's price, beside the offer. */
+  price?: ManaWei | null;
 };
+
+/** An item's MANA price while it is on sale, or none. */
+export function itemManaPrice(item: Pick<CatalogItem, "isOnSale" | "price">): ManaWei | null {
+  return item.isOnSale && /^\d+$/.test(item.price ?? "") && item.price !== "0" ? (BigInt(item.price) as ManaWei) : null;
+}
 
 /** The rarity the card has a colour for, or none. */
 function cardRarity(rarity: string | null | undefined): RarityTagRarity | undefined {
@@ -192,6 +200,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         image: subject.image,
         rarity: cardRarity(subject.rarity),
         creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
+        price: subject.price ? <ShopManaAmount wei={subject.price} chainId={chainId} size={20} /> : undefined,
       }}
       step={step}
       balance={signs && balance.data !== undefined ? <ShopManaAmount wei={balance.data} chainId={chainId} /> : undefined}

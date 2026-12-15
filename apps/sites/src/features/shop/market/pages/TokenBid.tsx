@@ -16,7 +16,7 @@ import { isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { EnsureQueryClient, LoadFailure } from "../components/kit";
-import { OfferDialog, type BidSubject } from "../components/OfferDialog";
+import { itemManaPrice, OfferDialog, type BidSubject } from "../components/OfferDialog";
 import { useIsOwner, useToken, useTokenParams } from "../components/TokenAction";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -45,6 +45,7 @@ function TokenOffer({ contractAddress, tokenId, onClose }: { contractAddress: st
     image: token.image,
     owner: token.owner,
     rarity: token.rarity,
+    price: token.listing?.price?.kind === "mana" ? token.listing.price.wei : null,
     href: shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId }),
   };
   return <OfferDialog subject={subject} isOwner={owner} onClose={onClose} />;
@@ -92,6 +93,7 @@ function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: stri
     owner: null,
     rarity: item.rarity ?? null,
     creator: item.creator || null,
+    price: itemManaPrice(item),
     href: shopPath("itemDetail", { contractAddress, itemId }),
   };
   return <OfferDialog subject={subject} isOwner={false} onClose={onClose} />;

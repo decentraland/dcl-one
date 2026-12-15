@@ -600,6 +600,20 @@ describe("Place a bid: MANA only", () => {
     expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`);
   });
 
+  it("shows the token's price on the offer card while it is on sale", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const forSale = nftRow({ tokenId: "77", itemId: "7", name: "Glow Visor", owner: BOOK.reseller, onSale: { price: MANA("12.5").toString() } });
+    mountShop({
+      path: `/shop/token/${BOOK.collection}/77/bid`,
+      who: "web3",
+      wallet,
+      routes: [nfts([forSale]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) }],
+    });
+    const dialog = await screen.findByRole("dialog", { name: "Make an offer" });
+    await waitFor(() => expect(dialog).toHaveTextContent("12.5"));
+  });
+
   it("an offer link opens the dialog over the item's page, and closing it leaves the page", async () => {
     const wallet = fakeWallet();
     chain();
