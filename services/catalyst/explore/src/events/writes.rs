@@ -975,6 +975,15 @@ async fn update_event(
     }
     let mut echo = updated.clone();
     echo.remove("_image_source");
+    // An old stored default can have surrounding whitespace that reads already trim.
+    for (field, _) in POSTER_FIELDS {
+        if let Some(value) = echo.get_mut(field)
+            && let Some(url) = value.as_str().map(str::trim)
+            && crate::node_assets::is_legacy_event_default(url)
+        {
+            *value = json!(url);
+        }
+    }
     absolute_schema_posters(&mut echo, &state.settings);
     validate::validate(
         &validate::NEW_EVENT_BODY,
@@ -2774,6 +2783,13 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{stale_client}");
         assert_eq!(stale_client["data"]["image"], projected_default);
+        let source_after_stale_echo: String =
+            sqlx::query_scalar("SELECT raw->>'_image_source' FROM explore.event WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(source_after_stale_echo, "generated");
         assert_eq!(
             resolve_poster(
                 &pool,
