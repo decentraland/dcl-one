@@ -79,7 +79,9 @@ across workers:
 
 - On web, the glTF loader removes `COPY_DST` from embedded sampled BC7 images eligible
   for sharing (single-level, single-layer, block-aligned 2D images of at least 64 KiB).
-  This is Bevy’s declared usage. wgpu adds COPY_DST internally for the initial upload.
+  Only `RenderAssetUsages::RENDER_WORLD` qualifies. First-visit processed copies keep
+  main-world pixels for the swap and skip sharing. Clear `bc7_digest` when replacing
+  pixels. Bevy checks the declared usage. wgpu adds `COPY_DST` for the initial upload.
   The loader hashes the pixels before publishing the image. The renderer shares immutable
   storage by dimensions, format and BLAKE3 digest. Views and
   samplers stay per image. The per-world index holds up to 2,048 weak references and

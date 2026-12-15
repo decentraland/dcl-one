@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use bevy::diagnostic::{Diagnostic, Diagnostics, DiagnosticsStore, RegisterDiagnostic};
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
 use bevy_console::ConsoleCommand;
-use common::structs::PrimaryUser;
+use common::{perf::BC7_HITS, structs::PrimaryUser};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use scene_material::SceneMaterial;
 use serde_json::{json, Value};
@@ -40,10 +41,6 @@ const WEBSOCKET_FIELDS: &[(&str, &str)] = &[
 ];
 
 pub(super) struct SceneDebugPanelPlugin;
-
-use bevy::diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic};
-
-const BC7_HITS: DiagnosticPath = DiagnosticPath::const_new("render/bc7_hits");
 
 fn record_bc7_hits(
     stats: Res<bevy::render::texture::Bc7UploadStats>,
@@ -828,7 +825,7 @@ struct TextureState;
 fn texture_state(
     mut input: ConsoleCommand<TextureState>,
     images: Res<Assets<Image>>,
-    stats: Res<bevy::render::texture::Bc7UploadStats>,
+    diagnostics: Res<DiagnosticsStore>,
 ) {
     if input.take().is_some() {
         let bytes: usize = images
@@ -836,7 +833,10 @@ fn texture_state(
             .filter_map(|(_, image)| image.data.as_ref())
             .map(Vec::len)
             .sum();
-        let hits = stats.hits();
+        let hits = diagnostics
+            .get(&BC7_HITS)
+            .and_then(|d| d.value())
+            .unwrap_or_default() as usize;
         input.reply_ok(json!({"count":images.len(),"bytes":bytes,"bc7Hits":hits}).to_string());
     }
 }

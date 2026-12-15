@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000
+Subject: Test the squared distance returned by the rangefinder
+Date: 2026-12-14T23:01:26+00:00
+
+---
+diff --git a/crates/bevy_render/src/render_phase/rangefinder.rs b/crates/bevy_render/src/render_phase/rangefinder.rs
+index ff062e2bace3535840929ac2f08734fb4ca7666c..022d3d51c4adf300ac657b0fb80bc4f70d2de761 100644
+--- a/crates/bevy_render/src/render_phase/rangefinder.rs
++++ b/crates/bevy_render/src/render_phase/rangefinder.rs
+@@ -42,7 +42,7 @@ mod tests {
+         assert_eq!(rangefinder.distance(&Mat4::IDENTITY), 1.0);
+         assert_eq!(
+             rangefinder.distance(&Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0))),
+-            2.0
++            4.0
+         );
+     }
+ }

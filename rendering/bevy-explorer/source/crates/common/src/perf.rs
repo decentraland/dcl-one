@@ -4,6 +4,9 @@
 use bevy::{diagnostic::DiagnosticPath, prelude::*};
 use serde::Serialize;
 
+/// Number of BC7 uploads avoided since startup.
+pub const BC7_HITS: DiagnosticPath = DiagnosticPath::const_new("render/bc7_hits");
+
 /// Milliseconds a frame spends processing avatars whose parts are ready.
 pub const AVATAR_PROCESSING: DiagnosticPath =
     DiagnosticPath::const_new("instantiation/avatar_processing");
