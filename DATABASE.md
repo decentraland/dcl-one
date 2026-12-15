@@ -396,12 +396,10 @@ a read. The `catalyst-jobs` crate is its only writer.
   checks it in the transaction that replaces `explore_api.denylist_users`.
 - The scheduled `communities-mirror` checks its generation before each write
   transaction commits. This covers the page and its cursor, pass initialization,
-  error and completion records, thumbnail updates and the deactivation sweep.
-  Each transaction adds one keyed `FOR SHARE` read. The mirror fetches upstream
-  pages and probes thumbnails outside those transactions. A stale generation
-  stops the pass. A database error while storing a thumbnail leaves it for a
-  later pass. A failed page checkpoint leaves the last committed cursor available
-  for the next runner.
+  error and completion records, and the deactivation sweep. Each transaction
+  adds one keyed `FOR SHARE` read. The mirror fetches upstream pages outside
+  those transactions. A stale generation stops the pass. A failed page
+  checkpoint leaves the last committed cursor available for the next runner.
 - `explorer-map-grid`, `explorer-world-manifest` and `content-snapshots`
   write in transactions of the pool that make the check, not on the lease
   session: the grid's stored body and its `checked_at`, the computed world
