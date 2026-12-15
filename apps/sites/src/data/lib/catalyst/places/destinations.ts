@@ -8,11 +8,11 @@ import type { Place } from "../schema";
 import { reportSchemaDrift } from "../schema-drift";
 
 export type DestinationParams = {
-  limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
+  ids?: string; limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
   only_favorites?: boolean; only_highlighted?: boolean; world_names?: string;
   order_by?: "most_active";
 };
-/** A destinations row: the place, plus what only this feed carries (the running event, the deployer, the member's save). */
+/** A destinations row: the place, plus what only this feed carries (the running event, the creator, the member's save). */
 export type Destination = Place & {
   live: boolean;
   live_event_name: string | null;

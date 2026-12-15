@@ -1,14 +1,16 @@
 import { useCallback, useId } from 'react';
-import Checkbox from '@ui/atoms/Checkbox';
-import IconButton from '@ui/atoms/IconButton';
-import Select, { SelectOption } from '@ui/atoms/Select';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
+import Checkbox from '/@/atoms/Checkbox';
+import IconButton from '/@/atoms/IconButton';
+import Select, { SelectOption } from '/@/atoms/Select';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
 
-import { CheckIcon, DeleteIcon } from '@ui/atoms/icons-material';
+import { CheckIcon, DeleteIcon } from '/@/atoms/icons-material';
 
 import type { EditorConfig } from '/shared/types/config';
+import { RENDERER } from '/shared/types/settings';
 import { t } from '/@/modules/store/translation/utils';
+import { ToggleRow } from '../../ToggleRow';
 import type { EditorTabProps } from '../../types';
 
 import './styles.css';
@@ -61,8 +63,30 @@ const EditorTab: React.FC<EditorTabProps> = ({
     [settings, updateSettings],
   );
 
+  const handleRendererChange = useCallback(
+    (bevy: boolean) => {
+      updateSettings({ ...settings, renderer: bevy ? RENDERER.BEVY : RENDERER.BABYLON });
+    },
+    [settings, updateSettings],
+  );
+
   return (
     <div className="FormContainer">
+      <div className="FormGroup RendererFormGroup">
+        <Text variant="body1">{t('modal.app_settings.fields.renderer.label')}</Text>
+        <ToggleRow
+          checked={settings.renderer === RENDERER.BEVY}
+          label={t('modal.app_settings.fields.renderer.toggle')}
+          onChange={handleRendererChange}
+        />
+        <Text
+          variant="body2"
+          tone="secondary"
+          className="RendererHint"
+        >
+          {t('modal.app_settings.fields.renderer.help')}
+        </Text>
+      </div>
       <div className="FormGroup CodeEditorFormGroup">
         <Text
           variant="body1"

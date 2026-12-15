@@ -1,23 +1,18 @@
 //! The tracing layer that writes the benchmark's log: every event as an entry line, every
 //! error-level event and every panic as an exception block ([`crate::format`]).
 
-use std::{
-    borrow::Cow,
-    fmt::{Debug, Write},
-};
+use std::borrow::Cow;
 
 use bevy::log::{
-    tracing::{
-        field::{Field, Visit},
-        Event, Subscriber,
-    },
+    tracing::{Event, Subscriber},
     tracing_subscriber::{layer::Context, Layer},
     Level,
 };
 
+use common::{log_fields::Fields, scrub::credentials};
+
 use crate::{
     format::{entry, exception, is_run_exit, run_exit, ExceptionKind},
-    scrub::credentials,
     sink::LogSink,
 };
 
@@ -88,13 +83,15 @@ impl RecordedEvent {
             level: *metadata.level(),
             message: fields.message(),
             category: fields
-                .log_target
-                .map_or(Cow::Borrowed(metadata.target()), Cow::Owned),
+                .log_target()
+                .map_or(Cow::Borrowed(metadata.target()), |t| {
+                    Cow::Owned(t.to_owned())
+                }),
             file: fields
-                .log_file
-                .map(Cow::Owned)
+                .log_file()
+                .map(|f| Cow::Owned(f.to_owned()))
                 .or(metadata.file().map(Cow::Borrowed)),
-            line: fields.log_line.or(metadata.line()),
+            line: fields.log_line().or(metadata.line()),
         }
     }
 
@@ -152,58 +149,6 @@ pub fn panic_block(unix_ms: u64, message: &str) -> String {
     let mut out = String::with_capacity(message.len() + 128);
     push_panic(&mut out, unix_ms, &message);
     out
-}
-
-/// An event's fields: the message, the other fields as ` name=value` after it (as the console
-/// layer prints them), and the `log` bridge's own.
-#[derive(Default)]
-struct Fields {
-    message: String,
-    others: String,
-    log_target: Option<String>,
-    log_file: Option<String>,
-    log_line: Option<u32>,
-}
-
-impl Fields {
-    fn message(&self) -> String {
-        if self.message.is_empty() {
-            self.others.trim_start().to_owned()
-        } else {
-            format!("{}{}", self.message, self.others)
-        }
-    }
-}
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        match field.name() {
-            "message" => self.message.push_str(value),
-            "log.target" => self.log_target = Some(value.to_owned()),
-            "log.file" => self.log_file = Some(value.to_owned()),
-            _ => self.record_debug(field, &value),
-        }
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        if field.name() == "log.line" {
-            self.log_line = u32::try_from(value).ok();
-        } else {
-            self.record_debug(field, &value);
-        }
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
-        match field.name() {
-            "message" => {
-                let _ = write!(self.message, "{value:?}");
-            }
-            name if name.starts_with("log.") => {}
-            name => {
-                let _ = write!(self.others, " {name}={value:?}");
-            }
-        }
-    }
 }
 
 #[cfg(test)]

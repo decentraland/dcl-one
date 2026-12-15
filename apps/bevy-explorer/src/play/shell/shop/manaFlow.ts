@@ -5,19 +5,23 @@
 // venue, run one after another as the Credits' checkout runs its groups. It works on ./purchase's operations, through
 // the host that purchase gives it: the dialog, the operation's record and state, the watch, and the shop-wide hold.
 
-import type { Eip1193Provider } from '@ui/data/auth/wallet'
+import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { ShopClient } from '@shop/api/shop'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
-import type { CartStore } from '@ui/shop/cart/store'
-import type { ChainReader } from '@ui/shop/checkout/chain/rpc'
-import { reviewCart, type ResolvedLine } from '@ui/shop/checkout/purchase/cart'
-import type { ApprovalRequest, GroupResult } from '@ui/shop/checkout/purchase/executor'
-import type { RailContext } from '@ui/shop/checkout/purchase/rail'
+import { presentPayment } from '@shop/payment/present'
+import type { CartStore } from '@shop/cart/store'
+import type { ChainReader } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
+import { reviewCart, type ResolvedLine } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
+import type { ApprovalRequest, GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
+import type { RailContext } from '@dcl/one-ui/apps/shop/checkout/purchase/rail'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
-import { gaslessEnabled, settlementChainId } from '@ui/shop/checkout/chain/config'
+import { purchaseIntent } from '@dcl/one-ui/apps/shop/checkout/purchase/intent'
+import { confirmIntent, intentProvider } from '@shop/market/lib/intentProvider'
+import { gaslessEnabled, settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
 import { chainLabel } from '@shop/model/chain'
-import { friendlyError, isRejection } from '@ui/shop/checkout/lib/errors'
-import { setAuthorization } from '@ui/shop/checkout/lib/authorizations'
+import { friendlyError, isRejection, relayLimitText } from '@shop/checkout/lib/errors'
+import { getAuthorizationStatus, setAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
+import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
 import type { CartLine, PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
@@ -37,7 +41,7 @@ import {
   type ManaAttemptRecord
 } from './manaPurchase'
 import { boundedReader, deadline, manaIncluded, resolveMana, verifiedVenue } from './manaEvidence'
-import { readMetaTxNonce, relaySignedMetaTransaction } from '@ui/shop/checkout/chain/metatx'
+import { isGaslessUnavailable, isSignatureDeclined, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { STORAGE_REFUSED, type Ledger } from './ledger'
 import { assertWalletAccount, WalletRefusal } from './walletGuard'
 import type { Checkout, DialogSlot, ManaQuote, ManaQuotePart, Operation, Quote, QuotePart, ShellPurchaseHandlers, ShellPurchaseView, ShellShopServices, ShellShopWallet } from './purchase'
@@ -45,21 +49,51 @@ import type { Checkout, DialogSlot, ManaQuote, ManaQuotePart, Operation, Quote, 
 /** A MANA sale the chain says can no longer run: it never did. */
 const MANA_NOT_BOUGHT = "This purchase didn't go through. Nothing was bought and no MANA was spent."
 const MANA_NOT_BOUGHT_PART = 'one of its transactions didn’t go through; no MANA was spent for it.'
+const AUTHORIZE_NOT_THROUGH = "The authorization didn't go through. Try again."
+/** The relay is off (or this MANA has no fee-free route), so nothing went out, and AUTHORIZE again can't send it either. */
+const AUTHORIZE_RELAY_OFF = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+
+/** Whether an approve failed for want of the relay itself: in-world it goes only through the relay, so it can't go now. */
+function relayOff(e: unknown): boolean {
+  return isGaslessUnavailable(e) && e.reason === 'disabled'
+}
+/**
+ * What Authorize MANA says when its approve isn't in place. Only an answer proving nothing went says it didn't go through:
+ * a lost answer (the relay may hold the signed approve) or a receipt not in yet may still land, so those say it couldn't
+ * be confirmed. Either way the purchase itself hasn't gone. A decline and the relay's own limits say so.
+ *
+ * The relay's failures are read by their type, before any wording: their text is the relay's or the transport's (a
+ * "Request cancelled", a transaction "rejected"), never the wallet's, so it never reads as the buyer's decline. A decline
+ * in the wallet comes as its own type (SignatureDeclinedError, or the wallet's 4001). The relay being off says so, and
+ * asks for nothing again: no TRY AGAIN can send it while it is.
+ */
+export function authorizeFailure(e: unknown): string {
+  if (relayOff(e)) return AUTHORIZE_RELAY_OFF
+  if (isGaslessUnavailable(e)) {
+    return relayLimitText(e) ?? (provedNotSent(e) ? AUTHORIZE_NOT_THROUGH : "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
+  }
+  const limit = relayLimitText(e)
+  if (limit) return limit
+  if (isSignatureDeclined(e) || isRejection(e)) return 'You declined the authorization in your wallet.'
+  if (isPendingTxError(e)) return "Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment."
+  return friendlyError(e, AUTHORIZE_NOT_THROUGH)
+}
+
 /** A MANA sale the relay answered, late, that it didn't send. */
 const MANA_NOT_SENT = 'This purchase couldn’t go out. Nothing was bought and no MANA was spent.'
 const MANA_NOT_SENT_PART = 'one of its transactions couldn’t go out; no MANA was spent for it.'
 /** A MANA sale that provably never left this page, as one transaction of a checkout. */
 const MANA_NEVER_WENT_PART = 'one of its transactions never went out; no MANA was spent for it.'
 /** How a MANA checkout says the rest waited for a sale the executor didn't see confirmed. */
-const MANA_AFTER_PENDING_PART = 'the rest wasn’t sent while an earlier part was still being confirmed; no MANA was spent for it.'
+export const MANA_AFTER_PENDING_PART = 'the rest wasn’t sent while an earlier part was still being confirmed; no MANA was spent for it.'
 /** How a MANA checkout says the rest was cancelled on Authorize MANA. */
-const MANA_REST_CANCELLED_PART = 'the rest was cancelled before it was paid; no MANA was spent for it.'
+export const MANA_REST_CANCELLED_PART = 'the rest was cancelled before it was paid; no MANA was spent for it.'
 /** What a step in progress adds while part of its checkout is held behind a sale not yet on chain: it never went. */
 const restHeld = (cart: boolean): string => ` Part of this purchase wasn’t sent while another part is being confirmed${cart ? '; it’s still in your cart' : ''}.`
 /** How a MANA checkout says this page couldn't hold the rest's own operation. */
-const MANA_REST_UNHELD_PART = 'this browser couldn’t keep the rest of the purchase to this tab; no MANA was spent for it.'
+export const MANA_REST_UNHELD_PART = 'this browser couldn’t keep the rest of the purchase to this tab; no MANA was spent for it.'
 /** A MANA sale's refusal (nothing of it went), as one transaction of a checkout: it spent no MANA. */
-const noManaSpent = (message: string): string => {
+export const noManaSpent = (message: string): string => {
   const said = message.trim()
   return /no mana was spent/i.test(said) ? said : `${said}${/[.!?]$/.test(said) ? '' : '.'} No MANA was spent for it.`
 }
@@ -120,7 +154,8 @@ export interface ManaFlow {
   showPending(op: Operation): void
   /** One look at an unsettled purchase paid in MANA: true once it settled. */
   checkMana(op: Operation & { buyer: string }, record: ManaAttemptRecord): Promise<boolean>
-  readManaInTime(buyer: string): Promise<bigint | null>
+  /** The buyer's MANA on `chainId` (by default the chain the page settles on), or null when it can't be read in time. */
+  readManaInTime(buyer: string, chainId?: number): Promise<bigint | null>
   quoteMana(
     cartLines: CartLine[],
     offers: Record<string, PurchaseOffer | null | undefined>,
@@ -131,6 +166,15 @@ export interface ManaFlow {
     manaBalance: bigint
   ): Promise<ManaQuoted | null>
   settleMana(op: Operation, req: ShopBuyRequest, quote: Quote): Promise<void>
+  /** One sale as the chain and the server read it now: the one the buyer was shown, or why it can't be bought. */
+  saleOf(sale: ManaQuotePart, quote: Quote): Promise<ManaSale | { why: string; retry: 'cancelled' | null }>
+  /**
+   * One sale of a checkout of several (`progress`), as `op`'s own, already reviewed (`sold`), under the shop-wide hold its
+   * caller keeps. `current` is read before every step that could spend.
+   */
+  runCartSale(op: Operation, quote: Quote, sale: ManaQuotePart, wallet: Eip1193Provider, current: () => boolean, progress: ShopPaymentProgress | undefined, sold: ManaSale): Promise<ManaRun>
+  /** Whether `op`'s sale is on chain as itself past its checkpoint, final or not. */
+  included(op: Operation): Promise<boolean>
 }
 
 /** quoteMana's answer: the lines priced in MANA, one sale per group in the order they run, and the buyer's MANA. */
@@ -152,7 +196,7 @@ export interface ManaQuoted {
 type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null }
 
 /** One sale as the chain and the server read it now: its lines resolved, and its terms. */
-type ManaSale = { resolved: Resolved; terms: ManaSaleTerms }
+export type ManaSale = { resolved: Resolved; terms: ManaSaleTerms }
 
 export function createManaFlow(host: ManaFlowHost): ManaFlow {
   const { svc, ledger, slot, wallet: injected, signedIn, loginKey, show, hide, fail, close, move, publish, keep, settled, restart, reconcile, check, checkAgain, reviewPart, stillPending, create, presentCheckout, busy } = host
@@ -258,10 +302,13 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     return false
   }
 
-  /** The buyer's MANA on the chain the page settles on, or null when it can't be read in time: then MANA isn't offered. */
-  const readManaInTime = (buyer: string): Promise<bigint | null> =>
+  /**
+   * The buyer's MANA on `chainId` (by default the chain the page settles on), or null when it can't be read in time:
+   * then MANA isn't offered, or the header shows none.
+   */
+  const readManaInTime = (buyer: string, chainId: number = settlementChainId()): Promise<bigint | null> =>
     deadline(
-      Promise.resolve().then(() => svc.manaBalance(buyer, settlementChainId())),
+      Promise.resolve().then(() => svc.manaBalance(buyer, chainId)),
       MANA_BALANCE_TIMEOUT_MS,
       'The MANA balance read'
     ).catch(() => null)
@@ -286,7 +333,13 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     // Only through the relay (a sale that can be retried at its nonce): none with the relay off.
     if (!(svc.rail().gasless ?? gaslessEnabled())) return null
     const priced = cartLines.map((line) => ({ line: { ...line, method: 'mana' as const }, offer: offers[line.id]! }))
-    const partition = partitionCart(priced, session, { creditsBalance, manaBalance: manaBalance as ManaWei })
+    const ctx = { creditsBalance, manaBalance: manaBalance as ManaWei }
+    // A line only a web3 wallet pays in MANA (its MANA option asks for a wallet: one settling on Ethereum, a legacy order
+    // or a rental) is never paid here by an in-app account, as the web Shop refuses it too: none of the cart is. A Polygon
+    // resale or bundle an in-app account pays through the relay.
+    const walletOnly = priced.some(({ offer }) => offer && presentPayment(offer, session, ctx).options.some((o) => o.method === 'mana' && o.state.kind === 'walletRequired'))
+    if (walletOnly) return null
+    const partition = partitionCart(priced, session, ctx)
     if (partition.refused.length > 0 || partition.groups.length === 0) return null
     const groups: { group: CartGroup; price: bigint }[] = []
     for (const group of partition.groups) {
@@ -502,7 +555,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     sale: ManaQuotePart,
     wallet: Eip1193Provider,
     current: () => boolean,
-    opts: { release: () => void; cart?: { progress: ShopPaymentProgress; sale: ManaSale } }
+    opts: { release: () => void; cart?: { progress?: ShopPaymentProgress; sale: ManaSale } }
   ): Promise<ManaRun> => {
     const { part } = sale
     const { group } = part
@@ -514,7 +567,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       publish(op)
       return { kind: 'refused', message, retry }
     }
-    const working: ShellPurchaseView = { step: 'processing', balance: null, count: quote.items.length, ...(cart ? { progress: cart.progress } : {}) }
+    const working: ShellPurchaseView = { step: 'processing', balance: null, count: quote.items.length, ...(cart?.progress ? { progress: cart.progress } : {}) }
     op.items = part.items
     op.displays = part.displays
     op.chainId = chainId
@@ -557,9 +610,12 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       handOff: (a) => attempt.handOff(a),
       mayApprove: () => attempt.approving()
     }
+    // What the buyer confirmed: the group's lines at the offers shown. Bound innermost, on the wallet itself: the prompt, the
+    // attempt and the guard all see what it will sign.
+    const confirmed = confirmIntent(purchaseIntent(quote.buyer, chainId, [{ key: part.group.key, priced: part.priced }]))
     let provider: Eip1193Provider
     try {
-      provider = svc.manaGuard(attempt.observe(host.prompting(op, wallet, quote.kind)), intent)
+      provider = svc.manaGuard(attempt.observe(host.prompting(op, intentProvider(wallet, confirmed, () => current() && attempt.open()), quote.kind)), intent)
     } catch (e) {
       return refused(e instanceof WalletRefusal ? `${e.message} No MANA was spent.` : cannotPayMana(quote))
     }
@@ -584,7 +640,9 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       op.manaSending = true
       try {
         result = await svc.run(
-          { ctx, store, guard: createSpendGuard(), requestApproval: (request) => authorize(op, request, ctx, terms, attempt, working, cart?.progress) },
+          // The guard lets an approve go only from the buyer's AUTHORIZE (`mayApprove`): every wallet's approval takes that
+          // step, an in-app (managed) wallet's too, whose signer would otherwise sign it unasked.
+          { ctx, store, guard: createSpendGuard(), requestApproval: (request) => authorize(op, request, ctx, terms, attempt, working, cart?.progress), approvalStepAlways: true },
           group,
           resolved
         )
@@ -620,7 +678,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       void check(op as Operation & { buyer: string }, store).catch(() => false)
       return { kind: 'went', confirmed: result.status === 'confirmed' }
     }
-    const message = result.status === 'skipped' ? "This purchase couldn't run. No MANA was spent." : result.failure.message
+    // A MANA group asks for no credit, so it never ends `authUnknown`: whatever isn't a failure here didn't run.
+    const message = result.status === 'failed' ? result.failure.message : "This purchase couldn't run. No MANA was spent."
     // Shown as pending at its dispatch, then the relay's late answer proved nothing went (a marked refusal): it ends
     // unbought, on the dialog still up for it, or quietly when that was closed (its item is free again).
     if (op.state === 'pending' && !slot.holds(op)) {
@@ -764,6 +823,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       let answered = false
       let state: 'ready' | 'waiting' | 'failed' = 'ready'
       let message: string | undefined
+      // False once the relay is found off: CLOSE alone, as AUTHORIZE again could send nothing.
+      let retry = true
       const answer = (granted: boolean): void => {
         if (answered) return
         answered = true
@@ -786,6 +847,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
             required: request.requiredWei,
             state,
             ...(message ? { message } : {}),
+            ...(retry ? {} : { retry: false as const }),
             ...(progress ? { progress } : {})
           },
           {
@@ -800,20 +862,29 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           }
         )
       }
-      /** AUTHORIZE: the approve, inside the buyer's click and only for its lifetime (the guard's `mayApprove`). */
+      /**
+       * AUTHORIZE: the approve, inside the buyer's click and only for its lifetime (the guard's `mayApprove`), through the
+       * relay only, as the sale goes (the rail's `relayOnly` and `gasless`): never an approve the buyer's wallet pays for.
+       */
       const grant = async (): Promise<void> => {
-        if (state === 'waiting' || answered) return
+        if (state === 'waiting' || answered || !retry) return
         state = 'waiting'
         message = undefined
         draw()
         try {
-          await attempt.authorize(() =>
-            setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, review: ctx.review })
-          )
+          // Read again first: an approve whose answer was lost (before TRY AGAIN), or another window's, may have landed
+          // since the purchase asked, and then nothing more is asked of the wallet. Unread, it is asked for.
+          const landed = await getAuthorizationStatus(request.auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false)
+          if (!landed) {
+            await attempt.authorize(() =>
+              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review })
+            )
+          }
         } catch (e) {
           if (answered) return
           state = 'failed'
-          message = isRejection(e) ? 'You declined the authorization in your wallet.' : friendlyError(e, "The authorization didn't go through. Try again.")
+          message = authorizeFailure(e)
+          retry = !relayOff(e)
           draw()
           return
         }
@@ -829,5 +900,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       draw()
     })
 
-  return { showPending, checkMana, readManaInTime, quoteMana, settleMana }
+  const runCartSale = (op: Operation, quote: Quote, sale: ManaQuotePart, wallet: Eip1193Provider, current: () => boolean, progress: ShopPaymentProgress | undefined, sold: ManaSale): Promise<ManaRun> =>
+    runMana(op, quote, sale, wallet, current, { release: () => {}, cart: { ...(progress ? { progress } : {}), sale: sold } })
+
+  return { showPending, checkMana, readManaInTime, quoteMana, settleMana, saleOf, runCartSale, included }
 }

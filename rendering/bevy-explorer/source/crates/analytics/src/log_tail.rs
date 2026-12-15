@@ -233,6 +233,6 @@ mod tests {
         for secret in ["=tok", "0xkey"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
-        assert!(text.contains(perf_output::scrub::REDACTED));
+        assert!(text.contains("REDACTED"), "{text}");
     }
 }

@@ -16,11 +16,21 @@ vi.hoisted(() =>
 
 vi.mock("./hooks/useFeatureFlag", () => ({ useFeatureFlag: () => ({ enabled: false, isLoading: false }) }));
 vi.mock("./hooks/useFailureReports", () => ({ useFailureReports: () => {} }));
+const helpChat = vi.hoisted(() => vi.fn());
+vi.mock("./hooks/useHelpChat", () => ({ useHelpChat: helpChat }));
 vi.mock("./components/SubNav", () => ({ SubNav: () => <nav aria-label="Creators sections" /> }));
 vi.mock("./components/Toasts", () => ({ Toasts: () => null }));
 vi.mock("./components/CollectionsPage", () => ({ CollectionsPage: () => <h1>Collections</h1> }));
 vi.mock("./components/ItemEditorPage", () => ({ ItemEditorPage: () => <h1>Item editor</h1> }));
 vi.mock("@/data/lib/shop/marketplace-access", () => ({ useMarketplaceHere: () => false }));
+
+const env = vi.hoisted(() => ({ nodeEnvUnknown: false }));
+vi.mock("@/data/lib/creators/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/data/lib/creators/config")>()),
+  get nodeEnvUnknown() {
+    return env.nodeEnvUnknown;
+  },
+}));
 
 function renderShell(page: CreatorsPage) {
   render(
@@ -32,7 +42,14 @@ function renderShell(page: CreatorsPage) {
   );
 }
 
-afterEach(() => cleanup());
+beforeEach(() => {
+  env.nodeEnvUnknown = false;
+});
+
+afterEach(() => {
+  cleanup();
+  helpChat.mockClear();
+});
 
 describe("when a creators page with the site chrome opens", () => {
   beforeEach(async () => {
@@ -58,6 +75,22 @@ describe("when a creators page with the site chrome opens", () => {
   it("should show the site footer", () => {
     expect(screen.getByRole("contentinfo")).toBeTruthy();
   });
+
+  it("should offer the help chat at its usual height", () => {
+    expect(helpChat).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe("when the node has not told which network it works on", () => {
+  beforeEach(async () => {
+    env.nodeEnvUnknown = true;
+    renderShell("collections");
+    await screen.findByTestId("maintenance-page");
+  });
+
+  it("should not open the page that would sign for a chain nobody knows", () => {
+    expect(screen.queryByRole("heading", { name: "Collections" })).toBeNull();
+  });
 });
 
 describe("when the full-screen item editor opens", () => {
@@ -70,5 +103,9 @@ describe("when the full-screen item editor opens", () => {
     expect(screen.queryByRole("banner")).toBeNull();
     expect(screen.queryByRole("contentinfo")).toBeNull();
     expect(document.querySelector("[data-site-layout]")).toBeNull();
+  });
+
+  it("should lift the help chat above the editor's footer", () => {
+    expect(helpChat).toHaveBeenLastCalledWith(true);
   });
 });

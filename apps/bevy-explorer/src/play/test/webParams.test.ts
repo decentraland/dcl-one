@@ -6,6 +6,7 @@ import { SERVICES, WEB_PARAMS } from '@explorer-core/engine/generated'
 import { launchOptionsFromUrl, webParam } from '@explorer-core/lib/webParams'
 import { untrustedLaunchParams } from '../lib/launchGate'
 import { normaliseServiceUrl } from '../lib/baseDomain'
+import { launchOmits } from '../lib/engineLaunch'
 
 describe('launchOptionsFromUrl', () => {
   it('reads every launch param, flags by presence, strings verbatim, absent = undefined', () => {
@@ -158,6 +159,21 @@ describe('untrustedLaunchParams', () => {
     }
   })
 
+  it('gates scenes run outside the scene container, with a value or without, native exempt', () => {
+    for (const url of ['/?sceneJs', '/?sceneJs=1']) {
+      window.history.replaceState(null, '', url)
+      try {
+        const [p, ...rest] = untrustedLaunchParams({ native: false })
+        expect(rest).toEqual([])
+        expect(p.name).toBe('sceneJs')
+        expect(p.warning).toMatch(/scene container/)
+        expect(untrustedLaunchParams({ native: true })).toEqual([])
+      } finally {
+        window.history.replaceState(null, '', '/')
+      }
+    }
+  })
+
   it('gates an authority service by its host like the rest', () => {
     window.history.replaceState(null, '', '/?pulseServer=pulse-server.decentraland.zone:7777')
     try {
@@ -205,5 +221,26 @@ describe('untrustedLaunchParams', () => {
     } finally {
       window.history.replaceState(null, '', '/')
     }
+  })
+})
+
+describe('the default portables', () => {
+  it('is the movement scene of the engine artifact Sites serves, unless the link names its own', async () => {
+    const { engineLaunch, MOVEMENT_SCENE } = await import('../lib/engineLaunch')
+    expect(new URL(MOVEMENT_SCENE).pathname).toBe('/movement-scene/static/MovementScene')
+    // the host's own set goes apart from a link's; no link names the host's set
+    expect(engineLaunch(new URLSearchParams('')).options).toMatchObject({ portables: undefined, bundledPortables: MOVEMENT_SCENE })
+    expect(engineLaunch(new URLSearchParams('?portables=a;b')).options.portables).toBe('a;b')
+    expect(engineLaunch(new URLSearchParams('?bundledPortables=a')).options.bundledPortables).toBe(MOVEMENT_SCENE)
+  })
+})
+
+describe('bounds on /play', () => {
+  it('goes to the engine only from the HUD-less embed; a page with the HUD never hands it over', () => {
+    const q = new URLSearchParams('bounds=0,0;1,0&logFps=true')
+    expect(launchOptionsFromUrl(q, launchOmits(true)).bounds).toBe('0,0;1,0')
+    expect('bounds' in launchOptionsFromUrl(q, launchOmits(false))).toBe(false)
+    // the other launch params still go
+    expect(launchOptionsFromUrl(q, launchOmits(false)).logFps).toBe(true)
   })
 })

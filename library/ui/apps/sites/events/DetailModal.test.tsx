@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import userEvent from '@testing-library/user-event'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GeneralReminderOff, GeneralReminderOn } from '../../../foundations/icons'
 import { EventDetailModal } from './DetailModal'
 
 afterEach(cleanup)
@@ -57,6 +58,27 @@ describe('when an upcoming event offers a reminder', () => {
     expect(onToggle).toHaveBeenCalledTimes(2)
   })
 
+  it('should use the event card bells and confirm only a saved reminder', () => {
+    const off = render(<GeneralReminderOff aria-hidden="true" />).container.innerHTML
+    const on = render(<GeneralReminderOn aria-hidden="true" />).container.innerHTML
+    const { rerender } = render(showReminder(false))
+    const button = screen.getByRole('button', { name: 'Remind me' })
+    expect(button).toContainHTML(off)
+    expect(screen.queryByText('Reminder set')).toBeNull()
+
+    rerender(showReminder(true, true))
+    expect(button).toContainHTML(off)
+    expect(screen.queryByText('Reminder set')).toBeNull()
+
+    rerender(showReminder(true))
+    expect(button).toContainHTML(on)
+    expect(screen.getByText('Reminder set')).toHaveAttribute('role', 'status')
+
+    rerender(showReminder(false))
+    expect(button).toContainHTML(off)
+    expect(screen.queryByText('Reminder set')).toBeNull()
+  })
+
   it('should align Calendar and Copy with the responsive reminder action', () => {
     render(showReminder(false))
 
@@ -73,9 +95,10 @@ describe('when an upcoming event offers a reminder', () => {
     const { rerender } = render(showReminder(false))
     const button = screen.getByRole('button', { name: 'Remind me', pressed: false })
     await user.click(button)
-    rerender(showReminder(false, true))
+    rerender(showReminder(true, true))
     rerender(showReminder(false))
 
+    expect(screen.queryByText('Reminder set')).toBeNull()
     expect(button).toHaveFocus()
     expect(button).not.toHaveAttribute('aria-disabled', 'true')
     await user.keyboard(' ')
@@ -98,17 +121,16 @@ describe('when an event does not offer a reminder', () => {
     )
   })
 
-  it('should draw Calendar and Copy as large secondary-light icon buttons beside Jump In', () => {
+  it('should keep the large toggles at the desktop size of the Jump In beside them', () => {
     const calendar = screen.getByRole('link', { name: 'Add to calendar' })
     const copy = screen.getByRole('button', { name: 'Copy link' })
     expect(calendar).toHaveAttribute('href', 'https://example.com/calendar')
     expect(calendar).toHaveAttribute('target', '_blank')
     expect(calendar).toHaveAttribute('rel', expect.stringContaining('noopener'))
     for (const control of [calendar, copy]) {
-      expect(control).toHaveAttribute('data-variant', 'secondaryLight')
+      expect(control).toHaveAttribute('data-appearance', 'toggle')
       expect(control).toHaveAttribute('data-size', 'lg')
       expect(control).toHaveAttribute('data-viewport', 'desktop')
-      expect(control).toHaveAttribute('data-icon-only', 'true')
     }
   })
 })

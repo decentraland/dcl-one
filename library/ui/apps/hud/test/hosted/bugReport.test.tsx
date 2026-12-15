@@ -106,7 +106,8 @@ describe('Bug report form', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Report not sent' }))
     expect(dialog.queryByRole('button', { name: 'Try again' })).toBeNull()
     await userEvent.click(dialog.getByRole('button', { name: 'Help page' }))
-    expect(session.nav).toHaveBeenCalledWith('support')
+    // the fake session is signed out
+    expect(session.nav).toHaveBeenCalledWith('support', { preAuth: true })
     expect(open).not.toHaveBeenCalled()
   })
 })

@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, renderHook, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { expectConsoleOutput } from '@explorer-core/test/console'
 
 const { native, showToast } = vi.hoisted(() => ({ native: { value: false }, showToast: vi.fn() }))
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), isNativeHud: () => native.value }))
 vi.mock('../design', async (original) => ({ ...(await original<object>()), showToast }))
 
-const { REEL_MESSAGES, downloadReel, shareReelToX, shareToXUrl } = await import('../features/gallery/reelActions')
+const { GALLERY_TOAST_PLACE, REEL_MESSAGES, confirmReelDelete, copyReelLink, downloadReel, placeReelToasts, reelToastPlace, reelZipName, shareReelToX, shareToXUrl, viewerToastPlace, withImageExtension } =
+  await import('../features/gallery/reelActions')
+const { PopupHost, openPopup, resetPopups, topPopupOrder } = await import('../design')
 const { useOwnReelActions } = await import('../features/gallery/useOwnReelActions')
 
 type Listener = (payload: unknown) => void
@@ -35,6 +37,77 @@ afterEach(() => {
 })
 
 const toasts = (): string[] => showToast.mock.calls.map((c) => c[0] as string)
+
+describe("where the camera reel's notices show", () => {
+  const placeOf = (call: number): unknown => (showToast.mock.calls[call][1] as { at?: unknown }).at
+
+  it('is the stack at the top of the screen until a surface places them', async () => {
+    copyReelLink('p1')
+    await vi.waitFor(() => expect(toasts()).toEqual([REEL_MESSAGES.linkCopied]))
+    expect(placeOf(0)).toBeUndefined()
+  })
+
+  it("is the Gallery's header band while the Gallery is the surface, and the photo once it is opened over it", async () => {
+    const leaveGallery = placeReelToasts(GALLERY_TOAST_PLACE)
+    copyReelLink('p1')
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledTimes(1))
+    expect(placeOf(0)).toEqual({ y: 104 })
+    const leaveViewer = placeReelToasts(viewerToastPlace(true))
+    copyReelLink('p1')
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledTimes(2))
+    expect(placeOf(1)).toEqual({ y: 44, dx: -240 })
+    leaveViewer()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    leaveGallery()
+    expect(reelToastPlace()).toBeUndefined()
+  })
+
+  it('leaving a surface under the opened photo keeps the photo as the place', () => {
+    const leaveGallery = placeReelToasts(GALLERY_TOAST_PLACE)
+    const leaveViewer = placeReelToasts(viewerToastPlace(false))
+    leaveGallery()
+    expect(reelToastPlace()).toEqual({ y: 44, dx: 0 })
+    leaveViewer()
+    expect(reelToastPlace()).toBeUndefined()
+  })
+})
+
+describe("where the camera reel's notices show under other popups", () => {
+  afterEach(() => resetPopups())
+
+  it('is the stack at the top while a popup that places none is over the Gallery, and the band again once it closes', () => {
+    const leaveGallery = placeReelToasts(GALLERY_TOAST_PLACE)
+    const closePassport = openPopup(() => null)
+    expect(reelToastPlace()).toBeUndefined()
+    closePassport()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    leaveGallery()
+  })
+
+  it('is the opened photo only while the photo is the popup on top', () => {
+    const leaveGallery = placeReelToasts(GALLERY_TOAST_PLACE)
+    const closeViewer = openPopup(() => null)
+    const leaveViewer = placeReelToasts(viewerToastPlace(true), topPopupOrder())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    // A passport opened from the photo: its Photos tab names no place, and neither surface under it lends its own.
+    const closePassport = openPopup(() => null)
+    expect(reelToastPlace()).toBeUndefined()
+    // An opened photo of that passport is a surface of its own.
+    const closeSecondViewer = openPopup(() => null)
+    const leaveSecondViewer = placeReelToasts(viewerToastPlace(false), topPopupOrder())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: 0 })
+    leaveSecondViewer()
+    closeSecondViewer()
+    expect(reelToastPlace()).toBeUndefined()
+    closePassport()
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    leaveViewer()
+    closeViewer()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    leaveGallery()
+    expect(reelToastPlace()).toBeUndefined()
+  })
+})
 
 describe('shareReelToX', () => {
   it('opens a tab on web', () => {
@@ -115,6 +188,57 @@ describe('downloadReel', () => {
       await done
       expect(toasts()).toEqual([REEL_MESSAGES.failure])
     })
+  })
+})
+
+describe('withImageExtension', () => {
+  it.each([
+    ['800', 'image/jpeg', '800.jpg'],
+    ['800', '', '800.jpg'],
+    ['800', 'image/png', '800.png'],
+    ['800', 'image/webp; charset=binary', '800.webp'],
+    ['800', 'text/html', '800.jpg'],
+    ['abc-123.jpg', 'image/jpeg', 'abc-123.jpg'],
+    ['pic.PNG', 'image/jpeg', 'pic.PNG'],
+    ['photo', 'image/jpeg', 'photo.jpg']
+  ])('names %s (%s) %s', (name, type, expected) => {
+    expect(withImageExtension(name, type)).toBe(expected)
+  })
+})
+
+describe('reelZipName', () => {
+  it('names the zip for the local date', () => {
+    expect(reelZipName(new Date(2026, 11, 3, 23, 59))).toBe('decentraland-photos-2026-12-03.zip')
+    expect(reelZipName(new Date(2027, 0, 9, 0, 1))).toBe('decentraland-photos-2027-01-09.zip')
+  })
+})
+
+describe('confirmReelDelete', () => {
+  it('asks about the one photo, or about N photos for a batch', async () => {
+    render(createElement(PopupHost))
+    for (const [count, title] of [
+      [undefined, 'Are you sure you want to permanently delete this photo?'],
+      [1, 'Are you sure you want to permanently delete this photo?'],
+      [5, 'Are you sure you want to permanently delete 5 photos?']
+    ] as const) {
+      let answer!: ReturnType<typeof confirmReelDelete>
+      act(() => {
+        answer = confirmReelDelete(count)
+      })
+      expect(await screen.findByText(title)).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
+      expect(await answer).toBe(true)
+    }
+  })
+
+  it('resolves false when the player cancels', async () => {
+    render(createElement(PopupHost))
+    let answer!: ReturnType<typeof confirmReelDelete>
+    act(() => {
+      answer = confirmReelDelete(3)
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'CANCEL' }))
+    expect(await answer).toBe(false)
   })
 })
 

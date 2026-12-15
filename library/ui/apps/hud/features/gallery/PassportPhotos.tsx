@@ -24,7 +24,8 @@ const PASSPORT_LAYOUT: ReelGridLayout = {
   paddingBottom: 12,
   paddingLeft: 0,
   monthSpacing: 20,
-  optionButtonHeight: 40
+  scrollThumb: 'outline',
+  thumbClassName: styles.thumb
 }
 
 export interface PassportPhotoActions {

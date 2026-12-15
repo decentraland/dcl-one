@@ -49,8 +49,8 @@ export const VOICE_PANEL_SIZE = {
   scene: 50
 } as const
 
-/** The chat's shared area (738px): the voice panel sits at its top, the chat fills the rest. */
-const SHARED_AREA = 738
+/** The chat's shared area (643px): the voice panel sits at its top, the chat fills the rest. */
+const SHARED_AREA = 643
 const PANEL_GAP = 3
 /** The collapsed chat (its input row only). */
 const CHAT_INPUT_ROW = 46
@@ -272,9 +272,11 @@ function ParticipantMenu({ p, me, moderator }: { p: VoiceChatParticipant; me: bo
       list.push(
         p.isSpeaker
           ? { label: 'Demote to listener', onClick: then(() => act({ op: 'demoteSpeaker', address: p.address })) }
-          : { label: 'Promote to speaker', onClick: then(() => act({ op: 'promoteSpeaker', address: p.address })) },
-        { label: 'Remove from stream', danger: true, onClick: then(() => act({ op: 'kickPlayer', address: p.address })) }
+          : { label: 'Promote to speaker', onClick: then(() => act({ op: 'promoteSpeaker', address: p.address })) }
       )
+      // marks the speaker muted, and its client takes the mic down; only the speaker raises it again
+      if (p.isSpeaker && !p.isMuted) list.push({ label: 'Mute', onClick: then(() => act({ op: 'muteSpeaker', address: p.address, muted: true })) })
+      list.push({ label: 'Remove from stream', danger: true, onClick: then(() => act({ op: 'kickPlayer', address: p.address })) })
     }
     return list
   }

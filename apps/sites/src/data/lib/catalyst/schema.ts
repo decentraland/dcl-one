@@ -31,7 +31,7 @@ export type Place = {
   like_rate: number | null;
   world: boolean;
   world_name: string | null;
-  /** The wallet that deployed the scene (destinations only). */
+  /** The creator the place is served with (destinations only). */
   creator_address?: string | null;
   /** An event runs here now (destinations with `with_live_events`). */
   live?: boolean;
@@ -66,6 +66,8 @@ function normalizePlace(row: PlaceRow): Place {
     favorites: row.favorites,
     likes: row.likes,
     like_rate: row.like_rate,
+    live: row.live,
+    live_event_name: row.live_event_name,
     world: row.world,
     world_name: row.world_name,
   };
