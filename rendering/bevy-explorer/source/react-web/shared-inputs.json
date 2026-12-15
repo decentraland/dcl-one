@@ -22333,11 +22333,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "7e07531321476776a4d48bcef9c0a28ec3ff1d7a5a7f7d608bf36d8829223adf"
+      "sha256": "f1abfe5e257018599139088853e202b8be667114337e126a0369f00c237501b2"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "5a28e078a3048341f45fba404fcc264a670a54cc5b8f6ba6361544be17f66863"
+      "sha256": "48b8fc8a7189b8f4677a9c0089f7aaf3d6a2a22845a137e012c686bd8cac00f1"
     },
     {
       "path": "library/ui/components/Modal/useMobileDialogMotion.ts",
@@ -23001,7 +23001,7 @@
     },
     {
       "path": "library/ui/hooks/useMediaQuery.ts",
-      "sha256": "dab6984a4d0c4c20a7608af25b1162cc7a7eb1b2eae8cf4a58592e7cc4c8df2a"
+      "sha256": "07e0b8cab038e97070981bbd6c1ab946c5e654b14aea92909185875a3a124a71"
     },
     {
       "path": "library/ui/hooks/useScrolledMark.ts",
@@ -86745,6 +86745,21 @@
     {
       "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
     },
     {
