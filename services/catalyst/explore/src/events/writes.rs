@@ -2980,6 +2980,10 @@ mod tests {
         .await
         .unwrap();
 
+        let retired = "https://events.decentraland.org/images/event-default.jpg";
+        let invalid = format!(
+            "Invalid image url {retired}, please upload the image through the upload poster endpoint (POST /poster)"
+        );
         for public_url in super::super::POSTER_PUBLIC_URLS {
             let settings = Settings {
                 asset_rewrite_base: Settings::asset_rewrite_base_for(public_url),
@@ -2995,6 +2999,20 @@ mod tests {
             let app = router(Arc::new(
                 ExploreState::new(pool.clone(), settings, None).with_storage(storage.clone()),
             ));
+            let mut rejected_create = new_event();
+            rejected_create["world"] = json!(true);
+            rejected_create["server"] = json!("native-world.dcl.eth");
+            rejected_create["image"] = json!(retired);
+            let (status, rejected) = call(
+                &app,
+                "POST",
+                "/api/events",
+                Some("signed"),
+                Some(rejected_create),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+            assert_eq!(rejected["error"], invalid);
             let (uploaded, _, _) = upload_native_poster(&pool, &app, false, public_url).await;
             let (vertical, _, _) = upload_native_poster(&pool, &app, true, public_url).await;
             let mounted =
@@ -3044,6 +3062,17 @@ mod tests {
                 let raw: Value = serde_json::from_str(&before).unwrap();
                 assert_eq!(raw["raw"]["image"], key);
                 assert_eq!(raw["raw"]["image_vertical"], vertical_key);
+                let (status, rejected) = call(
+                    &app,
+                    "PATCH",
+                    &path,
+                    Some("signed"),
+                    Some(json!({"image":retired})),
+                )
+                .await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+                assert_eq!(rejected["error"], invalid);
+                assert_eq!(stored().await, before, "{public_url:?}");
                 let (status, view) = call(&app, "GET", &path, Some("signed"), None).await;
                 assert_eq!(status, StatusCode::OK, "{view}");
                 for envelope in [&created, &view] {

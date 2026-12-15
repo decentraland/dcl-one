@@ -59,13 +59,16 @@ fn absolute_default_image(image: &str, events_asset_base: &str) -> String {
 }
 
 /// A notice's image as the read projection serves it, without its
-/// `asset_rewrite_base` mapping of upstream asset URLs to this node; empty
-/// when the read side drops it.
+/// `asset_rewrite_base` mapping of upstream asset URLs to this node. The
+/// bundled image requires a configured public base for notice recipients.
 pub fn notice_image_url(
     image: &str,
     configured_public_base: Option<&str>,
     events_asset_base: &str,
 ) -> String {
+    if configured_public_base.is_none() && uses_bundled_event_default(image.trim()) {
+        return String::new();
+    }
     crate::events::project_event_image(image, None, configured_public_base, events_asset_base)
         .unwrap_or_default()
 }
@@ -492,8 +495,13 @@ mod tests {
                 super::event_image_url(image, Some(base), Some(base), assets),
                 expected
             );
-            assert_eq!(super::notice_image_url(image, None, assets), expected);
+            assert_eq!(super::notice_image_url(image, Some(base), assets), expected);
+            assert_eq!(super::notice_image_url(image, None, assets), "");
         }
+        assert_eq!(
+            super::notice_image_url(super::DEFAULT_EVENT_IMAGE, None, assets),
+            ""
+        );
         for image in [
             "https://events.decentraland.org.example.org/images/event-default.jpg",
             "https://events.decentraland.org/images/event-default.jpg?v=custom",

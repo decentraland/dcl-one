@@ -30,13 +30,7 @@ pub struct Links {
 }
 
 impl Links {
-    /// Slack can fetch the bundled image only when the node has a public base.
     fn image(&self, image: &str) -> String {
-        if self.public_base.is_none()
-            && crate::node_assets::uses_bundled_event_default(image.trim())
-        {
-            return String::new();
-        }
         crate::node_assets::notice_image_url(image, self.public_base.as_deref(), &self.asset_base)
     }
 
