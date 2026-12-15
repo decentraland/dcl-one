@@ -20,8 +20,7 @@ pub struct Links {
     /// site (`eventSlackUrl`, `:19-21`, hard-coded `https://decentraland.org`
     /// upstream; equal on a decentraland.org deployment).
     pub base: String,
-    /// `JUMP_IN_SITE_URL` (`:13-16`): a stored url under it is the generated
-    /// jump-in link the submission notice labels with the place.
+    /// Current jump-in base, used to identify exact targets in older notices.
     pub jump_in_site_url: String,
     /// The events asset mount (`<origin>/events`) the bundled default image is served on.
     pub asset_base: String,
@@ -80,6 +79,8 @@ fn labels(after: &Value) -> Value {
         ("scene_name", 500),
         ("estate_name", 500),
         ("url", 2000),
+        ("server", 2000),
+        (super::metadata::JUMP_URL_SOURCE, 16),
         ("image", 2000),
         ("description", 1800),
     ] {
@@ -95,6 +96,7 @@ fn labels(after: &Value) -> Value {
             event.insert(key.into(), json!(value));
         }
     }
+    event.insert("world".into(), json!(flag(after, "world")));
     Value::Object(event)
 }
 
@@ -303,7 +305,9 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
             let mut at = vec![format!("at <{review}|Events page>")];
             let url = text(event, "url");
             if !url.is_empty() {
-                if url.starts_with(links.jump_in_site_url.trim_end_matches('/')) {
+                if event.as_object().is_some_and(|event| {
+                    super::metadata::is_generated_target(&links.jump_in_site_url, event, url)
+                }) {
                     let place = ["estate_name", "scene_name"]
                         .iter()
                         .map(|key| text(event, key))
@@ -644,6 +648,27 @@ mod tests {
             },
         );
         assert!(notice["blocks"][1].get("accessory").is_none());
+    }
+
+    #[test]
+    fn submission_labels_only_generated_travel_links() {
+        let links = Links {
+            jump_in_site_url: "https://current.example.org/jump".into(),
+            ..links()
+        };
+        let mut event = json!({
+            "scene_name":"Plaza","x":10,"y":20,
+            "url":"https://decentraland.org/jump/events?position=10%2C20"
+        });
+        let notice = message("event", "submitted", &labels(&event), &links);
+        assert!(block_text(&notice, 2).contains("|Plaza (10,20)>"));
+        event["url"] = json!("https://current.example.org/jump/events?position=11%2C20");
+        let notice = message("event", "submitted", &labels(&event), &links);
+        assert!(!block_text(&notice, 2).contains("|Plaza"));
+        event["url"] = json!("https://old.example.org/jump/events?position=10%2C20");
+        event[super::super::metadata::JUMP_URL_SOURCE] = json!("generated");
+        let notice = message("event", "submitted", &labels(&event), &links);
+        assert!(block_text(&notice, 2).contains("|Plaza (10,20)>"));
     }
 
     /// `Slack/utils.ts:83-220`: approved (self-approval suffix), rejected and

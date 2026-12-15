@@ -1289,6 +1289,21 @@ pub async fn create_as(
     settings: &crate::Settings,
     places: Option<&crate::places::PlacesComponent>,
 ) -> Result<String, ApiError> {
+    let generated_url = body.url.as_deref().is_none_or(str::is_empty);
+    create_with_url_source(pool, body, creator, signer, settings, places, generated_url).await
+}
+
+/// The HTTP route fills the default before validating its request envelope.
+/// Retain its provenance when the resulting body already carries that URL.
+pub(super) async fn create_with_url_source(
+    pool: &PgPool,
+    body: &CreateEvent,
+    creator: &str,
+    signer: &str,
+    settings: &crate::Settings,
+    places: Option<&crate::places::PlacesComponent>,
+    generated_url: bool,
+) -> Result<String, ApiError> {
     let mut body = body.clone();
     // `createEvent.ts:83-93`: the custom url, then the images.
     if let Some(u) = body.url.as_deref().filter(|u| !u.is_empty()) {
@@ -1346,6 +1361,7 @@ pub async fn create_as(
         validate_community(pool, community, creator, "access to", &echo).await?;
     }
     if let Some(raw) = doc.as_object_mut() {
+        super::metadata::set_jump_url_source(raw, generated_url);
         let mut conn = pool.acquire().await?;
         super::metadata::enrich(&mut conn, raw, None, &settings.events_base_url, places).await?;
     }

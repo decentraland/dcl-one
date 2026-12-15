@@ -14,6 +14,7 @@ use sqlx::PgConnection;
 use crate::shared::errors::ApiError;
 
 const LEGACY_JUMP_BASE: &str = "https://decentraland.org/jump";
+pub(super) const JUMP_URL_SOURCE: &str = "_jump_url_source";
 /// gatsby `Land` (`utils/api/Land`): `LAND_URL` default, the parcel and
 /// estate map images upstream stored as the default poster
 /// (`createEvent.ts:215-219`).
@@ -33,7 +34,13 @@ pub(super) fn jump_in_url(base: &str, server: Option<&str>, x: i64, y: i64) -> S
     let base = base.trim().trim_end_matches('/');
     // Persisted event targets must pass the same public HTTP(S) link policy
     // as an organizer-provided link.
-    let base = if !base.contains(['?', '#']) && crate::sanitize::is_safe_link_target(base) {
+    let base = if crate::sanitize::is_safe_link_target(base)
+        && url::Url::parse(base).is_ok_and(|url| {
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        }) {
         base
     } else {
         LEGACY_JUMP_BASE
@@ -76,23 +83,44 @@ fn legacy_targets(previous: &Map<String, Value>) -> Vec<String> {
     legacy
 }
 
-/// An empty target or the exact generated target of the previous document
-/// follows the current location. Preserve a replacement or custom link.
+pub(super) fn set_jump_url_source(raw: &mut Map<String, Value>, generated: bool) {
+    let source = if generated { "generated" } else { "explicit" };
+    raw.insert(JUMP_URL_SOURCE.into(), json!(source));
+}
+
+/// Recognize stored provenance, with exact URL matching for older records.
+pub(super) fn is_generated_target(base: &str, event: &Map<String, Value>, value: &str) -> bool {
+    match text(event, JUMP_URL_SOURCE) {
+        Some(source) => source == "generated",
+        None => {
+            value == target(base, event)
+                || value == target(LEGACY_JUMP_BASE, event)
+                || legacy_targets(event).iter().any(|old| old == value)
+        }
+    }
+}
+
+/// The generated target follows a change in coordinates or realm. An
+/// accepted edit to the URL takes precedence over any previous source marker.
 pub(super) fn refresh_target(
     base: &str,
     raw: &mut Map<String, Value>,
     previous: &Map<String, Value>,
 ) {
-    let next = target(base, raw);
-    if text(raw, "url").is_none_or(|value| {
-        let previous_target = target(base, previous);
-        next != previous_target
-            && text(previous, "url") == Some(value)
-            && (value == previous_target
-                || value == target(LEGACY_JUMP_BASE, previous)
-                || legacy_targets(previous).iter().any(|old| old == value))
-    }) {
-        raw.insert("url".into(), json!(next));
+    match text(raw, "url") {
+        None => {
+            raw.insert("url".into(), json!(target(base, raw)));
+            set_jump_url_source(raw, true);
+        }
+        Some(value) if text(previous, "url") != Some(value) => set_jump_url_source(raw, false),
+        Some(value) if is_generated_target(base, previous, value) => {
+            let next = target(base, raw);
+            if next != target(base, previous) {
+                raw.insert("url".into(), json!(next));
+                set_jump_url_source(raw, true);
+            }
+        }
+        Some(_) => {}
     }
 }
 
@@ -489,6 +517,7 @@ mod tests {
             "/jump",
             "http://127.0.0.1:1234/jump",
             "https://node.example.org/jump?q=1",
+            "https://test-user@node.example.org/jump",
         ] {
             assert_eq!(
                 jump_in_url(base, None, 0, 0),
