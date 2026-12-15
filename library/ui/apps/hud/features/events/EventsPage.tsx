@@ -125,7 +125,8 @@ export function EventsPage({
               onClick={() => showCalendar(startOfDay(new Date()))}
             />
           ),
-          create: (
+          // the lobby's modal offers no create
+          create: inModal ? null : (
             <Button variant="outline" size="md" startIcon={<GeneralAdd size={20} />} onClick={() => actions.createEvent(true)}>
               Create hangout
             </Button>

@@ -66,8 +66,6 @@
   margin: 0 auto;
 }
 
-/* In the lobby's section modal the header's buttons step left, clear of its close button. */
-
 @media (prefers-reduced-motion: reduce) {
   .header,
   .content {
@@ -75,7 +73,10 @@
   }
 }
 
-/* In the startup lobby's modal, the header's controls end clear of the modal's close button. */
+/* In the startup lobby's modal, the header's controls end clear of the modal's close button (46px, 20px in). */
 .compact {
-  --menu-title-end: 82px;
+  --menu-title-end: 86px;
+}
+.compact .header {
+  background: var(--lobby-black-40);
 }

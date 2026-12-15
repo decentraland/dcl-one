@@ -17232,11 +17232,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.module.css",
-      "sha256": "81375b6e5255dfa6212ae6dc8846a5847273d123802de5eede4aefee5978f489"
+      "sha256": "55bd52600d1d3ad96dfa0b76f1e94c25e33ac79f154f7f81716b4aaccd1edbc8"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "sha256": "7499316e806061e46381b903cb9ab118ea9129862bc035a1a5a3c405e81b7430"
+      "sha256": "786780b2a0cde8019d4624f836627c18387d8918dc2499f145c138521fa686fa"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
@@ -17664,11 +17664,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.module.css",
-      "sha256": "f8391d11dc52961be9b2b5fb49d003d2eb7def39dac7e9f9225e14e9497fcd24"
+      "sha256": "5e20fc0aa8e36348632b3a11558c16136ae3dc140a5f3dcfb219de047e3dfdcf"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "sha256": "af1035855957b2b30b475b1d369007fcf66cd260cc1035739509075cdfb4f1a9"
+      "sha256": "bb46e208c2f93a296b786a4307ed4174cf66625c2e94984280cf78c182ae53d9"
     },
     {
       "path": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
@@ -17924,11 +17924,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/ExploreSectionModal.module.css",
-      "sha256": "938ffa605fbd48b4053e6750149bbb14b4ea174f02a4dbc58cb176b13891dbdb"
+      "sha256": "c359677739236c48051c2c63fb826ca94c5635f61098db2efd5fb5b2c354dcc6"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/ExploreSectionModal.tsx",
-      "sha256": "840eb229c56d7cb9156e0f8c63251f655b6a8dff2324138ed57414ed41a51945"
+      "sha256": "2dbb1b0734163ee8d57fd0252b3cc88b1bb21abeb149ab574adebfca13be9ee0"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyCards.module.css",
@@ -18240,15 +18240,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "efad373d73c01574207f58afe8ac8337524f5cd1a364f8b6131714ba1d43c433"
+      "sha256": "da7c96cb97d48d2f3cf9c295748b6c219bc4ff9e161446a77e60230e77a8e153"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
-      "sha256": "705ac5dd21ad14ce74396b8c94a71a1b42d3b0ccb5b79b158ebadb1ae4af6aef"
+      "sha256": "dc0394ff95f1c29a8587a3fbd156a5f9f01db1e1e7bd748ce20a504e97e6b484"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.tsx",
-      "sha256": "3f03b81d98c9973eed67962bc7b4c33cc924f03ade09032687eacb678d7abe94"
+      "sha256": "2b5b80cd5148648aae4dcf96abe2a72a6873d3bb80414b87cf3e0b71701c6d83"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPicker.module.css",
@@ -19148,7 +19148,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "7b7a4fdef33bb9f8fc4c1e246e75b82b164aaf0648666cd6bb9ee3e1e7eb265e"
+      "sha256": "55f548d59564e8ad62540a3f79734daac23318e238a8b123aa7f7d88761031e8"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
@@ -22832,7 +22832,7 @@
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.tsx",
-      "sha256": "ec3f0d7ac44618690f4733044b0aec5cd3aa76477d932df3d94fb6529ba006f7"
+      "sha256": "96037be8560a8d27a4f5c6305fb226d2556c4eb5484f1e5163e5eaa916de8964"
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
@@ -30428,21 +30428,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
       "to": "library/ui/apps/hud/features/backpack/BackpackModal.module.css",
       "kind": "native:runtime"
     },
@@ -40234,21 +40219,6 @@
     {
       "from": "library/ui/apps/hud/features/lobby/ExploreSectionModal.tsx",
       "to": "library/explorer-core/features/lobby/lobbyAnalytics.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/ExploreSectionModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/ExploreSectionModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/ExploreSectionModal.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "kind": "test:runtime"
     },
     {

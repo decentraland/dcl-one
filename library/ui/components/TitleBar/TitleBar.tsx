@@ -178,7 +178,8 @@ export function TitleBar({
       </div>
       {variant !== 'settings' ? (
         <div className={styles.controls} data-region="controls">
-          {controlOrder[variant].map((field) => (
+          {/* a control left empty (a host that offers no create, say) draws no slot */}
+          {controlOrder[variant].filter((field) => hasRenderableContent(fields[field])).map((field) => (
             <div key={field} className={styles.slot} data-control={field}>
               {fields[field]}
               {field === 'filters' &&
