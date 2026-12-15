@@ -31,8 +31,8 @@ fn wallet(n: u64) -> String {
 }
 fn member(n: u64, realm: Option<&str>, parcel: Option<(i32, i32)>) -> Member {
     Member {
-        wallet: wallet(n),
-        realm: realm.map(str::to_string),
+        wallet: wallet(n).into(),
+        realm: realm.map(Into::into),
         position: [0.0; 3],
         parcel,
         updated_ms: 0,
@@ -73,13 +73,16 @@ async fn nobody_is_online_before_the_view_has_received_anything() {
 #[tokio::test(start_paused = true)]
 async fn a_genesis_a_world_and_an_unplaced_member_are_online() {
     let rig = rig();
-    rig.view.replace(&snapshot(vec![
-        member(1, Some("main"), Some((0, 0))),
-        member(2, Some("foo.dcl.eth"), Some((3, 4))),
-        member(3, Some("foo.dcl.eth"), None),
-        member(4, None, None),
-        member(5, Some("some-preview-realm"), None),
-    ]));
+    rig.view.replace(
+        &snapshot(vec![
+            member(1, Some("main"), Some((0, 0))),
+            member(2, Some("foo.dcl.eth"), Some((3, 4))),
+            member(3, Some("foo.dcl.eth"), None),
+            member(4, None, None),
+            member(5, Some("some-preview-realm"), None),
+        ]),
+        rig.clock.now(),
+    );
     for n in 1..=5 {
         assert!(online(&rig.topology, n), "member {n}");
     }
@@ -94,14 +97,18 @@ async fn a_genesis_a_world_and_an_unplaced_member_are_online() {
 #[tokio::test(start_paused = true)]
 async fn a_wallet_that_left_is_offline_and_the_others_stay() {
     let rig = rig();
-    rig.view.replace(&snapshot(vec![
-        member(1, Some("main"), Some((0, 0))),
-        member(2, Some("foo.dcl.eth"), None),
-    ]));
+    rig.view.replace(
+        &snapshot(vec![
+            member(1, Some("main"), Some((0, 0))),
+            member(2, Some("foo.dcl.eth"), None),
+        ]),
+        rig.clock.now(),
+    );
     let before = rig.topology.snapshot();
     assert!(before.is_online(&wallet(1)) && before.is_online(&wallet(2)));
 
-    rig.view.apply_members(1, &[], &[wallet(1)]);
+    rig.view
+        .apply_members(1, &[], &[wallet(1)], rig.clock.now());
     let after = rig.topology.snapshot();
     assert!(!after.is_online(&wallet(1)));
     assert!(after.is_online(&wallet(2)));
@@ -121,8 +128,10 @@ async fn a_participant_the_view_does_not_hold_is_not_online() {
     // A LiveKit participant (a Cast watcher, a voice-only identity, a World visitor that
     // never opened a Pulse session) is not in the view, whatever any room says.
     let rig = rig();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), Some((0, 0)))]),
+        rig.clock.now(),
+    );
     let snapshot = rig.topology.snapshot();
     assert!(!snapshot.is_online(&wallet(9)));
     for identity in [
@@ -141,15 +150,20 @@ async fn a_participant_the_view_does_not_hold_is_not_online() {
 async fn a_repeated_checkpoint_changes_nothing_and_wakes_nobody_twice_for_one_set() {
     let rig = rig();
     let members = vec![member(1, Some("main"), Some((0, 0)))];
-    rig.view.replace(&snapshot(members.clone()));
+    rig.view
+        .replace(&snapshot(members.clone()), rig.clock.now());
     let first = rig.topology.snapshot();
-    rig.view.replace(&snapshot(members));
+    rig.view.replace(&snapshot(members), rig.clock.now());
     let second = rig.topology.snapshot();
     assert_eq!(second.generation, first.generation);
     assert!(Arc::ptr_eq(&first.wallets, &second.wallets));
     // Moving inside the member record (same wallet) is no change of the set either.
-    rig.view
-        .apply_members(2, &[member(1, Some("main"), Some((5, 5)))], &[]);
+    rig.view.apply_members(
+        2,
+        &[member(1, Some("main"), Some((5, 5)))],
+        &[],
+        rig.clock.now(),
+    );
     assert_eq!(rig.topology.snapshot().generation, first.generation);
 }
 
@@ -157,22 +171,46 @@ async fn a_repeated_checkpoint_changes_nothing_and_wakes_nobody_twice_for_one_se
 async fn a_member_change_wakes_the_worker_and_a_bare_receipt_does_not() {
     let rig = rig();
     let mut changes = rig.topology.changes();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), None)]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), None)]),
+        rig.clock.now(),
+    );
     assert!(changes.has_changed().unwrap());
     changes.mark_unchanged();
-    rig.view.touch();
+    rig.view.touch(rig.clock.now());
     assert!(!changes.has_changed().unwrap());
     rig.view
-        .apply_members(1, &[member(2, Some("main"), None)], &[]);
+        .apply_members(1, &[member(2, Some("main"), None)], &[], rig.clock.now());
     assert!(changes.has_changed().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bare_receipt_after_the_cutoff_wakes_the_worker_and_serves_the_last_state_again() {
+    let rig = rig();
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), None)]),
+        rig.clock.now(),
+    );
+    rig.clock
+        .advance(STALE_WITHIN + UNAVAILABLE_HOLD + Duration::from_secs(1))
+        .await;
+    assert!(!online(&rig.topology, 1), "cut off: nobody is online");
+    let mut changes = rig.topology.changes();
+    changes.mark_unchanged();
+    // The stream returns with a checkpoint-less receipt (a heartbeat): the members are the
+    // ones the view still holds, and the worker, parked with no deadline, must hear of it.
+    rig.view.touch(rig.clock.now());
+    assert!(changes.has_changed().unwrap());
+    assert!(online(&rig.topology, 1));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_stale_view_serves_the_last_state() {
     let rig = rig();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), Some((0, 0)))]),
+        rig.clock.now(),
+    );
     // A gap makes the view stale, however recent the update.
     rig.view.open_gap();
     assert_eq!(rig.view.state(), crate::population::State::Stale);
@@ -185,8 +223,10 @@ async fn a_stale_view_serves_the_last_state() {
 #[tokio::test(start_paused = true)]
 async fn an_unavailable_view_holds_the_last_state_for_five_minutes_then_nobody_is_online() {
     let rig = rig();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), Some((0, 0)))]),
+        rig.clock.now(),
+    );
     let live = rig.topology.snapshot();
     assert!(live.is_online(&wallet(1)));
     assert_eq!(
@@ -215,25 +255,33 @@ async fn an_unavailable_view_holds_the_last_state_for_five_minutes_then_nobody_i
     assert_eq!(cut.expires_at(), None);
 
     // The stream coming back restores the members through ordinary transitions.
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), Some((0, 0)))]),
+        rig.clock.now(),
+    );
     assert!(online(&rig.topology, 1));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_recovery_inside_the_hold_changes_only_what_differs() {
     let rig = rig();
-    rig.view.replace(&snapshot(vec![
-        member(1, Some("main"), None),
-        member(2, Some("main"), None),
-    ]));
+    rig.view.replace(
+        &snapshot(vec![
+            member(1, Some("main"), None),
+            member(2, Some("main"), None),
+        ]),
+        rig.clock.now(),
+    );
     let before = rig.topology.snapshot();
     rig.clock.advance(Duration::from_secs(120)).await;
     assert!(online(&rig.topology, 1) && online(&rig.topology, 2));
-    rig.view.replace(&snapshot(vec![
-        member(2, Some("main"), None),
-        member(3, Some("main"), None),
-    ]));
+    rig.view.replace(
+        &snapshot(vec![
+            member(2, Some("main"), None),
+            member(3, Some("main"), None),
+        ]),
+        rig.clock.now(),
+    );
     let after = rig.topology.snapshot();
     assert!(!after.is_online(&wallet(1)));
     assert!(after.is_online(&wallet(2)) && after.is_online(&wallet(3)));
@@ -243,17 +291,22 @@ async fn a_recovery_inside_the_hold_changes_only_what_differs() {
 #[tokio::test(start_paused = true)]
 async fn a_producer_replacement_holds_the_previous_members_for_thirty_seconds() {
     let rig = rig();
-    rig.view.replace(&snapshot(vec![
-        member(1, Some("main"), None),
-        member(2, Some("main"), None),
-    ]));
+    rig.view.replace(
+        &snapshot(vec![
+            member(1, Some("main"), None),
+            member(2, Some("main"), None),
+        ]),
+        rig.clock.now(),
+    );
     let before = rig.topology.snapshot();
     rig.clock.advance(Duration::from_secs(3)).await;
 
     // Pulse restarts: the new producer's first snapshot holds one early reconnector.
     rig.view.producer_replaced();
-    rig.view
-        .replace(&snapshot(vec![member(2, Some("main"), None)]));
+    rig.view.replace(
+        &snapshot(vec![member(2, Some("main"), None)]),
+        rig.clock.now(),
+    );
     let grace = rig.topology.snapshot();
     assert!(
         grace.is_online(&wallet(1)),
@@ -268,10 +321,13 @@ async fn a_producer_replacement_holds_the_previous_members_for_thirty_seconds() 
 
     // A newcomer appears at once.
     rig.clock.advance(Duration::from_secs(10)).await;
-    rig.view.replace(&snapshot(vec![
-        member(2, Some("main"), None),
-        member(3, Some("main"), None),
-    ]));
+    rig.view.replace(
+        &snapshot(vec![
+            member(2, Some("main"), None),
+            member(3, Some("main"), None),
+        ]),
+        rig.clock.now(),
+    );
     assert!(online(&rig.topology, 3) && online(&rig.topology, 1));
 
     // The grace ends: whoever has not come back goes offline.
@@ -283,7 +339,6 @@ async fn a_producer_replacement_holds_the_previous_members_for_thirty_seconds() 
         "the grace's own bound still holds"
     );
     rig.clock.advance(Duration::from_millis(1)).await;
-    rig.view.touch();
     let after = rig.topology.snapshot();
     assert!(!after.is_online(&wallet(1)));
     assert!(after.is_online(&wallet(2)) && after.is_online(&wallet(3)));
@@ -294,20 +349,24 @@ async fn a_producer_replacement_holds_the_previous_members_for_thirty_seconds() 
 async fn the_first_producer_is_no_replacement() {
     let rig = rig();
     rig.view.producer_replaced();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), None)]));
-    rig.view.replace(&snapshot(vec![]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), None)]),
+        rig.clock.now(),
+    );
+    rig.view.replace(&snapshot(vec![]), rig.clock.now());
     assert!(!online(&rig.topology, 1), "no previous members to hold");
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_deadline_moves_later_with_each_update() {
     let rig = rig();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), Some((0, 0)))]),
+        rig.clock.now(),
+    );
     let first = rig.topology.snapshot().expires_at().unwrap();
     rig.clock.advance(Duration::from_secs(20)).await;
-    rig.view.touch();
+    rig.view.touch(rig.clock.now());
     let later = rig.topology.snapshot().expires_at().unwrap();
     assert_eq!(later, first + Duration::from_secs(20));
 
@@ -325,11 +384,17 @@ async fn the_deadline_moves_later_with_each_update() {
 #[tokio::test(start_paused = true)]
 async fn publication_uses_the_wallet_status_after_unrelated_changes() {
     let rig = rig();
-    rig.view
-        .replace(&snapshot(vec![member(1, Some("main"), None)]));
+    rig.view.replace(
+        &snapshot(vec![member(1, Some("main"), None)]),
+        rig.clock.now(),
+    );
     let generation = rig.topology.snapshot().generation;
-    rig.view
-        .apply_members(1, &[member(2, Some("foo.dcl.eth"), None)], &[]);
+    rig.view.apply_members(
+        1,
+        &[member(2, Some("foo.dcl.eth"), None)],
+        &[],
+        rig.clock.now(),
+    );
     let current = rig.topology.snapshot().generation;
     assert!(current > generation);
 
@@ -344,7 +409,8 @@ async fn publication_uses_the_wallet_status_after_unrelated_changes() {
             .deliver_if_current(current + 1, &wallet(1), true, || panic!("future delivery"))
     );
 
-    rig.view.apply_members(2, &[], &[wallet(1)]);
+    rig.view
+        .apply_members(2, &[], &[wallet(1)], rig.clock.now());
     assert!(
         !rig.topology
             .deliver_if_current(generation, &wallet(1), true, || panic!("stale delivery"))

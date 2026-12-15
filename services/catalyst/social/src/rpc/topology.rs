@@ -85,7 +85,7 @@ where
             offline
         };
         let (generation, expiry) = (snapshot.generation, snapshot.expires_at());
-        // Hold no snapshot across waits, so World transitions update the sets in place.
+        // Hold no snapshot across waits: it is a copy, and the next loop takes a fresh one.
         drop(snapshot);
         if batch.is_empty() {
             tokio::select! {
@@ -253,7 +253,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn no_notifications_for_unchanged_frames_and_omission_and_expiry_diff_once() {
+    async fn an_unchanged_checkpoint_announces_nothing_a_leaver_goes_offline_and_a_silent_stream_holds_the_state()
+     {
         let topology = Arc::new(Topology::on_tokio_clock_for_tests());
         let wallet = format!("0x{:040x}", 1);
         let events = Arc::new(Mutex::new(Vec::new()));

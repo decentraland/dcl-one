@@ -114,7 +114,7 @@ impl World {
     /// server would list it.
     fn members(&self, now_ms: i64) -> Vec<Member> {
         let listed = self.listed.iter().map(|wallet| Member {
-            wallet: wallet.clone(),
+            wallet: wallet.as_str().into(),
             realm: Some("test-realm".into()),
             position: [0.0; 3],
             parcel: None,
@@ -133,8 +133,8 @@ impl World {
                 let snapshot = self.board.try_read(peer)?;
                 let at = &snapshot.global_position;
                 Some(Member {
-                    wallet,
-                    realm: snapshot.realm.as_deref().map(str::to_owned),
+                    wallet: wallet.into(),
+                    realm: snapshot.realm.as_deref().map(Into::into),
                     position: [f64::from(at.x), f64::from(at.y), f64::from(at.z)],
                     parcel: Some((0, 0)),
                     updated_ms: now_ms,

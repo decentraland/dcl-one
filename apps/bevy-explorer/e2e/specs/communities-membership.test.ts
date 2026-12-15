@@ -2,17 +2,19 @@
 // community from the Communities page (library/ui/apps/hud/features/communities). A card is a button
 // named by its whole text, ending `(Public|Private) · <n> Members (Join|View|Request to Join|Cancel
 // join request|…)` (see specs/communities.test.ts); its detail is a popup with the community's name
-// as a heading, Join (`Joined` once a member), `Request to Join` (`Cancel join request` once sent)
-// for a private one, `Open chat` for a member, the `More` menu (Copy link, Leave community) and the
+// as a heading, Join (`Joined, Leave` once a member: it asks, then YES leaves and the detail stays),
+// `Request to Join` (`Cancel join request` once sent) for a private one, `Open chat` for a member,
+// the `More` menu (the Notifications switch for a member, Copy Link, Leave Community for a
+// moderator, Delete Community for the owner) and the
 // `Community sections` tabs (ANNOUNCEMENTS, MEMBERS, PLACES, PHOTOS). A member row is `View <name>'s
-// profile` with `More options for <name>`, which opens the member's profile card (`Profile` dialog:
-// View Profile, Chat, Call, Block, Report). `+ CREATE A COMMUNITY` opens the `Create a Community`
+// profile` with `More options for <name>`, which opens the member's menu (`Options for <name>`:
+// View Profile, Chat and Call in the world, Block, Report). `+ CREATE A COMMUNITY` opens the `Create a Community`
 // form when the account owns a NAME, and the `Get a NAME` gate otherwise.
 //
 // | QA case                    | Here                                                             | Class   |
-// | Create a Community         | the form's CREATE stays disabled until name and description are filled; CANCEL asks to discard and closes it, nothing is created. An account with no NAME gets the Get a NAME gate, whose Maybe later closes it | Partial |
+// | Create a Community         | the form's CREATE stays disabled until name and description are filled; CANCEL asks to discard and closes it, nothing is created. An account with no NAME gets the Get a NAME gate, whose CANCEL closes it | Partial |
 // | Join a community           | Join on a public card makes the account a member (the card says View, My Communities lists it) and the chat's conversations gain the community's tab; leaving restores | Port    |
-// | Private community          | a private card's detail shows its name, Request to Join and no Open chat; the members it lists are reported | Partial |
+// | Private community          | a private card's detail shows its name, Request to Join, no Open chat and no `Community sections` tabs | Partial |
 // | Join a Private Community   | Request to Join turns into Cancel join request; cancelling restores Request to Join | Partial |
 // | Community interaction      | a public community's MEMBERS rows: a member's More options opens their card with View Profile, Chat and Call; View <name>'s profile opens the passport | Partial |
 //
@@ -49,7 +51,6 @@ const TEXT_TIMEOUT_MS = 10_000
 const CREATE: Selector = { name: '+ CREATE A COMMUNITY', role: 'button' }
 const FORM: Selector = { name: 'Create a Community', role: 'dialog' }
 const GATE: Selector = { name: 'Get a NAME', role: 'dialog' }
-const MAYBE_LATER: Selector = { name: 'Maybe later', role: 'button' }
 const NAME_FIELD: Selector = { name: 'COMMUNITY NAME', role: 'textbox', exact: false }
 const DESCRIPTION_FIELD: Selector = { name: 'DESCRIPTION', role: 'textbox', exact: false }
 const CREATE_BUTTON: Selector = { name: 'CREATE', role: 'button' }
@@ -59,11 +60,10 @@ const DISCARD: Selector = { name: 'Discard', role: 'button' }
 const DETAIL: Selector = { name: 'Community sections', role: 'tablist' }
 const MEMBERS_TAB: Selector = { name: 'MEMBERS', role: 'tab' }
 const OPEN_CHAT: Selector = { name: 'Open chat', role: 'button' }
-/** The member's disabled Joined button: an aria-hidden check icon and `Joined` (CommunityModal.tsx). */
-const JOINED: Selector = { name: 'Joined', role: 'button' }
-const MORE: Selector = { name: 'More', role: 'button' }
-const LEAVE: Selector = { name: 'Leave community', role: 'button' }
-const PROFILE_CARD: Selector = { name: 'Profile', role: 'dialog' }
+/** The member's Joined button, which leaves once its question is answered (CommunityModal.tsx). */
+const JOINED: Selector = { name: 'Joined, Leave', role: 'button' }
+/** The leave question's confirm (`Are you sure you want to leave '<name>'?`: NO, YES). */
+const LEAVE_YES: Selector = { name: 'YES', role: 'button' }
 const PASSPORT: Selector = { name: 'Passport sections', role: 'tablist' }
 const CONVERSATIONS: Selector = { name: 'Conversations', role: 'navigation' }
 const RAIL_CHAT: Selector = { name: 'Chat', role: 'button' }
@@ -79,7 +79,6 @@ const PENDING_CARD = /\s*Private\s*·\s*\d+\s*Members\s+Cancel join request$/
 const MEMBER_CARD = /\s*(?:Public|Private)\s*·\s*\d+\s*Members\s+View$/
 /** What names a card whatever its member count and button: its name and owner. */
 const keyOf = (card: string): string => withoutInitial(card).replace(ANY_CARD, '')
-const MEMBER_ROW = /^View (.+)'s profile$/
 
 async function buttons(explorer: Explorer): Promise<string[]> {
   return (await explorer.hud.list('button')).map((button) => button.name)
@@ -97,11 +96,24 @@ async function openCard(explorer: Explorer, card: string): Promise<void> {
   await explorer.hud.wait(DETAIL, { timeoutMs: TEXT_TIMEOUT_MS })
 }
 
+/** Open the detail of a private community the account is not in. It has no `Community sections`
+ *  tabs (a notice stands in their place), so its own Close, one more than the page's, says it is open. */
+async function openPrivateCard(explorer: Explorer, card: string): Promise<void> {
+  const target = await explorer.hud.wait(cardSelector(card), { state: 'actionable', timeoutMs: TEXT_TIMEOUT_MS })
+  assert.ok(target.found, `"${card}" was not found`)
+  const closes = async (): Promise<number> => (await buttons(explorer)).filter((name) => name === 'Close').length
+  const before = await closes()
+  await explorer.clickAt(target.x + target.width / 2, target.y + Math.min(24, target.height / 4))
+  await until(closes, (n) => n > before, { timeoutMs: TEXT_TIMEOUT_MS, what: "the private community's detail" })
+}
+
 /** The detail's own Close: the page's comes first in the document, the popup's last. */
 async function closeDetail(explorer: Explorer): Promise<void> {
   const closes = (await buttons(explorer)).filter((name) => name === 'Close').length
   await explorer.hud.click({ name: 'Close', role: 'button', index: closes - 1 })
   await explorer.hud.waitHidden(DETAIL, CONTROL_TIMEOUT_MS)
+  // a private community's detail has no tabs to wait on: its Close goes with it
+  await until(async () => (await buttons(explorer)).filter((name) => name === 'Close').length, (n) => n < closes, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'the detail to close' })
 }
 
 /** The detail's button of that name: the grid's cards behind the popup carry the same Join,
@@ -118,7 +130,7 @@ async function cardMatching(explorer: Explorer, pattern: RegExp): Promise<string
   return cards.find((name) => /\btest\b/i.test(name)) ?? cards[0]
 }
 
-/** Leave a community through its detail's More menu, from a fresh Communities page. */
+/** Leave a community through its detail's Joined button, from a fresh Communities page. */
 async function leave(explorer: Explorer, key: string): Promise<void> {
   await closeToRest(explorer)
   await openFromRail(explorer, 'communities')
@@ -133,12 +145,14 @@ async function leave(explorer: Explorer, key: string): Promise<void> {
     return
   }
   await openCard(explorer, withoutInitial(card))
-  await explorer.hud.click(MORE)
-  await explorer.hud.click(LEAVE)
+  await explorer.hud.click(JOINED)
+  await explorer.hud.click(LEAVE_YES)
   await until(() => buttons(explorer), (names) => !names.some((name) => MEMBER_CARD.test(name) && keyOf(name) === key), {
     timeoutMs: CONTROL_TIMEOUT_MS,
     what: `"${key}" to stop being a member's card`
   })
+  // the detail stays open after leaving
+  await closeDetail(explorer)
   await closePage(explorer, 'communities')
 }
 
@@ -152,8 +166,8 @@ scenario("the create form keeps CREATE disabled until it is filled, and CANCEL d
   )
   if (opened === 'gate') {
     t.diagnostic('the account owns no NAME: the gate shows instead of the form, which is not exercised')
-    assert.ok(await explorer.hud.isVisible({ name: 'Get a NAME', role: 'button' }), 'the gate should offer Get a NAME')
-    await explorer.hud.click(MAYBE_LATER)
+    assert.ok(await explorer.hud.isVisible({ name: 'GET A NAME', role: 'button' }), 'the gate should offer GET A NAME')
+    await explorer.hud.click(CANCEL_BUTTON)
     await explorer.hud.waitHidden(GATE, TEXT_TIMEOUT_MS)
     await closePage(explorer, 'communities')
     return
@@ -212,20 +226,17 @@ scenario("joining a public community makes the account a member and adds the com
   await explorer.keyboardReleased()
 })
 
-scenario("a private community's card shows its name and Request to Join, and no chat", async ({ explorer, t }) => {
+scenario("a private community's card shows its name and Request to Join, and no chat or tabs", async ({ explorer }) => {
   await openFromRail(explorer, 'communities')
   const card = await cardMatching(explorer, PRIVATE_CARD)
   assert.ok(card !== undefined, 'the browse grid should list a private community the account can request to join')
-  await openCard(explorer, card)
+  await openPrivateCard(explorer, card)
   const headings = await until(() => explorer.hud.list('heading'), (list) => list.length > 1, { timeoutMs: TEXT_TIMEOUT_MS, what: "the private community's name" })
   const name = headings.at(-1)!.name
   assert.ok(card.includes(name), `the detail should name the community: card "${card}", detail "${name}"`)
   assert.ok((await buttons(explorer)).includes('Request to Join'), 'a private community should offer Request to Join')
   assert.equal(await explorer.hud.isVisible(OPEN_CHAT), false, 'a non-member should not be offered the community chat')
-  await explorer.hud.click(MEMBERS_TAB)
-  await new Promise((resolve) => setTimeout(resolve, 2000))
-  const rows = (await buttons(explorer)).filter((n) => MEMBER_ROW.test(n)).length
-  t.diagnostic(`the private community lists ${rows} member row(s) to a non-member`)
+  assert.equal(await explorer.hud.isVisible(DETAIL), false, "a non-member should not be shown the private community's tabs")
   await closeDetail(explorer)
   await closePage(explorer, 'communities')
 })
@@ -234,7 +245,7 @@ scenario('Request to Join on a private community sends a request, and cancelling
   await openFromRail(explorer, 'communities')
   const card = await cardMatching(explorer, PRIVATE_CARD)
   assert.ok(card !== undefined, 'the browse grid should list a private community the account can request to join')
-  await openCard(explorer, card)
+  await openPrivateCard(explorer, card)
   const requests = async (): Promise<number> => (await buttons(explorer)).filter((n) => n === 'Request to Join').length
   const cancels = async (): Promise<number> => (await buttons(explorer)).filter((n) => n === 'Cancel join request').length
   const before = { requests: await requests(), cancels: await cancels() }
@@ -253,7 +264,7 @@ scenario('Request to Join on a private community sends a request, and cancelling
       { timeoutMs: TEXT_TIMEOUT_MS, what: `"${key}" to show a pending request` }
     ).catch(() => undefined)
     if (pending !== undefined) {
-      await openCard(explorer, pending)
+      await openPrivateCard(explorer, pending)
       await explorer.hud.click(await detailButton(explorer, 'Cancel join request'))
       await until(() => buttons(explorer), (names) => !names.some((name) => PENDING_CARD.test(name) && keyOf(name) === key), {
         timeoutMs: CONTROL_TIMEOUT_MS,
@@ -294,13 +305,14 @@ scenario("a community member's menu offers View Profile, Chat and Call, and thei
   }
   assert.ok(member !== undefined, 'one of the first public communities should list another member')
   const name = member.replace(/^More options for /, '')
+  const menu: Selector = { name: `Options for ${name}`, role: 'menu' }
   await explorer.hud.click({ name: member, role: 'button' })
-  await explorer.hud.wait(PROFILE_CARD, { timeoutMs: TEXT_TIMEOUT_MS })
+  await explorer.hud.wait(menu, { timeoutMs: TEXT_TIMEOUT_MS })
   for (const action of ['View Profile', 'Chat', 'Call']) {
-    assert.ok(await explorer.hud.isVisible({ name: action, role: 'button' }), `the member menu should offer ${action}`)
+    assert.ok(await explorer.hud.isVisible({ name: action, role: 'menuitem' }), `the member menu should offer ${action}`)
   }
   await explorer.escape()
-  await explorer.hud.waitHidden(PROFILE_CARD, TEXT_TIMEOUT_MS)
+  await explorer.hud.waitHidden(menu, TEXT_TIMEOUT_MS)
 
   await explorer.hud.click({ name: `View ${name}'s profile`, role: 'button' })
   await explorer.hud.wait(PASSPORT, { timeoutMs: CONTROL_TIMEOUT_MS })

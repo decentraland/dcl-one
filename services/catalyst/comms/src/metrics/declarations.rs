@@ -1,4 +1,4 @@
-//! Gatekeeper, recovery, presence and topology metric contracts.
+//! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
@@ -151,6 +151,12 @@ pub(crate) const FEED_INVALID_SUBJECT: CounterFamily<0> = CounterFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFamily::new(
+    "comms_statistics_member_records_dropped_total",
+    "Member records and removals dropped from statistics updates as malformed, repeated or overridden. Counted when an update is accepted, including changes the reader later ignores behind a revision gap.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WS_PENDING_EVICTED: CounterFamily<0> = CounterFamily::new(
     "comms_ws_pending_evictions_total",
     "Pending connector handshakes evicted to admit newer sockets.",
@@ -261,7 +267,7 @@ pub(crate) const POPULATION_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
 );
 pub(crate) const POPULATION_MEMBERS: GaugeFamily<1> = GaugeFamily::new(
     "comms_population_members",
-    "Members in the population view by realm class: genesis, world or other.",
+    "Members in the population view by realm class: genesis, world, other (a stated realm that is neither) or none (no realm stated yet). Reads 0 while the view is unavailable; see comms_population_state.",
     None,
     &["realm_class"],
 );
@@ -371,6 +377,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WORK_QUEUED.descriptor,
     FEED_OVERSIZED.descriptor,
     FEED_INVALID_SUBJECT.descriptor,
+    STATISTICS_MEMBER_RECORDS_DROPPED.descriptor,
     WS_PENDING_EVICTED.descriptor,
     WS_PENDING_HELD.descriptor,
     WS_UNATTRIBUTED.descriptor,

@@ -135,7 +135,7 @@ async fn two_native_peers_one_listener_and_one_ws_only_heartbeat_are_two_members
     // The checkpoint, then the member change that followed the first pass.
     deliver(&mut feed.0.lock(), &bus, producer, &mut sequence, true);
     let view = reader.snapshot();
-    let mut wallets: Vec<&str> = view.members.iter().map(|m| m.wallet.as_str()).collect();
+    let mut wallets: Vec<&str> = view.members.iter().map(|m| &*m.wallet).collect();
     wallets.sort_unstable();
     assert_eq!(
         wallets,
@@ -146,7 +146,7 @@ async fn two_native_peers_one_listener_and_one_ws_only_heartbeat_are_two_members
     let two = view
         .members
         .iter()
-        .find(|m| m.wallet == PLAYER_TWO)
+        .find(|m| &*m.wallet == PLAYER_TWO)
         .unwrap();
     assert_eq!(two.realm.as_deref(), Some("main"));
     assert_eq!(two.parcel, Some((10, -3)));
@@ -185,10 +185,7 @@ async fn two_native_peers_one_listener_and_one_ws_only_heartbeat_are_two_members
     );
     let view = reader.snapshot();
     assert_eq!(
-        view.members
-            .iter()
-            .map(|m| m.wallet.as_str())
-            .collect::<Vec<_>>(),
+        view.members.iter().map(|m| &*m.wallet).collect::<Vec<_>>(),
         [PLAYER_ONE]
     );
 }

@@ -136,16 +136,30 @@ impl Topology {
             .replacement()
             .filter(|(since, _)| *since <= PRODUCER_GRACE && !cut_off);
         if current.built_for != Some((revision, cut_off, grace.is_some())) {
-            let mut wallets: BTreeSet<String> = BTreeSet::new();
-            if !cut_off {
-                wallets.extend(population.members().map(|member| member.wallet.clone()));
-                if let Some((_, previous)) = grace {
-                    wallets.extend(previous.iter().cloned());
+            // A checkpoint or a position change moves the revision but not the wallets:
+            // compare against the held set first and build a new one only when they differ.
+            let unchanged = match (cut_off, grace) {
+                (true, _) => current.view.wallets.is_empty(),
+                (false, None) => {
+                    population.total() == current.view.wallets.len()
+                        && population
+                            .members()
+                            .all(|member| current.view.wallets.contains(&*member.wallet))
                 }
-            }
-            if *current.view.wallets != wallets {
-                current.view.wallets = Arc::new(wallets);
-                current.view.generation += 1;
+                (false, Some(_)) => false,
+            };
+            if !unchanged {
+                let mut wallets: BTreeSet<String> = BTreeSet::new();
+                if !cut_off {
+                    wallets.extend(population.members().map(|member| member.wallet.to_string()));
+                    if let Some((_, previous)) = grace {
+                        wallets.extend(previous.iter().cloned());
+                    }
+                }
+                if *current.view.wallets != wallets {
+                    current.view.wallets = Arc::new(wallets);
+                    current.view.generation += 1;
+                }
             }
             current.built_for = Some((revision, cut_off, grace.is_some()));
         }
@@ -229,17 +243,20 @@ impl Topology {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|wallet| Member {
-                wallet,
+                wallet: wallet.into(),
                 realm: Some("main".into()),
                 position: [0.0; 3],
                 parcel: None,
                 updated_ms: 0,
             })
             .collect();
-        self.population.replace(&Snapshot {
-            members,
-            ..Snapshot::default()
-        });
+        self.population.replace(
+            &Snapshot {
+                members,
+                ..Snapshot::default()
+            },
+            self.population.now(),
+        );
     }
 }
 
