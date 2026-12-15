@@ -42,6 +42,8 @@ const KIT = [
   "shop/kit/head-zero",
   "shop/kit/head-unavailable",
   "shop/kit/head-mana-ethereum",
+  "shop/kit/head-mana-polygon",
+  "shop/kit/head-mana-unavailable",
   "shop/kit/asset-credits",
   "shop/kit/asset-quantity",
   "shop/kit/asset-mana-ethereum",
