@@ -291,6 +291,10 @@ fn salts_of(body: &Value) -> Result<Vec<String>, ApiError> {
 
 #[derive(Debug, Serialize)]
 pub struct CancelOut {
+    /// Both counts are every credit the cancel took, in upstream's shape: the
+    /// ones it retired (still held until the chain is read past their expiry)
+    /// and the NAME credits it released outright because their signature
+    /// never left. `spendableAtSeconds` is null when every one was released.
     pub released: i64,
     pub retired: i64,
     #[serde(rename = "spendableAtSeconds")]

@@ -6813,7 +6813,9 @@ expiry bound, `usage::fold_bound_sql`): an upper limit on the same index range
 scan, so the tick's work stays bounded. With no index on the node, or one of
 another manager, nothing is purged. So an execution is always indexed while its
 route is still there, and a stalled index keeps its routes until it catches
-up.
+up. After the index moves to another manager, the routes issued under the old
+one are never purged and each tick reads them again inside the same range: a
+one-off, bounded by the routes issued before the change.
 
 Invariants: a route row names one sender, chain and manager, and is relayed at
 most once and only before its expiry, with the credit of its own
