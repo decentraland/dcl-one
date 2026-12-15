@@ -150,6 +150,9 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   // The error WearablePreview reports right after a death this processor handled itself (a fresh frame for the
   // draft, or the draft failed): it is not to be handled again.
   const dropErrorRef = useRef(false)
+  // The settled run a fresh frame was already mounted for after its frame died: the same draft goes to that frame too,
+  // so a second death there waits for the next draft instead of mounting frames in a loop.
+  const remountedForDoneRef = useRef('')
   if (rendererRef.current !== renderer) {
     rendererRef.current = renderer
     startFailedRef.current = false
@@ -359,9 +362,16 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
                   // stays on Bevy, and a fresh frame takes the next draft. One that died before its engine was up
                   // (its module, its render device) is the renderer's, although the draft already went out to it on
                   // `ready`.
-                  if (fatal && detail?.started && !run.done) {
+                  if (fatal && detail?.started) {
                     dropErrorRef.current = true
-                    if (run.mounts > 1) {
+                    // a draft already settled (its model named as failed) leaves a dead frame: the next draft
+                    // gets a fresh one, on Bevy, mounted once per settled run
+                    if (run.done) {
+                      if (remountedForDoneRef.current !== run.runKey) {
+                        remountedForDoneRef.current = run.runKey
+                        setMountCount(count => count + 1)
+                      }
+                    } else if (run.mounts > 1) {
                       fail(run, 'error')
                       setMountCount(count => count + 1)
                     } else remountOrGiveUp(run)
