@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { GeneralCheck, GeneralRightArrow } from '../../foundations/icons/general'
 import { Switch } from '../Switch/Switch'
+import { Tooltip } from '../Tooltip/Tooltip'
 import styles from './ContextMenu.module.css'
 import { MenuHeader, type MenuHeaderProps } from './MenuHeader'
 import { pressedWith } from './pressedWith'
@@ -49,6 +50,8 @@ export type ContextMenuItem =
       onClick?: () => void
       items?: ContextMenuItem[]
       disabled?: boolean
+      /** Why the row cannot run: it is drawn disabled, with this in a tip while the pointer is on it. */
+      disabledReason?: string
     }
 
 export interface ContextMenuProps {
@@ -64,9 +67,10 @@ export interface ContextMenuProps {
   onBack?: () => void
   /**
    * `menu` (the default) is the design system's bold/menu surface. `panel` is the Explorer Annex's me-panel: 16px
-   * padding, no border and no shadow, its separators 8px from what they divide.
+   * padding, no border and no shadow, its separators 8px from what they divide. `user` is the Explorer's menu on
+   * another player: 250px wide, its rows 5px apart with a 22px icon, its separators from edge to edge.
    */
-  surface?: 'menu' | 'panel'
+  surface?: 'menu' | 'panel' | 'user'
   /** Drawn under the rows across the surface's full width, outside the rows the arrow keys move between. */
   footer?: ReactNode
 }
@@ -87,6 +91,7 @@ function classes(...names: (string | false | undefined)[]): string {
 /** Whether an item is a row the keyboard moves to: not a separator, a title, a caption, a header or a disabled row. */
 function isRow(item: ContextMenuItem): boolean {
   if (item.kind === 'separator' || item.kind === 'title' || item.kind === 'caption' || item.kind === 'header') return false
+  if ((item.kind == null || item.kind === 'item' || item.kind === 'submenu') && item.disabledReason != null) return false
   return item.disabled !== true
 }
 
@@ -104,7 +109,7 @@ export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:di
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
  * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
  * last, Right opens a row's list and Left closes it. Those keys go no further, their keyups included, even where one
- * does nothing, so the Explorer HUD's engine page never forwards them as camera keys (react-web/review.md, section 7).
+ * does nothing, so a host that forwards the page's keys elsewhere never receives them.
  */
 export function ContextMenu({
   items,
@@ -117,11 +122,12 @@ export function ContextMenu({
   'aria-label': ariaLabel
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
+  const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
   const tabIndex = (index: number): number => (index === stop ? 0 : -1)
-  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, scroll && styles.scroll)
+  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, surface === 'user' && styles.user, scroll && styles.scroll)
   const surfaceStyle = width != null ? ({ '--menu-width': `${width}px` } as CSSProperties) : undefined
   const menu = (
       <div
@@ -211,6 +217,20 @@ export function ContextMenu({
             )
           }
 
+          if (item.disabledReason != null) {
+            // aria-disabled: a disabled button takes no pointer, so its tip would never open
+            const reasonId = `${reasonsId}-${index}`
+            return (
+              <Tooltip appearance="hud" key={index} label={item.disabledReason} side="bottom" multiline className={styles.reasonTip}>
+                <button type="button" className={styles.item} role="menuitem" tabIndex={-1} aria-disabled="true" aria-describedby={reasonId}>
+                  {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
+                  <span className={styles.label}>{item.label}</span>
+                </button>
+                <span id={reasonId} className={styles.visuallyHidden}>{item.disabledReason}</span>
+              </Tooltip>
+            )
+          }
+
           return (
             <button
               type="button"
@@ -287,12 +307,15 @@ function ToggleItem({
     item.onChange?.(next)
   }
   const name = typeof item.label === 'string' ? item.label : undefined
+  // A label that is not a string names the row from its own span, so nothing else in the row joins the name.
+  const labelId = useId()
   return (
     <div
       className={styles.item}
       role="menuitemcheckbox"
       aria-checked={on}
       aria-label={name}
+      aria-labelledby={name === undefined ? labelId : undefined}
       aria-disabled={item.disabled === true || undefined}
       tabIndex={tabIndex}
       data-menu-row={index}
@@ -321,11 +344,13 @@ function ToggleItem({
       }}
     >
       {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
-      <span className={styles.label}>{item.label}</span>
+      <span className={styles.label} id={labelId}>
+        {item.label}
+      </span>
       {/* The row is the control (a menuitemcheckbox, whose children are presentational): the switch only shows its
           state. Inert, it takes no focus or click, which lands on the row, and hidden, it is no second control. */}
       <span className={styles.toggleMark} aria-hidden="true" inert>
-        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? 'Toggle'} labelHidden tabIndex={-1} disabled={item.disabled} />
+        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? ''} labelHidden tabIndex={-1} disabled={item.disabled} />
       </span>
     </div>
   )
@@ -368,7 +393,7 @@ function clipEdges(element: HTMLElement): { right: number; bottom: number } {
 /**
  * A menu row that opens a list beside it, on hover, click or Right. A click from the keyboard or a screen reader, and
  * Right, also move the focus to the list's first item, and Left gives it back to the row as the list closes; a pointer
- * click leaves the focus on neither, so a later key press (in the Explorer HUD, the game's) rings nothing. The list
+ * click leaves the focus on neither, so a later key press rings nothing. The list
  * opens to the right and down, and flips left or up where that side has no room.
  */
 export function Submenu({
@@ -462,6 +487,8 @@ export function Submenu({
         onClick={(event) => {
           if (pressedWith(event) === 'keyboard') return openFromKeyboard()
           fromKeyboard.current = false
+          // The blur comes before the open: the wrapper's blur handler closes the list in the same batch, and this
+          // later open is the one that stands.
           event.currentTarget.blur()
           setOpen(true)
         }}

@@ -20,15 +20,20 @@
     color: var(--rarity-light);
   }
 
-  /* Figma draws the counted semi-transparent Base tag on an opaque fill. */
-  .root[data-appearance='semi-transparent'][data-rarity='base'][data-count] {
-    background: var(--rarity-fill);
-  }
-
   .root[data-viewport='mobile'] {
     gap: var(--dcl-space-4);
     min-height: 24px;
     border-radius: var(--dcl-radius-xs);
+  }
+
+  /* The responsive tag is the desktop one until the viewport is narrow or the pointer coarse, then the mobile one. */
+  @media (max-width: 767px), (pointer: coarse) {
+    .root[data-viewport='responsive'] {
+      gap: var(--dcl-space-4);
+      min-height: 24px;
+      border-radius: var(--dcl-radius-xs);
+      font-size: var(--dcl-font-size-label-xs-caps);
+    }
   }
 
   .visuallyHidden {

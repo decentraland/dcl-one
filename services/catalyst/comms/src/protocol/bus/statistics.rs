@@ -2,7 +2,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const OBSERVATIONS_SUBJECT: &str = "archipelago.statistics.observations.v2";
 pub const PRODUCER_SUBJECT: &str = "archipelago.statistics.producer.v2";
@@ -60,7 +59,9 @@ fn retain_members(members: &mut Vec<Member>) -> usize {
     before - members.len()
 }
 /// Drop the leaves that are not canonical wallets or repeat, then those that an upsert of
-/// the same wallet overrides (removals apply first, so the upsert wins).
+/// the same wallet overrides (removals apply first, so the upsert wins). `upserts` is the list
+/// as it arrived, before malformed records are dropped: a wallet whose upsert is malformed
+/// keeps its last good record instead of being removed by the same change.
 fn retain_removes(removes: &mut Vec<String>, upserts: &[Member]) -> usize {
     let before = removes.len();
     let upserted: HashSet<&str> = upserts.iter().map(|member| &*member.wallet).collect();
@@ -70,28 +71,20 @@ fn retain_removes(removes: &mut Vec<String>, upserts: &[Member]) -> usize {
     });
     before - removes.len()
 }
-static DROPPED_MEMBER_RECORDS: AtomicU64 = AtomicU64::new(0);
-static LAST_DROP_WARNING_MS: AtomicU64 = AtomicU64::new(0);
-const DROP_WARNING_INTERVAL_MS: u64 = 10_000;
-/// Count member records dropped as malformed and warn at most once per interval.
-fn report_dropped(dropped: usize) {
-    let total =
-        DROPPED_MEMBER_RECORDS.fetch_add(dropped as u64, Ordering::Relaxed) + dropped as u64;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        });
-    let last = LAST_DROP_WARNING_MS.load(Ordering::Relaxed);
-    if now.saturating_sub(last) >= DROP_WARNING_INTERVAL_MS
-        && LAST_DROP_WARNING_MS
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
+const DROP_WARNING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Count member records and removals dropped as malformed, repeated or overridden, and warn at most once per interval on this
+/// reader.
+fn report_dropped(dropped: usize, last_warning: &mut Option<std::time::Instant>) {
+    crate::metrics::declarations::STATISTICS_MEMBER_RECORDS_DROPPED
+        .handle([])
+        .increment(dropped as u64);
+    let now = std::time::Instant::now();
+    if last_warning.is_none_or(|last| now.duration_since(last) >= DROP_WARNING_INTERVAL) {
+        *last_warning = Some(now);
         tracing::warn!(
             dropped,
-            total,
-            "statistics update carried malformed member records; they were dropped"
+            "statistics update carried member records or removals that were dropped"
         );
     }
 }
@@ -205,7 +198,7 @@ pub const MAX_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PRODUCERS: usize = 4096;
 pub const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 pub const PRODUCER_QUIET: std::time::Duration = std::time::Duration::from_secs(15);
-const HEADER_BYTES: usize = 44;
+pub(crate) const HEADER_BYTES: usize = 44;
 const MAGIC: &[u8; 4] = b"STS2";
 
 /// A source hint only; callers must obtain authority from a correlated control reply.
@@ -251,7 +244,10 @@ impl Update {
                     upserts, removes, ..
                 },
                 ..
-            } => retain_members(upserts) + retain_removes(removes, upserts),
+            } => {
+                let removed = retain_removes(removes, upserts);
+                retain_members(upserts) + removed
+            }
             Self::Change { .. } => 0,
         }
     }
@@ -394,6 +390,7 @@ pub struct Assembler {
     sequence: u64,
     last_valid: Option<std::time::Instant>,
     pending: [Option<Transfer>; 2],
+    last_drop_warning: Option<std::time::Instant>,
 }
 impl Assembler {
     pub fn expire(&mut self, now: std::time::Instant) {
@@ -497,7 +494,7 @@ impl Assembler {
             return None;
         }
         if dropped > 0 {
-            report_dropped(dropped);
+            report_dropped(dropped, &mut self.last_drop_warning);
         }
         if !active {
             if let Some(previous) = self.producer.replace(producer) {

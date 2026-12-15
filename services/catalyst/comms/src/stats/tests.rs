@@ -667,7 +667,12 @@ mod members {
             stream.bus.inject(SNAPSHOTS_SUBJECT, frame);
         }
         let micros = started.elapsed().as_micros();
-        (wire - frames.len() * 44, frames.len(), wire, micros)
+        (
+            wire - frames.len() * crate::protocol::bus::statistics::HEADER_BYTES,
+            frames.len(),
+            wire,
+            micros,
+        )
     }
 
     /// Run with `cargo test -p catalyst-comms --lib measure_member_stream -- --ignored --nocapture`.
