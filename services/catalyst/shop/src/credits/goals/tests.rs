@@ -104,9 +104,25 @@ async fn goal_flags_worker_requires_a_configured_url() {
         },
         crate::http::Outbound::for_tests(),
     );
-    flags::spawn(&state, &jobs);
+    Arc::get_mut(&mut state).unwrap().settings.writes_enabled = false;
+    spawn_job(&state, &jobs);
+    assert_eq!(jobs.report().len(), 1);
     assert_eq!(jobs.report()[0].name, "credits-goal-flags");
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn writers_register_both_goal_jobs_without_a_flag_source() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let state = fixture_state(pool, false);
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    names.sort();
+    assert_eq!(names, ["credits-photo-goals", "credits-reminders"]);
+    jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
