@@ -85,6 +85,12 @@ can use its previously stamped bytes up to the original deadline. A cold
 reader must wait for a new publication. This guard cannot coordinate two
 generations of writers.
 
+Old API replicas that only read flags can keep serving during the rollout.
+On the first Credits-only insert, the publisher stores a valid bundled
+Explorer document so these replicas can still apply local overrides. New
+readers check `document_is_bundled` to distinguish this fallback from a
+successful mirror, even if the two documents have identical flags.
+
 If testing an earlier revision of this PR, drain those
 readers and writers first. A row already overwritten by a Credits-only
 request carries no history. Restore the intended Explorer base or run a

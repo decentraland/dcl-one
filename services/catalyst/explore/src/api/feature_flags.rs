@@ -41,18 +41,20 @@ pub async fn reload_observed(
     app: &str,
 ) -> sqlx::Result<Option<f64>> {
     let mut installed = snapshot.lock_reload().await;
-    let (revision, published): (i64, Option<f64>) = sqlx::query_as(
+    // A first mirror can have identical bytes to the bundled defaults. Its
+    // source can therefore change without advancing the document revision.
+    let (revision, published, sourced): (i64, Option<f64>, bool) = sqlx::query_as(
         "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='flags'),0),
-                (SELECT EXTRACT(EPOCH FROM fetched_at)::float8 FROM explore_api.feature_flags WHERE app=$1)",
+                EXTRACT(EPOCH FROM f.fetched_at)::float8, f.app IS NOT NULL AND NOT f.document_is_bundled
+         FROM (SELECT $1::text AS app) requested LEFT JOIN explore_api.feature_flags f USING (app)",
     ).bind(app).fetch_one(pool).await?;
-    if installed
-        .as_ref()
-        .is_some_and(|(held_app, seen)| held_app == app && *seen == revision)
-    {
+    if installed.as_ref().is_some_and(|(held_app, seen)| {
+        held_app == app && *seen == revision && snapshot.is_sourced() == sourced
+    }) {
         return Ok(published);
     }
     let (row, overrides): (Option<Value>, Value) = sqlx::query_as(
-        "SELECT (SELECT NULLIF(document, 'null'::jsonb) FROM explore_api.feature_flags WHERE app = $1),
+        "SELECT (SELECT document FROM explore_api.feature_flags WHERE app = $1 AND NOT document_is_bundled),
                 COALESCE((SELECT jsonb_object_agg(name, value)
                           FROM explore_api.feature_flags_local WHERE app = $1), '{}'::jsonb)",
     )
@@ -100,18 +102,19 @@ pub async fn store_fenced(
     fence: Option<&crate::jobs::Fence>,
 ) -> anyhow::Result<()> {
     // Credits can request explorer.json while the Explorer mirror is off.
-    // Keep the last served base intact, including across restarts and admin
-    // reloads. The column is NOT NULL, so JSON null means no mirror yet.
-    // Keep bundled defaults in the binary until a real mirror is installed.
+    // Old replicas read document directly. Give them a valid base on the
+    // first insert, and mark it so new replicas can use their own defaults.
+    // Subsequent policy writes preserve the base and its origin together.
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO explore_api.feature_flags AS held
-            (app, document, etag, fetched_at, published_at, credits_only_document)
-         VALUES ($1, CASE WHEN $4 THEN 'null'::jsonb ELSE $2::jsonb END, $3, timezone('UTC', now()), timezone('UTC', now()),
-                 CASE WHEN $4 THEN $2::jsonb END)
+            (app, document, etag, fetched_at, published_at, credits_only_document, document_is_bundled)
+         VALUES ($1, COALESCE($4::text::jsonb, $2::jsonb), $3, timezone('UTC', now()), timezone('UTC', now()),
+                 CASE WHEN $4::text IS NOT NULL THEN $2::jsonb END, $4::text IS NOT NULL)
          ON CONFLICT (app) DO UPDATE SET
             document = CASE WHEN EXCLUDED.credits_only_document IS NULL
                             THEN EXCLUDED.document ELSE held.document END,
+            document_is_bundled = EXCLUDED.document_is_bundled AND held.document_is_bundled,
             credits_only_document = EXCLUDED.credits_only_document,
             etag = EXCLUDED.etag, fetched_at = EXCLUDED.fetched_at,
             published_at = EXCLUDED.published_at, failed = false",
@@ -119,7 +122,7 @@ pub async fn store_fenced(
     .bind(app)
     .bind(doc)
     .bind(etag)
-    .bind(credits_only)
+    .bind(credits_only.then_some(EMBEDDED_FLAGS))
     .execute(&mut *tx)
     .await?;
     crate::mirror_state::check_fence(fence, &mut tx).await?;

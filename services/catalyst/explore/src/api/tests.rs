@@ -6936,12 +6936,61 @@ async fn flag_publisher_credits_only_leaves_the_disabled_explorer_mirror_alone()
             .is_err()
     );
     plan.run(&node.state, &ctx).await.unwrap();
+    let (base, bundled, policy): (Value, bool, Value) = sqlx::query_as(
+        "SELECT document, document_is_bundled, credits_only_document
+         FROM explore_api.feature_flags WHERE app = 'explorer'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(base, updated);
+    assert!(!bundled);
+    assert_eq!(policy["flags"]["credits-policy"], true);
     feature_flags::reload(&restarted.state.flags, &db.pool, "explorer")
         .await
         .unwrap();
     assert_eq!(*restarted.state.flags.document(), updated);
+    assert!(restarted.state.flags.is_sourced());
     task.abort();
     jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn flag_publisher_first_credits_only_write_keeps_legacy_explorer_readers_working() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    feature_flags::set_local_flag(&db.pool, "explorer", "operator", true)
+        .await
+        .unwrap();
+    let policy = json!({"flags":{"credits-policy":true},"variants":{}});
+    feature_flags::store_fenced(&db.pool, "explorer", &policy, None, true, None)
+        .await
+        .unwrap();
+
+    // A pre-upgrade replica reads document without any publication or
+    // provenance checks. Its override merge requires an existing flags object.
+    let base: Value =
+        sqlx::query_scalar("SELECT document FROM explore_api.feature_flags WHERE app = 'explorer'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    feature_flags::validate(&base).unwrap();
+    assert_eq!(base, feature_flags::embedded_document());
+    let served = feature_flags::with_local_overrides(&db.pool, "explorer", base)
+        .await
+        .unwrap();
+    assert_eq!(served["flags"]["operator"], true);
+    assert!(served["flags"].get("credits-policy").is_none());
+    assert_eq!(
+        crate::shared::feature_flags::published(&db.pool, "explorer")
+            .await
+            .unwrap()
+            .unwrap()
+            .document,
+        policy
+    );
     db.teardown().await;
 }
 
@@ -7007,13 +7056,14 @@ async fn flag_publisher_credits_only_keeps_defaults_unsourced_and_reuses_the_sna
     feature_flags::store_fenced(&db.pool, "explorer", &before, None, false, None)
         .await
         .unwrap();
-    feature_flags::reload(&node.state.flags, &db.pool, "explorer")
-        .await
-        .unwrap();
-    assert!(
-        node.state.flags.is_sourced(),
-        "a real mirror with the same bytes is sourced"
-    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !node.state.flags.is_sourced() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the listener recognizes a real mirror with the same bytes");
+    assert_eq!(node.state.flags.document()["flags"]["local-only"], true);
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }

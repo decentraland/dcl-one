@@ -194,11 +194,12 @@ pub async fn local_overrides_of<'e>(
 /// node's overrides applied, read on `conn` so it belongs to the caller's transaction. An
 /// app the mirror has no row for starts with every flag off and is not sourced.
 pub async fn stored(conn: &mut PgConnection, app: &str) -> sqlx::Result<Snapshot> {
-    let document: Option<Value> =
-        sqlx::query_scalar("SELECT document FROM explore_api.feature_flags WHERE app = $1 AND document <> 'null'::jsonb")
-            .bind(app)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let document: Option<Value> = sqlx::query_scalar(
+        "SELECT document FROM explore_api.feature_flags WHERE app = $1 AND NOT document_is_bundled",
+    )
+    .bind(app)
+    .fetch_optional(&mut *conn)
+    .await?;
     let overrides = local_overrides(&mut *conn, app).await?;
     let sourced = document.is_some();
     let document = document.unwrap_or_else(|| json!({"flags": {}, "variants": {}}));

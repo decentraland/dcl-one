@@ -61,7 +61,8 @@ CREATE TABLE explore_api.feature_flags (
     fetched_at timestamp without time zone NOT NULL,
     published_at timestamp without time zone,
     failed boolean NOT NULL DEFAULT false,
-    credits_only_document jsonb
+    credits_only_document jsonb,
+    document_is_bundled boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE explore_api.feature_flags_local (

@@ -1754,15 +1754,15 @@ Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feat
 | `builder` | The sibling of the Explorer mirror source, when configured. Builder reads it on the caller's connection. |
 | `events` | `EVENTS_FEATURE_FLAGS_URL` enables this file independently of Explorer mirrors. Event reads refresh Foundation names from this row every five minutes when in use. |
 
-Migration `0138_shared_feature_flags` adds nullable
-`credits_only_document`. When Credits alone requests `explorer.json`, the
-publisher puts the policy there and preserves the last mirrored `document`.
-Before the first mirror, the non-null `document` column contains JSON
-`null` for a Credits-only insert. The reader uses the bundled Explorer
-defaults and marks them unsourced. A real mirror is always a JSON object,
-even if it has the same flags as the defaults. Startup, admin actions and
-replica reloads apply local overrides to the same base. Credits reads the separate policy when present. A normal mirror
-publication clears the separate policy and restores a single shared copy.
+When Credits alone requests `explorer.json`, the publisher stores the policy
+in `credits_only_document` and preserves the last mirrored `document`.
+If no mirror exists, it inserts the bundled Explorer flags into `document`
+and sets `document_is_bundled`. Older API replicas can still read a valid
+flags object and apply overrides. New replicas use their own bundled defaults
+and mark them unsourced while that marker is set. Existing rows default to
+`document_is_bundled = false`. A successful mirror clears the marker and the
+separate policy, even when its bytes match the bundled defaults. Startup,
+admin actions and replica reloads all apply local overrides to the same base.
 
 Each fetch reads the prior `etag` by `app` and does HTTP outside the write
 transaction. A validated response updates the target document and `etag`.
@@ -1780,13 +1780,14 @@ stored state. It also checks every five seconds to cover missed signals
 and local SQL edits, even when remote requests are off. The callback shares
 the listener task and yields during database reads so other subscribers
 continue to receive signals. One query observes the flags projection
-revision plus `fetched_at`, `published_at` and `failed` for `dapps` and
-`explorer`. This catches conditional refreshes and failures even when the
-document bytes are unchanged. The database advances the flags revision
-when an app’s served document or a local override changes. Updating an
-existing Credits-only policy leaves that revision unchanged. The listener
-then refreshes policy readers and skips the Explorer reload query. It
-records a new observation only after all consumers finish successfully.
+revision, the Explorer `document_is_bundled` marker and the `fetched_at`,
+`published_at` and `failed` fields for `dapps` and `explorer`. This catches
+conditional refreshes and failures even when the document bytes are unchanged.
+The database advances the flags revision when an app’s served document or
+a local override changes. Updating an existing Credits-only policy leaves
+that revision unchanged. The listener then refreshes policy readers and
+skips the Explorer reload query. It records a new observation only after
+all consumers finish successfully.
 
 Explorer on every replica and Social with `FF_URL` check the revision
 before reloading documents and overrides. Without `FF_URL`, Social ignores

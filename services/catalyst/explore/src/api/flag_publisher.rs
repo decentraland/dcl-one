@@ -255,9 +255,11 @@ impl Publisher {
 /// The document revision covers local overrides and changed bytes. A 304,
 /// failed attempt or legacy writer can change eligibility without changing
 /// the bytes, so the reader also observes the two reward policy stamps.
+/// The first real Explorer mirror may match the bundled defaults exactly.
 #[derive(PartialEq, sqlx::FromRow)]
 struct Observation {
     revision: i64,
+    explorer_bundled: bool,
     policies: Value,
 }
 
@@ -265,6 +267,7 @@ impl Observation {
     async fn read(pool: &sqlx::PgPool) -> sqlx::Result<Self> {
         sqlx::query_as(
             "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='flags'),0) AS revision,
+                    COALESCE(bool_or(document_is_bundled) FILTER (WHERE app='explorer'), false) AS explorer_bundled,
                     COALESCE(jsonb_agg(jsonb_build_array(app,fetched_at,published_at,failed) ORDER BY app), '[]') AS policies
              FROM explore_api.feature_flags WHERE app IN ('dapps','explorer')"
         ).fetch_one(pool).await
@@ -292,10 +295,10 @@ where
                 }
                 // A policy renewal or Credits-only fetch can change freshness
                 // without changing any served document or local override.
-                if installed
-                    .as_ref()
-                    .is_some_and(|last| last.revision == observed.revision)
-                {
+                if installed.as_ref().is_some_and(|last| {
+                    last.revision == observed.revision
+                        && last.explorer_bundled == observed.explorer_bundled
+                }) {
                     reload.await?;
                 } else {
                     let (explorer, other) = tokio::join!(
