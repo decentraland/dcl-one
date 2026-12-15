@@ -39,16 +39,13 @@ export function registerPermissions(ctx: Ctx): void {
       ctx.send({ kind: 'permissionWithdrawn', id: req.id })
       return
     }
-    // The engine's request only carries the scene HASH. Resolve the title (hash→title), whether it is
-    // a portable, and the current realm from the existing SystemApi — same as the SDK7 scene, so no
-    // Rust change. All are best-effort: a failure must never drop the request (else no dialog ever shows).
+    // The engine's request names the scene by its HASH alone. Resolve the title (hash→title) and the
+    // current realm from the existing SystemApi. Both are best-effort: a failure must never drop the
+    // request (else no dialog ever shows).
     let sceneName = 'A scene'
-    let isPortable = false
     let realm = ''
     try {
-      const scene = (await BevyApi.liveSceneInfo()).find((s) => s.hash === req.scene)
-      sceneName = scene?.title ?? sceneName
-      isPortable = scene?.isPortable ?? false
+      sceneName = (await BevyApi.liveSceneInfo()).find((s) => s.hash === req.scene)?.title ?? 'A scene'
     } catch (e) {
       console.error('[permissions] liveSceneInfo failed', e)
     }
@@ -64,7 +61,7 @@ export function registerPermissions(ctx: Ctx): void {
       sceneName,
       scene: req.scene,
       realm,
-      isPortable,
+      isPortable: req.isPortable,
       additional: req.additional ?? undefined
     })
   })
@@ -166,7 +163,8 @@ export function registerPermissions(ctx: Ctx): void {
 
   // 'once' and 'visit' resolve just this request (the page keeps the visit memory); the
   // "Always for …" levels persist a permanent rule,
-  // which the engine immediately applies to the outstanding request (no separate resolve).
+  // which the engine immediately applies to the outstanding request (no separate resolve): a
+  // portable's prompt offers no Realm level, as that rule would not apply to it.
   ctx.on('permissionResolve', (msg) => {
     if (msg.level === 'once' || msg.level === 'visit') {
       BevyApi.setSinglePermission({ id: msg.id, allow: msg.allow })

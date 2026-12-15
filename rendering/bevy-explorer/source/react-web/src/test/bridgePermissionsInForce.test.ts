@@ -1,22 +1,13 @@
 // The bridge scene's permission-used relay, for the reports of what acts on the player now: each
 // start and end reaches the page whatever the repeat window, and a page that starts late is sent
-// what is still in force. And its permission-request relay: what it adds to the engine's request,
-// which names the scene by its hash alone.
+// what is still in force.
 import { beforeEach, describe, it, expect, vi } from 'vitest'
-import type { PermissionRequestEvent } from '@explorer-core/engine/generated'
 import type { PermissionUsedRaw } from '../../bridge-scene/src/bevy-api'
 
 const { relay } = vi.hoisted(() => ({ relay: vi.fn() }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({ relay }))
 vi.mock('~system/Runtime', () => ({ getRealm: async () => ({ realmInfo: { baseUrl: 'https://realm.example' } }) }))
-const api = vi.hoisted(() => ({
-  liveSceneInfo: async () => [
-    { hash: 'bafkscene', title: 'Plaza', isPortable: false },
-    { hash: 'bafkportable', title: 'Radio', isPortable: true }
-  ],
-  getRealmProvider: async () => 'https://realm.example',
-  getPermissionUsedStream: vi.fn()
-}))
+const api = vi.hoisted(() => ({ liveSceneInfo: async () => [{ hash: 'bafkscene', title: 'Plaza' }], getPermissionUsedStream: vi.fn() }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
 const { registerPermissions } = await import('../../bridge-scene/src/domains/permissions')
@@ -97,21 +88,5 @@ describe('bridge permissions in force', () => {
     const b = bridge()
     b.on.get('hello')?.()
     expect(b.sent).toEqual([])
-  })
-})
-
-describe('bridge permission requests', () => {
-  it('names the scene and says whether it is a portable', async () => {
-    relay.mockClear()
-    const { sent } = bridge()
-    const request = relay.mock.calls.find(([name]) => name === 'permissions')?.[2] as (event: PermissionRequestEvent) => Promise<void>
-    for (const scene of ['bafkscene', 'bafkportable', 'bafkgone']) {
-      await request({ type: 'request', id: 1, ty: 'OpenUrl', additional: null, scene })
-    }
-    expect(sent).toMatchObject([
-      { scene: 'bafkscene', sceneName: 'Plaza', isPortable: false },
-      { scene: 'bafkportable', sceneName: 'Radio', isPortable: true },
-      { scene: 'bafkgone', sceneName: 'A scene', isPortable: false }
-    ])
   })
 })

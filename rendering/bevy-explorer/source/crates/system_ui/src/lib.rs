@@ -162,6 +162,7 @@ pub fn handle_scene_permissions(
                             ty: req.ty,
                             additional: req.additional.clone(),
                             scene: hash.to_string(),
+                            is_portable: req.is_portable,
                             id: *handle,
                         },
                     ));
@@ -288,6 +289,7 @@ pub fn handle_scene_permissions(
                         ty: req.ty,
                         additional: req.additional.clone(),
                         scene: hash.to_string(),
+                        is_portable: req.is_portable,
                         id: next_id,
                     },
                 ));
@@ -366,8 +368,8 @@ mod tests {
         );
     }
 
-    /// Why the HUD offers no "Always for Realm" on a portable's prompt: the rule would leave the
-    /// request open.
+    /// Why the HUD offers no "Always for Realm" on a portable's prompt, which each request stream
+    /// is told it is: the rule would leave the request open.
     #[test]
     fn a_realm_rule_settles_a_scenes_request_and_not_a_portables() {
         let mut app = App::new();
@@ -417,7 +419,20 @@ mod tests {
                 });
             receiver
         });
-        app.update();
+        // one stream is there when the requests arrive, the other attaches to them open
+        for _ in 0..2 {
+            let (sender, mut receiver) = RpcStreamSender::channel();
+            app.world_mut()
+                .send_event(SystemApi::GetPermissionRequestStream(sender));
+            app.update();
+            let told = std::iter::from_fn(|| receiver.try_recv().ok())
+                .map(|event| match event {
+                    PermissionRequestEvent::Request(request) => request.is_portable,
+                    PermissionRequestEvent::Cancelled { .. } => panic!("no request is settled yet"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(told, [false, true]);
+        }
 
         app.world_mut()
             .resource_mut::<AppConfig>()

@@ -13743,7 +13743,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
-      "sha256": "54fc1097fc3c0842b907c7f4f661daf50c5fdad7f9184cb25df7fa955e9585a8"
+      "sha256": "ebb834588586cdb42cbe186a915ee85ae57330982c2fae8ec893d1944afa625d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
@@ -14079,7 +14079,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
-      "sha256": "96fc6375af3a3f47e02b190cf27b6635a04393a9095dfea3430f44afb88ce77b"
+      "sha256": "248649e2f3fec4824353befaa8b4b2b4dae15fd7cfde78075f1a0a85b7959177"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
@@ -18173,7 +18173,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.tsx",
-      "sha256": "acaffa268fca375144beef7765128ed4a8917314813c33242459b294d1ef7c2c"
+      "sha256": "db386b20df25c0d17711ef0dd6491773458866fb59e0da789a486afb4cbd0767"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionsPopover.module.css",
@@ -19317,7 +19317,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/permissions.test.tsx",
-      "sha256": "93bf8d33261c380eacf02744e0add8e477086b247f4de0c95617a5904d091dd8"
+      "sha256": "90b8bc755b125b198d2dafd3c23e8ab54bf3e9afaa1c9a496f7094d885dae260"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",

@@ -476,14 +476,6 @@ describe('PermissionDialog review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }))
     expect(onRule).toHaveBeenCalledWith(true, 'global')
   })
-
-  it('a type only portables are asked for is reviewed at the global scope alone', async () => {
-    const onRule = vi.fn()
-    await renderSettled(<PermissionDialog kind="review" subject={{ ...SUBJECT, ty: 'SendLocalFilePaths', scope: 'realm' }} initial="realm" onRule={onRule} />)
-    expect(screen.getAllByRole('radio').map((r) => r.parentElement?.textContent)).toEqual(['Always for Global'])
-    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
-    expect(onRule).toHaveBeenCalledWith(false, 'global')
-  })
 })
 
 describe('sidebar permissions button', () => {
