@@ -216,13 +216,16 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -234,12 +237,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" full={!txUrl} onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -255,10 +258,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           testId="order-complete"
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
+              <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
                 My items
               </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="primary" onClick={close}>
                 Continue shopping
               </DialogButton>
             </DialogCtas>

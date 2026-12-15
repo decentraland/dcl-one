@@ -117,9 +117,22 @@
       "detached_dock": "Traerlo de vuelta aquí",
       "new_chat": "Nueva conversación",
       "placeholder": "Preguntar al Asistente",
+      "quick_actions": {
+        "title": "Acciones rápidas",
+        "turn_on": "Activa el asistente de IA en Configuración → IA para planificar tu juego o escribir publicaciones para redes sociales.",
+        "plan_game": {
+          "label": "Planificar juego",
+          "prompt": "Ayúdame a planificar mi juego y a escribir su documento de diseño (GDD). No construyas nada todavía. Pregúntame la información que falte, una pregunta a la vez.\n- La idea, con mis propias palabras:\n- Qué hace el jugador la mayor parte del tiempo:\n- Objetivo, y cómo se gana o se pierde:\n- En solitario o con otros:\n- La sensación que busco:\n- Para quién es:\n- Juegos parecidos:"
+        },
+        "social_posts": {
+          "label": "Promocionar juego",
+          "prompt": "Crea publicaciones para redes sociales sobre mi escena usando la skill promote-scene. Escribe primero las publicaciones y pregúntame antes de crear imágenes o video.\n- Para quién es, y dónde pasa el tiempo en internet:\n- Juegos o películas a los que se parece (indica si las publicaciones pueden nombrarlos):\n- ¿Ya publicada o próximamente? (fecha):\n- ¿Evento para promocionar? (día y hora, UTC):\n- Mantener en secreto (final, giro, solución):"
+        }
+      },
       "send": "Enviar",
       "stop": "Detener",
       "thinking": "Pensando…",
+      "open_file_failed": "No se pudo abrir este archivo. Puede que no esté en la escena.",
       "empty": "¡Hola! Estoy aquí para ayudarte. Haz preguntas sobre tu escena, pide ayuda con el scripting o dime qué te gustaría construir o cambiar. Puedo inspeccionar tu escena y escribir el código necesario para dar vida a tus ideas.",
       "billing_title": "Sobre el uso de la IA",
       "billing": "El Asistente IA consume tokens de tu cuenta conectada. Vigila el uso de tu cuenta.",
