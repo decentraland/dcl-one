@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { stylesheetsOf } from "../features/test-utils/stylesheets";
+import { stylesheetsOf } from "@/features/test-utils/stylesheets";
 
 const SITES = fileURLToPath(new URL("../..", import.meta.url));
 const run = promisify(execFile);
