@@ -640,7 +640,7 @@ fn broadcast_emote(
                 });
             if ask.is_some() {
                 // nothing replaces the emote on the wire while the start waits: stop it
-                if let Some(p) = p.as_ref().filter(|p| prev_sent && ends_with_stop(p)) {
+                if let Some(p) = p.as_ref().filter(|_| prev_sent) {
                     *count += 1;
                     announce_stop(
                         &transports,
@@ -699,18 +699,22 @@ fn broadcast_emote(
     }
 
     // a start allowed while its emote still plays goes out, at the time it is sent and with what
-    // is left of a one-shot; one for an emote since replaced or ended does not
+    // is left of a one-shot; one for an emote since replaced or ended, or a one-shot with nothing
+    // left, does not
     for (mut start, asked_at) in perms.drain_success(TY) {
         if let Some(local_emote) = local_emote
             .as_mut()
             .filter(|local_emote| !local_emote.sent && local_emote.id == start.incremental_id)
         {
-            local_emote.sent = true;
             let now = time.elapsed_secs_f64();
             let waited_ms = ((now - asked_at) * 1000.0) as u32;
             start.duration_ms = start
                 .duration_ms
                 .map(|duration| duration.saturating_sub(waited_ms));
+            if start.duration_ms == Some(0) {
+                continue;
+            }
+            local_emote.sent = true;
             start.timestamp = now;
             announce_start(&transports, &mut senders, start);
         }
@@ -772,7 +776,7 @@ fn announce_start(
     });
 }
 
-/// Sends the stop of an emote that ends with one ([`ends_with_stop`]) to the other players.
+/// Sends an emote's stop to the other players.
 #[cfg(feature = "explorer")]
 fn announce_stop(
     transports: &Query<&Transport>,
@@ -3023,7 +3027,12 @@ mod stop_tests {
 
 #[cfg(all(test, feature = "explorer"))]
 mod local_file_paths_tests {
-    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use std::time::Duration;
+
+    use bevy::{
+        asset::io::memory::{Dir, MemoryAssetReader},
+        time::TimeUpdateStrategy,
+    };
     use common::{
         rpc::{RpcStreamReceiver, RpcStreamSender},
         structs::{
@@ -3174,6 +3183,15 @@ mod local_file_paths_tests {
     impl Harness {
         /// Plays `urn` as a looping triggered emote, or nothing, for a frame.
         fn play(&mut self, urn: Option<&str>) {
+            self.play_as(urn, true, 2_000);
+        }
+
+        /// Plays `urn` as a one-shot of `duration_ms` for a frame.
+        fn play_once(&mut self, urn: &str, duration_ms: u32) {
+            self.play_as(Some(urn), false, duration_ms);
+        }
+
+        fn play_as(&mut self, urn: Option<&str>, repeat: bool, duration_ms: u32) {
             let mut active = self
                 .app
                 .world_mut()
@@ -3184,8 +3202,8 @@ mod local_file_paths_tests {
                     active.source = ActiveEmoteSource::TriggeredEmote;
                     active.playback = EmotePlayback {
                         urn: EmoteUrn::new(urn).unwrap(),
-                        repeat: true,
-                        duration_ms: Some(2_000),
+                        repeat,
+                        duration_ms: Some(duration_ms),
                         ..default()
                     };
                 }
@@ -3327,6 +3345,44 @@ mod local_file_paths_tests {
         harness.play(None);
         assert_eq!(harness.sent(), (0, vec![]));
         assert_eq!(harness.marked(), None);
+    }
+
+    /// a one-shot the player replaces with a held start is stopped too, though its own end needs no
+    /// stop: nothing else ends it for other players before its time
+    #[test]
+    fn a_held_start_stops_the_one_shot_it_replaced() {
+        let mut harness = harness(None);
+        harness.play_once(WAVE, 2_000);
+        assert_eq!(harness.sent(), (1, vec![WAVE.to_owned()]));
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![]));
+    }
+
+    /// a one-shot allowed partway through goes out, and needs no stop; one allowed with none of it
+    /// left does not go out
+    #[test]
+    fn a_one_shot_goes_out_late_only_with_some_of_it_left() {
+        for (duration_ms, out) in [(2_000, true), (50, false)] {
+            let mut harness = harness(None);
+            harness
+                .app
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    100,
+                )));
+            harness.play_once(&local_emote(), duration_ms);
+            assert_eq!(harness.sent(), (0, vec![]));
+            harness.answer(true);
+            harness.play_once(&local_emote(), duration_ms);
+            let expected = if out {
+                (1, vec![local_emote()])
+            } else {
+                (0, vec![])
+            };
+            assert_eq!(harness.sent(), expected, "{duration_ms} ms");
+            assert_eq!(harness.marked(), Some((local_emote(), out)));
+            harness.play(None);
+            assert_eq!(harness.sent(), (0, vec![]), "{duration_ms} ms");
+        }
     }
 
     /// a start waits for the player's answer, and goes out on a yes while its emote plays; the
