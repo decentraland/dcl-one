@@ -1030,7 +1030,7 @@ fn apply_commands(
                 if let (true, Some(result), [urn]) = (marketplace, resolved, requested.as_slice()) {
                     // An unchanged worn URN can reuse the built avatar. Keep its
                     // pointer intact until the avatar and its bounds are replaced.
-                    if wearables.first() == Some(urn)
+                    if can_supply_wearable(&gate, &wearables, urn)
                         && !avatars
                             .iter()
                             .any(|(_, selection, _)| wears(&selection.shape.0, urn))
@@ -1599,6 +1599,15 @@ pub struct InlineCollectibles<'w, 's> {
     next: Local<'s, u32>,
 }
 
+// A superseded outfit can still have a pointer lookup in flight. Leave
+// resolution to the collectible loader until that outfit has finished.
+fn can_supply_wearable(gate: &LoadGate, wearables: &[String], urn: &str) -> bool {
+    !gate.armed
+        && wearables
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(urn))
+}
+
 fn wears(shape: &PbAvatarShape, urn: &str) -> bool {
     shape
         .wearables
@@ -1624,8 +1633,9 @@ fn resolved_wearable(
     let id = entity.id?;
     let metadata = entity.metadata?;
     let hash = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
-    if entity.pointers.as_slice() != [urn]
-        || metadata.get("id")? != urn
+    if entity.pointers.len() != 1
+        || !entity.pointers[0].eq_ignore_ascii_case(urn)
+        || !metadata.get("id")?.as_str()?.eq_ignore_ascii_case(urn)
         || !hash(&id)
         || entity.content.is_empty()
         || entity
@@ -3250,6 +3260,17 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_during_loading_keeps_normal_pointer_resolution() {
+        let worn = ["urn:decentraland:matic:collections-v2:0xAbCd:3".to_owned()];
+        let urn = worn[0].to_ascii_lowercase();
+        let mut gate = LoadGate::default();
+        assert!(can_supply_wearable(&gate, &worn, &urn));
+        assert!(!can_supply_wearable(&gate, &worn, "other"));
+        gate.armed = true;
+        assert!(!can_supply_wearable(&gate, &worn, &urn));
+    }
+
+    #[test]
     fn only_a_matching_published_wearable_can_supply_its_files() {
         let peer = "https://peer.example.org";
         let content = format!("{peer}/content");
@@ -3263,7 +3284,8 @@ mod tests {
                 "content": [{"file": "hat.glb", "hash": "bafkreimodel"}]
             }
         });
-        let (id, files, _) = resolved_wearable(urn, result.clone(), &content).unwrap();
+        let (id, files, _) =
+            resolved_wearable(&urn.to_ascii_uppercase(), result.clone(), &content).unwrap();
         assert_eq!(id, "bafkreientity");
         assert_eq!(files.hash("hat.glb").as_deref(), Some("bafkreimodel"));
         assert!(resolved_wearable(urn, result.clone(), "https://other.invalid/content").is_none());
