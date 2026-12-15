@@ -57,6 +57,14 @@ async function clickWhenEnabled(button: () => HTMLElement) {
   await act(async () => {});
 }
 
+
+/** Whether leaving the page now would make the browser ask first (a cancelable beforeunload, cancelled). */
+const leaving = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
 describe("the cart line, drawn as upstream's", () => {
   it("one ready way to pay needs no chooser", async () => {
     renderCart({ session: "web2", lines: [MIXED![0]!] });
@@ -194,6 +202,9 @@ describe("the cart page", () => {
     });
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
+    // The cart's page draws no checkout dialog while the wallet approves, so it holds no leave question then.
+    expect(screen.queryByTestId("cart-checkout")).toBeNull();
+    expect(leaving()).toBe(false);
     // The resale's price is set in US dollars: 2 MANA now, and up to 2% more at settlement.
     expect(screen.getByTestId("authorize-step").textContent).toContain("spend up to 2.04 MANA from your wallet");
     expect(screen.getByTestId("authorize-step-pegged")).toBeTruthy();
@@ -1434,10 +1445,13 @@ describe("the cart page", () => {
     expect(within(dialog).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
     expect(dialog).toHaveTextContent("Preparing your purchase…");
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.getByTestId("cart-checkout")).toBeTruthy();
+    // Leaving the page now makes the browser ask first; once the purchase is done it lets go.
+    expect(leaving()).toBe(true);
     await act(async () => release());
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(leaving()).toBe(false);
   });
 
   it("process death: a reloaded cart finds its pending group, watches it, and a late receipt completes it", async () => {
