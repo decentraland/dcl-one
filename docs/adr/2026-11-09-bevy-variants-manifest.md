@@ -67,7 +67,8 @@ from the configured service, rejecting only what fails to decode.
   other than `manifest`, and a name of ASCII letters, digits and `_`. The
   prefix's first letter is the variant's class: `t` a BC KTX2 texture, `m` a
   `glb-br` model, `g` a GLB, `a` a one-channel Ogg Vorbis audio clip; the rest
-  names the generation and build options (`g4`, `t4z9`). A reader drops a path of any other shape or class. A reader
+  names the generation and build options (`g4`, `t4z9`). A reader drops a path
+  of any other shape or class. A reader
   maps every prefix of a class to the same format whatever its generation, so a
   change to what a class holds that an existing reader cannot load (a `g`
   variant with embedded images other than BC1, BC5 or BC7, say) takes a new
@@ -119,8 +120,11 @@ Classes:
   beside it at `{path}.br`, stored with `Content-Encoding: br`. A CDN does not
   pick the copy by `Accept-Encoding`, so a reader asks for `{path}.br` by name.
 - `a`, an audio clip: Ogg Vorbis with one channel, the average of the original's
-  channels, at the original's sample rate. Only originals with more than one
-  channel get one. It has no Brotli copy.
+  channels, at the original's sample rate. Only `.mp3` and `.ogg` originals
+  with more than one channel get one: a `.wav` or `.flac` original is
+  sample-exact, and the Explorer's decoder returns an Ogg stream with the
+  encoder's padding after its last sample (see the Explorer rules), which would
+  put a gap in a seamless loop. It has no Brotli copy.
 
 Excluded from variants: source maps, video and scene code.
 
@@ -165,14 +169,19 @@ Excluded from variants: source maps, video and scene code.
   passes needs no reload if the glTF loader then fails), and the GLB goes to the
   glTF loader of the original path. Native loads original models for `glb-br`
   until its http client can decode Brotli.
-- In the web build only, the table holds `ogg-mono` for `.mp3`, `.ogg`, `.wav`
-  and `.flac` files. The web audio host plays every clip as one channel
-  (it averages left and right), so a one-channel copy sounds the same there,
-  decodes half the samples and downloads smaller; native plays both channels
-  and loads the original. The reader checks only that the bytes start with
-  `OggS` and hands them to the audio loader of the original path, which probes
-  the container from the bytes. A stream that fails to decode is dropped like
-  any failed variant, and the clip reloads from the original. Only a content
+- In the web build only, the table holds `ogg-mono` for `.mp3` and `.ogg`
+  files. The web audio host plays every clip as one channel (it averages left
+  and right), so a one-channel copy carries the channel content that host
+  plays, decodes half the samples and downloads smaller; native plays both
+  channels and loads the original. The reader checks only that the bytes start
+  with `OggS` and hands them to the audio loader of the original path, which
+  probes the container from the bytes. A stream that fails to decode is dropped
+  like any failed variant, and the clip reloads from the original. The audio
+  loader decodes without gapless trimming: it does not cut an Ogg stream's last
+  packet at the stream's end position, so a variant decodes with the encoder's
+  padding after its last sample. `.wav` and `.flac` files are not in the row
+  for that reason: such a clip decodes to exactly its own frames and loops
+  seamlessly, so it loads its original whatever the manifest lists. Only a content
   file path resolves to a manifest entry: a clip requested by content hash
   (`$scene_content` paths, used for avatar movement sounds a scene has not
   preloaded) reads the original.
@@ -204,6 +213,10 @@ Excluded from variants: source maps, video and scene code.
   operator's choice.
 - On web a clip with a variant is decoded as one channel at load, which is what
   the web audio host plays; the measured size of the saving belongs in the PR.
+  It is also longer at its end than the variant's stream: 384 to 704 frames
+  (8 to 15 ms) on measured clips of 44,100 to 120,000 frames, beyond the
+  padding an `.mp3` or `.ogg` original already decodes with. A looping lossy
+  clip's gap grows by that much on web.
 - The manifest names classes the Explorer does not take yet; adding one is a
   row in the client's table and the decoder it needs, not a schema change.
 - Measured savings and render-parity evidence belong in the task reports and the

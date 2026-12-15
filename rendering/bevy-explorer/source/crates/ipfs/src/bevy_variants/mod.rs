@@ -38,12 +38,15 @@
 //! accepts `br`. On web a `glb-br` variant is fetched as its Brotli copy (`{path}.br`, stored
 //! with `Content-Encoding: br`) which the browser decodes. Native leaves `glb-br` to a later
 //! change (it has no Brotli decoder on its http client), loading the original model. An
-//! `ogg-mono` variant is an Ogg Vorbis downmix of an `.mp3`, `.ogg`, `.wav` or `.flac` clip to
-//! one channel, which the web audio host plays anyway (it averages left and right), so on web the
-//! engine decodes half the samples; native plays both channels and reads the original. The audio
-//! loaders probe the container from the bytes, so the Ogg variant decodes at the original's
-//! path. A clip read by content hash (`$scene_content`) has no content path and reads the
-//! original.
+//! `ogg-mono` variant is an Ogg Vorbis downmix of an `.mp3` or `.ogg` clip to one channel, which
+//! the web audio host plays anyway (it averages left and right), so on web the engine decodes
+//! half the samples; native plays both channels and reads the original. The audio loaders probe
+//! the container from the bytes, so the Ogg variant decodes at the original's path. A `.wav` or
+//! `.flac` clip reads its original: it decodes to exactly its own frames, so its loop is
+//! seamless, while an Ogg stream decodes with the encoder's padding after its last sample (the
+//! audio loader does not trim the last packet to the stream's end position), which would put a
+//! gap in the loop. A clip read by content hash (`$scene_content`) has no content path and reads
+//! the original.
 //!
 //! Preview mode, local scenes (`b64-` ids) and entities served from a loopback or file content
 //! server never ask for a manifest; in preview mode that includes the wearables and emotes, so a
@@ -119,10 +122,13 @@ const TEXTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "ktx2"];
 const SCHEMA_FORMATS: [&str; 4] = ["ktx2-bc", "glb-br", "glb", "ogg-mono"];
 /// Model paths a model variant stands in for: only a binary glTF, which is what it holds.
 const MODEL_EXTENSIONS: [&str; 1] = ["glb"];
-/// Audio paths an audio variant stands in for: the containers whose loaders probe the format
-/// from the bytes, so an Ogg variant decodes at any of them.
-#[cfg(target_arch = "wasm32")]
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg", "wav", "flac"];
+/// Audio paths an audio variant stands in for: the lossy containers, whose loaders probe the
+/// format from the bytes, so an Ogg variant decodes at either. Not `wav` or `flac`: such a clip
+/// decodes to exactly its own frames, and an Ogg copy decodes a few hundred frames longer (the
+/// encoder's padding after the last sample, which the loader does not trim), so a seamless loop
+/// would gain a gap.
+#[cfg(any(test, target_arch = "wasm32"))]
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg"];
 const RECENT_FALLBACKS: usize = 20;
 
 /// What a supported variant's bytes are handed to the loaders as.
@@ -201,8 +207,8 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         decoded: Decoded::BrotliGlb,
     },
     // web only: the web audio host plays every clip as one channel (it averages left and right),
-    // so a one-channel copy sounds the same, decodes half the samples and downloads smaller;
-    // native plays both channels and keeps the original
+    // so a one-channel copy carries the channel content that host plays, decodes half the
+    // samples and downloads smaller; native plays both channels and keeps the original
     #[cfg(target_arch = "wasm32")]
     SupportedFormat {
         kind: "audio",
@@ -1426,40 +1432,40 @@ impl IpfsIo {
 
         // checks that need no decoding; a copy that fails them is dropped from the cache too,
         // so a later session does not read it again
-        let rejected =
-            match decoded {
-                // the loaders unwrap the KTX2 (`ktx2::bc_ktx2_dds`), inside the asset load; here
-                // only its header is read, so a file that is not a BC KTX2 at all falls back
-                // before it reaches them
-                Decoded::BcTexture => ktx2::bc_format(&fetched)
-                    .err()
-                    .map(|reason| format!("invalid KTX2: {reason}")),
-                // the browser hands over the decoded bytes, which are the original `.glb` byte for
-                // byte: checked against the original's own content hash, a truncated or corrupt
-                // copy falls back here, and one that passes is the original, so a glTF loader
-                // failure on it is the original's own and needs no reload
-                #[cfg(target_arch = "wasm32")]
-                Decoded::BrotliGlb => (!content_hash::matches_content_hash(&original, &fetched))
-                    .then(|| {
-                        format!(
-                            "{} bytes from the Brotli copy are not the original `{original}`",
-                            fetched.len()
-                        )
-                    }),
-                // the glTF loader decodes each embedded KTX2 through the host transcoder, which
-                // unwraps BC to DDS inside the asset load; here only the GLB magic is read. An image
-                // that does not unwrap fails the `Gltf` load, which reloads the original
-                // (`fall_back_from_failed_variants::<Gltf>`)
-                Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
-                    .then(|| "invalid glb variant: not a binary glTF".to_owned()),
-                // the audio loader decodes the Vorbis stream inside the asset load; here only the
-                // Ogg capture pattern is read. A stream that does not decode fails the
-                // `AudioSource` load, which reloads the original
-                // (`fall_back_from_failed_variants::<AudioSource>`)
-                #[cfg(target_arch = "wasm32")]
-                Decoded::MonoAudio => (!is_ogg(&fetched))
-                    .then(|| "invalid audio variant: not an Ogg stream".to_owned()),
-            };
+        let rejected = match decoded {
+            // the loaders unwrap the KTX2 (`ktx2::bc_ktx2_dds`), inside the asset load; here
+            // only its header is read, so a file that is not a BC KTX2 at all falls back
+            // before it reaches them
+            Decoded::BcTexture => ktx2::bc_format(&fetched)
+                .err()
+                .map(|reason| format!("invalid KTX2: {reason}")),
+            // the browser hands over the decoded bytes, which are the original `.glb` byte for
+            // byte: checked against the original's own content hash, a truncated or corrupt
+            // copy falls back here, and one that passes is the original, so a glTF loader
+            // failure on it is the original's own and needs no reload
+            #[cfg(target_arch = "wasm32")]
+            Decoded::BrotliGlb => {
+                (!content_hash::matches_content_hash(&original, &fetched)).then(|| {
+                    format!(
+                        "{} bytes from the Brotli copy are not the original `{original}`",
+                        fetched.len()
+                    )
+                })
+            }
+            // the glTF loader decodes each embedded KTX2 through the host transcoder, which
+            // unwraps BC to DDS inside the asset load; here only the GLB magic is read. An image
+            // that does not unwrap fails the `Gltf` load, which reloads the original
+            // (`fall_back_from_failed_variants::<Gltf>`)
+            Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
+                .then(|| "invalid glb variant: not a binary glTF".to_owned()),
+            // the audio loader decodes the Vorbis stream inside the asset load; here only the
+            // Ogg capture pattern is read. A stream that does not decode fails the
+            // `AudioSource` load, which reloads the original
+            // (`fall_back_from_failed_variants::<AudioSource>`)
+            #[cfg(target_arch = "wasm32")]
+            Decoded::MonoAudio => (!is_ogg(&fetched))
+                .then(|| "invalid ogg-mono variant: not an Ogg stream".to_owned()),
+        };
         if let Some(reason) = rejected {
             self.forget_variant(&served.url).await;
             variants.fail(scene, file, Some(&variant), reason);

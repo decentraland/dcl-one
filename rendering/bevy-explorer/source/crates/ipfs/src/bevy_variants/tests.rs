@@ -189,7 +189,9 @@ fn selects_the_first_variant_this_client_takes() {
          glb (embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader); not glb-br, ogg-mono"
     );
     // `ogg-mono` is taken only by the web build, whose audio host plays one channel: native
-    // keeps the original clip
+    // keeps the original clip. The web row stands in for the lossy containers only: a `.wav` or
+    // `.flac` clip keeps its exact length, and its seamless loop, by reading its original
+    assert_eq!(AUDIO_EXTENSIONS, ["mp3", "ogg"]);
     let mono = [variant(VARIANT_CID, "audio", "ogg-mono")];
     assert!(supported_format(&mono[0]).is_none());
     for file in [

@@ -4,7 +4,7 @@ use common::sync::MutexExt;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use serde_json::{json, Value};
 
-use super::{Base, BevyVariants, ManifestState};
+use super::{Base, BevyVariants, ManifestState, SUPPORTED_FORMATS};
 use crate::IpfsResource;
 
 pub(super) struct BevyVariantsDebugPanelPlugin;
@@ -109,10 +109,14 @@ pub(super) fn snapshot(variants: &BevyVariants) -> Value {
         (Base::Pending(_), _, _) => "waiting for the endpoint flag".to_owned(),
         (Base::On(..), Some(reason), _) => format!("off for this session: {reason}"),
         (Base::On(..), None, None) => "on, waiting for the renderer's texture formats".to_owned(),
-        (Base::On(..), None, Some(false)) => {
+        // the web build's table has rows that need no BC textures (`glb-br`, `ogg-mono`); the
+        // native one has none
+        (Base::On(..), None, Some(false)) => if SUPPORTED_FORMATS.iter().any(|row| !row.needs_bc) {
             "on, but the GPU has no BC textures: only formats that need none are replaced"
-                .to_owned()
+        } else {
+            "on, but the GPU has no BC textures: nothing is replaced"
         }
+        .to_owned(),
         (Base::On(..), None, Some(true)) => "on".to_owned(),
     };
     let base = match &route.base {
