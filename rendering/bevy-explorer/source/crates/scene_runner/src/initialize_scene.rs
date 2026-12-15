@@ -1243,36 +1243,36 @@ impl ScenePointers {
         )
     }
 
-    /// Inclusive parcel bounds a teleport inside the realm lands within: its terrain. A World's
-    /// is known up front from its scenes ([`Self::coast_bounds`]); a city's is the parcels its
-    /// `about` names (its map, a project's parcels) with the terrain padding, not the scenes
-    /// resolved so far. None, so any parcel, while the realm has no landscape or it is not known
-    /// yet, and in a city whose `about` names no parcels.
-    pub fn teleport_bounds(&self, config: &ServerConfiguration) -> Option<(IVec2, IVec2)> {
-        if self.landscape != Some(true) {
-            return None;
-        }
+    /// Inclusive parcel bounds of the terrain, the one rule both the coast and the teleport check
+    /// read. A World's are known up front from its scenes; a city only resolves pointers around
+    /// the player, so its are `city_parcels` with the terrain padding (Genesis is occupied out to
+    /// its map edges, so this matches unity-explorer's manifest bounds). None for a city whose
+    /// `city_parcels` are empty.
+    fn terrain_bounds(&self, city_parcels: (IVec2, IVec2)) -> Option<(IVec2, IVec2)> {
         if self.terrain.is_world() {
             return self.terrain.bounds();
         }
-        let (min, max) = listed_bounds(config);
+        let (min, max) = city_parcels;
         min.cmple(max)
             .all()
             .then(|| (min - BORDER_PADDING, max + BORDER_PADDING))
     }
 
-    /// Inclusive parcel bounds of the coast. A World's terrain bounds are known up front from its
-    /// scenes; a city only resolves pointers around the player, so use its map bounds with the
-    /// terrain padding instead (Genesis is occupied out to its map edges, so this matches
-    /// unity-explorer's manifest bounds).
-    pub fn coast_bounds(&self) -> Option<(IVec2, IVec2)> {
-        if self.terrain.is_world() {
-            return self.terrain.bounds();
+    /// Inclusive parcel bounds a teleport inside the realm lands within: its terrain
+    /// ([`Self::terrain_bounds`]), a city's from the parcels its `about` names (its map, a
+    /// project's parcels), not the scenes resolved so far. None, so any parcel, while the realm
+    /// has no landscape or it is not known yet, and in a city whose `about` names no parcels.
+    pub fn teleport_bounds(&self, config: &ServerConfiguration) -> Option<(IVec2, IVec2)> {
+        if self.landscape != Some(true) {
+            return None;
         }
-        let (min, max) = self.realm_bounds;
-        min.cmple(max)
-            .all()
-            .then(|| (min - BORDER_PADDING, max + BORDER_PADDING))
+        self.terrain_bounds(listed_bounds(config))
+    }
+
+    /// Inclusive parcel bounds of the coast: the terrain's ([`Self::terrain_bounds`]), a city's
+    /// from its realm bounds.
+    pub fn coast_bounds(&self) -> Option<(IVec2, IVec2)> {
+        self.terrain_bounds(self.realm_bounds)
     }
 
     /// Fix the terrain grid and its height scale across offline captures of the same city.
