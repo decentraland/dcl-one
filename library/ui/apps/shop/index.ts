@@ -61,7 +61,23 @@ export {
   ShopCollectionMosaic,
   ShopCreatorBadge
 } from './ShopCollection'
-export { ShopFavoriteLists, ShopFavoritesView, ShopSavedItems } from './ShopFavorites'
+export type { ShopCollectionMosaicCell } from './ShopCollection'
+export {
+  listsCount,
+  savedItemsCount,
+  ShopFavoriteCardActions,
+  ShopFavoriteListCard,
+  ShopFavoriteListHead,
+  ShopFavoriteListPage,
+  ShopFavoriteLists,
+  ShopFavoriteListState,
+  ShopFavoritesGrid,
+  ShopFavoritesView,
+  ShopSavedItems
+} from './ShopFavorites'
+export type { ShopFavoriteCardAction, ShopFavoriteCardCart, ShopFavoriteListCardData, ShopFavoritesTab } from './ShopFavorites'
+export { ShopDeleteListDialog, ShopListEditorDialog, ShopListFields, ShopSaveToListsDialog } from './ShopFavoriteDialogs'
+export type { ShopListDraft, ShopListFieldsProps, ShopSaveToListsRow } from './ShopFavoriteDialogs'
 export { ShopCategoryGlyph } from './ShopCategoryGlyph'
 export { ShopGlyph } from './ShopGlyph'
 export {
@@ -156,6 +172,7 @@ export {
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
+  type ShopEthereumRefusal,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
   type ShopEthereumSentStep
@@ -171,3 +188,10 @@ export {
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'
+export {
+  ShopStoreSettingsForm,
+  ShopStoreSettingsPage,
+  type ShopStoreCover,
+  type ShopStoreLinkField,
+  type ShopStoreLinkType
+} from './ShopStoreSettings'

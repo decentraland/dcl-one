@@ -26,7 +26,7 @@
   background: var(--white-10);
 }
 
-/* Left column: intro and the warning callouts */
+/* Left column: intro and the warning alerts */
 
 .CleanAssets .LeftPanel {
   display: flex;
@@ -45,30 +45,6 @@
   color: var(--palette-neutral-gray3);
   font-size: 13px;
   line-height: normal;
-}
-
-.CleanAssets .LeftPanel .Callout {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--s-2);
-  padding: var(--s-3) var(--s-2);
-  border-radius: var(--shape-borderRadiusMedium);
-  background: color-mix(in srgb, var(--yellow) 10%, transparent);
-}
-
-.CleanAssets .LeftPanel .Callout p {
-  flex: 1;
-  min-width: 0;
-  color: var(--palette-neutral-softWhite);
-  font-size: 12px;
-  line-height: normal;
-}
-
-.CleanAssets .LeftPanel .Callout svg {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  color: var(--warning);
 }
 
 /* Right column: the file list, the status views and the actions */

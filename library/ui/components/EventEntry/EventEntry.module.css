@@ -14,6 +14,15 @@
     background: var(--dcl-bg-surface);
   }
 
+  /* product=web sits in the translucent web panel: radius/md, and only a Transparencies/White 10 hover. */
+  .root[data-event-entry='web'] {
+    border-radius: var(--dcl-radius-md);
+  }
+
+  .root[data-event-entry='web'] .row:hover {
+    background: var(--dcl-transparencies-white-10);
+  }
+
   .root[data-event-entry='floating'] {
     width: min(380px, calc(100vw - var(--dcl-space-32)));
     background: var(--dcl-bg-page);

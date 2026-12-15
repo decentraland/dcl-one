@@ -18,6 +18,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import SearchDropdown from "../search/SearchDropdown";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
+import { REMOTE_FLAG, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import { t } from "@shop/discovery/intl";
 import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
@@ -199,10 +200,12 @@ export default function ShopChromeHost({ children, topbar, footer, decorations =
   // working page, so it keeps a plain field. The Explorer's native Shop turns them off: its snow would animate beside the
   // engine's own rendering.
   const holidayCampaign = decorations && campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
-  // A visitor who would rather not have them turns them off from the bar (a cookie, so the server renders it too).
+  // A visitor who would rather not have them turns them off from the bar (a cookie, so the server renders it too), while
+  // the switch's flag is on. Off, the cookie is ignored too: a visitor who turned them off has no switch to bring them back.
+  const switchOn = useRemoteFlag(REMOTE_FLAG.holidayDecorationsSwitch);
   const decorationsOn = useHolidayDecorations();
-  const holidays = holidayCampaign && decorationsOn;
-  const decorSwitch = holidayCampaign ? (
+  const holidays = holidayCampaign && (!switchOn || decorationsOn);
+  const decorSwitch = holidayCampaign && switchOn ? (
     <button
       type="button"
       className="shop-subnav__icon"

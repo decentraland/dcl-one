@@ -57,6 +57,19 @@ pub async fn build_state(
     logins: Arc<dyn crate::interfaces::LoginRecorder>,
     jobs: &Jobs,
 ) -> Result<AppState> {
+    build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
+}
+
+/// Every serve receives the feed. Only the process that mounts the sockets
+/// runs their jobs, including across connector lease loss and reacquisition.
+/// Pass no recorder when social writes are disabled.
+pub async fn build_state_for_role(
+    settings: Settings,
+    gatekeeper: crate::gatekeeper::SharedState,
+    logins: Option<Arc<dyn crate::interfaces::LoginRecorder>>,
+    primary: bool,
+    jobs: &Jobs,
+) -> Result<AppState> {
     let pool = gatekeeper.pool.clone();
     let http = gatekeeper.http.clone();
     let ban_checker = BanChecker::new(gatekeeper.policy.clone(), gatekeeper.bans.clone());
@@ -147,15 +160,21 @@ pub async fn build_state(
         replica_id,
         ban_checker,
         deny_list,
-        logins: logins::LoginCredits::start(logins, jobs),
+        primary,
+        logins: match logins {
+            Some(recorder) if primary => logins::LoginCredits::start(recorder, jobs),
+            _ => logins::LoginCredits::disabled(),
+        },
     });
     feed::start(&state, jobs);
     Ok(state)
 }
 
-/// The connected-wallet moderation sweep.
+/// Record feed metrics everywhere and sweep connected wallets on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
-    state.enforcement.spawn_jobs(jobs);
+    if state.primary {
+        state.enforcement.spawn_jobs(jobs);
+    }
     metrics::start_metrics(state, jobs);
 }
 
@@ -314,7 +333,7 @@ pub(crate) mod test_support {
         Arc::new(comms_state(lazy_pool()))
     }
 
-    fn lazy_pool() -> PgPool {
+    pub(super) fn lazy_pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500))
@@ -350,6 +369,78 @@ mod tests {
 
     use super::{AppState, Settings, mounts};
     use crate::gatekeeper::bus::InProcessBus;
+
+    #[tokio::test]
+    async fn connector_jobs_follow_socket_ownership_and_social_writes() {
+        use super::test_support::{comms_state, lazy_pool};
+        use crate::interfaces::{LoginRecorder, test_support::RecordedLogins};
+
+        for (primary, writes) in [(false, false), (false, true), (true, false), (true, true)] {
+            let jobs = crate::jobs::Jobs::new();
+            let gatekeeper =
+                Arc::new(comms_state(lazy_pool()).with_bus(Arc::new(InProcessBus::new())));
+            let recorder = Arc::new(RecordedLogins::default());
+            let state = super::build_state_for_role(
+                Settings::for_tests(),
+                gatekeeper,
+                writes.then(|| recorder.clone() as Arc<dyn LoginRecorder>),
+                primary,
+                &jobs,
+            )
+            .await
+            .unwrap();
+            super::spawn_jobs(&state, &jobs);
+            let report = jobs.report();
+            let registered = |name: &str| report.iter().any(|job| job.name == name);
+            assert!(registered("archipelago-feed"));
+            assert!(registered("archipelago-metrics"));
+            assert_eq!(registered("archipelago-ban-sweep"), primary);
+            assert_eq!(registered("archipelago-login-credits"), primary && writes);
+
+            state.logins.credit("wallet", "challenge");
+            let deadline = std::time::Duration::from_secs(2);
+            if primary && writes {
+                tokio::time::timeout(deadline, async {
+                    while recorder.0.lock().unwrap().is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("login was not credited");
+            }
+            assert!(jobs.shutdown(deadline).await.is_empty());
+            assert_eq!(
+                recorder.0.lock().unwrap().len(),
+                usize::from(primary && writes)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn primary_sweeps_connected_wallets_with_social_writes_off() {
+        use super::test_support::{comms_state, lazy_pool};
+        use crate::gatekeeper::moderation::test_support::StubBanStatus;
+        use std::time::Duration;
+
+        let jobs = crate::jobs::Jobs::new();
+        let bans = StubBanStatus(Ok(Some(crate::access::Ban::Platform)));
+        let gatekeeper = Arc::new(comms_state(lazy_pool()).with_ban_status(Arc::new(bans)));
+        let mut settings = Settings::for_tests();
+        settings.cluster.ban_sweep_interval_ms = 1000;
+        let state = super::build_state_for_role(settings, gatekeeper, None, true, &jobs)
+            .await
+            .unwrap();
+        super::spawn_jobs(&state, &jobs);
+        let wallet = "0x0000000000000000000000000000000000000001";
+        let (link, _events, _) = state.registry.on_peer_connected(wallet, "session");
+        assert!(!link.was_kicked());
+        tokio::time::timeout(Duration::from_secs(2), link.cancelled())
+            .await
+            .expect("sweep left the banned socket open");
+        assert!(link.was_kicked());
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
     #[tokio::test]
     async fn mounted_hot_scenes_share_local_content_policy_for_get_and_head() {
         use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};

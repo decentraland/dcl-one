@@ -50,7 +50,7 @@ import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, key
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
-import { COMMUNITY_REQUEST_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
+import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
@@ -928,6 +928,9 @@ export interface FriendsState {
   /** Mutual friends by lowercase address, filled by loadMutuals. */
   mutuals: Record<string, MutualFriend[]>
   loadMutuals: (address: string) => void
+  /** Friend counts by lowercase address, filled by loadFriendCount; absent while the service has not told. */
+  friendCounts: Record<string, number>
+  loadFriendCount: (address: string) => void
 }
 
 export interface MutualFriend {
@@ -1905,6 +1908,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [friendPending, setFriendPending] = useState<ReadonlySet<string>>(new Set())
   const trackedFriendActions = useRef(new Set<string>())
   const [mutualFriends, setMutualFriends] = useState<Record<string, MutualFriend[]>>({})
+  const [friendCounts, setFriendCounts] = useState<Record<string, number>>({})
   const [settings, setSettings] = useState<Setting[]>([])
   const settingsRef = useRef(settings)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -1994,6 +1998,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     communityBrowseRef.current = next(communityBrowseRef.current)
     setCommunityBrowse(communityBrowseRef.current)
   }, [])
+  // A deleted community's card closes as it opens, so no list keeps the community.
+  const dropCommunity = useCallback((id: string) => {
+    if (communityBrowseRef.current.items.some((c) => c.id === id)) {
+      updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== id), total: Math.max(0, prev.total - 1) }))
+    }
+    setCommunityCards((prev) => {
+      if (prev[id] == null) return prev
+      const { [id]: _gone, ...rest } = prev
+      return rest
+    })
+    setCommunities((prev) => (prev.some((c) => c.id === id) ? prev.filter((c) => c.id !== id) : prev))
+  }, [updateCommunityBrowse])
   // The open card's announcements, and the page read last (0: none yet).
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
@@ -2564,6 +2580,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'mutualFriends':
           setMutualFriends((prev) => ({ ...prev, [msg.address.toLowerCase()]: msg.friends }))
           break
+        case 'friendCount': {
+          const key = msg.address.toLowerCase()
+          setFriendCounts((prev) => (prev[key] === msg.total ? prev : { ...prev, [key]: msg.total }))
+          break
+        }
         case 'friendOnline':
           toastFriendOnline(msg.address)
           if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
@@ -2677,12 +2698,24 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunities' })
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
-            const open = detailWanted.current
-            if (open != null && joined.includes(open)) {
+          }
+          const deleted = new Set(fresh.filter((n) => COMMUNITY_DELETED_NOTIFICATIONS.has(n.type)).map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string'))
+          deleted.forEach(dropCommunity)
+          // the open card: a request accepted or the ownership handed to the user reads the
+          // community again, and its detail when the card had it (a private community's card has
+          // none until the user is in, and asks for it once the community says they are); a
+          // community deleted closes it
+          const open = openCard.current
+          if (open != null) {
+            const about = (types: ReadonlySet<string>): boolean => fresh.some((n) => types.has(n.type) && n.metadata?.communityId === open)
+            if (about(COMMUNITY_REREAD_NOTIFICATIONS)) {
               driverRef.current?.send({ kind: 'getCommunity', id: open })
-              driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
-              driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              if (detailWanted.current === open) {
+                driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
+                driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              }
             }
+            if (about(COMMUNITY_DELETED_NOTIFICATIONS)) setDeletedCommunity(open)
           }
           // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
           // which opens its popup.
@@ -2969,13 +3002,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityDeleted':
           setDeletedCommunity(msg.id)
-          if (communityBrowseRef.current.items.some((c) => c.id === msg.id)) {
-            updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== msg.id), total: Math.max(0, prev.total - 1) }))
-          }
-          setCommunityCards((prev) => {
-            const { [msg.id]: _gone, ...rest } = prev
-            return rest
-          })
+          dropCommunity(msg.id)
           break
         case 'communityDetail':
           // only the card open now: a re-read for a card already closed must not replace its detail
@@ -5344,6 +5371,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const loadMutualFriends = useCallback((address: string) => {
     driverRef.current?.send({ kind: 'getMutualFriends', address })
   }, [])
+  const loadFriendCount = useCallback((address: string) => {
+    driverRef.current?.send({ kind: 'getFriendCount', address })
+  }, [])
   const settingSet = useCallback((name: string, value: number) => {
     const driver = driverRef.current
     if (driver == null) return
@@ -5488,6 +5518,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setFriendPending(new Set())
     trackedFriendActions.current.clear()
     setMutualFriends({})
+    setFriendCounts({})
     setMessages(initialMessages)
     setChannel('Nearby')
     openTabsRef.current.clear()
@@ -6512,7 +6543,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       act: friendAct,
       pending: friendPending,
       mutuals: mutualFriends,
-      loadMutuals: loadMutualFriends
+      loadMutuals: loadMutualFriends,
+      friendCounts,
+      loadFriendCount
     },
     settings: { list: settings, open: settingsOpen, toggle: toggleSettings, openOn: openSettingsOn, set: settingSet, load: loadSettings, refresh: refreshSettings },
     bindings: { list: bindings, set: bindingsSet, reset: bindingsReset, capture: captureBinding },

@@ -55,6 +55,29 @@ describe('Alert', () => {
     })
   })
 
+  describe('when its role is given apart from its tone', () => {
+    it('should interrupt as an alert in the warning colour', () => {
+      render(
+        <Alert tone="warning" role="alert">
+          The price changed. Buy at the new price.
+        </Alert>
+      )
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveAttribute('data-tone', 'warning')
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it('should wait its turn as a status in the error colour', () => {
+      render(
+        <Alert tone="error" role="status">
+          Nothing was bought.
+        </Alert>
+      )
+      expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'error')
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+
   describe('when no tone is given', () => {
     it('should be an info status', () => {
       render(<Alert>Saved.</Alert>)

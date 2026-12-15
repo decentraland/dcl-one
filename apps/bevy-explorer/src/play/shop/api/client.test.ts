@@ -59,7 +59,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/pack-orders/{}/cancel-return", ["GET /credits/credits/orders/{}/cancel-return"]],
   ["GET /shop-api/v1/packs", ["GET /credits/credits/packs", "GET /credits/packs"]],
   ["GET /shop-api/v1/picks/stats", ["GET /marketplace-api/v1/picks/stats"]],
-  ["GET /shop-api/v1/picks/{}", ["GET /marketplace-api/v1/picks/{}"]],
   ["GET /shop-api/v1/picks/{}/stats", ["GET /marketplace-api/v1/picks/{}/stats"]],
   ["GET /shop-api/v1/prices", ["GET /marketplace-api/v1/prices"]],
   ["GET /shop-api/v1/rankings/{}/{}", ["GET /marketplace-api/v1/rankings/{}/{}"]],
