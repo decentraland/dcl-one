@@ -294,7 +294,7 @@
     {
       "id": "wearable-validator",
       "description": "Wearable and emote rule book and its review job",
-      "owners": ["@RocioCM"],
+      "owners": ["@decentraland/web-applications"],
       "paths": [
         "/library/wearable-validator/",
         "/services/wearable-validator/",
