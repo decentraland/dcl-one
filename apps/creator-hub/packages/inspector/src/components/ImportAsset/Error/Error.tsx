@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { cx } from '../../../lib/utils/cx';
 
 import { InfoTooltip } from '../../ui';
 import { formatFileName } from '../utils';
@@ -50,12 +49,7 @@ export function Error({
           )}
         </div>
       )}
-      <div
-        className={cx('actions-container', 'ModalActions', {
-          'space-between': !!secondaryAction,
-          'flex-end': !secondaryAction,
-        })}
-      >
+      <div className="ModalActions">
         {!!secondaryAction && (
           <Button
             variant="secondary"

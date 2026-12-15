@@ -6,15 +6,27 @@ import { Slider } from './Slider';
 
 type PreviewProps = { value: File; queued?: boolean; onScreenshot: (thumbnail?: string) => void };
 
-const previews = vi.hoisted(() => ({ props: new Map<string, PreviewProps>() }));
-
-vi.mock('../../AssetPreview', () => ({
-  AssetPreview: (props: PreviewProps) => {
-    previews.props.set(props.value.name, props);
-    return null;
-  },
+const previews = vi.hoisted(() => ({
+  props: new Map<string, PreviewProps>(),
+  queuedByFile: new Map<File, boolean | undefined>(),
+  mounts: [] as string[],
+  isEmote: vi.fn(),
 }));
-vi.mock('../../AssetPreview/utils', () => ({ isEmote: async () => false }));
+
+vi.mock('../../AssetPreview', async () => {
+  const { useEffect } = await import('react');
+  return {
+    AssetPreview: (props: PreviewProps) => {
+      previews.props.set(props.value.name, props);
+      previews.queuedByFile.set(props.value, props.queued);
+      useEffect(() => {
+        previews.mounts.push(props.value.name);
+      }, []);
+      return null;
+    },
+  };
+});
+vi.mock('../../AssetPreview/utils', () => ({ isEmote: previews.isEmote }));
 
 const model = (index: number): Asset => ({
   blob: new File([], `model-${index}.glb`),
@@ -26,17 +38,22 @@ const loading = () => [...previews.props.values()].filter($ => !$.queued).map($ 
 
 describe('Slider', () => {
   let onSubmit: Mock;
+  let onCancel: Mock;
+
+  const slider = (assets: Asset[], isImporting = false) => (
+    <Slider
+      assets={assets}
+      onSubmit={onSubmit}
+      onCancel={onCancel}
+      isNameAvailable={() => true}
+      isImporting={isImporting}
+    />
+  );
 
   const renderSlider = async (assets: Asset[]) => {
-    render(
-      <Slider
-        assets={assets}
-        onSubmit={onSubmit}
-        onCancel={() => {}}
-        isNameAvailable={() => true}
-      />,
-    );
+    const view = render(slider(assets));
     await act(() => vi.advanceTimersByTimeAsync(0));
+    return view;
   };
 
   const report = (name: string, thumbnail?: string) =>
@@ -47,7 +64,11 @@ describe('Slider', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     previews.props.clear();
+    previews.queuedByFile.clear();
+    previews.mounts.length = 0;
+    previews.isEmote.mockReset().mockResolvedValue(false);
     onSubmit = vi.fn();
+    onCancel = vi.fn();
   });
 
   afterEach(() => {
@@ -56,18 +77,50 @@ describe('Slider', () => {
   });
 
   describe('when the files are still being checked', () => {
+    let signals: AbortSignal[];
+
+    beforeEach(() => {
+      signals = [];
+      previews.isEmote.mockImplementation((_file: File, signal: AbortSignal) => {
+        signals.push(signal);
+        return new Promise(() => {});
+      });
+    });
+
     it('should say so in place of the import option', () => {
-      render(
-        <Slider
-          assets={[model(0)]}
-          onSubmit={onSubmit}
-          onCancel={() => {}}
-          isNameAvailable={() => true}
-        />,
-      );
+      render(slider([model(0)]));
 
       expect(screen.getByText('Checking files…')).toBeTruthy();
       expect(screen.queryByRole('button', { name: /import/i })).toBeNull();
+    });
+
+    it('should offer to cancel', () => {
+      render(slider([model(0)]));
+
+      act(() => screen.getByRole('button', { name: 'Cancel' }).click());
+
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('should abort the checks when the dialog closes', () => {
+      const { unmount } = render(slider([model(0), model(1)]));
+      expect(signals.map($ => $.aborted)).toEqual([false, false]);
+
+      unmount();
+
+      expect(signals.map($ => $.aborted)).toEqual([true, true]);
+    });
+  });
+
+  describe('when the files cannot be checked', () => {
+    it('should offer them as ordinary models instead of waiting forever', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      previews.isEmote.mockRejectedValue(new Error('no WebGL'));
+
+      await renderSlider([model(0)]);
+
+      expect(screen.queryByText('Checking files…')).toBeNull();
+      expect(importButton()).toBeTruthy();
     });
   });
 
@@ -87,6 +140,87 @@ describe('Slider', () => {
 
       expect(loading()).toContain('model-6.glb');
       expect(loading()).not.toContain('model-7.glb');
+    });
+  });
+
+  describe('when a slide past the first six is on screen', () => {
+    it('should load its preview before the ones ahead of it in the list', async () => {
+      const assets = Array.from({ length: 9 }, (_, index) => model(index));
+      await renderSlider(assets);
+      for (let next = 0; next < 8; next++) {
+        act(() => screen.getByRole('button', { name: 'Next asset' }).click());
+      }
+
+      await report('model-0.glb', 'data:image/png;base64,zero');
+
+      expect(loading()).toContain('model-8.glb');
+      expect(loading()).not.toContain('model-6.glb');
+    });
+  });
+
+  describe('when an import fails and the dialog shows the assets again', () => {
+    it('should keep the previews it had instead of loading them all over', async () => {
+      const assets = Array.from({ length: 8 }, (_, index) => model(index));
+      const { rerender } = await renderSlider(assets);
+      await report('model-0.glb', 'data:image/png;base64,zero');
+      const mounted = previews.mounts.length;
+
+      rerender(slider(assets, true));
+      expect(screen.getByText('Importing…')).toBeTruthy();
+      rerender(slider(assets, false));
+
+      expect(previews.mounts).toHaveLength(mounted);
+      expect(loading()).toHaveLength(7);
+    });
+  });
+
+  describe('when two files of the import have the same name', () => {
+    it('should hold each of them to the limit of previews on its own', async () => {
+      const assets = Array.from({ length: 7 }, () => model(0));
+      await renderSlider(assets);
+
+      const queued = [...previews.queuedByFile.values()];
+      expect(queued).toHaveLength(7);
+      expect(queued.filter(Boolean)).toHaveLength(1);
+    });
+  });
+
+  describe('when the import is confirmed before the preview of an avatar animation has reported', () => {
+    const assets = [model(0), model(1)];
+
+    beforeEach(() => {
+      previews.isEmote.mockImplementation(async (file: File) => file.name === 'model-1.glb');
+    });
+
+    it('should wait for that preview, and say it is importing', async () => {
+      await renderSlider(assets);
+
+      act(() => importButton().click());
+
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(screen.getByText('Importing…')).toBeTruthy();
+    });
+
+    it('should import with its picture once it reports, without waiting for the other models', async () => {
+      await renderSlider(assets);
+      act(() => importButton().click());
+
+      await report('model-1.glb', 'data:image/png;base64,one');
+
+      expect(onSubmit).toHaveBeenCalledWith([
+        expect.objectContaining({ name: 'model-0', thumbnail: undefined }),
+        expect.objectContaining({ name: 'model-1_emote', thumbnail: 'data:image/png;base64,one' }),
+      ]);
+    });
+
+    it('should still offer to cancel while it waits', async () => {
+      await renderSlider(assets);
+      act(() => importButton().click());
+
+      act(() => screen.getByRole('button', { name: 'Cancel' }).click());
+
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(onSubmit).not.toHaveBeenCalled();
     });
   });
 

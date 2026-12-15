@@ -1121,9 +1121,9 @@ function ProjectView({ nodes, thumbnails }: Props) {
         isOpen={!!modal?.isOpen}
         title={`Delete ${modal && modal.values.length > 1 ? 'these assets' : 'this asset'}?`}
         confirmLabel="Delete anyway"
+        destructive
         onConfirm={handleConfirm}
         onCancel={handleModalClose}
-        className="RemoveAsset"
       >
         Removing {modal && modal.values.length > 1 ? 'these assets' : 'this asset'} will break some
         components.

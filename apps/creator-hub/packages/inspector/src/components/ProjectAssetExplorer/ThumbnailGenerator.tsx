@@ -28,7 +28,7 @@ const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 3_000;
 
 // The browser takes the WebGL context away when the page opens too many of them. A new canvas gets
-// a new one; a page that keeps losing it is left alone after this many.
+// a new one; a page that loses it this many times with no thumbnail drawn in between is left alone.
 const MAX_CONTEXT_RECOVERIES = 3;
 
 /** Renders models one at a time into a canvas and hands back each one as a PNG data URL. */
@@ -160,8 +160,9 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
  * `MAX_ATTEMPTS` times in all, before it is reported as processed without a thumbnail; one that
  * loads and has nothing to draw (an avatar animation, colliders only) is reported so at once. When
  * the browser takes the canvas's WebGL context away, the generator starts over on a new canvas and
- * the model in hand is drawn again. When no context can be had at all, every queued model is
- * reported as processed at once rather than one timeout at a time.
+ * the model in hand has failed one try, so a model that takes the context down every time is given
+ * up on like any other. When no context can be had at all, or it keeps going whatever is drawn,
+ * every queued model is reported as processed at once rather than one timeout at a time.
  */
 export function ThumbnailGenerator({ queue, onProcessed }: Props) {
   const dispatch = useAppDispatch();
@@ -174,17 +175,61 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
   // Counts the canvases used so far: each one is a new element, since a canvas that lost its
   // context never gets another.
   const [canvasGeneration, setCanvasGeneration] = useState(0);
+  // The tries each queued model has failed. A model's count ends with its turn (`settle`), so one
+  // that is imported again under the same path starts from none.
   const [failures, setFailures] = useState<ReadonlyMap<string, number>>(new Map());
+  const failuresRef = useRef(failures);
+  failuresRef.current = failures;
+  // The models reported as processed that the queue still lists: their turn is over, so they are
+  // passed over until the queue drops them. Listing one again after that is a new request.
+  const [settled, setSettled] = useState<ReadonlySet<string>>(new Set());
+  // Context losses since the last thumbnail was drawn.
+  const recoveriesRef = useRef(0);
   const onProcessedRef = useRef(onProcessed);
   onProcessedRef.current = onProcessed;
 
   // The model that failed least goes first, so a retry never holds back one not tried yet.
   const failuresOf = (path: string) => failures.get(path) ?? 0;
-  const current = queue.reduce<string | undefined>(
-    (best, path) => (best === undefined || failuresOf(path) < failuresOf(best) ? path : best),
-    undefined,
-  );
+  const current = queue
+    .filter(path => !settled.has(path))
+    .reduce<
+      string | undefined
+    >((best, path) => (best === undefined || failuresOf(path) < failuresOf(best) ? path : best), undefined);
   const attempt = current === undefined ? 0 : failuresOf(current);
+  const currentRef = useRef(current);
+  currentRef.current = current;
+
+  /** Reports a model as processed and forgets its failed tries. */
+  const settle = (path: string, success: boolean) => {
+    setFailures(previous => {
+      if (!previous.has(path)) return previous;
+      const next = new Map(previous);
+      next.delete(path);
+      return next;
+    });
+    setSettled(previous => new Set(previous).add(path));
+    onProcessedRef.current(path, success);
+  };
+
+  /** Counts a failed try: the model goes behind the queue, or is given up on after the last. */
+  const fail = (path: string, error: unknown) => {
+    const failed = (failuresRef.current.get(path) ?? 0) + 1;
+    if (failed >= MAX_ATTEMPTS) {
+      console.warn(`Could not generate a thumbnail for ${path}:`, error);
+      settle(path, false);
+    } else {
+      setFailures(previous => new Map(previous).set(path, failed));
+    }
+  };
+  const handlersRef = useRef({ settle, fail });
+  handlersRef.current = { settle, fail };
+
+  useEffect(() => {
+    setSettled(previous => {
+      const listed = [...previous].filter(path => queue.includes(path));
+      return listed.length === previous.size ? previous : new Set(listed);
+    });
+  }, [queue]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -197,11 +242,16 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
       return;
     }
     const handleContextLost = () => {
-      if (canvasGeneration >= MAX_CONTEXT_RECOVERIES) {
+      if (recoveriesRef.current >= MAX_CONTEXT_RECOVERIES) {
         console.error('Model thumbnails are off for this session: the WebGL context keeps going.');
         setUnavailable(true);
       } else {
         console.warn('The thumbnail canvas lost its WebGL context; starting over on a new one.');
+        recoveriesRef.current++;
+        const inHand = currentRef.current;
+        if (inHand !== undefined) {
+          handlersRef.current.fail(inHand, new Error('the WebGL context was lost'));
+        }
         setCanvasGeneration(canvasGeneration + 1);
       }
     };
@@ -216,8 +266,9 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
 
   useEffect(() => {
     if (!current) return;
+    const { settle, fail } = handlersRef.current;
     if (unavailable) {
-      onProcessedRef.current(current, false);
+      settle(current, false);
       return;
     }
     const renderer = rendererRef.current;
@@ -232,6 +283,7 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
           // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid.
           // Its name comes from the path relative to `assets/`, as every saved thumbnail's does.
           if (thumbnail) {
+            recoveriesRef.current = 0;
             dispatch(
               saveThumbnail({
                 content: new Uint8Array(transformBase64ResourceToBinary(thumbnail)),
@@ -250,16 +302,10 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
       }
       drawing.then(
         thumbnail => {
-          if (!cancelled) onProcessedRef.current(current, !!thumbnail);
+          if (!cancelled) settle(current, !!thumbnail);
         },
         error => {
-          if (cancelled) return;
-          if (attempt + 1 >= MAX_ATTEMPTS) {
-            console.warn(`Could not generate a thumbnail for ${current}:`, error);
-            onProcessedRef.current(current, false);
-          } else {
-            setFailures(previous => new Map(previous).set(current, attempt + 1));
-          }
+          if (!cancelled) fail(current, error);
         },
       );
     };

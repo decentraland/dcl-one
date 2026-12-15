@@ -80,6 +80,10 @@ export function toEmoteWithBlobs(file: File, resources: File[] = []): EmoteWithB
 
 const DETECTION_TIMEOUT = 30_000;
 const MODEL_FILE = /\.(glb|gltf)$/i;
+const GLTF_FILE = /\.gltf$/i;
+
+/** The caller stopped waiting for a detection: nothing went wrong, so nothing is logged. */
+class Aborted extends Error {}
 
 // Detections wait for one another: see `isEmote`.
 let detections: Promise<unknown> = Promise.resolve();
@@ -96,19 +100,24 @@ let detections: Promise<unknown> = Promise.resolve();
  * page: when one more is created it drops the oldest, which is the one a long-lived viewer (the
  * asset explorer's thumbnail generator, the model preview) draws with. So detections run one at a
  * time, each gives its context back as soon as it ends, and a file that is not a model takes none.
+ *
+ * They wait for one another across callers too, so a caller that no longer wants its answers
+ * aborts `signal`: the detection in hand ends at once and the queued ones load nothing, each
+ * answering `false`. Without it a closed dialog's files would hold back the next dialog's.
  */
-export function isEmote(file: File): Promise<boolean> {
+export function isEmote(file: File, signal?: AbortSignal): Promise<boolean> {
   if (!MODEL_FILE.test(file.name)) return Promise.resolve(false);
-  const detection = detections.then(() => detectEmote(file));
+  const detection = detections.then(() => (signal?.aborted ? false : detectEmote(file, signal)));
   detections = detection.catch(() => {});
   return detection;
 }
 
-async function detectEmote(file: File): Promise<boolean> {
+async function detectEmote(file: File, signal?: AbortSignal): Promise<boolean> {
   const url = URL.createObjectURL(file);
   let engine: Engine | undefined;
   let scene: Scene | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stop: (() => void) | undefined;
 
   try {
     // Inside the try: `new Engine` throws synchronously when no WebGL context can be created,
@@ -121,7 +130,7 @@ async function detectEmote(file: File): Promise<boolean> {
         url,
         scene,
         undefined,
-        file.name.endsWith('.gltf') ? '.gltf' : '.glb',
+        GLTF_FILE.test(file.name) ? '.gltf' : '.glb',
       ),
       new Promise<never>((_, reject) => {
         timeout = setTimeout(
@@ -129,14 +138,19 @@ async function detectEmote(file: File): Promise<boolean> {
           DETECTION_TIMEOUT,
         );
       }),
+      new Promise<never>((_, reject) => {
+        stop = () => reject(new Aborted());
+        signal?.addEventListener('abort', stop);
+      }),
     ]);
 
     return isEmoteContainer(result);
   } catch (err) {
-    console.error('Error checking if file is emote:', err);
+    if (!(err instanceof Aborted)) console.error('Error checking if file is emote:', err);
     return false;
   } finally {
     clearTimeout(timeout);
+    if (stop) signal?.removeEventListener('abort', stop);
     URL.revokeObjectURL(url);
     scene?.dispose();
     engine?.dispose();

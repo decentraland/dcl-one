@@ -326,9 +326,9 @@ const VariantsBar: React.FC<{
         isOpen={confirmOpen}
         title={`Delete ${platform === 'mobile' ? 'Mobile' : 'Desktop'} Variant`}
         confirmLabel={`Delete ${platform === 'mobile' ? 'Mobile' : 'Desktop'}`}
+        destructive
         onConfirm={confirmDelete}
         onCancel={() => setConfirmOpen(false)}
-        className="ui-designer-variant-remove-modal"
       >
         Deleting the {platform === 'mobile' ? 'Mobile' : 'Desktop'} layout will delete its device
         specific settings. Your {other === 'mobile' ? 'Mobile' : 'Desktop'} layout will remain

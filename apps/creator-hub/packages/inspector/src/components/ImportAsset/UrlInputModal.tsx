@@ -56,7 +56,7 @@ export function UrlInputModal({
     <Modal
       isOpen={isOpen}
       onRequestClose={handleClose}
-      className="UrlInputModal Modal--glow"
+      className="Modal--glow"
     >
       <div className="ModalBody ModalBody--message UrlInputModalContent">
         <h2 className="ModalTitle">Enter URL</h2>

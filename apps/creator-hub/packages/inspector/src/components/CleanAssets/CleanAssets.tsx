@@ -337,7 +337,6 @@ const CleanAssets: React.FC<Props> = ({
         cancelLabel="Back"
         onConfirm={handleRemoveSelected}
         onCancel={() => setShowConfirmation(false)}
-        className="CleanAssetsConfirm"
         overlayClassName="CleanAssetsConfirmOverlay"
       >
         Some selected files might be in use. Removing them from the scene could cause the scene to

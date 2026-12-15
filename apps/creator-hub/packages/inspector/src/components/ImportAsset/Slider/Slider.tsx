@@ -8,7 +8,7 @@ import type { Asset } from '../types';
 import { determineAssetType, formatFileName } from '../utils';
 import { AssetSlides } from './AssetSlides';
 import { useSliderAssets } from './useSliderAssets';
-import type { PropTypes, ReportedThumbnails } from './types';
+import type { AssetWithEmote, PropTypes, ReportedThumbnails } from './types';
 
 import './Slider.css';
 
@@ -30,26 +30,32 @@ export function Slider({
   isNameAvailable,
   isImporting = false,
 }: PropTypes) {
-  const { assets: uploadedAssets, setAssets: setUploadedAssets } = useSliderAssets(assets);
+  const {
+    assets: uploadedAssets,
+    setAssets: setUploadedAssets,
+    isChecking,
+  } = useSliderAssets(assets);
   const [slide, setSlide] = useState(0);
-  const [reportedThumbnails, setReportedThumbnails] = useState<ReportedThumbnails>({});
+  // Previews are told apart by their file, not its name: two files of one import can share a name.
+  const [reportedThumbnails, setReportedThumbnails] = useState<ReportedThumbnails>(new Map());
   const [step, setStep] = useState<ImportStep>(ImportStep.UPLOAD);
-  const [startedPreviews, setStartedPreviews] = useState<ReadonlySet<string>>(new Set());
+  const [startedPreviews, setStartedPreviews] = useState<ReadonlySet<File>>(new Set());
+  const [awaitingEmotes, setAwaitingEmotes] = useState(false);
 
-  // Starts the next model previews as the running ones report back, the slide on screen first.
-  // A started preview stays started: pausing one would throw its work away.
+  // Starts the next model previews as the running ones report back: avatar animations first,
+  // since the import waits for theirs, then the slide on screen. A started preview stays started:
+  // pausing one would throw its work away.
   useEffect(() => {
     setStartedPreviews(started => {
-      const names = uploadedAssets.filter(isModel).map($ => $.blob.name);
-      const current = uploadedAssets[slide]?.blob.name;
-      const waiting = names
-        .filter(name => !started.has(name))
-        .sort((a, b) => Number(b === current) - Number(a === current));
-      let live = names.filter(name => started.has(name) && !(name in reportedThumbnails)).length;
+      const models = uploadedAssets.filter(isModel);
+      const current = uploadedAssets[slide];
+      const rank = (asset: AssetWithEmote) => (asset.isEmote ? 2 : 0) + (asset === current ? 1 : 0);
+      const waiting = models.filter($ => !started.has($.blob)).sort((a, b) => rank(b) - rank(a));
+      let live = models.filter($ => started.has($.blob) && !reportedThumbnails.has($.blob)).length;
       const next = new Set(started);
-      for (const name of waiting) {
+      for (const { blob } of waiting) {
         if (live >= MAX_LIVE_PREVIEWS) break;
-        next.add(name);
+        next.add(blob);
         live++;
       }
       return next.size === started.size ? started : next;
@@ -57,7 +63,7 @@ export function Slider({
   }, [uploadedAssets, slide, reportedThumbnails]);
 
   const isPreviewQueued = useCallback(
-    (asset: Asset) => !startedPreviews.has(asset.blob.name),
+    (asset: Asset) => !startedPreviews.has(asset.blob),
     [startedPreviews],
   );
 
@@ -77,14 +83,30 @@ export function Slider({
     return invalid;
   }, [uploadedAssets, isNameAvailable]);
 
-  const handleSubmit = useCallback(() => {
+  const submit = useCallback(() => {
     onSubmit(
       uploadedAssets.map($ => ({
         ...$,
-        thumbnail: reportedThumbnails[$.blob.name],
+        thumbnail: reportedThumbnails.get($.blob),
       })),
     );
   }, [uploadedAssets, reportedThumbnails, onSubmit]);
+
+  // The asset explorer draws a thumbnail for every model imported without one, except an avatar
+  // animation: its picture can only come from its preview here. So the import waits for those
+  // previews and for no other; each reports back, with a picture or without, within its deadline.
+  const emotesPending = uploadedAssets.some($ => $.isEmote && !reportedThumbnails.has($.blob));
+
+  const handleSubmit = useCallback(() => {
+    if (emotesPending) setAwaitingEmotes(true);
+    else submit();
+  }, [emotesPending, submit]);
+
+  useEffect(() => {
+    if (!awaitingEmotes || emotesPending) return;
+    setAwaitingEmotes(false);
+    submit();
+  }, [awaitingEmotes, emotesPending, submit]);
 
   const handleConfirmImport = useCallback(() => {
     if (invalidNames.size > 0) {
@@ -96,8 +118,8 @@ export function Slider({
 
   const handleScreenshot = useCallback(
     (file: Asset) => (thumbnail?: string) => {
-      const { name } = file.blob;
-      setReportedThumbnails(prev => (name in prev ? prev : { ...prev, [name]: thumbnail }));
+      const { blob } = file;
+      setReportedThumbnails(prev => (prev.has(blob) ? prev : new Map(prev).set(blob, thumbnail)));
     },
     [],
   );
@@ -134,73 +156,100 @@ export function Slider({
       : 'This asset already exists in your Assets folder';
 
   // The files are being checked for avatar animations, one model at a time. The dialog is already
-  // open, so it says so: with many models this takes a few seconds.
-  if (!uploadedAssets.length) return <Waiting text="Checking files…" />;
-  if (isImporting) return <Waiting text="Importing…" />;
+  // open, so it says so: with many models this takes a while, and Cancel ends the checks.
+  if (isChecking) {
+    return (
+      <Waiting
+        text="Checking files…"
+        onCancel={onCancel}
+      />
+    );
+  }
+
+  const isWaiting = isImporting || awaitingEmotes;
 
   return (
     <>
-      {step === ImportStep.UPLOAD && (
-        <>
-          <ModalTitleBar
-            title="Import Assets"
-            onClose={onCancel}
-          />
-          <div className="Slider ModalBody">
-            <AssetSlides
-              uploadedAssets={uploadedAssets}
-              currentSlide={slide}
-              onSlideChange={setSlide}
-              onScreenshot={handleScreenshot}
-              isPreviewQueued={isPreviewQueued}
-              onNameChange={handleNameChange}
-              isNameUnique={isNameUnique}
-            />
-            {/* The files were validated before this dialog opened, so the import waits for
-                nothing here: previews are optional, and a model imported before its preview
-                answered gets its thumbnail from the asset explorer, which draws one for every
-                model without. */}
-            <div className="ModalActions">
-              <Button
-                variant="secondary"
-                size="lg"
-                onClick={onCancel}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={handleConfirmImport}
-              >
-                {importText}
-              </Button>
-            </div>
-          </div>
-        </>
+      {isWaiting && (
+        <Waiting
+          text="Importing…"
+          onCancel={isImporting ? undefined : onCancel}
+        />
       )}
-      {step === ImportStep.CONFIRM && (
-        <>
-          <Error
-            assets={invalidAssets}
-            errorMessage="Replace assets?"
-            description={invalidAssetsErrorMessage}
-            primaryAction={{ name: 'Replace', onClick: handleSubmit }}
-            secondaryAction={{ name: 'Back', onClick: () => setStep(ImportStep.UPLOAD) }}
+      {/* The slides stay mounted, out of sight, while another view is shown: a preview that was
+          unmounted would start over when the slides come back (Back, a failed import), without
+          the ones that reported counting against `MAX_LIVE_PREVIEWS`. */}
+      <div
+        className="SliderView"
+        hidden={isWaiting || step !== ImportStep.UPLOAD}
+      >
+        <ModalTitleBar
+          title="Import Assets"
+          onClose={onCancel}
+        />
+        <div className="Slider ModalBody">
+          <AssetSlides
+            uploadedAssets={uploadedAssets}
+            currentSlide={slide}
+            onSlideChange={setSlide}
+            onScreenshot={handleScreenshot}
+            isPreviewQueued={isPreviewQueued}
+            onNameChange={handleNameChange}
+            isNameUnique={isNameUnique}
           />
-        </>
+          {/* The files were validated before this dialog opened, and the import waits for no
+              preview but an avatar animation's (`emotesPending`): a model imported before its
+              preview answered gets its thumbnail from the asset explorer. */}
+          <div className="ModalActions">
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={onCancel}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={handleConfirmImport}
+            >
+              {importText}
+            </Button>
+          </div>
+        </div>
+      </div>
+      {step === ImportStep.CONFIRM && !isWaiting && (
+        <Error
+          assets={invalidAssets}
+          errorMessage="Replace assets?"
+          description={invalidAssetsErrorMessage}
+          primaryAction={{ name: 'Replace', onClick: handleSubmit }}
+          secondaryAction={{ name: 'Back', onClick: () => setStep(ImportStep.UPLOAD) }}
+        />
       )}
     </>
   );
 }
 
-/** The dialog while it only waits: the loading state of the design, without a title bar. */
-function Waiting({ text }: { text: string }) {
+/**
+ * The dialog while it only waits: the loading state of the design, without a title bar. A wait
+ * that can still be called off offers Cancel.
+ */
+function Waiting({ text, onCancel }: { text: string; onCancel?: () => void }) {
   return (
     <div className="ModalBody ModalBody--message">
       <div className="ModalLoading">
         <Spinner size={34} />
         <p>{text}</p>
+        {onCancel && (
+          <Button
+            variant="secondary"
+            size="lg"
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+        )}
       </div>
     </div>
   );

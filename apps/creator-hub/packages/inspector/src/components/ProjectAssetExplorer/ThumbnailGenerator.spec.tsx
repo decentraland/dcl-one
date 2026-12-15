@@ -204,36 +204,131 @@ describe('ThumbnailGenerator', () => {
     });
   });
 
+  describe('when a model that was given up on is queued again', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      mocks.loadModelContainer.mockRejectedValue(new Error('corrupt glb'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('should try it three times again, the first at once', async () => {
+      const { rerender } = renderQueue(['assets/Models/broken.glb']);
+      for (const wait of [0, 3_000, 6_000]) await act(() => vi.advanceTimersByTimeAsync(wait));
+      expect(onProcessed).toHaveBeenCalledTimes(1);
+      rerender(
+        <ThumbnailGenerator
+          queue={[]}
+          onProcessed={onProcessed}
+        />,
+      );
+      mocks.loadModelContainer.mockClear();
+
+      rerender(
+        <ThumbnailGenerator
+          queue={['assets/Models/broken.glb']}
+          onProcessed={onProcessed}
+        />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1);
+
+      for (const wait of [3_000, 6_000]) await act(() => vi.advanceTimersByTimeAsync(wait));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(3);
+      expect(onProcessed).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('when the browser takes the WebGL context away', () => {
+    const loseContext = (container: HTMLElement) =>
+      act(() => {
+        container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'));
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     it('should start over on a new canvas and draw the model in hand again', async () => {
       mocks.loadModelContainer
         .mockImplementationOnce(() => new Promise(() => {}))
         .mockResolvedValue(fakeContainer());
       const { container } = renderQueue(['assets/Models/tree.glb']);
-      await waitFor(() => expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1));
+      await act(() => vi.advanceTimersByTimeAsync(0));
       const lost = container.querySelector('canvas')!;
 
-      act(() => {
-        lost.dispatchEvent(new Event('webglcontextlost'));
-      });
+      loseContext(container);
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
 
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', true));
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', true);
       expect(container.querySelector('canvas')).not.toBe(lost);
       expect(mocks.engine).toHaveBeenCalledTimes(2);
     });
 
-    it('should stop for the session once the context keeps going', async () => {
-      mocks.loadModelContainer.mockImplementation(() => new Promise(() => {}));
-      const { container } = renderQueue(['assets/Models/tree.glb']);
+    it('should give up on a model that loses the context on every try, and draw the others', async () => {
+      mocks.loadModelContainer.mockImplementation((_scene, _blob, _extension, resolver) =>
+        resolver === 'resolver for assets/Models/poison.glb'
+          ? new Promise(() => {})
+          : Promise.resolve(fakeContainer()),
+      );
+      const { container, rerender } = renderQueue(['assets/Models/poison.glb']);
 
-      for (let lost = 0; lost < 4; lost++) {
-        act(() => {
-          container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'));
-        });
+      for (let lost = 0; lost < 3; lost++) {
+        await act(() => vi.advanceTimersByTimeAsync(6_000));
+        loseContext(container);
+      }
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/poison.glb', false);
+
+      rerender(
+        <ThumbnailGenerator
+          queue={['assets/Models/tree.glb']}
+          onProcessed={onProcessed}
+        />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', true);
+    });
+
+    it('should stop for the session once the context keeps going with nothing drawn in between', async () => {
+      mocks.loadModelContainer.mockImplementation(() => new Promise(() => {}));
+      const queue = ['assets/Models/a.glb', 'assets/Models/b.glb'];
+      const { container } = renderQueue(queue);
+
+      for (let lost = 0; lost < 4; lost++) loseContext(container);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(console.error).toHaveBeenCalled();
+      expect(mocks.engine).toHaveBeenCalledTimes(4);
+    });
+
+    it('should count the losses again from none once a thumbnail was drawn', async () => {
+      mocks.loadModelContainer.mockResolvedValue(fakeContainer());
+      const { container, rerender } = renderQueue([]);
+      for (let model = 0; model < 5; model++) {
+        loseContext(container);
+        rerender(
+          <ThumbnailGenerator
+            queue={[`assets/Models/${model}.glb`]}
+            onProcessed={onProcessed}
+          />,
+        );
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        rerender(
+          <ThumbnailGenerator
+            queue={[]}
+            onProcessed={onProcessed}
+          />,
+        );
       }
 
-      await waitFor(() => expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', false));
-      expect(mocks.engine).toHaveBeenCalledTimes(4);
+      expect(onProcessed).toHaveBeenCalledTimes(5);
+      expect(onProcessed).not.toHaveBeenCalledWith(expect.anything(), false);
     });
   });
 

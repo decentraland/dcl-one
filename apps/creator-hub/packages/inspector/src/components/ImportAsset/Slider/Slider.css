@@ -5,6 +5,16 @@
   user-select: none;
 }
 
+/* The title bar and the body, laid out as if they were the dialog's own children. */
+
+.SliderView {
+  display: contents;
+}
+
+.SliderView[hidden] {
+  display: none;
+}
+
 .Slider .content {
   display: flex;
   flex-direction: column;

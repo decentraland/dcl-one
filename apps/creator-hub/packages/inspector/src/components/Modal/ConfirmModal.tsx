@@ -11,6 +11,8 @@ type Props = {
   children?: React.ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
+  /** Confirming deletes something for good: the confirm button is red. */
+  destructive?: boolean;
   onConfirm: () => void;
   /** Also runs when the modal is dismissed with Escape or a click outside it. */
   onCancel: () => void;
@@ -28,6 +30,7 @@ export function ConfirmModal({
   children,
   confirmLabel,
   cancelLabel = 'Cancel',
+  destructive = false,
   onConfirm,
   onCancel,
   className,
@@ -53,6 +56,7 @@ export function ConfirmModal({
           </Button>
           <Button
             variant="primary"
+            tone={destructive ? 'danger' : undefined}
             size="lg"
             onClick={onConfirm}
           >

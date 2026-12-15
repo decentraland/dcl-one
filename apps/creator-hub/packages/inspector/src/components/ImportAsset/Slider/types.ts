@@ -11,4 +11,5 @@ export type PropTypes = {
 
 export type AssetWithEmote = Asset & { isEmote?: boolean };
 
-export type ReportedThumbnails = Record<string, string | undefined>;
+/** The picture each preview reported, or `undefined` for one that ended without. */
+export type ReportedThumbnails = ReadonlyMap<File, string | undefined>;

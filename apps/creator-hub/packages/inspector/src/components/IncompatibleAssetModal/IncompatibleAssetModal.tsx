@@ -55,7 +55,7 @@ const IncompatibleAssetModal: React.FC<Props> = ({
     <Modal
       isOpen
       onRequestClose={updating ? undefined : onClose}
-      className="IncompatibleAssetModal Modal--glow"
+      className="Modal--glow"
     >
       <ModalTitleBar
         title={sdkUpdate === 'updated' ? 'SDK Updated' : 'Dependency Update Required'}
