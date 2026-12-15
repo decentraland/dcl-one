@@ -171,14 +171,28 @@ describe("the notifications panel and the keyboard on a 390px phone", () => {
 });
 
 describe("the notifications panel when the window crosses 1024px while it is open", () => {
-  it("becomes a modal on the narrow side and a panel again on the wide side, staying open", async () => {
-    await openFromBell(1440);
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 1, mobile: false });
-    await page.until(`document.querySelector(${JSON.stringify(PANEL)})?.matches(":modal")`);
-    expect(await isOpen()).toBe(true);
-    expect(await focus()).toBe("panel");
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 780, deviceScaleFactor: 1, mobile: false });
-    await page.until(`document.querySelector(${JSON.stringify(PANEL)}) && !document.querySelector(${JSON.stringify(PANEL)}).matches(":modal")`);
-    expect(await isOpen()).toBe(true);
-  }, 60_000);
+  const resize = (width: number) =>
+    page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
+
+  it.each(["the bell", "the panel"])(
+    "becomes a modal on the narrow side and a panel again on the wide side, with the focus from %s back on the bell",
+    async (start) => {
+      await openFromBell(1440);
+      if (start === "the panel") {
+        await key("Tab");
+        expect(await focus()).toBe("panel");
+      }
+      await resize(390);
+      await page.until(`document.querySelector(${JSON.stringify(PANEL)})?.matches(":modal")`);
+      expect(await focus()).toBe("panel");
+      await resize(1440);
+      await page.until(`document.querySelector(${JSON.stringify(PANEL)}) && !document.querySelector(${JSON.stringify(PANEL)}).matches(":modal")`);
+      expect(await isOpen()).toBe(true);
+      expect(await focus()).toBe("bell");
+      await key("Escape");
+      expect(await isOpen()).toBe(false);
+      expect(await focus()).toBe("bell");
+    },
+    60_000,
+  );
 });

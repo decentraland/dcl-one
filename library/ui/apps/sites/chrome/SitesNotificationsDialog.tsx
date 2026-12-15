@@ -72,11 +72,18 @@ export default function SitesNotificationsDialog({
       const place = () => {
         const phone = media?.matches ?? false
         if (dialog.open && modalRef.current === phone) return
+        const reopening = dialog.open
         if (dialog.open) dialog.close()
         modalRef.current = phone
         // The nonmodal panel opens without taking the focus from the bell, as `show()` would.
         if (phone && typeof dialog.showModal === 'function') dialog.showModal()
-        else dialog.setAttribute('open', '')
+        else {
+          dialog.setAttribute('open', '')
+          // Back from the phone layout, the focus can fall to the page: the bell takes it, so Escape still closes.
+          const focused = document.activeElement
+          if (reopening && (!focused || focused === document.body) && opener?.isConnected)
+            opener.focus()
+        }
       }
       place()
       const onPointerDown = (event: PointerEvent) => {
