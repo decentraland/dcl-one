@@ -359,7 +359,9 @@ async fn reserve_snapshot(
         }
     }
     let batch = rows[0].batch.unwrap_or_else(Uuid::new_v4);
+    let attempt = Uuid::new_v4().to_string();
     for row in &mut rows {
+        row.data["dispatchAttempt"] = serde_json::json!(attempt);
         if row.sale() {
             freeze_payment(&mut tx, row, s.live).await?;
         }
@@ -400,6 +402,54 @@ async fn reserve_snapshot(
         .collect())
 }
 
+// A 429 or proven rejection can reach storage after the grace sweep.
+// Serialize with both the active and returned webhook claims. Only the
+// sender that holds the exact attempt can disprove a swept outcome.
+async fn reconcile_refusal(
+    conn: &mut sqlx::PgConnection,
+    s: &Settings,
+    batch: Uuid,
+    attempt: &str,
+    now: i64,
+    reason: &str,
+) -> Result<()> {
+    let owner: i64 = sqlx::query_scalar(
+        "SELECT position FROM credits.shop_activity_progress
+        WHERE live AND source='epoch' FOR UPDATE",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let (closed,reopened):(i64,i64)=sqlx::query_as(
+        "WITH declined AS (
+            UPDATE credits.shop_activity SET state='rejected',
+                data=(data-'terminalReason')||jsonb_build_object('rejection',$5::text)
+            WHERE live AND batch=$1 AND epoch=$2 AND data->>'dispatchAttempt'=$3
+                AND state='uncertain' AND data->>'terminalReason'=$4
+            RETURNING data,kind
+        ), restored AS (
+            UPDATE credits.alerts a SET status='pending',attempts=0,finished_at=NULL,
+                 next_attempt_at=to_timestamp($6::bigint) AT TIME ZONE 'UTC',last_error=NULL
+            FROM declined d CROSS JOIN LATERAL
+                jsonb_array_elements_text(d.data->'settlementSalts') AS debit(salt)
+            WHERE d.kind='sale' AND a.kind='purchase_settled' AND a.status='skipped'
+              AND a.dedupe_key=debit.salt AND a.payload->>'salt'=debit.salt
+              AND a.payload->>'txHash'=d.data->>'hash'
+              AND a.payload->>'chainId'=CASE d.data->>'network' WHEN 'matic' THEN '137' WHEN 'ethereum' THEN '1' END
+            RETURNING a.id
+        ) SELECT (SELECT count(*) FROM declined),(SELECT count(*) FROM restored)")
+        .bind(batch).bind(s.activation).bind(attempt).bind(NO_ACK).bind(reason).bind(now)
+        .fetch_one(&mut *conn).await?;
+    ensure!(
+        owner == s.activation || closed > 0,
+        "Shop activation changed"
+    );
+    if closed > 0 {
+        tracing::warn!(%batch,closed,reopened,reason,"Reconciled a proven refusal after Shop reservation recovery");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(super) async fn finish(
     pool: &PgPool,
     s: &Settings,
@@ -407,10 +457,33 @@ pub(super) async fn finish(
     now: i64,
     outcome: Outcome,
 ) -> Result<()> {
+    let attempt: String = sqlx::query_scalar(
+        "SELECT data->>'dispatchAttempt' FROM credits.shop_activity WHERE batch=$1 LIMIT 1",
+    )
+    .bind(batch)
+    .fetch_one(pool)
+    .await?;
+    finish_attempt(pool, s, batch, &attempt, now, outcome).await
+}
+
+pub(super) async fn finish_attempt(
+    pool: &PgPool,
+    s: &Settings,
+    batch: Uuid,
+    attempt: &str,
+    now: i64,
+    outcome: Outcome,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
-    if let Err(error) = super::ledger::fence(&mut tx, s).await {
-        // A handback can close an abandoned reservation as uncertain
-        // while a confirmed acknowledgement is still on its way.
+    let refusal = match &outcome {
+        Outcome::Refused(_) => Some("rate_limited"),
+        Outcome::Rejected(reason, _) => Some(*reason),
+        _ => None,
+    };
+    if let Some(reason) = refusal.filter(|_| s.live) {
+        reconcile_refusal(&mut tx, s, batch, attempt, now, reason).await?;
+    } else if let Err(error) = super::ledger::fence(&mut tx, s).await {
+        // A confirmed acknowledgement can outlive a handback.
         if !matches!(outcome, Outcome::Sent(_)) || error.is::<sqlx::Error>() {
             return Err(error);
         }
@@ -451,13 +524,15 @@ pub(super) async fn finish(
                 "UPDATE credits.shop_activity SET
                     state=CASE WHEN kind<>ALL($2) THEN 'rejected'
                           WHEN occurred<=$3 THEN 'expired' ELSE 'pending' END,
-                    due=greatest($4,$5+least(1800,coalesce((data->>'retryDelay')::int,60))),
-                    data=data||jsonb_build_object('rejection',$6::text,'retryDelay',
-                        least(1800,coalesce((data->>'retryDelay')::int,60)*2))
+                    due=CASE WHEN $6='dispatch_deadline' THEN $5
+                        ELSE greatest($4,$5+least(1800,coalesce((data->>'retryDelay')::int,60))) END,
+                    data=data||jsonb_build_object('rejection',$6::text)
+                        || CASE WHEN $6='dispatch_deadline' THEN '{}'::jsonb ELSE
+                        jsonb_build_object('retryDelay',least(1800,coalesce((data->>'retryDelay')::int,60)*2)) END
                         || CASE WHEN occurred<=$3 AND kind=ANY($2) THEN jsonb_build_object('terminalReason',$7::text) ELSE '{}'::jsonb END
-                 WHERE batch=$1 AND state='reserved' RETURNING kind,state")
+                 WHERE batch=$1 AND state='reserved' AND data->>'dispatchAttempt'=$8 RETURNING kind,state")
                 .bind(batch).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW)
-                .bind(now.saturating_add(delay)).bind(now).bind(reason).bind(DEADLINE_REASON)
+                .bind(now.saturating_add(delay)).bind(now).bind(reason).bind(DEADLINE_REASON).bind(attempt)
                 .fetch_all(&mut *tx).await?;
             tx.commit().await?;
             for (kind, state) in result {
@@ -479,12 +554,12 @@ pub(super) async fn finish(
             data=CASE WHEN $2='sent' THEN data-'terminalReason'
                 WHEN $2='pending' AND kind=ANY($5) AND occurred<=$6 THEN data||jsonb_build_object('terminalReason',$7::text)
                 ELSE data END,
-            slack_ts=$3 WHERE batch=$1 AND live=$4 AND (state='reserved' OR (state='uncertain' AND $2='sent')) RETURNING kind",
+            slack_ts=$3 WHERE batch=$1 AND live=$4 AND data->>'dispatchAttempt'=$8 AND (state='reserved' OR (state='uncertain' AND $2='sent')) RETURNING kind",
     )
     .bind(batch)
     .bind(state)
     .bind(ts)
-    .bind(s.live).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW).bind(DEADLINE_REASON)
+    .bind(s.live).bind(&FINANCIAL[..]).bind(now-FINANCIAL_WINDOW).bind(DEADLINE_REASON).bind(attempt)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -551,11 +626,24 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
     }
     let now = Utc::now().timestamp();
     let rows = reserve_for(pool, s, now, Some(&verified), financial_only).await?;
+    deliver_reserved(pool, s, http, &rows, now).await
+}
+
+pub(super) async fn deliver_reserved(
+    pool: &PgPool,
+    s: &Settings,
+    http: &Outbound,
+    rows: &[Event],
+    reserved_at: i64,
+) -> Result<usize> {
     let Some(head) = rows.first() else {
         return Ok(0);
     };
-    let body = cards::render(s, &rows);
-    for row in &rows {
+    let batch = head.batch.expect("reserved batch");
+    let attempt = head.field("dispatchAttempt");
+    let body = cards::render(s, rows);
+    let now = Utc::now().timestamp();
+    for row in rows {
         tracing::info!(
             live = s.live,
             kind = row.kind,
@@ -570,8 +658,21 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
         let endpoint = "https://slack.com/api/chat.postMessage";
         #[cfg(test)]
         let endpoint = s.test_endpoint.as_deref().unwrap_or(endpoint);
-        if Utc::now().timestamp() >= now + RESERVATION_GRACE - 15 {
-            // A delayed commit must never start a POST near reconciliation.
+        // A commit can itself take longer than the remaining window.
+        // No transport has started. Settle this exact attempt explicitly.
+        let start = Utc::now().timestamp();
+        if start >= reserved_at + RESERVATION_GRACE - 15
+            || rows.iter().any(|e| e.occurred <= start - e.lifetime())
+        {
+            finish_attempt(
+                pool,
+                s,
+                batch,
+                attempt,
+                start,
+                Outcome::Rejected("dispatch_deadline", 0),
+            )
+            .await?;
             return Ok(0);
         }
         // Include DNS and reading the response in the outer deadline.
@@ -584,14 +685,7 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
     } else {
         Outcome::Shadow
     };
-    finish(
-        pool,
-        s,
-        head.batch.expect("reserved batch"),
-        Utc::now().timestamp(),
-        outcome,
-    )
-    .await?;
+    finish_attempt(pool, s, batch, attempt, Utc::now().timestamp(), outcome).await?;
     Ok(1)
 }
 

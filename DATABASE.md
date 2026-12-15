@@ -6453,8 +6453,19 @@ without a recorded result, a sale, collection or public recap moves to
 `uncertain`. The ten-second POST limit includes address resolution and
 reading the response. The batch, identities and covered salts stay frozen.
 The reason is stored with the row. A late confirmed acknowledgement can
-mark the batch sent, even after handback. No other outcome reopens it.
+mark the batch sent, even after handback. A different attempt cannot
+change its result. A proven refusal for the exact attempt can correct
+a swept sale to rejected. Under the exclusive epoch row lock the writer
+requeues only skipped settlements matching its network, transaction
+and frozen salt. Each goes through ownership checks again. Neither elapsed
+time nor a missing reply suffices to release a payment.
 Inspect the batch ID, kind and logical destination in the warning log.
+
+The sender checks the original deadline again immediately before posting.
+If the reservation commit took too long to start safely, the sender
+records a pre-transmission refusal. An eligible financial notice keeps
+its batch and original deadline. An overdue one expires with its reason.
+Each new attempt receives a fresh identifier within that batch.
 
 The sale enrichment pass checks up to 50 candidates in one transaction
 with a 100 ms lock timeout, a one-second statement timeout and a three-second
