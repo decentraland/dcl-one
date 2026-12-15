@@ -976,14 +976,6 @@ impl ContentFileVariantSession {
         self.lock().served.contains_key(path)
     }
 
-    /// The url of the variant the asset at `path` was last read from.
-    fn served_url(&self, path: &Path) -> Option<String> {
-        self.lock()
-            .served
-            .get(path)
-            .map(|served| served.url.clone())
-    }
-
     /// Whether the model at `path`, which failed to load, will still come back from its
     /// original: it was read from a `glb` variant, whose failure reloads it, or that reload is
     /// under way. A reload stops counting after [`MODEL_RELOAD_WAIT`].
@@ -1091,52 +1083,6 @@ impl IpfsIo {
         let url = base_url.url_of(&variant, payload_kind);
         Ok((variant, payload_kind, url))
     }
-
-    /// The url of the variant the content file at `ipfs_path`, named by `content_hash`, maps to
-    /// now: `Some(None)` when there is none, `None` while the base is pending, or its entity's
-    /// manifest is and its wait has time left.
-    fn planned_variant_url(
-        &self,
-        ipfs_path: &IpfsPath,
-        content_hash: ContentHashView<'_>,
-    ) -> Option<Option<String>> {
-        let config = &self.content_file_variants_config;
-        let (Some(scene), Some(content_path)) =
-            (ipfs_path.scene_hash(), ContentFilePathView::of(ipfs_path))
-        else {
-            return Some(None);
-        };
-        if config.is_off() || !could_have_variant(content_path) {
-            return Some(None);
-        }
-        let Some(manifest) = self.content_file_variant_manifests.get(scene) else {
-            return Some(None);
-        };
-        let state = manifest.borrow().clone();
-        match state {
-            ManifestState::Pending => match config.route().base {
-                Base::Pending(_) => None,
-                Base::On(_, settled_at)
-                    if !self
-                        .content_file_variant_manifests
-                        .wait_left(scene, settled_at)
-                        .is_zero() =>
-                {
-                    None
-                }
-                Base::On(..) | Base::Off => Some(None),
-            },
-            ManifestState::Loaded(manifest) => {
-                let base_url = config.base_url()?;
-                Some(
-                    self.fetchable_variant(base_url.view(), &manifest, content_hash, content_path)
-                        .ok()
-                        .map(|(_, _, url)| url),
-                )
-            }
-            _ => Some(None),
-        }
-    }
 }
 
 /// What the loader reads for a variant (a BC texture's KTX2, a `glb` model or a `glb-br`
@@ -1183,51 +1129,6 @@ impl IpfsIo {
     /// reprocessed as if it were the original).
     pub fn served_bevy_variant(&self, path: &Path) -> bool {
         self.content_file_variant_session.is_served(path)
-    }
-
-    /// The url the bytes of the content file at asset `path` are read from, when every read of
-    /// that url gives the same bytes: the variant that answered it, else the original's url when
-    /// a content hash names the file, the session is not a preview and the server is not loopback
-    /// (a preview server's files change). Two loads with the same url hold the same file.
-    ///
-    /// Blocking: reads the context.
-    pub fn immutable_source_url(&self, path: &Path) -> Option<String> {
-        if let Some(url) = self.content_file_variant_session.served_url(path) {
-            return Some(url);
-        }
-        let ipfs_path = IpfsPath::new_from_path(path).ok()??;
-        self.immutable_original_url(&ipfs_path).map(|(_, url)| url)
-    }
-
-    /// [`Self::immutable_source_url`] of a read of the content file at asset `path` that has not
-    /// happened yet: the variant its entity's manifest picks now, else the original's url. None
-    /// while that manifest is pending.
-    ///
-    /// Blocking: reads the context.
-    pub(crate) fn planned_source_url(&self, path: &Path) -> Option<String> {
-        if let Some(url) = self.content_file_variant_session.served_url(path) {
-            return Some(url);
-        }
-        let ipfs_path = IpfsPath::new_from_path(path).ok()??;
-        let (original, url) = self.immutable_original_url(&ipfs_path)?;
-        Some(
-            self.planned_variant_url(
-                &ipfs_path,
-                ContentHashView::try_from(original.as_str()).ok()?,
-            )?
-            .unwrap_or(url),
-        )
-    }
-
-    /// The content hash of the file at `ipfs_path` and its original's url, when a content hash
-    /// names it, the session is not a preview and the server is not loopback.
-    fn immutable_original_url(&self, ipfs_path: &IpfsPath) -> Option<(String, String)> {
-        let context = self.context.blocking_read();
-        let hash = ipfs_path
-            .hash(&context)
-            .filter(|hash| ContentHashView::try_from(hash.as_str()).is_ok())?;
-        let url = ipfs_path.to_url(&context).ok()?;
-        (!self.is_preview && !common::util::is_loopback_url(&url)).then_some((hash, url))
     }
 
     /// Whether the model at `path`, which failed to load, is about to load again from its
