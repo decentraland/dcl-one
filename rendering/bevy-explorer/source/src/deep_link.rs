@@ -188,17 +188,17 @@ mod place {
         let Some(Ok(command)) = input.take() else {
             return;
         };
-        let destination =
-            match destination(&command.url, common::base_domain::get(), &preview).and_then(|destination| {
+        let destination = match destination(&command.url, common::base_domain::get(), &preview)
+            .and_then(|destination| {
                 refuse_unasked_realm(&destination, common::trusted_realm::is_trusted_for_session)
                     .map(|()| destination)
             }) {
-                Ok(destination) => destination,
-                Err(e) => {
-                    input.reply_failed(e);
-                    return;
-                }
-            };
+            Ok(destination) => destination,
+            Err(e) => {
+                input.reply_failed(e);
+                return;
+            }
+        };
         // the teleport scenes use, sent by the engine itself: with a realm it is a realm change (a
         // full reconnect) landing on the parcel, or on the realm's own spawn without one
         let (response, rx) = RpcResultSender::channel();
@@ -380,7 +380,13 @@ mod place {
         #[test]
         fn a_realm_the_launch_would_ask_about_is_refused() {
             let trusted = |realm: &str| realm != "https://realm.example";
-            let link = |query: &str| destination(&format!("decentraland://open?{query}"), ORG);
+            let link = |query: &str| {
+                destination(
+                    &format!("decentraland://open?{query}"),
+                    ORG,
+                    &SelfPreview::default(),
+                )
+            };
             let refused =
                 refuse_unasked_realm(&link("realm=https%3A%2F%2Frealm.example").unwrap(), trusted)
                     .unwrap_err();
