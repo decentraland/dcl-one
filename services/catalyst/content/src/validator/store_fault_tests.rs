@@ -402,6 +402,39 @@ async fn a_face_thumbnail_in_hand_is_checked_rather_than_blocked_by_a_store_faul
 }
 
 #[tokio::test]
+async fn deployment_sizes_count_each_uploaded_and_stored_hash_once() {
+    let root = std::env::temp_dir().join(format!("deployment-sizes-{}", uuid::Uuid::new_v4()));
+    let storage = crate::storage::Storage::from_config(&root).await.unwrap();
+    storage
+        .store(CONTENT_HASH, bytes::Bytes::from_static(b"abc"))
+        .await
+        .unwrap();
+    let external = StubExternalCalls::default();
+    let v = validator(&external);
+    let d = deployment(
+        EntityType::Scene,
+        vec![
+            mapping("a", CONTENT_HASH),
+            mapping("b", CONTENT_HASH),
+            mapping("c", ENTITY_HASH),
+            mapping("d", ENTITY_HASH),
+        ],
+        HashMap::from([(ENTITY_HASH.to_owned(), vec![1, 2])]),
+        None,
+    );
+    assert_eq!(
+        v.calculate_deployment_size(&d.view(), Some(&storage))
+            .await
+            .unwrap(),
+        5
+    );
+    storage.denylist().add(CONTENT_HASH);
+    let refused = v.validate_size(&d.view(), Some(&storage)).await;
+    assert!(refused.errors().unwrap()[0].contains(CONTENT_HASH));
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_unreadable_store_never_reports_a_referenced_size_as_unfetchable() {
     let external = StubExternalCalls {
         fault_size: true,
@@ -415,7 +448,7 @@ async fn an_unreadable_store_never_reports_a_referenced_size_as_unfetchable() {
         None,
     );
 
-    let result = v.validate_size(&d.view()).await;
+    let result = v.validate_size(&d.view(), None).await;
 
     assert!(result.is_unavailable(), "{result}");
     assert!(
@@ -438,7 +471,7 @@ async fn a_size_the_store_provably_lacks_is_still_the_depositors_rejection() {
         None,
     );
 
-    let result = v.validate_size(&d.view()).await;
+    let result = v.validate_size(&d.view(), None).await;
 
     assert!(!result.is_unavailable(), "a plain miss is not a node fault");
     assert!(result.errors().unwrap()[0].contains("Couldn't fetch content file with hash"));

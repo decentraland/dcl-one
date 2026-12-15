@@ -1,57 +1,85 @@
+/* Figma scene-card and template-card: the thumbnail fills the card above a 110px text block. */
 .ProjectCard {
   position: relative;
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   width: 256px;
   height: 240px;
-  border-radius: 10px;
-  cursor: pointer;
-  color: var(--text);
+  border-radius: 16px;
+  overflow: hidden;
+  background-color: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
   text-decoration: none;
-  border: 2px solid transparent;
-  box-sizing: border-box;
-  background-color: var(--secondary);
-  color: var(--text);
-  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+/* Figma's inside stroke: drawn over the content so the thumbnail keeps its full size. */
+.ProjectCard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 1px solid var(--palette-whiteTransparent-subtle);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.ProjectCard:hover,
+.ProjectCard:focus-within,
+.ProjectCard:has([aria-expanded="true"]) {
+  background-color: var(--palette-whiteTransparent-soft);
+}
+
+.ProjectCard:hover::after,
+.ProjectCard:focus-within::after,
+.ProjectCard:has([aria-expanded="true"])::after {
+  border-color: transparent;
 }
 
 .ProjectCard .Overlay {
-  background-color: var(--black);
-  opacity: 0.6;
   position: absolute;
+  inset: 0;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: inherit;
+  background-color: var(--black);
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
-.ProjectCard:hover {
-  border: 2px solid var(--white);
+.ProjectCard .thumbnail {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.ProjectCard .image,
+.ProjectCard .video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ProjectCard .image {
+  background: no-repeat center / cover;
 }
 
 .ProjectCard .video {
   object-fit: cover;
 }
 
-.ProjectCard .thumbnail {
-  background: no-repeat center / cover;
-}
-
-.ProjectCard .video,
-.ProjectCard .thumbnail {
-  width: 100%;
-  height: 240px;
-  border-top-left-radius: 10px;
-  border-top-right-radius: 10px;
-}
-
 .ProjectCard .badge {
   position: absolute;
-  display: flex;
-  bottom: 85px;
   right: 10px;
+  bottom: 10px;
+  display: flex;
   padding: 10px 12px;
   border-radius: 50px;
   background-color: var(--success);
@@ -62,58 +90,79 @@
 .ProjectCard .info {
   display: flex;
   flex-direction: column;
-  padding: 10px;
-  flex: 1;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 110px;
+  padding: 20px;
 }
 
 .ProjectCard .title {
   display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  width: 100%;
-  line-height: 24px;
-  color: var(--text);
-  text-decoration: none;
-  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
 }
 
 .ProjectCard .title h6 {
+  flex: 1;
+  min-width: 0;
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
   overflow: hidden;
+  color: var(--palette-neutral-softWhite);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.25;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.ProjectCard .title button {
-  margin-top: -7px;
+/* The menu or code button shows while the card is hovered, focused or its menu is open. */
+.ProjectCard .action {
+  flex-shrink: 0;
+  opacity: 0;
+}
+
+.ProjectCard:hover .action,
+.ProjectCard:focus-within .action,
+.ProjectCard .action:has([aria-expanded="true"]) {
+  opacity: 1;
+}
+
+.ProjectCard .action button {
+  width: 40px;
+  height: 40px;
+  padding: 7px;
+  border-radius: 12px;
+  color: var(--palette-neutral-softWhite);
+  font-size: 26px;
+}
+
+.ProjectCard .action button:hover {
+  background-color: var(--palette-whiteTransparent-subtle);
 }
 
 .ProjectCard .description {
-  font-size: 14px;
   margin: 0;
-
-  /* weird but it works & it's supported... https: //developer.mozilla.org/en-US/docs/Web/CSS/-webkit-line-clamp */
-  display: -webkit-box;
   overflow: hidden;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  -webkit-box-orient: vertical;
+  color: var(--dcl-silver);
+  font-size: 0.875rem;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .ProjectCard .content {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  font-size: 14px;
-  font-weight: 400;
-  letter-spacing: 0px;
-  text-align: left;
-  user-select: none;
   gap: 4px;
-  color: #a09ba8;
-  margin-top: auto;
+  padding: 8px 0;
+  color: var(--dcl-silver);
+  font-size: 0.875rem;
+  line-height: 20px;
+  user-select: none;
 }
 
 .ProjectCard .content .icon {
@@ -122,4 +171,5 @@
   background-image: url(./icon.svg);
   background-position: center;
   background-repeat: no-repeat;
+  background-size: 12px;
 }
