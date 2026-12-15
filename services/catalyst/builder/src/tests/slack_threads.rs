@@ -313,3 +313,98 @@ async fn a_collection_the_automated_review_passed_waits_for_a_curator() {
         ["review-pls", "large_green_circle"]
     );
 }
+
+async fn rows(pool: &PgPool, collection: Uuid) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE ts IS NOT NULL), count(*) FILTER (WHERE ts IS NULL) \
+         FROM builder.collection_slack_threads WHERE collection_id = $1",
+    )
+    .bind(collection)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn roots(calls: &[Value]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|call| call["thread_ts"].is_null())
+        .collect()
+}
+
+#[tokio::test]
+async fn two_replicas_starting_one_review_open_one_thread() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Raced", 1).await;
+    node.state.notices.settled().await;
+    let before = node.slack.calls("chat.postMessage").len();
+    *node.slack.post_delay.lock().unwrap() = std::time::Duration::from_millis(300);
+    let replica = || node.state.notices.bot(&node.state.guarded).unwrap();
+    let (a, b) = (replica(), replica());
+    let (first, second) = tokio::join!(
+        a.notice(id, "first start", true),
+        b.notice(id, "second start", true)
+    );
+    first.unwrap();
+    second.unwrap();
+
+    let posts = node.slack.calls("chat.postMessage")[before..].to_vec();
+    let started = roots(&posts);
+    assert_eq!(started.len(), 1, "one root: {posts:?}");
+    let threads = threads(&node.pool, id).await;
+    assert_eq!(threads.len(), 2, "the publication's and the race's");
+    let ts = &threads[1].1;
+    let replies: Vec<_> = posts
+        .iter()
+        .filter(|post| post["thread_ts"] == json!(ts))
+        .collect();
+    assert_eq!(replies.len(), 1, "the other start replies in it: {posts:?}");
+    assert_ne!(started[0]["text"], replies[0]["text"]);
+    assert_eq!(rows(&node.pool, id).await, (2, 0), "no claim is left");
+}
+
+#[tokio::test]
+async fn a_stale_claim_is_taken_over() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Stale", 1).await;
+    node.state.notices.settled().await;
+    sqlx::query(
+        "INSERT INTO builder.collection_slack_threads (id, collection_id, claimed_at) \
+         VALUES ($1, $2, timezone('UTC', clock_timestamp()) - interval '2 minutes')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(id)
+    .execute(&node.pool)
+    .await
+    .unwrap();
+    let before = node.slack.calls("chat.postMessage").len();
+    let bot = node.state.notices.bot(&node.state.guarded).unwrap();
+    bot.notice(id, "after a crash", true).await.unwrap();
+    let posts = node.slack.calls("chat.postMessage")[before..].to_vec();
+    assert_eq!(roots(&posts).len(), 1, "{posts:?}");
+    assert_eq!(rows(&node.pool, id).await, (2, 0));
+}
+
+#[tokio::test]
+async fn a_refused_root_releases_its_claim() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Refused", 1).await;
+    node.state.notices.settled().await;
+    *node.slack.refuse_roots.lock().unwrap() = Some("channel_not_found");
+    let bot = node.state.notices.bot(&node.state.guarded).unwrap();
+    bot.notice(id, "refused", true).await.unwrap();
+    assert_eq!(rows(&node.pool, id).await, (1, 0));
+
+    bot.notice(id, "accepted", true).await.unwrap();
+    assert_eq!(
+        rows(&node.pool, id).await,
+        (2, 0),
+        "the next start claims again"
+    );
+}

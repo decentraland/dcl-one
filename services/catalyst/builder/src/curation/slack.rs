@@ -425,7 +425,7 @@ impl Notices {
         );
     }
 
-    fn bot(&self, client: &dcl_http::Outbound) -> Option<Bot> {
+    pub(crate) fn bot(&self, client: &dcl_http::Outbound) -> Option<Bot> {
         Some(Bot {
             client: client.clone(),
             slack: self.slack.clone()?,

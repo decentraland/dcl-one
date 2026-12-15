@@ -2,8 +2,8 @@
 //! (`builder.collection_slack_threads`) and the reactions on its first
 //! message.
 //!
-//! A collection's current thread is its newest row. A publication (each
-//! third-party batch included) and changes submitted on an approved
+//! A collection's current thread is its newest recorded row. A publication
+//! (each third-party batch included) and changes submitted on an approved
 //! collection post their notice as the root of a new thread; every other
 //! notice replies in the current one, which starts with a short root when
 //! there is none, when its root is gone or when it is in another channel
@@ -12,12 +12,20 @@
 //! against the ones the bot set before, which the row keeps. The root shows
 //! `review-pls` exactly while the committee's queue lists the collection to
 //! review, so the two never disagree.
+//!
+//! Every root is posted under a claim, a row with no `ts` that a partial
+//! unique index keeps to one per collection, so replicas never open two
+//! threads at once: the winner posts and records the root on its row, and
+//! the others wait, holding no connection, for that thread and post in it.
+//! A claim older than [`CLAIM_HOLDS`] is taken over.
 
-use chrono::NaiveDateTime;
+use std::time::Duration;
+
+use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::slack::{Body, Bot, missing_message};
+use super::slack::{Body, Bot, Posted, missing_message};
 use crate::review::VALIDATOR;
 
 /// A review thread's row.
@@ -27,6 +35,32 @@ pub(crate) struct Thread {
     pub ts: String,
     reactions: Vec<String>,
 }
+
+/// How long a claim keeps other notices from posting a root: longer than
+/// the one Slack call it covers ([`super::slack::TIMEOUT`]) with room for
+/// the database around it.
+pub(crate) const CLAIM_HOLDS: TimeDelta = TimeDelta::seconds(60);
+const CLAIM_POLL: Duration = Duration::from_millis(100);
+
+/// What opens a thread.
+enum Root<'a> {
+    /// A notice that starts a review, posted as the root.
+    Notice(&'a str),
+    /// A short root for a notice that found no thread.
+    Short,
+    /// A message Slack already put outside its thread.
+    Posted(Posted),
+}
+
+/// The thread a start ended in, and whether its root is the caller's.
+struct Opened {
+    thread: Thread,
+    ours: bool,
+}
+
+/// A row as a waiting start reads it: its channel and `ts` once recorded,
+/// its reactions and whether its claim is older than [`CLAIM_HOLDS`].
+type ClaimRow = (Option<String>, Option<String>, Vec<String>, bool);
 
 /// What a thread's root says of its collection.
 pub(crate) struct Collection {
@@ -186,7 +220,12 @@ impl Bot {
             return Ok(());
         };
         let thread = if new_review {
-            self.start(&collection, text).await?
+            match self.open(&collection, Root::Notice(text)).await? {
+                Some(Opened { thread, ours: true }) => Some(thread),
+                // Another start of this collection won: the notice joins its thread.
+                Some(_) => self.reply(&collection, text).await?,
+                None => None,
+            }
         } else {
             self.reply(&collection, text).await?
         };
@@ -295,7 +334,7 @@ impl Bot {
     async fn latest(&self, collection: Uuid) -> sqlx::Result<Option<Thread>> {
         let row: Option<(Uuid, String, String, Vec<String>)> = sqlx::query_as(
             "SELECT id, channel_id, ts, reactions FROM builder.collection_slack_threads \
-             WHERE collection_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1",
+             WHERE collection_id = $1 AND ts IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
         )
         .bind(collection)
         .fetch_optional(&self.pool)
@@ -322,24 +361,139 @@ impl Bot {
             .filter(|thread| channel.as_ref().is_none_or(|c| *c == thread.channel_id)))
     }
 
-    async fn record(&self, collection: Uuid, channel: &str, ts: &str) -> sqlx::Result<Thread> {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO builder.collection_slack_threads (id, collection_id, channel_id, ts) \
-             VALUES ($1, $2, $3, $4)",
+    /// Opens the collection's next thread under a claim; `None` when Slack
+    /// refused the root, the collection is gone or no thread appeared in
+    /// time.
+    async fn open(&self, collection: &Collection, root: Root<'_>) -> sqlx::Result<Option<Opened>> {
+        let deadline =
+            tokio::time::Instant::now() + CLAIM_HOLDS.to_std().expect("positive hold") * 2;
+        loop {
+            sqlx::query(
+                "DELETE FROM builder.collection_slack_threads \
+                 WHERE collection_id = $1 AND ts IS NULL \
+                   AND claimed_at < timezone('UTC', clock_timestamp()) - $2::interval",
+            )
+            .bind(collection.id)
+            .bind(CLAIM_HOLDS)
+            .execute(&self.pool)
+            .await?;
+            let mine = Uuid::new_v4();
+            // The no-op update returns the claim that holds the collection when it is not ours.
+            let held: Option<Uuid> = sqlx::query_scalar(
+                "INSERT INTO builder.collection_slack_threads (id, collection_id, claimed_at) \
+                 SELECT $1, id, timezone('UTC', clock_timestamp()) FROM builder.collections WHERE id = $2 \
+                 ON CONFLICT (collection_id) WHERE ts IS NULL \
+                 DO UPDATE SET claimed_at = builder.collection_slack_threads.claimed_at \
+                 RETURNING id",
+            )
+            .bind(mine)
+            .bind(collection.id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(held) = held else {
+                return Ok(None);
+            };
+            if held == mine {
+                return self.post_root(collection, mine, root).await;
+            }
+            if let Some(thread) = self.await_claim(held).await? {
+                return Ok(Some(Opened {
+                    thread,
+                    ours: false,
+                }));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(collection = %collection.id, "no curation thread was opened in time");
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Posts the root of the claim `claim` holds and records it on its row.
+    async fn post_root(
+        &self,
+        collection: &Collection,
+        claim: Uuid,
+        root: Root<'_>,
+    ) -> sqlx::Result<Option<Opened>> {
+        if !matches!(root, Root::Notice(_))
+            && let Some(thread) = self.current(collection.id).await?
+        {
+            // Another replica recorded a thread since this notice looked.
+            self.release(claim).await?;
+            return Ok(Some(Opened {
+                thread,
+                ours: false,
+            }));
+        }
+        let posted = match root {
+            Root::Notice(text) => self.post(text, None).await,
+            Root::Short => self.post(&self.root_text(collection), None).await,
+            Root::Posted(posted) => Ok(posted),
+        };
+        let Ok(posted) = posted else {
+            self.release(claim).await?;
+            return Ok(None);
+        };
+        let recorded = sqlx::query(
+            "UPDATE builder.collection_slack_threads \
+             SET channel_id = $2, ts = $3, claimed_at = NULL WHERE id = $1 AND ts IS NULL",
         )
-        .bind(id)
-        .bind(collection)
-        .bind(channel)
-        .bind(ts)
+        .bind(claim)
+        .bind(&posted.channel)
+        .bind(&posted.ts)
         .execute(&self.pool)
-        .await?;
-        Ok(Thread {
-            id,
-            channel_id: channel.to_string(),
-            ts: ts.to_string(),
-            reactions: Vec::new(),
-        })
+        .await?
+        .rows_affected();
+        if recorded == 0 {
+            tracing::warn!(collection = %collection.id, ts = %posted.ts, "a curation thread's claim was taken over or its collection deleted before its root was recorded");
+            return Ok(None);
+        }
+        Ok(Some(Opened {
+            thread: Thread {
+                id: claim,
+                channel_id: posted.channel,
+                ts: posted.ts,
+                reactions: Vec::new(),
+            },
+            ours: true,
+        }))
+    }
+
+    async fn release(&self, claim: Uuid) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM builder.collection_slack_threads WHERE id = $1 AND ts IS NULL")
+            .bind(claim)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The thread the claim `claim` recorded; `None` once it is released,
+    /// gone or older than [`CLAIM_HOLDS`].
+    async fn await_claim(&self, claim: Uuid) -> sqlx::Result<Option<Thread>> {
+        loop {
+            let row: Option<ClaimRow> = sqlx::query_as(
+                "SELECT channel_id, ts, reactions, \
+                   COALESCE(claimed_at < timezone('UTC', clock_timestamp()) - $2::interval, false) \
+                 FROM builder.collection_slack_threads WHERE id = $1",
+            )
+            .bind(claim)
+            .bind(CLAIM_HOLDS)
+            .fetch_optional(&self.pool)
+            .await?;
+            match row {
+                Some((Some(channel_id), Some(ts), reactions, _)) => {
+                    return Ok(Some(Thread {
+                        id: claim,
+                        channel_id,
+                        ts,
+                        reactions,
+                    }));
+                }
+                Some((_, _, _, false)) => tokio::time::sleep(CLAIM_POLL).await,
+                _ => return Ok(None),
+            }
+        }
     }
 
     /// The next notice starts a new thread.
@@ -355,15 +509,6 @@ impl Bot {
             .execute(&self.pool)
             .await?;
         Ok(())
-    }
-
-    async fn start(&self, collection: &Collection, text: &str) -> sqlx::Result<Option<Thread>> {
-        let Ok(root) = self.post(text, None).await else {
-            return Ok(None);
-        };
-        Ok(Some(
-            self.record(collection.id, &root.channel, &root.ts).await?,
-        ))
     }
 
     fn root_text(&self, collection: &Collection) -> String {
@@ -388,7 +533,7 @@ impl Bot {
     ) -> sqlx::Result<Option<Thread>> {
         let thread = match self.current(collection.id).await? {
             Some(thread) => Some(thread),
-            None => self.start(collection, &self.root_text(collection)).await?,
+            None => self.open(collection, Root::Short).await?.map(|o| o.thread),
         };
         let Some(mut thread) = thread else {
             return Ok(None);
@@ -398,19 +543,19 @@ impl Bot {
             && missing_message(error)
         {
             self.drop_thread(collection, &thread, error).await?;
-            let Some(started) = self.start(collection, &self.root_text(collection)).await? else {
+            let Some(started) = self.open(collection, Root::Short).await? else {
                 return Ok(None);
             };
-            thread = started;
+            thread = started.thread;
             posted = self.post(text, Some(&thread.ts)).await;
         }
         match posted {
             // Replies go to the configured channel: when it moved since the thread started, the message landed
             // there without its thread, and becomes the root of the next one.
-            Ok(posted) if posted.channel != thread.channel_id => Ok(Some(
-                self.record(collection.id, &posted.channel, &posted.ts)
-                    .await?,
-            )),
+            Ok(posted) if posted.channel != thread.channel_id => Ok(self
+                .open(collection, Root::Posted(posted))
+                .await?
+                .map(|o| o.thread)),
             _ => Ok(Some(thread)),
         }
     }

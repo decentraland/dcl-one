@@ -5103,22 +5103,38 @@ The builder threads its curators' Slack notices per review in
 (`services/catalyst/builder/src/curation/slack_threads.rs`,
 `curation/slack.rs`, `validator/report.rs`): one row per review thread in
 `SLACK_CURATION_CHANNEL`, with the channel id and `ts` Slack answered for
-its root and the reactions the bot set on it. A collection's current thread
-is its newest row. The object pass creates the table; no numbered step is
-needed, since no existing table changes.
+its root and the reactions the bot set on it, or one claim per collection
+for a root being posted (`channel_id` and `ts` null, `claimed_at` set;
+`collection_slack_threads_claim_check` allows only those two shapes). A
+collection's current thread is its newest recorded row. The object pass
+creates the table; no numbered step is needed, since no existing table
+changes.
 
 Writers and readers, each after the write that caused the notice commits,
 in the notice's background task, never inside a request's transaction and
 never holding a connection across a Slack call:
 
+- Every root is posted under a claim. A start first deletes the
+  collection's claim older than 60 s (`collection_slack_threads_claim_idx`),
+  then claims with one statement: an insert selecting the collection by
+  primary key (none once it is gone), `ON CONFLICT (collection_id) WHERE ts
+  IS NULL DO UPDATE` with a no-op update, `RETURNING id`, so it answers the
+  claim that holds the collection. The winner posts the root, then records
+  it by primary key (`channel_id`, `ts`, `claimed_at = NULL`, only while its
+  row is still a claim); a refused post deletes its claim. The others read
+  that claim by primary key every 100 ms, holding no connection between
+  reads, until it is recorded, gone or 60 s old, then use its thread, claim
+  again or take it over; they give up after 120 s.
 - A notice that starts a review (a publication, each third-party batch, or
-  changes submitted on an approved collection) inserts a row after Slack
-  answers its root. Every other notice and a verdict's report read the
-  newest row (`collection_slack_threads_collection_created_idx`) and reply
-  under it; with none, a root in another channel or a root Slack says is
-  gone (the row is deleted), they post a short root and insert its row. A
-  reply Slack put in another channel than the thread's becomes the root of
-  a new row.
+  changes submitted on an approved collection) posts its root under a
+  claim; when another start holds the claim, it replies in that start's
+  thread. Every other notice and a verdict's report read the newest
+  recorded row (`collection_slack_threads_collection_created_idx`, `ts IS
+  NOT NULL`) and reply under it; with none, a root in another channel or a
+  root Slack says is gone (the row is deleted), they claim and post a short
+  root, unless a recorded thread appeared since they looked. A reply Slack
+  put in another channel than the thread's becomes, under a claim, the
+  root of a new row.
 - After every notice, report and reaction sync, one statement reads the
   collection (primary key), its newest collection curation
   (`collection_curations_collection_created_key`), for a third-party
@@ -5148,17 +5164,19 @@ never holding a connection across a Slack call:
 Invariants:
 
 - A collection's notices, reports and syncs run one at a time in the order
-  they were sent, within one process; two replicas that notify one
-  collection at the same moment may both start a thread, and the newer row
-  is the current one.
+  they were sent, within one process; across replicas, a collection holds
+  at most one claim, so two starts that overlap open one thread. A start
+  whose root takes longer than the 60 s hold can be taken over: its root
+  stays in Slack unrecorded.
 - `reactions` names only the emoji Slack confirmed: at most one for the
   curator and one for the automated review (checked at no more than 8).
 - Slack never decides a write: every Slack failure is logged and leaves the
-  row as it was, or deletes it when its root is gone.
+  row as it was, deletes the claim whose root Slack refused, or deletes the
+  thread whose root is gone.
 
 Size: a few rows per collection, one per review (a publication or changes
 submitted after an approval), so at most a few thousand rows, never updated
-more than once per notice.
+more than twice per notice (its record and its reactions).
 
 ## Email outbox claims
 

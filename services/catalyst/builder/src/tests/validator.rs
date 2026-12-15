@@ -73,6 +73,10 @@ pub(super) struct FakeSlack {
     /// The error code answered to the next `chat.postMessage` reply in a
     /// thread.
     pub(super) refuse_replies: Arc<Mutex<Option<&'static str>>>,
+    /// The error code answered to the next `chat.postMessage` root.
+    pub(super) refuse_roots: Arc<Mutex<Option<&'static str>>>,
+    /// Holds every `chat.postMessage` answer this long.
+    pub(super) post_delay: Arc<Mutex<std::time::Duration>>,
 }
 
 pub(super) const SLACK_CHANNEL_ID: &str = "C0EXAMPLE1";
@@ -88,7 +92,13 @@ impl FakeSlack {
                           headers: axum::http::HeaderMap,
                           body: axum::body::Bytes| {
                         let fake = fake.clone();
-                        async move { axum::Json(fake.answer(&method, &headers, &body)) }
+                        async move {
+                            let delay = *fake.post_delay.lock().unwrap();
+                            if method == "chat.postMessage" && !delay.is_zero() {
+                                tokio::time::sleep(delay).await;
+                            }
+                            axum::Json(fake.answer(&method, &headers, &body))
+                        }
                     },
                 ),
             )
@@ -137,9 +147,12 @@ impl FakeSlack {
         drop(calls);
         match method {
             "chat.postMessage" => {
-                if body.get("thread_ts").is_some()
-                    && let Some(error) = self.refuse_replies.lock().unwrap().take()
-                {
+                let refused = if body.get("thread_ts").is_some() {
+                    &self.refuse_replies
+                } else {
+                    &self.refuse_roots
+                };
+                if let Some(error) = refused.lock().unwrap().take() {
                     return json!({ "ok": false, "error": error });
                 }
                 json!({ "ok": true, "channel": SLACK_CHANNEL_ID, "ts": format!("1767225600.{n:06}") })
