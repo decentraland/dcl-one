@@ -1274,11 +1274,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         referral_settings(&config),
     ));
     // `client-login` sits behind the social writes switch; so does this credit.
-    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
-        referral.clone()
-    } else {
-        Arc::new(comms::interfaces::NoLoginRecorder)
-    };
+    let logins = config
+        .writes
+        .social_writes_enabled
+        .then(|| referral.clone() as Arc<dyn comms::interfaces::LoginRecorder>);
     let comms_stage = comms_states(
         &config,
         &pool,
