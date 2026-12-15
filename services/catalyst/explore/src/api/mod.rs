@@ -65,7 +65,7 @@ use crate::opensea;
 /// a trailing slash, except the two that name one document.
 #[derive(Clone, Debug)]
 pub struct Sources {
-    /// dcl-lists: `POST {lists}/pois`, `POST {lists}/banned-names`.
+    /// dcl-lists banned-name policy: `POST {lists}/banned-names`.
     pub lists: String,
     /// The denylist document itself.
     pub denylist: String,
@@ -899,7 +899,7 @@ impl State {
         }
         if !self.settings.mirrors_enabled {
             tracing::info!(
-                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; dcl-lists, the denylist, the feature \
+                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; banned names, the denylist, the feature \
                  flags, the satellite regions and a copied world manifest stay at their last mirrored state"
             );
             return;

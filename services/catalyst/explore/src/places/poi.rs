@@ -48,20 +48,11 @@ const REMOVE: &str = "UPDATE explore.place SET categories = array_remove(categor
       AND $2 = ANY(categories) AND (raw->'positions' @> ANY($1::jsonb[])) IS NOT TRUE";
 static REMOVE_DERIVED: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("{REMOVE} AND id = ANY($3::text[])"));
-const MIRRORED: &str = "SELECT EXISTS (SELECT 1 FROM explore_api.lists WHERE list = $1)";
 
 /// Adds `poi` to the owned rows whose parcels are listed and removes it from
-/// the owned rows whose parcels are not, in one transaction. Nothing is
-/// removed while the mirror holds no `pois` rows (no lists source, or a
-/// mirror that has not filled yet): the operator overlay alone is a few
-/// additions, not the whole list, and must not strip every other place.
-///
-/// Each statement reads its own snapshot, so the mirror check runs before the
-/// list is read: a first fill that commits between the two then leaves the
-/// check false over the whole list, which only skips this pass's removal. The
-/// other order would pair a true check with the overlay alone. Once filled,
-/// the mirror is replaced whole and never emptied (`lists::run_pass` refuses
-/// an empty upstream list), so a true check is followed by a whole list.
+/// the owned rows whose parcels are absent, in one transaction. A successful
+/// empty read removes the category from owned rows. A failed read aborts the
+/// pass before either update.
 pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
     sync_after_derive(pool, None).await
 }
@@ -71,10 +62,6 @@ pub(super) async fn sync_after_derive(
     tagged: Option<&[String]>,
 ) -> Result<SyncSummary> {
     let mut tx = pool.begin().await?;
-    let mirrored: bool = sqlx::query_scalar(MIRRORED)
-        .bind(POIS)
-        .fetch_one(&mut *tx)
-        .await?;
     let pois = crate::api::lists::values(&mut *tx, POIS).await?;
     let probes: Vec<Value> = pois.iter().map(|p| json!([p])).collect();
     let added = sqlx::query(ADD)
@@ -83,10 +70,7 @@ pub(super) async fn sync_after_derive(
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    let removed = if !mirrored {
-        tracing::debug!("no mirrored points-of-interest list; the poi category is only added");
-        0
-    } else if let Some(ids) = tagged {
+    let removed = if let Some(ids) = tagged {
         if ids.is_empty() {
             0
         } else {
@@ -194,6 +178,21 @@ mod tests {
         )
         .await;
 
+        // Operator-owned POIs work on a fresh stack with no base rows.
+        crate::api::lists::set_local(&pool, POIS, "10,11", true)
+            .await
+            .unwrap();
+        assert_eq!(sync(&pool).await.unwrap().added, 1);
+        assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
+        crate::api::lists::set_local(&pool, POIS, "10,11", false)
+            .await
+            .unwrap();
+        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        assert_eq!(categories(&pool, "derived").await, ["art"]);
+        crate::api::lists::clear_local(&pool, POIS, "10,11")
+            .await
+            .unwrap();
+
         // A listed parcel adds the category once, after the existing ones;
         // mirrored, disabled and world rows stay as they are.
         mirror(&pool, &["10,11", "30,30", "40,40", "50,50"]).await;
@@ -253,7 +252,7 @@ mod tests {
         assert_eq!(categories(&pool, "derived").await, ["art"]);
         assert_eq!(categories(&pool, "other").await, ["art", "poi"]);
 
-        // An empty list removes nothing.
+        // A complete empty read clears a stale derived tag.
         crate::api::lists::clear_local(&pool, POIS, "10,10")
             .await
             .unwrap();
@@ -261,8 +260,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(sync(&pool).await.unwrap(), SyncSummary::default());
-        assert_eq!(categories(&pool, "other").await, ["art", "poi"]);
+        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        assert_eq!(categories(&pool, "other").await, ["art"]);
     }
 
     #[tokio::test]
