@@ -55,11 +55,6 @@ describe("when the root loader reads the node's network", () => {
     return loader({ request: new Request(url), params: {}, context } as never);
   };
 
-  it("should neither ask the node nor hand a network to a page on a Decentraland host", async () => {
-    expect((await loadFrom("https://decentraland.org/create")).nodeNetworkId).toBeUndefined();
-    expect(nodeAbout).not.toHaveBeenCalled();
-  });
-
   it.each(["http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
     "should hand a page on %s the node's lambdas address, its token metadata base, and no network",
     async (url) => {
@@ -79,6 +74,7 @@ describe("when the root loader reads the node's network", () => {
     "https://dcl.live/",
     "https://create.dcl.dev/",
     "https://creators.example.test/create",
+    "https://decentraland.org/create",
   ])("should hand the page the network id of the node's about answer on %s", async (url) => {
     expect((await loadFrom(url)).nodeNetworkId).toBe(11155111);
   });
@@ -109,6 +105,29 @@ describe("when the shared locale is read for an Events request", () => {
       context,
     } as never);
     expect(response.locale).toBeUndefined();
+  });
+});
+
+describe("when the Shop's holiday decorations are read for a request", () => {
+  let context: RouterContextProvider;
+  beforeEach(() => { context = new RouterContextProvider(); });
+
+  it.each([
+    ["dcl_shop_holiday_decorations=off", true],
+    ["lang=es", false],
+  ])("should turn them off only for the visitor's own cookie, from %s", async (cookie, off) => {
+    const response = await loader({ request: new Request("https://example.test/shop/overview", { headers: { cookie } }), params: {}, context } as never);
+    expect(response.holidayDecorationsOff).toBe(off);
+  });
+
+  it("should keep them on in a shared-cacheable document", async () => {
+    markPublicResponse(context);
+    const response = await loader({
+      request: new Request("https://example.test/shop/cart", { headers: { cookie: "dcl_shop_holiday_decorations=off" } }),
+      params: {},
+      context,
+    } as never);
+    expect(response.holidayDecorationsOff).toBe(false);
   });
 });
 
