@@ -21037,11 +21037,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "23e7511db941ffafd7499ab1d55c21d56e6244d9d259c5711172ab0cb7ef5463"
+      "sha256": "f5ab90ffdc7335471784c5bb84010f91b2d045d9dfce3532228828aea4619953"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "e8557e38ee096e87843323b5bc2c7eeea1aaf1512857b3179f80809ad1b0ec76"
+      "sha256": "0e676478a9fc39718c63bcb19d3c9d67b19ed26fda95e6f8612f9a31b6580feb"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",

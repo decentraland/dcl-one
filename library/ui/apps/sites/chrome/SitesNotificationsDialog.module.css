@@ -22,10 +22,6 @@
   display: flex;
   flex-direction: column;
 }
-/* The panel takes the focus only to keep it from the page (a press inside, a phone panel opening): no ring. */
-.dialog:focus {
-  outline: none;
-}
 .dialog::backdrop {
   background: var(--dcl-bg-backdrop);
 }

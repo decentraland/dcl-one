@@ -142,6 +142,21 @@ describe("the notifications panel and the keyboard on a 1440px desktop", () => {
     expect(await focus()).toBe("bell");
   }, 60_000);
 
+  it("gives the bell the focus when a press inside it leaves the focus on the page, so Escape still closes it", async () => {
+    await openFromBell(1440);
+    // Chromium focuses the dialog on such a press; this is the browser that leaves the focus on the page.
+    await page.evaluate(`(document.querySelector(${JSON.stringify(`${PANEL} h2`)}).addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      document.activeElement.blur();
+    }), true)`);
+    await page.press(await page.center(`${PANEL} h2`));
+    await page.until(`document.activeElement === document.querySelector(${JSON.stringify(BELL)})`);
+    expect(await isOpen()).toBe(true);
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
   it("closes on a press outside it", async () => {
     await openFromBell(1440);
     await page.press({ x: 200, y: 600 });
