@@ -1678,3 +1678,94 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
 }
+
+/// A model the asset server reports loaded once a frame has passed: one node named `name`.
+fn loaded_model(app: &mut App, name: &str) -> Handle<Gltf> {
+    let mut model = World::new();
+    model.spawn((
+        Transform::default(),
+        Visibility::Inherited,
+        Name::new(name.to_owned()),
+    ));
+    let world = app.world_mut();
+    let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
+    world.resource::<AssetServer>().add(Gltf {
+        scenes: vec![h_scene.clone()],
+        named_scenes: HashMap::default(),
+        meshes: Vec::new(),
+        named_meshes: HashMap::default(),
+        materials: Vec::new(),
+        named_materials: HashMap::default(),
+        nodes: Vec::new(),
+        named_nodes: HashMap::default(),
+        skins: Vec::new(),
+        named_skins: HashMap::default(),
+        default_scene: Some(h_scene),
+        animations: Vec::new(),
+        named_animations: HashMap::default(),
+        source: None,
+    })
+}
+
+fn model_file(src: &str) -> PbGltfContainer {
+    PbGltfContainer {
+        src: src.to_owned(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_src_changed_before_the_loaded_model_spawns_spawns_the_new_model() {
+    let mut app = written_app();
+    let root = scene_root(&mut app);
+    let definition = app
+        .world_mut()
+        .resource_mut::<Assets<EntityDefinition>>()
+        .add(EntityDefinition {
+            id: "hash".to_owned(),
+            ..Default::default()
+        });
+    app.world_mut()
+        .entity_mut(root)
+        .insert(SceneEntityDefinitionHandle(definition));
+    let old = loaded_model(&mut app, "old");
+    let new = loaded_model(&mut app, "new");
+    app.update();
+
+    // the old file has loaded and its model is not spawned yet, and the scene has written
+    // another src
+    let container = app
+        .world_mut()
+        .spawn((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId {
+                    id: 512,
+                    generation: 0,
+                },
+            },
+            GltfDefinition(model_file("new.glb")),
+            GltfSource(model_file("old.glb")),
+            GltfHandle(old),
+            ChildOf(root),
+        ))
+        .id();
+    app.update();
+
+    assert!(app.world().get::<GltfLoaded>(container).is_none());
+    assert!(!has_node(&mut app, "old"));
+
+    // the new file loads
+    app.world_mut()
+        .entity_mut(container)
+        .insert(GltfHandle(new));
+    app.update();
+
+    assert!(matches!(
+        app.world().get::<GltfLoaded>(container),
+        Some(GltfLoaded(Some(_)))
+    ));
+    assert!(has_node(&mut app, "new"));
+    assert!(!has_node(&mut app, "old"));
+}

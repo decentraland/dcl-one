@@ -478,7 +478,13 @@ fn update_gltf(
         Changed<GltfDefinition>,
     >,
     unprocessed_gltfs: Query<
-        (Entity, &SceneEntity, &GltfHandle, &GltfDefinition),
+        (
+            Entity,
+            &SceneEntity,
+            &GltfHandle,
+            Ref<GltfDefinition>,
+            Option<&GltfSource>,
+        ),
         (With<GltfDefinition>, Without<GltfLoaded>),
     >,
     scene_contents: Query<(
@@ -655,7 +661,13 @@ fn update_gltf(
             .remove::<GltfLoaded>();
     }
 
-    for (ent, scene_ent, h_gltf, def) in unprocessed_gltfs.iter() {
+    for (ent, scene_ent, h_gltf, def, source) in unprocessed_gltfs.iter() {
+        // a definition that differs from the source acted on has its new model queued above, so
+        // this handle is the old one. The source is written by deferred commands, so it still
+        // holds the previous value this frame. An equal value put again keeps its handle
+        if def.is_changed() && source.is_none_or(|source| source.0 != def.0) {
+            continue;
+        }
         match ipfas.load_state(h_gltf.0.id()) {
             bevy::asset::LoadState::Loaded => (),
             bevy::asset::LoadState::Failed(e) => {
