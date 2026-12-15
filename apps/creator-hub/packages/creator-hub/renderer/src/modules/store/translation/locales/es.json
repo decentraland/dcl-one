@@ -1015,7 +1015,7 @@
       }
     },
     "outdated_smart_items": {
-      "title": "{count, plural, one {# smart item de esta escena está desactualizado} other {# smart items de esta escena están desactualizados}}. Al actualizar se conserva tu configuración.",
+      "title": "{count, plural, one {# smart item de esta escena está desactualizado} other {# smart items de esta escena están desactualizados}}.",
       "actions": {
         "update": "Actualizar"
       }

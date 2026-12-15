@@ -1015,7 +1015,7 @@
       }
     },
     "outdated_smart_items": {
-      "title": "{count, plural, one {# smart item in this scene is} other {# smart items in this scene are}} outdated. Updating keeps your settings.",
+      "title": "{count, plural, one {# smart item in this scene is} other {# smart items in this scene are}} outdated.",
       "actions": {
         "update": "Update"
       }

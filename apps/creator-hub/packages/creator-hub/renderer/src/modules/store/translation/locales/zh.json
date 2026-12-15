@@ -1015,7 +1015,7 @@
       }
     },
     "outdated_smart_items": {
-      "title": "此场景中有 {count} 个智能物件已过时。更新会保留您的设置。",
+      "title": "此场景中有 {count} 个智能物件已过时。",
       "actions": {
         "update": "更新"
       }

@@ -1,7 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { generateHash, getThumbnailHashNameForAsset } from './hash';
+import { generateHash, getContentHash, getThumbnailHashNameForAsset } from './hash';
 
 describe('Hash utilities', () => {
+  describe('getContentHash', () => {
+    it('should give the id that @dcl/hashing gives the same content', async () => {
+      expect(await getContentHash(new TextEncoder().encode('hello'))).toBe(
+        'bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq',
+      );
+    });
+  });
+
   describe('generateHash (async)', () => {
     it('should generate consistent hashes for the same input', async () => {
       const input = 'test-asset-path';

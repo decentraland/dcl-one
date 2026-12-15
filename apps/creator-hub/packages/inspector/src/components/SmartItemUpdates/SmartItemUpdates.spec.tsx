@@ -6,6 +6,7 @@ import { SmartItemUpdates } from '.';
 
 const mocks = vi.hoisted(() => ({
   findUpdatableItems: vi.fn(),
+  findEditedScripts: vi.fn(),
   planUpdate: vi.fn(),
   updateItems: vi.fn(),
   notifySmartItems: vi.fn(),
@@ -33,6 +34,11 @@ vi.mock('../../redux/hooks', () => ({ useAppDispatch: () => mocks.dispatch }));
 vi.mock('../../lib/sdk/smart-item-updates', () => ({
   countItems: (items: unknown[]) => items.length,
   findUpdatableItems: mocks.findUpdatableItems,
+  findEditedScripts: mocks.findEditedScripts,
+  groupItems: () => [
+    { name: 'Red Button', copies: 2 },
+    { name: 'Arrow', copies: 1 },
+  ],
   planUpdate: mocks.planUpdate,
   updateItems: mocks.updateItems,
 }));
@@ -45,6 +51,12 @@ describe('SmartItemUpdates', () => {
     render(<SmartItemUpdates />);
     await waitFor(() => expect(notices()).toHaveLength(1));
   };
+  const askForUpdate = async () => {
+    await open();
+    requestSmartItemUpdate();
+    return screen.findByRole('dialog');
+  };
+  const confirm = () => fireEvent.click(screen.getByRole('button', { name: 'Update' }));
 
   beforeEach(() => {
     mocks.sdk.components.Scene.has.mockReturnValue(true);
@@ -52,6 +64,7 @@ describe('SmartItemUpdates', () => {
     mocks.findUpdatableItems.mockResolvedValue(ITEMS);
     mocks.updateItems.mockImplementation(async (_sdk, _dataLayer, items) => items);
     mocks.planUpdate.mockReturnValue([{ notices: [] }]);
+    mocks.findEditedScripts.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -82,9 +95,20 @@ describe('SmartItemUpdates', () => {
     await waitFor(() => expect(notices()).toEqual([{ status: 'outdated', count: 2 }]));
   });
 
-  it('should update right away when nothing has to be set up again', async () => {
-    await open();
-    requestSmartItemUpdate();
+  it('should name the items before it changes anything', async () => {
+    const dialog = await askForUpdate();
+
+    expect(screen.getAllByRole('listitem').map(({ textContent }) => textContent)).toEqual([
+      'Red Button (2 copies)',
+      'Arrow',
+    ]);
+    expect(dialog.textContent).toContain('Your settings and placement stay the same.');
+    expect(mocks.updateItems).not.toHaveBeenCalled();
+  });
+
+  it('should update on Update', async () => {
+    await askForUpdate();
+    confirm();
 
     await waitFor(() =>
       expect(notices().slice(1)).toEqual([
@@ -98,8 +122,8 @@ describe('SmartItemUpdates', () => {
 
   it('should tell how many items were left as they were', async () => {
     mocks.updateItems.mockResolvedValue([ITEMS[0]]);
-    await open();
-    requestSmartItemUpdate();
+    await askForUpdate();
+    confirm();
 
     await waitFor(() =>
       expect(notices().at(-1)).toEqual({ status: 'updated', count: 1, failed: 1 }),
@@ -109,45 +133,43 @@ describe('SmartItemUpdates', () => {
   it('should say that the update failed', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.updateItems.mockRejectedValue(new Error('disk full'));
-    await open();
-    requestSmartItemUpdate();
+    await askForUpdate();
+    confirm();
 
     await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'failed' }));
   });
 
-  describe('when Admin Tools may have to be configured again', () => {
-    beforeEach(async () => {
-      mocks.planUpdate.mockReturnValue([
-        {
-          notices: [
-            { kind: 'admin-tools', entity: 1 },
-            { kind: 'lost-action', from: 2, to: 1, action: 'Hide' },
-          ],
-        },
-      ]);
-      await open();
-      requestSmartItemUpdate();
-      await screen.findByRole('dialog');
-    });
+  it('should leave the scene as it is on Cancel', async () => {
+    await askForUpdate();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    it('should warn before it changes anything', () => {
-      expect(screen.getByRole('dialog').textContent).toMatch(/Admin Tools.*configure it again/);
-      expect(screen.getByRole('listitem').textContent).toBe('Item 2 runs "Hide" on Item 1');
-      expect(mocks.updateItems).not.toHaveBeenCalled();
-    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.updateItems).not.toHaveBeenCalled();
+  });
 
-    it('should update on Update', async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+  it('should warn that the new versions lack the changes to a script', async () => {
+    mocks.findEditedScripts.mockResolvedValue([{ item: 'Red Button', file: 'Button.ts' }]);
+    const dialog = await askForUpdate();
 
-      await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'updated' }));
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
+    expect(dialog.textContent).toMatch(
+      /Your changes won't be in the new versions.*Red Button: Button\.ts/,
+    );
+    expect(dialog.textContent).not.toContain('Your settings and placement stay the same.');
+  });
 
-    it('should leave the scene as it is on Cancel', () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  it('should warn about what may have to be set up again', async () => {
+    mocks.planUpdate.mockReturnValue([
+      {
+        notices: [
+          { kind: 'admin-tools', entity: 1 },
+          { kind: 'lost-action', from: 2, to: 1, action: 'Hide' },
+        ],
+      },
+    ]);
+    const dialog = await askForUpdate();
 
-      expect(screen.queryByRole('dialog')).toBeNull();
-      expect(mocks.updateItems).not.toHaveBeenCalled();
-    });
+    expect(dialog.textContent).toMatch(/Admin Tools.*configure it again/);
+    expect(dialog.textContent).toContain('Item 2 runs "Hide" on Item 1');
+    expect(dialog.textContent).not.toContain('Your settings and placement stay the same.');
   });
 });

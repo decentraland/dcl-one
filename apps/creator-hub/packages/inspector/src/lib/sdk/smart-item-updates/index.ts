@@ -13,6 +13,8 @@ import { applyUpdate, planUpdate } from './plan';
 
 export type { PlacedItem } from './find';
 export { hasOutdatedCopies } from './find';
+export type { EditedScript } from './edited-scripts';
+export { findEditedScripts } from './edited-scripts';
 export type { UpdateNotice } from './plan';
 export { planUpdate } from './plan';
 
@@ -24,6 +26,16 @@ const THUMBNAIL_PATH = 'thumbnail.png';
 /** The different catalog items among `items`, which is what the creator is told about. */
 export function countItems(items: readonly PlacedItem[]): number {
   return new Set(items.map(({ asset }) => asset.id)).size;
+}
+
+/** The different catalog items among `items`, with how many copies of each the scene has. */
+export function groupItems(items: readonly PlacedItem[]): { name: string; copies: number }[] {
+  const groups = new Map<string, { name: string; copies: number }>();
+  for (const { asset } of items) {
+    const { copies } = groups.get(asset.id) ?? { copies: 0 };
+    groups.set(asset.id, { name: asset.name, copies: copies + 1 });
+  }
+  return [...groups.values()];
 }
 
 /** The outdated items of the scene whose new version this editor and the scene's SDK can run. */

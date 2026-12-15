@@ -4,31 +4,36 @@ import { IoClose } from 'react-icons/io5';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 
+import type { EditedScript } from '../../lib/sdk/smart-item-updates';
+
 import styles from './SmartItemUpdateModal.module.css';
 
 export type Warnings = {
   adminTools: boolean;
+  editedScripts: EditedScript[];
   lostActions: { from: string; to: string; action: string }[];
 };
 
 type Props = {
+  items: { name: string; copies: number }[];
   warnings: Warnings;
   onClose: () => void;
   onConfirm: () => void;
 };
 
-/** What the creator may have to set up again, before the update is made. */
-export const SmartItemUpdateModal: React.FC<Props> = ({ warnings, onClose, onConfirm }) => {
-  const { adminTools, lostActions } = warnings;
+/** What an update is of, and what the creator may lose or have to set up again with it. */
+export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose, onConfirm }) => {
+  const { adminTools, editedScripts, lostActions } = warnings;
+  const hasWarnings = adminTools || editedScripts.length > 0 || lostActions.length > 0;
   return (
     <Modal
       isOpen
       onRequestClose={onClose}
       className={styles.modal}
-      contentLabel="Before you update"
+      contentLabel="Update smart items"
     >
       <header className={styles.header}>
-        <h2 className={styles.title}>Before you update</h2>
+        <h2 className={styles.title}>Update smart items</h2>
         <button
           type="button"
           className={styles.close}
@@ -39,6 +44,31 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ warnings, onClose, onCon
         </button>
       </header>
       <div className={styles.body}>
+        <p>A newer version is available for:</p>
+        <ul className={styles.items}>
+          {items.map(({ name, copies }, index) => (
+            <li key={index}>
+              <strong>{name}</strong>
+              {copies > 1 && ` (${copies} copies)`}
+            </li>
+          ))}
+        </ul>
+        {!hasWarnings && <p>Your settings and placement stay the same.</p>}
+        {editedScripts.length > 0 && (
+          <>
+            <p>
+              You edited these scripts. Your changes won&apos;t be in the new versions, so copy
+              anything you want to keep before you update:
+            </p>
+            <ul>
+              {editedScripts.map(({ item, file }) => (
+                <li key={`${item}:${file}`}>
+                  <strong>{item}</strong>: {file}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {adminTools && (
           <p>
             <strong>Admin Tools</strong> works differently in its new version. Your settings are

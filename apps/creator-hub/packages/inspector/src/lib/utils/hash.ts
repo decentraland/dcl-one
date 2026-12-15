@@ -20,6 +20,23 @@ export async function generateHash(input: string): Promise<string> {
   return hashHex.slice(0, 16); // Return first 16 characters for brevity
 }
 
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+// CIDv1 of raw bytes with their SHA-256.
+const CID_PREFIX = [0x01, 0x55, 0x12, 0x20];
+
+/**
+ * The id the asset catalog gives a file with this content (`hashV1` of `@dcl/hashing`). Only for
+ * files up to 256 KB, as bigger ones are hashed in parts.
+ */
+export async function getContentHash(content: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(content));
+  const bits = [...CID_PREFIX, ...new Uint8Array(digest)]
+    .map(byte => byte.toString(2).padStart(8, '0'))
+    .join('');
+  const letters = bits.match(/.{1,5}/g)!.map(chunk => BASE32[parseInt(chunk.padEnd(5, '0'), 2)]);
+  return `b${letters.join('')}`;
+}
+
 /**
  * Generates a thumbnail filename based on the asset path
  * This ensures unique thumbnail names even for assets with the same filename

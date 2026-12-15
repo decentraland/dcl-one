@@ -44,8 +44,18 @@
 }
 
 .body ul {
-  margin: 0;
+  margin: 0 0 16px;
   padding-left: 20px;
+}
+
+/* A scene can have many, and what follows them has to be in sight. */
+.items {
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.body > :last-child {
+  margin-bottom: 0;
 }
 
 .footer {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SdkContextValue } from '../context';
 import { EditorComponentNames } from '../components';
-import { countItems, findUpdatableItems, updateItems } from './index';
+import { countItems, findUpdatableItems, groupItems, updateItems } from './index';
 import { createScene, NEW_BUTTON, NEW_SIGN, OLD_BUTTON, OLD_SIGN, toCatalog } from './test-utils';
 
 const host = vi.hoisted(() => ({ getSdkVersion: vi.fn() }));
@@ -48,6 +48,10 @@ describe('smart item updates', () => {
 
     expect(items).toHaveLength(3);
     expect(countItems(items)).toBe(2);
+    expect(groupItems(items)).toEqual([
+      { name: 'Big Button', copies: 2 },
+      { name: 'Road Sign', copies: 1 },
+    ]);
   });
 
   it('should leave out an item that needs a newer SDK than the scene has', async () => {

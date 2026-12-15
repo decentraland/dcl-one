@@ -10,7 +10,9 @@ import type { SmartItemsNotice } from '../../lib/rpc/scene/client';
 import type { SdkContextValue } from '../../lib/sdk/context';
 import {
   countItems,
+  findEditedScripts,
   findUpdatableItems,
+  groupItems,
   planUpdate,
   updateItems,
   type PlacedItem,
@@ -36,10 +38,15 @@ async function findItems(sdk: SdkContextValue): Promise<PlacedItem[]> {
   return findUpdatableItems(sdk, dataLayer, await fetchLatestCatalog());
 }
 
-function toWarnings(sdk: SdkContextValue, notices: UpdateNotice[]): Warnings {
+function toWarnings(
+  sdk: SdkContextValue,
+  notices: UpdateNotice[],
+  editedScripts: Warnings['editedScripts'],
+): Warnings {
   const nameOf = (entity: Entity) => sdk.components.Name.getOrNull(entity)?.value ?? `${entity}`;
   return {
     adminTools: notices.some(({ kind }) => kind === 'admin-tools'),
+    editedScripts,
     lostActions: notices.flatMap(notice =>
       notice.kind === 'lost-action'
         ? [{ from: nameOf(notice.from), to: nameOf(notice.to), action: notice.action }]
@@ -104,13 +111,14 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
       run(async () => {
         // Looked for again: the scene may have changed since the notice came up.
         const items = await findItems(sdk);
-        if (!items.length) return;
+        const dataLayer = getDataLayerInterface();
+        if (!items.length || !dataLayer) return;
         const notices = planUpdate(sdk.engine, items).flatMap(plan => plan.notices);
-        if (notices.length) setPending({ items, warnings: toWarnings(sdk, notices) });
-        else await update(sdk, items);
+        const editedScripts = await findEditedScripts(dataLayer, items);
+        setPending({ items, warnings: toWarnings(sdk, notices, editedScripts) });
       }),
     );
-  }, [sdk, run, update]);
+  }, [sdk, run]);
 
   const handleClose = useCallback(() => setPending(null), []);
 
@@ -123,6 +131,7 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
   if (!pending) return null;
   return (
     <SmartItemUpdateModal
+      items={groupItems(pending.items)}
       warnings={pending.warnings}
       onClose={handleClose}
       onConfirm={handleConfirm}
