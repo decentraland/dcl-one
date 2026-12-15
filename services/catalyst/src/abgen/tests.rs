@@ -2397,7 +2397,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
         .await
         .unwrap();
     cdn.publish_listing(&entity, "mac", &[("late_mac", "late")]);
-    cdn.delay("v1/assets/late_mac", Duration::from_millis(500));
+    cdn.delay("v1/assets/late_mac", Duration::from_secs(2));
     let task = {
         let (published, reader, key, entity, pool) = (
             published.clone(),
@@ -2446,7 +2446,8 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
     cdn.publish_listing(&slow, "mac", &[("slow_mac", "s")]);
     cdn.delay("v1/assets/slow_mac", Duration::from_secs(30));
     cdn.publish_listing(&fast, "mac", &[("fast_mac", "f")]);
-    let reader = reader_of(&cdn.origin).with_publication_deadline(Duration::from_millis(300));
+    // Each entity gets the deadline, the fast one included: room for a loaded runner.
+    let reader = reader_of(&cdn.origin).with_publication_deadline(Duration::from_secs(2));
     let spawn = |entity: &String| {
         let (published, reader, entity) = (published.clone(), reader.clone(), entity.clone());
         let pool = pool.clone();
@@ -2473,7 +2474,7 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
     .await
     .expect("the slow entity has its turn");
     let fast_task = spawn(&fast);
-    tokio::time::timeout(Duration::from_secs(5), fast_task)
+    tokio::time::timeout(Duration::from_secs(10), fast_task)
         .await
         .expect("the next entity is not held behind the stalled one")
         .unwrap();

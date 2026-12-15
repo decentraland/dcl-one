@@ -670,6 +670,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "a CreditsManager credit digest",
     ),
     ("credits.revocations.tx_hash", "a transaction hash"),
+    (
+        "credits.shop_activity_progress.seek_hash",
+        "the expected block hash in the Shop activation ancestry walk",
+    ),
+    (
+        "credits.name_routes.call_hash",
+        "a CreditsManager custom external call digest",
+    ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (
         "credits.studio_budget_entries.request_hash",
@@ -2076,13 +2084,22 @@ mod tests {
         let keys = vec![uploaded.clone(), scened.clone()];
 
         for tree in [&storage, &**items] {
-            let scan = scan_scenes(&pool, &keys).await.unwrap();
-            let mut lock = lock_store_exclusive(&pool).await.unwrap();
-            let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &keys, &scan)
-                .await
-                .unwrap();
-            assert!(failed.failed.is_empty() && failed.unsettled.is_empty());
-            lock.commit().await.unwrap();
+            // A hold stops after `UNLINK_HOLD`: a loaded runner leaves keys to the next one.
+            let mut left = keys.clone();
+            for _ in 0..10 {
+                if left.is_empty() {
+                    break;
+                }
+                let scan = scan_scenes(&pool, &left).await.unwrap();
+                let mut lock = lock_store_exclusive(&pool).await.unwrap();
+                let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &left, &scan)
+                    .await
+                    .unwrap();
+                assert!(failed.failed.is_empty());
+                lock.commit().await.unwrap();
+                left = failed.unsettled;
+            }
+            assert!(left.is_empty(), "{left:?}");
         }
         assert!(!storage.exist(&uploaded).await.unwrap());
         assert!(items.exist(&uploaded).await.unwrap());

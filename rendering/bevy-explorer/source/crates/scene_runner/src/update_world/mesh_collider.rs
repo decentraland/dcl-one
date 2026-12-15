@@ -6,6 +6,7 @@ use std::{
 
 use bevy::{
     diagnostic::FrameCount,
+    gltf::Gltf,
     math::{DVec3, Vec3},
     pbr::{wireframe::Wireframe, NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
@@ -25,7 +26,7 @@ use rapier3d_f64::{
 use crate::{
     gltf_resolver::GltfMeshResolver,
     update_world::{
-        gltf_container::{mesh_to_parry_shape, GltfProcessing},
+        gltf_container::{collider_shape, mesh_to_parry_shape, GltfProcessing},
         mesh_renderer::truncated_cone::TruncatedCone,
     },
     ContainerEntity, PrimaryUser, RendererSceneContext, SceneSets,
@@ -33,7 +34,7 @@ use crate::{
 use common::{
     dynamics::{walkable, PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS},
     sets::PostUpdateSets,
-    structs::ShowOutOfBounds,
+    structs::{NoRenderApp, ShowOutOfBounds},
 };
 use console::DoAddConsoleCommand;
 use dcl_component::{
@@ -111,11 +112,98 @@ pub enum MeshColliderShape {
     },
     Plane,
     Sphere,
-    Shape(SharedShape, Handle<Mesh>),
+    Shape(MeshShape, Handle<Mesh>),
     GltfShape {
         gltf_src: String,
         name: String,
     },
+}
+
+/// A glTF node's collision shape. The node keeps only a weak hold on it once its collider is
+/// built, and [`ColliderShapes`] rebuilds it from the mesh if it is needed again.
+#[derive(Clone, Debug)]
+pub enum MeshShape {
+    Strong(SharedShape),
+    Weak(std::sync::Weak<dyn parry::shape::Shape>),
+}
+
+impl MeshShape {
+    fn get(&self) -> Option<SharedShape> {
+        match self {
+            Self::Strong(shape) => Some(shape.clone()),
+            Self::Weak(shape) => shape.upgrade().map(SharedShape),
+        }
+    }
+}
+
+/// The unscaled collision shape of each glTF collider mesh, built when a node first makes a
+/// collider or trigger from the mesh and kept alive only by its colliders and their nodes. A
+/// scaled collider keeps one copy of its shape: the unscaled one is dropped after the first
+/// rescale and rebuilt from the mesh if it is needed again, after which the collider keeps it.
+#[derive(Resource, Default)]
+pub struct ColliderShapes {
+    /// the one place a glTF node, a rescale and a collider added again get the shape from
+    unscaled: WeakShapes<AssetId<Mesh>>,
+}
+
+impl ColliderShapes {
+    /// The unscaled shape of the collider mesh `mesh`: the copy something still holds, else one
+    /// built from the mesh, which later callers share for as long as one of them holds it.
+    /// `None` when the mesh is not in `meshes` or keeps no main-world data.
+    pub(crate) fn unscaled_shape(
+        &mut self,
+        mesh: AssetId<Mesh>,
+        meshes: &Assets<Mesh>,
+    ) -> Option<SharedShape> {
+        if let Some(shape) = self.unscaled.get(&mesh) {
+            return Some(shape);
+        }
+        // reading a mesh the render world took panics
+        let mesh_data = meshes.get(mesh).filter(|mesh_data| {
+            mesh_data
+                .asset_usage
+                .contains(RenderAssetUsages::MAIN_WORLD)
+        })?;
+        let shape = collider_shape(mesh_data);
+        self.unscaled.insert(mesh, &shape);
+        Some(shape)
+    }
+}
+
+/// Shapes by key, held weakly. Dead entries go when the map has doubled since the last time
+/// they went, so adding costs a scan of the map only once per doubling.
+struct WeakShapes<K> {
+    shapes: HashMap<K, std::sync::Weak<dyn parry::shape::Shape>>,
+    /// the size at which dead entries are next dropped
+    prune_at: usize,
+}
+
+impl<K> Default for WeakShapes<K> {
+    fn default() -> Self {
+        Self {
+            shapes: HashMap::default(),
+            prune_at: Self::FIRST_PRUNE,
+        }
+    }
+}
+
+impl<K> WeakShapes<K> {
+    const FIRST_PRUNE: usize = 256;
+}
+
+impl<K: std::hash::Hash + Eq> WeakShapes<K> {
+    fn get(&self, key: &K) -> Option<SharedShape> {
+        let shape = self.shapes.get(key)?.upgrade()?;
+        Some(SharedShape(shape))
+    }
+
+    fn insert(&mut self, key: K, shape: &SharedShape) {
+        if self.shapes.len() >= self.prune_at {
+            self.shapes.retain(|_, shape| shape.strong_count() > 0);
+            self.prune_at = (self.shapes.len() * 2).max(Self::FIRST_PRUNE);
+        }
+        self.shapes.insert(key, std::sync::Arc::downgrade(&shape.0));
+    }
 }
 
 impl From<PbMeshCollider> for MeshCollider<CtCollider> {
@@ -163,6 +251,12 @@ pub fn add_collider_systems<T: ColliderType>(app: &mut App) {
     // clean up colliders from SceneColliderData whenever HasCollider is removed (including entity despawn)
     app.add_observer(on_collider_removed::<T>);
 
+    app.init_resource::<ColliderShapes>();
+
+    // nothing draws the debug view without a renderer, and it copies the skinned meshes it shows
+    if app.world().contains_resource::<NoRenderApp>() {
+        return;
+    }
     // show debugs whenever (skip entirely unless debug is enabled or was just disabled)
     app.init_resource::<DebugColliders>();
     app.add_systems(
@@ -194,7 +288,9 @@ impl Plugin for MeshColliderPlugin {
         // in postinit - update collider transforms
         add_collider_systems::<CtCollider>(app);
 
-        app.add_preview_console_command::<DebugColliderCommand, _>(debug_colliders);
+        if !app.world().contains_resource::<NoRenderApp>() {
+            app.add_preview_console_command::<DebugColliderCommand, _>(debug_colliders);
+        }
     }
 }
 
@@ -267,7 +363,15 @@ impl ColliderLayers {
 
 struct ColliderState {
     entity: Option<Entity>,
-    base_collider: Collider,
+    /// the unscaled shape; a glTF mesh collider drops it at its first rescale unless `keeps_base`
+    base: Option<SharedShape>,
+    /// extents of the unscaled shape
+    base_extents: Vec3,
+    /// the mesh a glTF mesh collider's shape is rebuilt from
+    source: Option<Handle<Mesh>>,
+    /// the next rescale keeps `base`: the collider was rescaled before, or its unscaled shape
+    /// had to be found again when it was added
+    keeps_base: bool,
     translation: Vec3,
     rotation: Quat,
     scale: Vec3,
@@ -296,6 +400,8 @@ pub struct SceneColliderData {
     disabled: HashSet<ColliderHandle>,
     bounds: ColliderBounds,
     volume: SceneVolume,
+    /// its colliders' rescaled shapes, shared by colliders of one mesh at one scale
+    scaled_shapes: ScaledShapes,
     /// Colliders put in place for the first time, or switched back on by the size and bounds
     /// checks, since [`Self::update_avatar_inside`]: the ones that can have come up around the
     /// player without moving.
@@ -305,6 +411,30 @@ pub struct SceneColliderData {
     /// [`Self::avatar_constraints`], and the player's sweep leaves them out, until the player
     /// no longer overlaps them enough to need correcting.
     avatar_inside: HashSet<ColliderId>,
+}
+
+/// Rescaled shapes by collider mesh and exact scale, held weakly: instances of one mesh at one
+/// scale share a single copy.
+type ScaledShapes = WeakShapes<(AssetId<Mesh>, [u32; 3])>;
+
+/// `base` at `scale`. A collider with no source mesh has a base of its own, so its copy is its
+/// own too.
+fn scaled_shape(
+    cache: &mut ScaledShapes,
+    base: &SharedShape,
+    source: Option<AssetId<Mesh>>,
+    scale: Vec3,
+) -> SharedShape {
+    let Some(source) = source else {
+        return base.scale_ext(scale);
+    };
+    let key = (source, scale.to_array().map(f32::to_bits));
+    if let Some(shape) = cache.get(&key) {
+        return shape;
+    }
+    let shape = base.scale_ext(scale);
+    cache.insert(key, &shape);
+    shape
 }
 
 /// How a collider meets an avatar's capsule.
@@ -476,6 +606,17 @@ impl SceneColliderData {
         new_collider: Collider,
         entity: Option<Entity>,
     ) {
+        self.set_collider_from(id, new_collider, entity, None);
+    }
+
+    /// As [`Self::set_collider`], for a collider whose shape can be rebuilt from `source`.
+    pub(crate) fn set_collider_from(
+        &mut self,
+        id: &ColliderId,
+        new_collider: Collider,
+        entity: Option<Entity>,
+        source: Option<Handle<Mesh>>,
+    ) {
         // a collider that replaces one of the same entity that was in place, on and in the
         // player's collision has not appeared: it is the same collider, moved if its entity moved
         // (a scene that puts `MeshCollider` again every tick on a moving platform). One that was
@@ -497,11 +638,15 @@ impl SceneColliderData {
             self.avatar_inside.insert(id.to_owned());
         }
 
+        let extents = new_collider.shape().compute_local_aabb().extents();
         self.collider_state.insert(
             id.to_owned(),
             ColliderState {
                 entity,
-                base_collider: new_collider.clone(),
+                base: Some(new_collider.shared_shape().clone()),
+                base_extents: Vec3::new(extents.x as f32, extents.y as f32, extents.z as f32),
+                source,
+                keeps_base: false,
                 translation: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
                 scale: Vec3::ONE,
@@ -609,18 +754,53 @@ impl SceneColliderData {
         id: &ColliderId,
         transform: &GlobalTransform,
     ) -> Option<Transform> {
+        self.update_transform(id, transform, None)
+    }
+
+    /// As [`Self::update_collider_transform`], for the colliders glTF nodes make, which keep a
+    /// single copy of their shape: the unscaled one goes after the first rescale, unless
+    /// `keeps_base`, and, if needed again, comes from `shapes`, which builds it from `meshes` once
+    /// for the colliders of that mesh.
+    pub(crate) fn update_mesh_collider_transform(
+        &mut self,
+        id: &ColliderId,
+        transform: &GlobalTransform,
+        meshes: &Assets<Mesh>,
+        shapes: &mut ColliderShapes,
+    ) -> Option<Transform> {
+        self.update_transform(id, transform, Some((meshes, shapes)))
+    }
+
+    /// The next rescale of `id` keeps its unscaled shape, as a collider rescaled before does.
+    pub(crate) fn keep_base(&mut self, id: &ColliderId) {
+        if let Some(state) = self.collider_state.get_mut(id) {
+            state.keeps_base = true;
+        }
+    }
+
+    /// `rebuild`: where a dropped unscaled shape comes from. Without it a collider keeps its
+    /// unscaled shape.
+    fn update_transform(
+        &mut self,
+        id: &ColliderId,
+        transform: &GlobalTransform,
+        mut rebuild: Option<(&Assets<Mesh>, &mut ColliderShapes)>,
+    ) -> Option<Transform> {
         if let Some(handle) = self.get_collider_handle(id) {
             if let Some(collider) = self.collider_set.get_mut(handle) {
                 let (req_scale, req_rotation, req_translation) =
                     transform.to_scale_rotation_translation();
                 let ColliderState {
-                    base_collider,
+                    base,
+                    base_extents,
+                    source,
+                    keeps_base,
                     translation: init_translation,
                     scale: init_scale,
                     rotation: init_rotation,
                     large_enough,
                     ..
-                } = self.collider_state.get(id).unwrap();
+                } = self.collider_state.get_mut(id).unwrap();
                 let mut large_enough = *large_enough;
 
                 let initial_transform = if (&req_scale, &req_rotation, &req_translation)
@@ -639,16 +819,36 @@ impl SceneColliderData {
                         // gate both rescale-tolerance and disable on the final world-space
                         // size, not the raw scale factor — so large meshes with small
                         // scales (and vice versa) are handled correctly.
-                        let extents = base_collider.shape().compute_local_aabb().extents();
-                        let extents =
-                            Vec3::new(extents.x as f32, extents.y as f32, extents.z as f32);
+                        let extents = *base_extents;
                         let size_change = (extents * (req_scale - *init_scale).abs()).max_element();
-                        if size_change > COLLIDER_RESCALE_SIZE {
+                        let unscaled = (size_change > COLLIDER_RESCALE_SIZE)
+                            .then(|| {
+                                base.clone().or_else(|| {
+                                    let (meshes, shapes) = rebuild.as_mut()?;
+                                    shapes.unscaled_shape(source.as_ref()?.id(), meshes)
+                                })
+                            })
+                            .flatten();
+                        if let Some(unscaled) = unscaled {
                             let scaled_max = (extents * req_scale.abs()).max_element();
                             large_enough = scaled_max >= COLLIDER_DISABLE_SIZE;
                             new_scale = req_scale;
                             // colliders don't have a scale, we have to modify the shape directly when scale changes (significantly)
-                            collider.set_shape(base_collider.shape().scale_ext(req_scale));
+                            collider.set_shape(scaled_shape(
+                                &mut self.scaled_shapes,
+                                &unscaled,
+                                source.as_ref().map(Handle::id),
+                                req_scale,
+                            ));
+                            // a mesh collider rescaled once drops its unscaled shape, where it
+                            // can be rebuilt; one rescaled again keeps it
+                            let can_rebuild = rebuild.is_some() && source.is_some();
+                            *base = (!can_rebuild || *keeps_base).then_some(unscaled);
+                            *keeps_base = true;
+                        } else if size_change > COLLIDER_RESCALE_SIZE {
+                            warn!(
+                                "mesh for a collider is gone or has no main-world data; it keeps its scale"
+                            );
                         }
                     }
 
@@ -725,7 +925,7 @@ impl SceneColliderData {
         )
     }
 
-    pub fn cast_ray_nearest(
+    pub fn cast_ray_nearest<'a>(
         &mut self,
         origin: Vec3,
         direction: Vec3,
@@ -733,17 +933,17 @@ impl SceneColliderData {
         collision_mask: impl Into<ColliderLayers>,
         skip_inside: bool,
         include_sensors: bool,
-        specific_collider: Option<&ColliderId>,
+        skip: impl IntoIterator<Item = &'a ColliderId>,
     ) -> Option<RaycastResult> {
         self.update_bvh();
-        self.cast_ray_nearest_flushed(
+        self.cast_ray_nearest_skipping(
             origin,
             direction,
             distance,
-            collision_mask,
+            collision_mask.into(),
             skip_inside,
             include_sensors,
-            specific_collider,
+            skip,
         )
     }
 
@@ -759,7 +959,28 @@ impl SceneColliderData {
         include_sensors: bool,
         specific_collider: Option<&ColliderId>,
     ) -> Option<RaycastResult> {
-        let layers = collision_mask.into();
+        self.cast_ray_nearest_skipping(
+            origin,
+            direction,
+            distance,
+            collision_mask.into(),
+            skip_inside,
+            include_sensors,
+            specific_collider,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cast_ray_nearest_skipping<'a>(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        distance: f32,
+        layers: ColliderLayers,
+        skip_inside: bool,
+        include_sensors: bool,
+        exclude: impl IntoIterator<Item = &'a ColliderId>,
+    ) -> Option<RaycastResult> {
         let ray = Ray {
             origin: origin.as_dvec3().into(),
             dir: direction.as_dvec3().into(),
@@ -774,7 +995,11 @@ impl SceneColliderData {
                     .map(|(h, _)| h),
             );
         }
-        skip.extend(specific_collider.and_then(|id| self.get_collider_handle(id)));
+        skip.extend(
+            exclude
+                .into_iter()
+                .filter_map(|id| self.get_collider_handle(id)),
+        );
 
         let predicate =
             move |h: ColliderHandle, c: &Collider| !skip.contains(&h) && self.meets(layers, h, c);
@@ -1294,6 +1519,21 @@ impl SceneColliderData {
         results
     }
 
+    /// The colliders that the capsule [`slide_avatar`] sweeps overlaps where an avatar stands at
+    /// `translation`.
+    pub fn avatar_overlaps(&mut self, translation: DVec3) -> HashSet<ColliderId> {
+        let mut results = HashSet::new();
+        self.avatar_intersections(
+            translation,
+            PLAYER_COLLIDER_RADIUS - PLAYER_COLLIDER_OVERLAP,
+            |slf, h| {
+                results.insert(slf.get_id(h).unwrap().clone());
+            },
+        );
+
+        results
+    }
+
     /// How the collider `handle` meets the capsule of an avatar standing at `translation`; `None`
     /// when it is out of the push-out's reach.
     fn avatar_overlap(&self, translation: DVec3, handle: ColliderHandle) -> Option<AvatarOverlap> {
@@ -1492,9 +1732,14 @@ impl SceneColliderData {
     /// an id names no type, and a glTF node that is both a collider and a trigger has an index
     /// for each, which trade places when its container's masks change.
     pub fn remove_collider_of<T: ColliderType>(&mut self, id: &ColliderId, entity: Entity) {
-        if self.collider_state.get(id).is_some_and(|state| {
-            state.entity == Some(entity) && state.base_collider.is_sensor() == T::is_trigger()
-        }) {
+        if self
+            .collider_state
+            .get(id)
+            .is_some_and(|state| state.entity == Some(entity))
+            && self
+                .get_collider(id)
+                .is_some_and(|collider| collider.is_sensor() == T::is_trigger())
+        {
             self.remove_collider(id);
         }
     }
@@ -1930,20 +2175,112 @@ pub struct HasCollider<T: ColliderType>(pub ColliderId, PhantomData<fn() -> T>);
 #[derive(Component)]
 pub struct HasTrigger(pub ColliderId);
 
+/// On an entity whose `MeshCollider<T>` could not be built. It is built again when the component
+/// changes, or when an asset held here loads or changes; the glTF held here stays loaded, so
+/// building again does not load it again.
+#[derive(Component)]
+pub(crate) struct ColliderBuildFailed<T: ColliderType> {
+    gltf: Option<HeldAsset<Gltf>>,
+    mesh: Option<HeldAsset<Mesh>>,
+    _p: PhantomData<fn() -> T>,
+}
+
+impl<T: ColliderType> ColliderBuildFailed<T> {
+    fn new(gltf: Option<HeldAsset<Gltf>>, mesh: Option<HeldAsset<Mesh>>) -> Self {
+        Self {
+            gltf,
+            mesh,
+            _p: PhantomData,
+        }
+    }
+
+    fn awaits_any_of(&self, gltfs: &AssetChanges<Gltf>, meshes: &AssetChanges<Mesh>) -> bool {
+        self.gltf.as_ref().is_some_and(|h| h.awaits_any_of(gltfs))
+            || self.mesh.as_ref().is_some_and(|h| h.awaits_any_of(meshes))
+    }
+}
+
+/// An asset a failed build holds. One that had loaded is awaited until it changes, one that had
+/// not until it loads: its own load events, sent after the build failed, are not a change.
+struct HeldAsset<A: Asset> {
+    handle: Handle<A>,
+    loaded: bool,
+}
+
+impl<A: Asset> HeldAsset<A> {
+    fn awaits_any_of(&self, changes: &AssetChanges<A>) -> bool {
+        changes.modified.contains(&self.handle.id())
+            || !self.loaded && changes.loaded.contains(&self.handle.id())
+    }
+}
+
+/// The assets this frame's events say have loaded, and those they say have changed.
+struct AssetChanges<A: Asset> {
+    loaded: HashSet<AssetId<A>>,
+    modified: HashSet<AssetId<A>>,
+}
+
+impl<A: Asset> AssetChanges<A> {
+    /// `Added` covers an asset that loads while a dependency fails, which never sends
+    /// `LoadedWithDependencies`.
+    fn read(events: &mut EventReader<AssetEvent<A>>) -> Self {
+        let mut changes = Self {
+            loaded: HashSet::default(),
+            modified: HashSet::default(),
+        };
+        for event in events.read() {
+            match event {
+                AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id } => {
+                    changes.loaded.insert(*id);
+                }
+                AssetEvent::Modified { id } => {
+                    changes.modified.insert(*id);
+                }
+                _ => (),
+            }
+        }
+        changes
+    }
+
+    fn is_empty(&self) -> bool {
+        self.loaded.is_empty() && self.modified.is_empty()
+    }
+}
+
+type ColliderDefinition<'a, T> = (
+    Entity,
+    Mut<'a, MeshCollider<T>>,
+    &'a ContainerEntity,
+    &'a GlobalTransform,
+    Option<&'a HasCollider<T>>,
+    Has<ColliderBuildFailed<T>>,
+);
+
 pub(crate) fn update_colliders<T: ColliderType>(
     mut commands: Commands,
     // add colliders
-    // any entity with a mesh collider that we're not already using, or where the mesh collider has changed
-    new_colliders: Query<
-        (
+    mut colliders: ParamSet<(
+        // any entity with a mesh collider that we're not already using and have not failed to build, or where the mesh collider has changed
+        Query<
             Entity,
-            &MeshCollider<T>,
-            &ContainerEntity,
-            &GlobalTransform,
-            Option<&HasCollider<T>>,
-        ),
-        Or<(Changed<MeshCollider<T>>, Without<HasCollider<T>>)>,
+            (
+                With<MeshCollider<T>>,
+                Or<(
+                    Changed<MeshCollider<T>>,
+                    (Without<HasCollider<T>>, Without<ColliderBuildFailed<T>>),
+                )>,
+            ),
+        >,
+        // those, and the ones whose build failed once an asset they hold has loaded or changed
+        Query<ColliderDefinition<T>>,
+    )>,
+    failed_builds: Query<(Entity, &ColliderBuildFailed<T>), With<MeshCollider<T>>>,
+    failed_without_definition: Query<
+        Entity,
+        (With<ColliderBuildFailed<T>>, Without<MeshCollider<T>>),
     >,
+    mut gltf_events: EventReader<AssetEvent<Gltf>>,
+    mut mesh_events: EventReader<AssetEvent<Mesh>>,
     // remove colliders
     // any entities with a live collider handle that don't have a mesh collider
     colliders_without_source: Query<
@@ -1956,12 +2293,47 @@ pub(crate) fn update_colliders<T: ColliderType>(
     mut gltf_mesh_resolver: GltfMeshResolver,
     meshes: Res<Assets<Mesh>>,
     gltfs_in_progress: Query<(), With<GltfProcessing>>,
+    mut shapes: ResMut<ColliderShapes>,
 ) {
     gltf_mesh_resolver.begin_frame();
 
+    for ent in failed_without_definition.iter() {
+        commands.entity(ent).try_remove::<ColliderBuildFailed<T>>();
+    }
+
+    let mut pending: Vec<Entity> = colliders.p0().iter().collect();
+    if failed_builds.is_empty() {
+        gltf_events.clear();
+        mesh_events.clear();
+    } else {
+        let gltfs = AssetChanges::read(&mut gltf_events);
+        let meshes = AssetChanges::read(&mut mesh_events);
+        if !gltfs.is_empty() || !meshes.is_empty() {
+            for (ent, failed) in failed_builds.iter() {
+                if failed.awaits_any_of(&gltfs, &meshes) && !colliders.p0().contains(ent) {
+                    pending.push(ent);
+                }
+            }
+        }
+    }
+
     // add colliders
     // any entity with a mesh collider that we're not using, or where the mesh collider has changed
-    for (ent, collider_def, container, global_transform, has_collider) in new_colliders.iter() {
+    let mut definitions = colliders.p1();
+    let mut definitions = definitions.iter_many_mut(&pending);
+    while let Some((
+        ent,
+        mut collider_def,
+        container,
+        global_transform,
+        has_collider,
+        build_failed,
+    )) = definitions.fetch_next()
+    {
+        // the definition or an asset changed; a build that fails again marks it again below
+        if build_failed {
+            commands.entity(ent).try_remove::<ColliderBuildFailed<T>>();
+        }
         // still unmatched by `Without<HasCollider>`, so it comes back next frame
         if waits_for_reveal(
             ent,
@@ -1971,6 +2343,9 @@ pub(crate) fn update_colliders<T: ColliderType>(
         ) {
             continue;
         }
+        // a node whose shape went with its last collider: the collider added again keeps the
+        // shape found for it, so the mesh's other instances added in the same pass share it
+        let mut found_again = false;
         let collider = match &collider_def.shape {
             MeshColliderShape::Box => ColliderBuilder::cuboid(0.5, 0.5, 0.5),
             MeshColliderShape::Cylinder {
@@ -1988,6 +2363,9 @@ pub(crate) fn update_colliders<T: ColliderType>(
                     mesh.attribute(Mesh::ATTRIBUTE_POSITION)
                 else {
                     warn!("cylinder collider mesh has no positions; skipping");
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(None, None));
                     continue;
                 };
                 // scene-set radii can be degenerate (e.g. both zero → collinear points);
@@ -2000,26 +2378,74 @@ pub(crate) fn update_colliders<T: ColliderType>(
                         .collect::<Vec<_>>(),
                 ) else {
                     warn!("degenerate cylinder collider (convex hull failed); skipping");
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(None, None));
                     continue;
                 };
                 builder
             }
             MeshColliderShape::Plane => ColliderBuilder::cuboid(0.5, 0.5, 0.005),
             MeshColliderShape::Sphere => ColliderBuilder::ball(0.5),
-            MeshColliderShape::Shape(shape, _) => ColliderBuilder::new(shape.clone()),
+            MeshColliderShape::Shape(shape, h_mesh) => {
+                // a weak shape no collider holds any more is rebuilt, once for its mesh
+                let Some(shape) = shape.get().or_else(|| {
+                    found_again = true;
+                    shapes.unscaled_shape(h_mesh.id(), &meshes)
+                }) else {
+                    warn!("mesh for a collider is gone or has no main-world data; skipping");
+                    let mesh = HeldAsset {
+                        handle: h_mesh.clone(),
+                        loaded: meshes.contains(h_mesh),
+                    };
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(None, Some(mesh)));
+                    continue;
+                };
+                ColliderBuilder::new(shape)
+            }
             MeshColliderShape::GltfShape { gltf_src, name } => {
                 let Ok((Some(scene), _)) = scene_data.get(container.root) else {
                     continue;
                 };
-                let Ok(Some(h_mesh)) = gltf_mesh_resolver.resolve_mesh(gltf_src, &scene.hash, name)
-                else {
-                    continue;
+                let (mesh, gltf) =
+                    gltf_mesh_resolver.resolve_mesh_and_gltf(gltf_src, &scene.hash, name);
+                let gltf = gltf.map(|(handle, loaded)| HeldAsset { handle, loaded });
+                let h_mesh = match mesh {
+                    Ok(Some((h_mesh, _))) => h_mesh,
+                    // still loading
+                    Ok(None) => continue,
+                    Err(e) => {
+                        // a failed load the resolver warned
+                        if gltf.as_ref().is_some_and(|gltf| gltf.loaded) {
+                            warn!("{e}");
+                        }
+                        commands
+                            .entity(ent)
+                            .try_insert(ColliderBuildFailed::<T>::new(gltf, None));
+                        continue;
+                    }
                 };
                 let Some(mesh) = meshes.get(&h_mesh) else {
+                    let mesh = HeldAsset {
+                        handle: h_mesh,
+                        loaded: false,
+                    };
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(gltf, Some(mesh)));
                     continue;
                 };
                 let Some(shape) = mesh_to_parry_shape(mesh) else {
                     warn!("gltf collider mesh has no usable positions; skipping");
+                    let mesh = HeldAsset {
+                        handle: h_mesh,
+                        loaded: true,
+                    };
+                    commands
+                        .entity(ent)
+                        .try_insert(ColliderBuildFailed::<T>::new(gltf, Some(mesh)));
                     continue;
                 };
                 ColliderBuilder::new(shape)
@@ -2044,15 +2470,40 @@ pub(crate) fn update_colliders<T: ColliderType>(
             continue;
         };
 
+        // a glTF node holds its shape weakly once the collider has it
+        let (source, weak) = match &collider_def.shape {
+            MeshColliderShape::Shape(shape, h_mesh) => (
+                Some(h_mesh.clone()),
+                match shape {
+                    MeshShape::Strong(strong) => Some(MeshColliderShape::Shape(
+                        MeshShape::Weak(std::sync::Arc::downgrade(&strong.0)),
+                        h_mesh.clone(),
+                    )),
+                    MeshShape::Weak(_) => None,
+                },
+            ),
+            _ => (None, None),
+        };
+        if let Some(weak) = weak {
+            collider_def.bypass_change_detection().shape = weak;
+        }
         // a collider that changed its id leaves the old one: a glTF node's index, which follows
         // the colliders its container's masks give the nodes before it
         if let Some(HasCollider(old_id, _)) = has_collider.filter(|old| old.0 != collider_id) {
             scene_data.remove_collider_of::<T>(old_id, ent);
         }
-        scene_data.set_collider(&collider_id, collider, Some(ent));
+        scene_data.set_collider_from(&collider_id, collider, Some(ent), source);
+        if found_again {
+            scene_data.keep_base(&collider_id);
+        }
         // Input runs before the next PostUpdate transform sync. Publishing a new
         // or replaced shape at identity would cause spurious intersections there.
-        let _ = scene_data.update_collider_transform(&collider_id, global_transform);
+        let _ = scene_data.update_mesh_collider_transform(
+            &collider_id,
+            global_transform,
+            &meshes,
+            &mut shapes,
+        );
         commands
             .entity(ent)
             .try_insert(HasCollider::<T>(collider_id, Default::default()));
@@ -2149,6 +2600,46 @@ fn propagate_disabled<T: ColliderType>(
     }
 }
 
+/// Moves an avatar's capsule from `position` at `velocity` for `time` seconds through the
+/// colliders of every scene it touches, colliding and sliding. Each sweep stops at the nearest
+/// contact, steps [`PLAYER_COLLIDER_OVERLAP`] off it along its normal and goes on, for the time
+/// left, with its velocity less the part that runs into the surface. `left_out` names the
+/// colliders of a scene the sweeps ignore. Returns where the capsule ends, the velocity it ends
+/// with and the sweeps it took.
+pub fn slide_avatar<'a>(
+    scenes: &mut Query<(Entity, &mut SceneColliderData)>,
+    mut position: DVec3,
+    mut velocity: DVec3,
+    mut time: f64,
+    left_out: impl Fn(Entity) -> HashSet<&'a ColliderId>,
+) -> (DVec3, DVec3, u32) {
+    let mut sweeps = 0;
+    while sweeps < 60 && time > 1e-10 {
+        sweeps += 1;
+        let mut step_time = time;
+        let mut contact_normal = DVec3::ZERO;
+        for (scene, mut collider_data) in scenes.iter_mut() {
+            if let Some(hit) = collider_data.cast_avatar_nearest_in_scene(
+                position,
+                velocity,
+                step_time,
+                ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
+                false,
+                false,
+                left_out(scene),
+                -PLAYER_COLLIDER_OVERLAP,
+            ) {
+                step_time = hit.toi as f64;
+                contact_normal = hit.normal.as_dvec3();
+            }
+        }
+        position += velocity * step_time + contact_normal * PLAYER_COLLIDER_OVERLAP as f64;
+        velocity -= velocity.dot(contact_normal).min(0.0) * contact_normal;
+        time -= step_time;
+    }
+    (position, velocity, sweeps)
+}
+
 #[derive(Component)]
 pub struct PreviousColliderTransform {
     pub prev_transform: GlobalTransform,
@@ -2165,6 +2656,8 @@ pub fn update_collider_transforms<T: ColliderType>(
     >,
     mut scene_data: Query<&mut SceneColliderData>,
     frame: Res<FrameCount>,
+    mut shapes: ResMut<ColliderShapes>,
+    meshes: Res<Assets<Mesh>>,
 ) {
     for (entity, container, collider, global_transform) in changed_colliders.iter() {
         let Ok(mut scene_data) = scene_data.get_mut(container.root) else {
@@ -2172,8 +2665,12 @@ pub fn update_collider_transforms<T: ColliderType>(
             continue;
         };
 
-        let maybe_original_transform =
-            scene_data.update_collider_transform(&collider.0, global_transform);
+        let maybe_original_transform = scene_data.update_mesh_collider_transform(
+            &collider.0,
+            global_transform,
+            &meshes,
+            &mut shapes,
+        );
 
         if let Some(original_transform) = maybe_original_transform {
             commands
@@ -2422,6 +2919,8 @@ mod bounds_tests;
 #[cfg(test)]
 pub(crate) use bounds_tests::regions as regions_of_parcels;
 #[cfg(test)]
+pub(crate) mod build_retry_tests;
+#[cfg(test)]
 mod camera_tests;
 #[cfg(test)]
 mod initial_transform_tests;
@@ -2638,5 +3137,380 @@ mod tests {
                 assert!((h - y).abs() < 1e-3, "x {x}: {h} vs the floor {y}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scaled_shape_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    // instances of one mesh at one scale share a copy; another scale gets its own
+    #[test]
+    fn one_scale_of_one_mesh_is_built_once() {
+        let mut cache = ScaledShapes::default();
+        let base = SharedShape::cuboid(1.0, 1.0, 1.0);
+        let mesh = Some(Handle::<Mesh>::default().id());
+        let a = scaled_shape(&mut cache, &base, mesh, Vec3::splat(2.0));
+        let b = scaled_shape(&mut cache, &base, mesh, Vec3::splat(2.0));
+        let c = scaled_shape(&mut cache, &base, mesh, Vec3::splat(3.0));
+        assert!(Arc::ptr_eq(&a.0, &b.0));
+        assert!(!Arc::ptr_eq(&a.0, &c.0));
+        assert_eq!(a.as_cuboid().unwrap().half_extents.x, 2.0);
+    }
+
+    // a collider with no source mesh scales its own base
+    #[test]
+    fn a_shape_without_a_mesh_is_scaled_for_its_collider_alone() {
+        let mut cache = ScaledShapes::default();
+        let base = SharedShape::cuboid(1.0, 1.0, 1.0);
+        let a = scaled_shape(&mut cache, &base, None, Vec3::splat(2.0));
+        let b = scaled_shape(&mut cache, &base, None, Vec3::splat(2.0));
+        assert!(!Arc::ptr_eq(&a.0, &b.0));
+        assert_eq!(b.as_cuboid().unwrap().half_extents.x, 2.0);
+    }
+
+    // a copy no collider holds is not kept alive by the cache
+    #[test]
+    fn a_dropped_scaled_shape_is_not_kept() {
+        let mut cache = ScaledShapes::default();
+        let base = SharedShape::cuboid(1.0, 1.0, 1.0);
+        let mesh = Some(Handle::<Mesh>::default().id());
+        let scaled = scaled_shape(&mut cache, &base, mesh, Vec3::splat(2.0));
+        let weak = Arc::downgrade(&scaled.0);
+        drop(scaled);
+        assert!(weak.upgrade().is_none());
+        let again = scaled_shape(&mut cache, &base, mesh, Vec3::splat(2.0));
+        assert_eq!(again.as_cuboid().unwrap().half_extents.x, 2.0);
+    }
+
+    fn triangle(meshes: &mut Assets<Mesh>) -> (Handle<Mesh>, SharedShape) {
+        let mesh = Mesh::new(
+            bevy::render::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        let shape = mesh_to_parry_shape(&mesh).unwrap();
+        (meshes.add(mesh), shape)
+    }
+
+    /// A mesh collider whose unscaled shape only the collider holds, as a glTF node leaves it,
+    /// with its mesh and a weak hold on that shape.
+    fn mesh_collider(
+        data: &mut SceneColliderData,
+        meshes: &mut Assets<Mesh>,
+    ) -> (ColliderId, Handle<Mesh>, std::sync::Weak<dyn Shape>) {
+        let (h_mesh, shape) = triangle(meshes);
+        let weak = Arc::downgrade(&shape.0);
+        let id = ColliderId::new(SceneEntityId::new(512, 0), None, 0);
+        let collider = ColliderBuilder::new(shape).build();
+        data.set_collider_from(&id, collider, None, Some(h_mesh.clone()));
+        (id, h_mesh, weak)
+    }
+
+    fn scaled(by: f32) -> GlobalTransform {
+        GlobalTransform::from(Transform::from_scale(Vec3::splat(by)))
+    }
+
+    fn live_extent_x(data: &SceneColliderData, id: &ColliderId) -> f64 {
+        let collider = data.get_collider(id).unwrap();
+        collider.shape().compute_local_aabb().extents().x
+    }
+
+    fn live_shape(data: &SceneColliderData, id: &ColliderId) -> SharedShape {
+        data.get_collider(id).unwrap().shared_shape().clone()
+    }
+
+    /// The colliders that hold the unscaled shape of `mesh`: the copy one holds, else none.
+    fn holders_of_unscaled(
+        shapes: &mut ColliderShapes,
+        mesh: &Handle<Mesh>,
+        meshes: &Assets<Mesh>,
+    ) -> usize {
+        let shape = shapes.unscaled_shape(mesh.id(), meshes).unwrap();
+        Arc::strong_count(&shape.0) - 1
+    }
+
+    // the first rescale keeps only the scaled shape
+    #[test]
+    fn a_rescaled_mesh_collider_drops_its_unscaled_shape() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, _, unscaled) = mesh_collider(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+
+        assert!(unscaled.upgrade().is_none());
+        assert_eq!(live_extent_x(&data, &id), 2.0);
+    }
+
+    // a second rescale rebuilds the shape from the mesh and keeps it from then on
+    #[test]
+    fn a_mesh_collider_rescaled_again_rebuilds_and_keeps_its_shape() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, h_mesh, _) = mesh_collider(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+        data.update_mesh_collider_transform(&id, &scaled(3.0), &meshes, &mut shapes);
+        assert_eq!(live_extent_x(&data, &id), 3.0);
+        assert_eq!(holders_of_unscaled(&mut shapes, &h_mesh, &meshes), 1);
+
+        data.update_mesh_collider_transform(&id, &scaled(1.0), &meshes, &mut shapes);
+        assert_eq!(live_extent_x(&data, &id), 1.0);
+    }
+
+    // a rescale too small to reshape the collider is not its first rescale
+    #[test]
+    fn a_rescale_below_the_threshold_keeps_the_unscaled_shape() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, _, unscaled) = mesh_collider(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+
+        // the triangle is 1 m across, so this moves its edge by half the threshold
+        let by = 1.0 + COLLIDER_RESCALE_SIZE * 0.5;
+        data.update_mesh_collider_transform(&id, &scaled(by), &meshes, &mut shapes);
+        assert!(unscaled.upgrade().is_some());
+        assert_eq!(live_extent_x(&data, &id), 1.0);
+
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+        assert!(unscaled.upgrade().is_none());
+    }
+
+    // a collider with no source mesh cannot be rebuilt, so it keeps its unscaled shape
+    #[test]
+    fn a_rescaled_collider_without_a_mesh_keeps_its_unscaled_shape() {
+        let meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let mut shapes = ColliderShapes::default();
+        let id = ColliderId::new(SceneEntityId::new(512, 0), None, 0);
+        let shape = SharedShape::cuboid(0.5, 0.5, 0.5);
+        let unscaled = Arc::downgrade(&shape.0);
+        data.set_collider(&id, ColliderBuilder::new(shape).build(), None);
+
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+
+        assert!(unscaled.upgrade().is_some());
+        assert_eq!(live_extent_x(&data, &id), 2.0);
+    }
+
+    // a mesh the render world took is never read: the collider keeps its scale
+    #[test]
+    fn a_render_only_mesh_is_not_read_for_a_shape() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, h_mesh, _) = mesh_collider(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+        meshes.get_mut(&h_mesh).unwrap().asset_usage = RenderAssetUsages::RENDER_WORLD;
+
+        data.update_mesh_collider_transform(&id, &scaled(3.0), &meshes, &mut shapes);
+
+        assert!(shapes.unscaled_shape(h_mesh.id(), &meshes).is_none());
+        assert_eq!(live_extent_x(&data, &id), 2.0);
+    }
+
+    // through the call that cannot rebuild a shape the unscaled shape stays
+    #[test]
+    fn a_rescaled_collider_keeps_its_unscaled_shape_where_it_cannot_be_rebuilt() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, _, unscaled) = mesh_collider(&mut data, &mut meshes);
+
+        data.update_collider_transform(&id, &scaled(2.0));
+
+        assert!(unscaled.upgrade().is_some());
+        assert_eq!(live_extent_x(&data, &id), 2.0);
+    }
+
+    // a collider told to keep its unscaled shape, as one added again whose shape had to be found
+    // again is, keeps it through its first rescale
+    #[test]
+    fn a_collider_that_keeps_its_base_keeps_it_through_its_first_rescale() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, _, unscaled) = mesh_collider(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+
+        data.keep_base(&id);
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+
+        assert!(unscaled.upgrade().is_some());
+        assert_eq!(live_extent_x(&data, &id), 2.0);
+    }
+
+    // a collider whose mesh is gone keeps its last scale instead of failing
+    #[test]
+    fn a_mesh_collider_without_its_mesh_keeps_its_scale() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (id, _, _) = mesh_collider(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+        data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+
+        let empty = Assets::<Mesh>::default();
+        data.update_mesh_collider_transform(&id, &scaled(3.0), &empty, &mut shapes);
+
+        assert_eq!(live_extent_x(&data, &id), 2.0);
+    }
+
+    /// Two colliders of one mesh sharing its unscaled shape, as two instances of a model do.
+    fn two_instances(
+        data: &mut SceneColliderData,
+        meshes: &mut Assets<Mesh>,
+    ) -> (ColliderId, ColliderId, Handle<Mesh>) {
+        let (h_mesh, shape) = triangle(meshes);
+        let [a, b] = [512, 513].map(|id| {
+            let id = ColliderId::new(SceneEntityId::new(id, 0), None, 0);
+            let collider = ColliderBuilder::new(shape.clone()).build();
+            data.set_collider_from(&id, collider, None, Some(h_mesh.clone()));
+            id
+        });
+        (a, b, h_mesh)
+    }
+
+    // instances rescaled a second time build the unscaled shape once and all keep that copy
+    #[test]
+    fn instances_rescaled_again_share_one_rebuilt_shape() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (a, b, h_mesh) = two_instances(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+        for id in [&a, &b] {
+            data.update_mesh_collider_transform(id, &scaled(2.0), &meshes, &mut shapes);
+        }
+
+        for id in [&a, &b] {
+            data.update_mesh_collider_transform(id, &scaled(3.0), &meshes, &mut shapes);
+        }
+
+        assert_eq!(holders_of_unscaled(&mut shapes, &h_mesh, &meshes), 2);
+        assert!(Arc::ptr_eq(
+            &live_shape(&data, &a).0,
+            &live_shape(&data, &b).0
+        ));
+        assert_eq!(live_extent_x(&data, &b), 3.0);
+    }
+
+    // instances of one mesh at one scale share their scaled shape, on every platform
+    #[test]
+    fn instances_at_one_scale_share_their_scaled_shape() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (a, b, _) = two_instances(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+        for id in [&a, &b] {
+            data.update_mesh_collider_transform(id, &scaled(2.0), &meshes, &mut shapes);
+        }
+
+        assert!(Arc::ptr_eq(
+            &live_shape(&data, &a).0,
+            &live_shape(&data, &b).0
+        ));
+        assert_eq!(live_extent_x(&data, &a), 2.0);
+    }
+
+    // an instance rescaled again takes another shape; the one it shared stays the other's
+    #[test]
+    fn an_instance_rescaled_again_leaves_the_shape_it_shared() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (a, b, _) = two_instances(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+        for id in [&a, &b] {
+            data.update_mesh_collider_transform(id, &scaled(2.0), &meshes, &mut shapes);
+        }
+        let shared = live_shape(&data, &b);
+
+        data.update_mesh_collider_transform(&a, &scaled(3.0), &meshes, &mut shapes);
+
+        assert_eq!(live_extent_x(&data, &a), 3.0);
+        assert_eq!(live_extent_x(&data, &b), 2.0);
+        assert!(Arc::ptr_eq(&live_shape(&data, &b).0, &shared.0));
+    }
+
+    // a removed instance takes nothing from the one it shared a shape with
+    #[test]
+    fn a_removed_instance_leaves_the_others_collider_whole() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let (a, b, _) = two_instances(&mut data, &mut meshes);
+        let mut shapes = ColliderShapes::default();
+        for id in [&a, &b] {
+            data.update_mesh_collider_transform(id, &scaled(2.0), &meshes, &mut shapes);
+        }
+
+        data.remove_collider(&a);
+
+        assert_eq!(live_extent_x(&data, &b), 2.0);
+        // the scaled triangle spans 0 to 2 on x and y
+        let hit = data.cast_ray_nearest(
+            Vec3::new(1.5, 0.2, 5.0),
+            Vec3::NEG_Z,
+            10.0,
+            u32::MAX,
+            false,
+            false,
+            None,
+        );
+        assert_eq!(hit.map(|hit| hit.id), Some(b));
+    }
+
+    // colliders with no source mesh keep scaling their own shapes
+    #[test]
+    fn colliders_without_a_mesh_scale_their_own_shapes() {
+        let meshes = Assets::<Mesh>::default();
+        let mut data = SceneColliderData::default();
+        let mut shapes = ColliderShapes::default();
+        let shape = SharedShape::cuboid(0.5, 0.5, 0.5);
+        let [a, b] = [512, 513].map(|id| {
+            let id = ColliderId::new(SceneEntityId::new(id, 0), None, 0);
+            data.set_collider(&id, ColliderBuilder::new(shape.clone()).build(), None);
+            data.update_mesh_collider_transform(&id, &scaled(2.0), &meshes, &mut shapes);
+            id
+        });
+
+        assert!(!Arc::ptr_eq(
+            &live_shape(&data, &a).0,
+            &live_shape(&data, &b).0
+        ));
+        assert_eq!(live_extent_x(&data, &b), 2.0);
+    }
+
+    fn ball() -> SharedShape {
+        SharedShape::ball(1.0)
+    }
+
+    // dead entries are scanned for when the map reaches its mark, which then moves to twice
+    // what is left alive
+    #[test]
+    fn dead_entries_go_when_the_map_has_doubled_since_they_last_went() {
+        let first = WeakShapes::<usize>::FIRST_PRUNE;
+        let mut cache = WeakShapes::<usize>::default();
+        let live: Vec<_> = (0..first).map(|_| ball()).collect();
+        for (key, shape) in live.iter().enumerate() {
+            cache.insert(key, shape);
+        }
+        assert_eq!(cache.prune_at, first);
+
+        // at the mark nothing is dead: the next scan waits for twice as many
+        cache.insert(first, &ball());
+        assert_eq!((cache.shapes.len(), cache.prune_at), (first + 1, 2 * first));
+        for key in first + 1..2 * first {
+            cache.insert(key, &ball());
+        }
+        assert_eq!(cache.shapes.len(), 2 * first);
+
+        // at the new mark the dead ones go, the live ones stay
+        cache.insert(2 * first, &ball());
+        assert_eq!(cache.shapes.len(), first + 1);
+        assert_eq!(cache.prune_at, 2 * first);
+        assert!(cache.get(&0).is_some());
     }
 }

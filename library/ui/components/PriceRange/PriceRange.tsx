@@ -49,7 +49,7 @@ export function PriceRange({ min, max, to, inputType = 'number', inputMode = 'nu
   const field = (f: FieldProps) => (
     <InputWebCreatorTools
       className={styles.field}
-      label={f.label}
+      label={<span className={styles.label}>{f.label}</span>}
       type={inputType}
       steppers={false}
       min={inputType === 'number' ? '0' : undefined}

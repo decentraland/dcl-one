@@ -445,6 +445,7 @@ async fn seed(pool: &PgPool) {
             outfit(2, vec![format!("{hat_urn}:99")]),
             outfit(3, vec![linked(2), format!("urn:decentraland:matic:collections-v2:{COFFEE}:7")]),
             outfit(4, vec![linked(3)]),
+            outfit(5, vec![TP_URN.into()]),
             outfit(6, vec![]),
         ] }),
         &[],
@@ -848,7 +849,7 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
             // upstream quirk: the walk stops at the item not owned and the
             // owned third-party item decides. Slot 4's NFT is not held.
             { "slot": 3, "outfit": { "wearables": [format!("{TP_URN}:matic:{TP_CONTRACT}:2")] } },
-            // A name owner keeps the extra slots.
+            // Slot 5 has no linked NFT. The owner's NAME unlocks slot 6.
             { "slot": 6, "outfit": { "wearables": [] } },
         ]),
         "{body}"
@@ -1097,8 +1098,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         json!({ "data": [{ "name": "TP", "description": "A provider", "urn": "urn:decentraland:matic:collections-thirdparty:tp" }] })
     );
 
-    // Profiles keep the v1 third-party items unchecked and the linked items
-    // whose NFT the mapping includes and the owner holds, after the others.
+    // Profiles keep the linked third-party items whose NFT the mapping
+    // includes and the owner holds, after the others; an item without its
+    // NFT is dropped.
     let hat = format!("urn:decentraland:matic:collections-v2:{COFFEE}:1");
     let linked = |token: u32| format!("{TP_URN}:matic:{TP_CONTRACT}:{token}");
     deploy(
@@ -1124,10 +1126,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
             format!("{hat}:11"),
-            TP_URN,
             linked(2)
         ]),
-        "the newest held token is appended (ENSURE_ERC_721); token 3 is mapped but not held, token 9 is not mapped: {body}"
+        "the newest held token is appended (ENSURE_ERC_721); token 3 is mapped but not held, token 9 is not mapped, the item without its NFT is dropped: {body}"
     );
 
     // An entity a remote list (`DENYLIST_URLS`) names is left out of the
@@ -1350,10 +1351,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["avatars"][0]["avatar"]["wearables"],
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
-            format!("{hat}:11"),
-            TP_URN
+            format!("{hat}:11")
         ]),
-        "the v1 item needs no check: {body}"
+        "the profile omits third-party wearables when the ownership check fails: {body}"
     );
 
     let (status, body) = get(&state, &format!("/lambdas/users/{OWNER}/lands")).await;
@@ -1718,7 +1718,9 @@ async fn cold_wearables_answer_the_base_leg_on_a_one_connection_pool() {
     for cap in [2, 1] {
         let narrow = PgPoolOptions::new()
             .max_connections(cap)
-            .acquire_timeout(std::time::Duration::from_millis(400))
+            // The pool also applies this limit to its initial connection.
+            // Match the other narrow-pool fixtures while keeping the cap.
+            .acquire_timeout(std::time::Duration::from_secs(2))
             .connect_with((*pool.connect_options()).clone())
             .await
             .unwrap();
@@ -1824,9 +1826,10 @@ async fn catalogue_and_user_pages_fail_when_the_content_read_fails() {
 
 #[tokio::test]
 async fn user_item_entities_and_definitions_look_up_missing_pointers_on_peers() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(db) = ScratchDb::create().await else {
         return;
     };
+    let pool = db.pool.clone();
     let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
     let peer = serve(Router::new().route(
         "/content/entities/active",
@@ -1890,6 +1893,8 @@ async fn user_item_entities_and_definitions_look_up_missing_pointers_on_peers() 
         );
     }
     std::fs::remove_dir_all(root).unwrap();
+    drop(pool);
+    db.drop().await;
 }
 
 /// A configured subgraph that fails: the element routes answer lamb2's 502

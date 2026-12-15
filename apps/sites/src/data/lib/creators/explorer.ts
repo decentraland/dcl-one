@@ -1,5 +1,6 @@
 import { Env } from './config'
 import { config } from './config'
+import { siteUrl } from '../catalyst/bases'
 import { track } from './analytics'
 import { openExternal, openProtocolLink } from './navigation'
 import { playUrl } from '../catalyst/bases'
@@ -102,7 +103,7 @@ export async function previewCollection(collectionId: string, target: PreviewTar
     return true
   }
   const launched = await launchCollectionPreview(collectionId)
-  if (!launched) openExternal(config.get('DOWNLOAD_URL'))
+  if (!launched) openExternal(siteUrl('/download'))
   return launched
 }
 

@@ -295,6 +295,18 @@ describe("WalletsSettings buying MANA by card", () => {
       await waitFor(() => expect(live()).toHaveTextContent(ON_ITS_WAY));
     });
 
+    it("says the order is on its way when another wallet with its own order on its way signs in", async () => {
+      const other = "0x1111111111111111111111111111111111111111";
+      clients.signed = transakNode().client;
+      writePendingManaOrder(other, record({ orderId: "o-2" }));
+      const { switchTo } = show();
+      await screen.findByRole("button", { name: "Buy Polygon MANA" });
+      expect(live()).toHaveTextContent(/^$/);
+      switchTo(other);
+      await waitFor(() => expect(notice()).toHaveTextContent("Your MANA is on its way."));
+      expect(live()).toHaveTextContent(ON_ITS_WAY);
+    });
+
     it("starts over unannounced when another wallet signs in", async () => {
       clients.signed = transakNode().client;
       writePendingManaOrder(SIGNER, record());

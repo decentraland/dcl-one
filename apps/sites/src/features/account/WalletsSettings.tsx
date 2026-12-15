@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { Button, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, WalletBalance, WalletsPanel, shopManaNoticeActionClass, type WalletNetworkDisplay } from "@dcl/one-ui";
-import { GeneralEthereum, GeneralMana, GeneralPolygonMana, GeneralPolygonMatic } from "@dcl/one-ui";
+import { GeneralEthereum, GeneralPolygonMatic } from "@dcl/one-ui";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatManaAmount, type WalletNetwork } from "@/data/lib/account/wallet";
@@ -16,8 +16,8 @@ import { useManaBalance } from "./useWallet";
 import { WalletTransactions } from "./WalletTransactions";
 
 const NETWORK_DISPLAY = {
-  ethereum: { label: "Ethereum MANA", Icon: GeneralEthereum, Mana: GeneralMana, tone: "blue", accent: true },
-  polygon: { label: "Polygon MANA", Icon: GeneralPolygonMatic, Mana: GeneralPolygonMana, tone: "purple", accent: false },
+  ethereum: { label: "Ethereum MANA", Icon: GeneralEthereum, network: "ethereum", tone: "blue", accent: true },
+  polygon: { label: "Polygon MANA", Icon: GeneralPolygonMatic, network: "polygon", tone: "purple", accent: false },
 } as const satisfies Record<WalletNetwork, WalletNetworkDisplay>;
 
 const NETWORKS = Object.keys(NETWORK_DISPLAY) as WalletNetwork[];
@@ -105,9 +105,10 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
 
   // What the panel's live region says. The notice comes and goes with the order, so its own words can't announce
   // either change: an order that shows up from a reload or another window, or one that ends with no dialog here.
-  // Its words when an order shows; that it ended when the notice leaves with no dialog on that end, whether another
-  // window ended it or this page's notice dropped an order that was never paid. A dialog on the end speaks for itself,
-  // and another wallet starts over unannounced.
+  // Its words whenever an order shows, including when the wallet switches to one with its own order on its way; that it
+  // ended when the notice leaves with no dialog on that end, whether another window ended it or this page's notice
+  // dropped an order that was never paid. A dialog on the end speaks for itself, and switching to a wallet with no order
+  // says nothing.
   const [announcement, setAnnouncement] = useState("");
   const announced = useRef<{ account: string; orderId: string | null }>({ account, orderId: null });
   useEffect(() => {

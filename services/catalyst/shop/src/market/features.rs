@@ -39,6 +39,26 @@ pub const CREDITS_MANA_SPLIT: &str = "shop-credits-mana-split";
 /// the Shop's pages read to show the studio.
 pub const OUTFIT_CREATORS: &str = "shop-outfit-creators";
 
+/// Buying Credits by card (Stripe), on or off for everyone. Off, this node starts and reopens no card payment:
+/// `POST /packs/{sku}/intent` and `POST /credits/checkout` refuse at every mount (403 `CARD_PURCHASES_PAUSED`), as
+/// does `POST /credits/orders/{id}/resume` for a session still payable (a paid or ended order answers what it is),
+/// and the credits read tells the pages (`cardPurchases`) so they hide the purchase. A variant's payload is not read.
+/// The Stripe webhook is never gated: a payment already made is credited, refunded or disputed whatever the flag
+/// says.
+pub const CREDITS_CARD: &str = "shop-credits-card";
+
+/// Whether a card purchase of Credits may start now ([`CREDITS_CARD`]), as the credits read answers it
+/// (`cardPurchases`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
+pub enum CardAccess {
+    /// The flag is on.
+    Open,
+    /// The flag is off, unset, or not held.
+    Paused,
+}
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many refresh periods a failed read keeps the last answer for.
@@ -110,6 +130,15 @@ impl DappsFlags {
     /// Whether this node takes a Credits part (see [`CREDITS_MANA_SPLIT`]).
     pub fn credits_mana_split(&self) -> bool {
         self.enabled(CREDITS_MANA_SPLIT)
+    }
+
+    /// Whether a card purchase of Credits may start (see [`CREDITS_CARD`]).
+    pub fn card_purchases(&self) -> CardAccess {
+        if self.enabled(CREDITS_CARD) {
+            CardAccess::Open
+        } else {
+            CardAccess::Paused
+        }
     }
 }
 
@@ -345,6 +374,51 @@ mod tests {
         assert_eq!(
             format!("{APP}-{MARKETPLACE_FEATURES}"),
             "dapps-shop-marketplace-features"
+        );
+    }
+
+    #[test]
+    fn the_card_key_reads_off_until_it_says_true_and_ignores_a_variant() {
+        // REMOTE_FLAG has no card key: the pages read the node's answer (`cardPurchases`), never the file.
+        assert_eq!(format!("{APP}-{CREDITS_CARD}"), "dapps-shop-credits-card");
+        assert_eq!(DappsFlags::new().card_purchases(), CardAccess::Paused);
+        let flags = DappsFlags::for_tests(&[]);
+        assert_eq!(flags.card_purchases(), CardAccess::Paused);
+        flags.snapshot.replace_sourced(
+            json!({ "flags": { "dapps-shop-credits-card": "true" } }),
+            false,
+        );
+        assert_eq!(
+            flags.card_purchases(),
+            CardAccess::Paused,
+            "only `true` turns it on"
+        );
+        flags.set_for_tests(CREDITS_CARD, true);
+        assert_eq!(flags.card_purchases(), CardAccess::Open);
+        // On or off for everyone: a payload, a wallet included, changes nothing.
+        let payload = |value: Value| json!({ "enabled": true, "payload": { "type": "string", "value": value } });
+        let wallet = "0x00000000000000000000000000000000000000aa";
+        for any in [
+            Value::Null,
+            json!(""),
+            json!(wallet),
+            json!([wallet]),
+            json!(1),
+        ] {
+            flags.set_variant_object_for_tests(CREDITS_CARD, true, payload(any.clone()));
+            assert_eq!(flags.card_purchases(), CardAccess::Open, "{any}");
+        }
+        flags.set_variant_object_for_tests(CREDITS_CARD, false, payload(json!(wallet)));
+        assert_eq!(
+            flags.card_purchases(),
+            CardAccess::Paused,
+            "a variant without the flag"
+        );
+        flags.set_for_tests(CREDITS_CARD, false);
+        assert_eq!(flags.card_purchases(), CardAccess::Paused, "off again");
+        assert_eq!(
+            serde_json::to_value([CardAccess::Open, CardAccess::Paused]).unwrap(),
+            json!(["open", "paused"])
         );
     }
 

@@ -1148,6 +1148,7 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     };
     let pool = state.pool.clone();
     let _rows = MIRROR_STATE_LOCK.lock().await;
+    let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
     let t = tag();
     let contract = contract_of(&t, 4);
     let creator = sf::address().to_lowercase();

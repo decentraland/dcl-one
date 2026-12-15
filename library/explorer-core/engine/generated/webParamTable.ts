@@ -111,6 +111,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Map tile api, used by the HUD; absent = `https://api.<base>`"
   },
   {
+    "name": "satelliteMaps",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Genesis City satellite map; absent = `https://satellite-maps.<base>`"
+  },
+  {
     "name": "cameraReel",
     "kind": "string",
     "delivery": "resolved",
@@ -201,6 +207,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Log the frame rate to the console"
   },
   {
+    "name": "computeThreads",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count. The server a web page runs has no compute workers and ignores it"
+  },
+  {
     "name": "portables",
     "kind": "string",
     "delivery": "launch",
@@ -231,12 +243,6 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited"
   },
   {
-    "name": "computeThreads",
-    "kind": "number",
-    "delivery": "launch",
-    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count"
-  },
-  {
     "name": "autopilot",
     "kind": "flag",
     "delivery": "launch",
@@ -265,6 +271,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "flag",
     "delivery": "host",
     "doc": "Load no realm scenes and join no realm comms (Pulse still connects) until the first successful realm change request. For a lobby shown before entering the world. Set by the host page"
+  },
+  {
+    "name": "bounds",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Keep the player on these parcels (a LAND or an estate): invisible walls stand just outside the edges of the set, a landing anywhere else moves to its first parcel, any realm change is refused, and so are a teleport and a scene's move or walk off the set. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it only holds the player back. Absent = no walls"
   },
   {
     "name": "sessionId",

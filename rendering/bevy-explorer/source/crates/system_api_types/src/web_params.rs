@@ -88,6 +88,7 @@ fn delivery(field: &str) -> Delivery {
         | "autopilot"
         | "autopilot_walk_to"
         | "autopilot_avatars"
+        | "bounds"
         | "ff"
         | "referrer"
         | "self_preview_builder_collections"

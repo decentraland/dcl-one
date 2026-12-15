@@ -1,3 +1,5 @@
+mod scene_clips;
+
 use std::{
     ops::{Deref, DerefMut},
     time::Duration,
@@ -61,6 +63,8 @@ use scene_runner::{
     permissions::Permission,
 };
 
+#[cfg(feature = "explorer")]
+use crate::foreign_dynamics::RemoteGait;
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
@@ -68,21 +72,22 @@ use crate::{
 };
 
 #[derive(Component)]
+#[require(scene_clips::SceneClipLoad)]
 pub struct AvatarAnimPlayer(pub Entity);
 
 // engine-emote urns used every frame by the velocity selector; parsed once
 // (EmoteUrn::new re-validates and re-allocates several times per call)
-static URN_IDLE: std::sync::LazyLock<EmoteUrn> =
+pub(crate) static URN_IDLE: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("idle_male").unwrap());
-static URN_JUMP: std::sync::LazyLock<EmoteUrn> =
+pub(crate) static URN_JUMP: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("jump").unwrap());
-static URN_WALK: std::sync::LazyLock<EmoteUrn> =
+pub(crate) static URN_WALK: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("walk").unwrap());
-static URN_RUN: std::sync::LazyLock<EmoteUrn> =
+pub(crate) static URN_RUN: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("run").unwrap());
-static URN_DOUBLE_JUMP: std::sync::LazyLock<EmoteUrn> =
+pub(crate) static URN_DOUBLE_JUMP: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("double_jump").unwrap());
-static URN_GLIDE: std::sync::LazyLock<EmoteUrn> =
+pub(crate) static URN_GLIDE: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("glide").unwrap());
 
 // per-avatar animate state previously held in per-frame-rebuilt Local HashMaps
@@ -125,6 +130,33 @@ pub const LOWER_BODY_BONES: [&str; 9] = [
 /// is invisible.
 const MASKED_MAX_SHARE: f32 = 0.999;
 
+/// How long the velocity fallback's damped velocity takes to follow the avatar's, seconds.
+pub(crate) const VELOCITY_DAMPING_SECS: f32 = 0.1;
+/// The velocity fallback plays idle up to this damped horizontal speed, m/s.
+const FALLBACK_STILL_SPEED: f32 = 0.1;
+/// The velocity fallback walks up to this damped horizontal speed and runs beyond it, m/s.
+const FALLBACK_WALK_SPEED: f32 = 2.6;
+/// The transition into each clip the velocity fallback picks, seconds.
+pub(crate) const FALLBACK_TRANSITION: f32 = 0.4;
+/// The speeds the walk and run clips show at their own pace, m/s.
+const WALK_CLIP_SPEED: f32 = 1.5;
+const RUN_CLIP_SPEED: f32 = 4.5;
+
+/// The gait the velocity fallback picks on the ground for a damped horizontal speed: idle, walk
+/// or jog (the run clip).
+pub(crate) fn fallback_gait(damped_speed: f32) -> MoveKind {
+    let speed = damped_speed.abs();
+    if speed > FALLBACK_STILL_SPEED {
+        if speed <= FALLBACK_WALK_SPEED {
+            MoveKind::Walk
+        } else {
+            MoveKind::Jog
+        }
+    } else {
+        MoveKind::Idle
+    }
+}
+
 fn masked_weight(share: f32) -> f32 {
     let share = share.min(MASKED_MAX_SHARE);
     share / (1.0 - share)
@@ -137,6 +169,7 @@ fn masked_weight(share: f32) -> f32 {
 /// resume.
 #[derive(Component, Default)]
 pub struct MaskedEmote {
+    scene_clip: scene_clips::SceneClipLoad,
     request: Option<MaskedRequest>,
     /// Clip nodes by urn, added to the avatar graph with the lower body masked out, and when each
     /// was last played (see `clip_node`).
@@ -194,7 +227,7 @@ impl MaskedEmote {
 /// which booth avatars lack, and spring bones simulate only for the player or for avatars in
 /// front of a `PrimaryCamera`, so neither moves a booth avatar.
 #[derive(Component, Default, Debug, Clone, Copy)]
-pub(crate) struct FrozenPose;
+pub struct FrozenPose;
 
 /// Why a frozen avatar has no pose: its standing clip could not be loaded. The renderer that
 /// set `FrozenPose` reads it and ends the run.
@@ -801,9 +834,19 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
     (&playback.urn, playback.mask, playback.generation)
 }
 
+/// The clip of a moving gait and the speed it is drawn for, m/s; `None` for standing still. The
+/// engine has one clip for both jogging and running.
+pub(crate) fn gait_clip(gait: MoveKind) -> Option<(&'static EmoteUrn, f32)> {
+    match gait {
+        MoveKind::Walk => Some((&URN_WALK, WALK_CLIP_SPEED)),
+        MoveKind::Jog | MoveKind::Run => Some((&URN_RUN, RUN_CLIP_SPEED)),
+        _ => None,
+    }
+}
+
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-pub(crate) fn animate(
+pub fn animate(
     mut commands: Commands,
     mut avatars: Query<
         (
@@ -819,6 +862,7 @@ pub(crate) fn animate(
         ),
         Without<FrozenPose>,
     >,
+    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -866,7 +910,7 @@ pub(crate) fn animate(
 
         // calculate/store damped velocity
         let prior_velocity = anim_state.damped_velocity;
-        let ratio = time.delta_secs().clamp(0.0, 0.1) / 0.1;
+        let ratio = time.delta_secs().clamp(0.0, VELOCITY_DAMPING_SECS) / VELOCITY_DAMPING_SECS;
         let damped_velocity = dynamic_state.velocity * ratio + prior_velocity * (1.0 - ratio);
         let damped_velocity_len = damped_velocity.xz().length();
         anim_state.damped_velocity = damped_velocity;
@@ -982,8 +1026,9 @@ pub(crate) fn animate(
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
             // until an explicit stop arrives over the wire, so we never infer their
-            // cancellation from interpolated velocity.
-            let velocity_cancels = maybe_foreign.is_none()
+            // cancellation from interpolated velocity. A scene's avatar moves only as its scene
+            // moves it, and its emote ends when the scene clears or replaces the trigger.
+            let velocity_cancels = is_player
                 && scene_anim.is_none()
                 && active_emote.source != ActiveEmoteSource::SceneMovementAnim;
             if scene_cancels {
@@ -1026,7 +1071,8 @@ pub(crate) fn animate(
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
-                // Set on foreign avatars from rfc4::Movement.jump_count >= 2 (see foreign_dynamics).
+                // Set on foreign avatars while the state at their playhead has jump_count >= 2
+                // in the air (see foreign_dynamics).
                 (
                     ActiveEmote {
                         playback: EmotePlayback {
@@ -1040,8 +1086,8 @@ pub(crate) fn animate(
                     MoveKind::DoubleJump,
                 )
             } else if dynamic_state.move_kind == MoveKind::Glide {
-                // Set on foreign avatars from rfc4::Movement.glide_state ∈ {OPENING_PROP, GLIDING},
-                // or CLOSING_PROP in the air.
+                // Set on foreign avatars while the state at their playhead has glide_state
+                // OPENING_PROP or GLIDING, or CLOSING_PROP in the air (see foreign_dynamics).
                 // Frozen at the neutral (straight) pose since we have no tilt input available.
                 (
                     ActiveEmote {
@@ -1098,51 +1144,33 @@ pub(crate) fn animate(
             } else {
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
-                if damped_velocity_len.abs() > 0.1 {
-                    if damped_velocity_len.abs() <= 2.6 {
-                        (
-                            ActiveEmote {
-                                playback: EmotePlayback {
-                                    urn: URN_WALK.clone(),
-                                    repeat: true,
-                                    ..Default::default()
-                                },
-                                speed: directional_velocity_len / 1.5,
-                                transition_seconds: 0.4,
-                                ..Default::default()
-                            },
-                            MoveKind::Walk,
-                        )
-                    } else {
-                        (
-                            ActiveEmote {
-                                playback: EmotePlayback {
-                                    urn: URN_RUN.clone(),
-                                    repeat: true,
-                                    ..Default::default()
-                                },
-                                speed: directional_velocity_len / 4.5,
-                                transition_seconds: 0.4,
-                                ..Default::default()
-                            },
-                            MoveKind::Jog,
-                        )
-                    }
-                } else {
-                    (
-                        ActiveEmote {
-                            playback: EmotePlayback {
-                                urn: URN_IDLE.clone(),
-                                repeat: true,
-                                ..Default::default()
-                            },
-                            speed: 1.0,
-                            transition_seconds: 0.4,
+                // A remote avatar shows the gait its sender sends; every other avatar, and a
+                // remote one on the far tier, the gait of its speed.
+                #[cfg(feature = "explorer")]
+                let gait = remote_gaits
+                    .get(avatar_ent)
+                    .ok()
+                    .and_then(|gait| gait.move_kind())
+                    .unwrap_or_else(|| fallback_gait(damped_velocity_len));
+                #[cfg(not(feature = "explorer"))]
+                let gait = fallback_gait(damped_velocity_len);
+                let (urn, speed) = match gait_clip(gait) {
+                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
+                    None => (&*URN_IDLE, 1.0),
+                };
+                (
+                    ActiveEmote {
+                        playback: EmotePlayback {
+                            urn: urn.clone(),
+                            repeat: true,
                             ..Default::default()
                         },
-                        MoveKind::Idle,
-                    )
-                }
+                        speed,
+                        transition_seconds: FALLBACK_TRANSITION,
+                        ..Default::default()
+                    },
+                    gait,
+                )
             };
 
         // play requested emote
@@ -1346,7 +1374,6 @@ struct PlayParams<'w, 's> {
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
-    cached_gltf_handles: Local<'s, HashSet<Handle<Gltf>>>,
     time: Res<'w, Time>,
 }
 
@@ -1356,6 +1383,7 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
+    scene_clip: &mut scene_clips::SceneClipLoad,
     playback: &mut EmotePlayback,
     bodyshape: &str,
     emote_loader: &'a mut CollectibleManager<Emote>,
@@ -1366,7 +1394,6 @@ fn resolve_playback<'a>(
         ipfas,
         #[cfg(feature = "explorer")]
         preloaded_gltfs,
-        cached_gltf_handles,
         anim_clips,
         ..
     } = params;
@@ -1397,35 +1424,17 @@ fn resolve_playback<'a>(
         };
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
-            // play the scene's preloaded copy (`AssetLoad`) if it has one. Otherwise load the
-            // gltf through the scene's modifier context so b64 hashes (local preview /
-            // portable) resolve to the scene's origin rather than the realm content URL.
-            // A by-hash load started before the preload showed up is dropped.
             #[cfg(feature = "explorer")]
-            let preloaded = preloaded_gltfs
-                .iter()
-                .find(|p| p.scene_hash == scene_hash && p.content_hash == hash)
-                .map(|p| p.handle.clone());
+            let preloaded = scene_clips::find_preload(preloaded_gltfs.iter(), &scene_hash, &hash);
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
-            let handle = match preloaded {
-                Some(preloaded) => {
-                    let by_hash =
-                        IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
-                    cached_gltf_handles.retain(|h| h.path() != Some(&by_hash));
-                    preloaded
-                }
-                None => ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash),
-            };
-            let gltf = match gltfs.get_mut(handle.id()) {
-                Some(gltf) => {
-                    cached_gltf_handles.remove(&handle);
-                    gltf
-                }
-                None => {
-                    cached_gltf_handles.insert(handle);
-                    return Err(Hold::Loading);
-                }
+            let now = bevy::platform::time::Instant::now();
+            // The scene's modifier resolves b64 preview paths against their own origin.
+            let handle = scene_clip.request(playback, now, preloaded, || {
+                ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
+            });
+            let Some(gltf) = gltfs.get_mut(handle.id()) else {
+                return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));
             };
 
             // fix up the gltf if possible/required
@@ -1438,6 +1447,7 @@ fn resolve_playback<'a>(
                 gltf.named_animations.insert("_Avatar".into(), anim.clone());
             }
 
+            *scene_clip = Default::default();
             // add repr
             emote_loader.add_builtin(
                 urn.clone(),
@@ -1494,7 +1504,7 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
-/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// Marks an emote prop's wrapper. `find_bones` skips it, since an emote GLB carries its own copy
 /// of the avatar's armature.
 #[derive(Component)]
 pub(crate) struct EmoteProp;
@@ -1952,13 +1962,14 @@ fn play_slot(
     bodyshape: &str,
     render: &AvatarRenderDefinition,
     playback: &mut EmotePlayback,
+    scene_clip: &mut scene_clips::SceneClipLoad,
     mut slot: Slot,
     speed: f32,
     seek: &mut Option<f32>,
     default_mark: Option<f32>,
 ) -> Result<Played, Hold> {
     let (emote, clip, clip_duration) =
-        resolve_playback(playback, bodyshape, emote_loader, gltfs, params)?;
+        resolve_playback(scene_clip, playback, bodyshape, emote_loader, gltfs, params)?;
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -2182,6 +2193,7 @@ fn play_current_emote(
     mut q: Query<(
         Entity,
         &mut ActiveEmote,
+        &mut scene_clips::SceneClipLoad,
         &AvatarAnimPlayer,
         &Children,
         Option<&PrimaryUser>,
@@ -2208,9 +2220,17 @@ fn play_current_emote(
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
-    for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
-        q.iter_mut()
+    for (
+        entity,
+        mut active_emote,
+        mut scene_clip,
+        target_entity,
+        children,
+        maybe_primary,
+        mut control,
+    ) in q.iter_mut()
     {
+        scene_clip.retain_request(Some(&active_emote.playback));
         debug!("emote {}", active_emote.urn);
         let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
             warn!("no definition");
@@ -2247,11 +2267,7 @@ fn play_current_emote(
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
         }
-        let speed = if control.as_ref().is_some_and(|control| control.paused) {
-            0.0
-        } else {
-            active_emote.speed
-        };
+        let paused = control.as_ref().is_some_and(|control| control.paused);
 
         // Play. On permanent failure, if a fallback is present (populated by `animate` for
         // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
@@ -2270,10 +2286,11 @@ fn play_current_emote(
                 bodyshape,
                 render,
                 &mut active_emote.playback,
+                &mut scene_clip,
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                 },
-                speed,
+                if paused { 0.0 } else { active_emote.speed },
                 &mut active_emote.pending_seek,
                 active_emote.initial_audio_mark,
             ) {
@@ -2334,6 +2351,7 @@ fn play_current_emote(
                     bodyshape,
                     render,
                     &mut fb.playback,
+                    &mut scene_clip,
                     Slot::FullBody {
                         transition_seconds: fb.transition_seconds,
                     },
@@ -2445,6 +2463,7 @@ fn play_masked_emote(
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
         let MaskedEmote {
+            scene_clip,
             request,
             clips,
             playing,
@@ -2455,6 +2474,7 @@ fn play_masked_emote(
         let rendered = request
             .as_mut()
             .filter(|request| request.active && !request.finished);
+        scene_clip.retain_request(rendered.as_ref().map(|request| &request.playback));
         if let Some(extras) = prev_spawned_extras.remove(&entity) {
             if rendered
                 .as_ref()
@@ -2489,6 +2509,7 @@ fn play_masked_emote(
                 &definition.render.body_shape,
                 &definition.render,
                 &mut request.playback,
+                scene_clip,
                 Slot::UpperBody {
                     clips: &mut *clips,
                     playing: &mut *playing,
@@ -2604,7 +2625,7 @@ fn emote_console_command(
 // loads it again. A clip whose load fails does not play then: the audio backend keeps
 // retrying its emitter, which holds the clip and plays it late if a later load of the
 // clip succeeds.
-fn play_scene_driven_sounds(
+pub fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,
