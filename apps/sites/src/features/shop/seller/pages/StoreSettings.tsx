@@ -4,7 +4,7 @@
 //       webapp/src/modules/store/{actions,sagas}.ts (FETCH_STORE, UPDATE_STORE); catalyrst-v2 ui3/src/marketplace/pages/MkStoreSettingsEditor.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation, useNavigate } from "react-router";
 
 import { ShopStoreSettingsForm, ShopStoreSettingsPage, type ShopStoreCover, type ShopStoreLinkField } from "@dcl/one-ui";
@@ -28,6 +28,8 @@ export const COVER_TEMPLATES = Object.entries(TEMPLATE_MODULES)
 /** The key of the creator's own uploaded cover among the tiles; template keys are file names, which never match it. */
 const CUSTOM_COVER = "custom";
 
+type CustomCover = { url: string; name: string; hash: string; size?: number };
+
 const LABEL: Record<LinkType, string> = { website: "Website", twitter: "Twitter handle", discord: "Discord invite ID", facebook: "Facebook handle" };
 
 function mb(bytes: number): string {
@@ -40,8 +42,14 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
   const { host } = useShopWallet();
   const [draft, setDraft] = useState<StoreDraft>(initial);
   const [base, setBase] = useState<StoreDraft>(initial);
-  const [coverSize, setCoverSize] = useState<number>();
-  const [customCover, setCustomCover] = useState<{ url: string; name: string; hash: string } | null>(initial.cover ? { url: initial.cover, name: initial.coverName, hash: initial.coverHash } : null);
+  // The creator's own picture, with the size it was read at: a saved store's cover has none to check.
+  const [customCover, setCustomCover] = useState<CustomCover | null>(initial.cover ? { url: initial.cover, name: initial.coverName, hash: initial.coverHash } : null);
+  // The cover the creator chose on this page (a template's name or CUSTOM_COVER); until then the saved one is recognised.
+  const [chosen, setChosen] = useState<string | null>(null);
+  // The upload being read, if any: a later choice or upload drops it, so a late read never replaces a newer choice.
+  const reads = useRef(0);
+  const [reading, setReading] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [templateHashes, setTemplateHashes] = useState<Record<string, string>>({});
   const write = useWrite();
 
@@ -56,16 +64,18 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
     };
   }, [templates]);
 
-  const selectedTemplate = useMemo(() => {
-    const byName = templates.find((tpl) => draft.coverName === `cover/${tpl.name}`);
+  // A saved store's template cover, by its file name or by its bytes' hash.
+  const savedTemplate = useMemo(() => {
+    const byName = templates.find((tpl) => initial.coverName === `cover/${tpl.name}`);
     if (byName) return byName.name;
-    return draft.coverHash ? templates.find((tpl) => templateHashes[tpl.name] === draft.coverHash)?.name : undefined;
-  }, [draft.coverName, draft.coverHash, templateHashes, templates]);
+    return initial.coverHash ? templates.find((tpl) => templateHashes[tpl.name] === initial.coverHash)?.name : undefined;
+  }, [initial.coverName, initial.coverHash, templateHashes, templates]);
+  const selected = chosen ?? savedTemplate ?? (customCover ? CUSTOM_COVER : null);
 
-  const oversize = coverSize !== undefined && coverSize > MAX_COVER_BYTES;
+  const oversize = selected === CUSTOM_COVER && customCover?.size !== undefined && customCover.size > MAX_COVER_BYTES;
   const linkErrors = LINK_TYPES.filter((type) => !isValidLink(type, draft.links[type]));
   const dirty = JSON.stringify(draft) !== JSON.stringify(base);
-  const canSave = dirty && !oversize && linkErrors.length === 0 && !write.busy;
+  const canSave = dirty && !oversize && !reading && linkErrors.length === 0 && !write.busy;
 
   useEffect(() => {
     if (!dirty) return;
@@ -76,30 +86,47 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
 
   function onUpload(file: File) {
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) return;
-    setCoverSize(file.size);
+    const read = ++reads.current;
+    setReading(true);
+    setReadFailed(false);
     const name = `cover/${file.name}`;
     const reader = new FileReader();
     reader.onload = () => {
+      if (read !== reads.current) return;
       const url = reader.result as string;
-      setCustomCover({ url, name, hash: "" });
+      setReading(false);
+      setCustomCover({ url, name, hash: "", size: file.size });
+      setChosen(CUSTOM_COVER);
       setDraft((d) => ({ ...d, cover: url, coverName: name, coverHash: "" }));
+    };
+    reader.onerror = () => {
+      if (read !== reads.current) return;
+      setReading(false);
+      setReadFailed(true);
     };
     reader.readAsDataURL(file);
   }
 
   const covers: ShopStoreCover[] = [
-    ...templates.map((tpl, i) => ({ key: tpl.name, url: tpl.url, label: `Template cover ${i + 1}`, selected: selectedTemplate === tpl.name })),
-    ...(customCover ? [{ key: CUSTOM_COVER, url: customCover.url, label: "Your cover", selected: !selectedTemplate && draft.cover === customCover.url, custom: true }] : []),
+    ...templates.map((tpl, i) => ({ key: tpl.name, url: tpl.url, label: `Template cover ${i + 1}`, selected: selected === tpl.name })),
+    ...(customCover ? [{ key: CUSTOM_COVER, url: customCover.url, label: "Your cover", selected: selected === CUSTOM_COVER, custom: true }] : []),
   ];
 
   function pickCover(key: string) {
-    setCoverSize(undefined);
+    // A choice made while an upload is still being read wins over it.
+    reads.current++;
+    setReading(false);
+    setReadFailed(false);
     if (key === CUSTOM_COVER) {
-      if (customCover) setDraft((d) => ({ ...d, cover: customCover.url, coverName: customCover.name, coverHash: customCover.hash }));
+      if (!customCover) return;
+      setChosen(CUSTOM_COVER);
+      setDraft((d) => ({ ...d, cover: customCover.url, coverName: customCover.name, coverHash: customCover.hash }));
       return;
     }
     const tpl = templates.find((t) => t.name === key);
-    if (tpl) setDraft((d) => ({ ...d, cover: tpl.url, coverName: `cover/${tpl.name}`, coverHash: "" }));
+    if (!tpl) return;
+    setChosen(tpl.name);
+    setDraft((d) => ({ ...d, cover: tpl.url, coverName: `cover/${tpl.name}`, coverHash: "" }));
   }
 
   const links: ShopStoreLinkField[] = LINK_TYPES.map((type) =>
@@ -119,7 +146,9 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
       covers={covers}
       onPickCover={pickCover}
       onUpload={onUpload}
-      coverError={oversize ? `Maximum cover size is ${mb(MAX_COVER_BYTES)}; the image you chose is ${mb(coverSize!)}.` : undefined}
+      coverError={
+        oversize ? `Maximum cover size is ${mb(MAX_COVER_BYTES)}; the image you chose is ${mb(customCover!.size!)}.` : readFailed ? "We couldn't read that picture. Try another one." : undefined
+      }
       description={draft.description}
       onDescription={(description) => setDraft((d) => ({ ...d, description }))}
       links={links}
@@ -131,7 +160,6 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
         void write.run("Saving your store…", "Store saved.", async () => {
           await saveStore(address, draft, host.identity!);
           setBase(draft);
-          setCoverSize(undefined);
           await qc.invalidateQueries({ queryKey: ["store", address.toLowerCase()] });
           navigate(shopPath("creator", { address }));
           return null;

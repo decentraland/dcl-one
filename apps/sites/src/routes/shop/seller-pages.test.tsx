@@ -16,6 +16,7 @@ import { CreatorSaleForm, salePrice } from "@/features/shop/seller/components/Cr
 import { IssueForm } from "@/features/shop/seller/components/IssueModal";
 import { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView } from "@/features/shop/seller/pages/MyStore";
+import { hashV1 } from "@/features/shop/seller/lib/entity";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";
@@ -33,6 +34,53 @@ let restoreChain: (() => void) | null = null;
 let deployed: FormData[] = [];
 let builderCalls: string[] = [];
 
+/** A template cover's bytes in these tests: its file name. */
+const templateBytes = (path: string) => new TextEncoder().encode(path.split("/").pop()!);
+
+/** The text of the one content file a store deployment carries (its cover), or null without one. */
+async function deployedCover(form: FormData): Promise<string | null> {
+  const id = form.get("entityId");
+  const file = [...form.entries()].find(([key, value]) => key !== "entityId" && key !== id && value instanceof Blob)?.[1] as Blob | undefined;
+  return file ? file.text() : null;
+}
+
+/** The deployed store entity's metadata. */
+async function deployedMetadata(form: FormData) {
+  const entityFile = [...form.entries()].find(([key]) => key === form.get("entityId"))?.[1] as Blob;
+  return (JSON.parse(await entityFile.text()) as { metadata: { images: { name: string; file: string }[]; links: { name: string; url: string }[] } }).metadata;
+}
+
+/**
+ * FileReader with reads the test finishes, fails, or lets run late. Installed for one test, with `held` the reads in the
+ * order they started.
+ */
+function holdFileReads() {
+  const held: { file: File; finish: () => Promise<void>; fail: () => void }[] = [];
+  class HeldReader {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    readAsDataURL(file: File) {
+      held.push({
+        file,
+        finish: async () => {
+          this.result = `data:${file.type};base64,${btoa(await file.text())}`;
+          act(() => this.onload?.());
+        },
+        fail: () => act(() => this.onerror?.()),
+      });
+    }
+  }
+  const original = globalThis.FileReader;
+  globalThis.FileReader = HeldReader as unknown as typeof FileReader;
+  onTestFinished(() => {
+    globalThis.FileReader = original;
+  });
+  return held;
+}
+
+const picture = (name: string, text: string) => new File([text], name, { type: "image/png" });
+
 const COLLECTION = { id: "col-1", name: "Neon Nights", eth_address: "", contract_address: BOOK.collection, is_published: true, is_approved: true };
 const ITEMS = [
   { id: "i7", collection_id: "col-1", blockchain_item_id: "7", name: "Neon Jacket", rarity: "legendary", total_supply: 40, is_published: true, is_approved: true },
@@ -44,7 +92,10 @@ beforeEach(() => {
   builderCalls = [];
   localStorage.clear();
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    // A cover read in the browser, and the bundled template covers, whose bytes are their own file names here.
+    if (String(url).startsWith("data:")) return originalFetch(url);
     const u = new URL(String(url), "http://x");
+    if (/template-cover-\d\.\w+$/.test(u.pathname)) return new Response(templateBytes(u.pathname));
     if (u.pathname.endsWith("/content/entities/active"))
       return Response.json([{ content: [], metadata: { description: "Neon things", images: [], links: [{ name: "twitter", url: "https://www.twitter.com/neon" }] } }]);
     if (u.pathname.endsWith("/content/entities")) {
@@ -106,9 +157,6 @@ describe("Store settings: the owner's own store", () => {
 
   it("refuses a cover over 1MB, then saves a picked template and a handle under its address", async () => {
     const wallet = fakeWallet();
-    const answer = globalThis.fetch;
-    globalThis.fetch = (async (url: string, init?: RequestInit) =>
-      String(url).includes("template-cover-2") ? new Response(new Uint8Array([1, 2, 3])) : answer(url, init)) as typeof fetch;
     mountShop({ path: "/shop/store-settings", who: "web2", wallet });
     await screen.findByLabelText("Description");
     const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -128,6 +176,100 @@ describe("Store settings: the owner's own store", () => {
     const entity = JSON.parse(await entityFile.text()) as { metadata: { images: { name: string; file: string }[]; links: { name: string; url: string }[] } };
     expect(entity.metadata.images).toEqual([{ name: "cover", file: "cover/template-cover-2.jpeg" }]);
     expect(entity.metadata.links).toContainEqual({ name: "twitter", url: "https://www.twitter.com/neon2" });
+  });
+
+  it("keeps refusing a cover over 1MB when it is chosen again, and a template stays savable", async () => {
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(upload, { target: { files: [new File([new Uint8Array(1_500_000)], "big.png", { type: "image/png" })] } });
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Your cover" }));
+    expect(screen.getByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByText("Maximum cover size is 1MB; the image you chose is 1.5MB.")).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.closest("form")!);
+    await act(async () => {});
+    expect(deployed).toHaveLength(0);
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("template-cover-2.jpeg");
+  });
+
+  it("does not let a picture read late replace a template chosen meanwhile, and waits for a read before saving", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, again" } });
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("mine.png", "MINE")] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "Your cover" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("template-cover-2.jpeg");
+  });
+
+  it("keeps the newest of two pictures, chosen then dropped, whatever order their reads finish in", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("first.png", "FIRST")] } });
+    const uploader = screen.getByRole("button", { name: "Upload your own" }).parentElement!;
+    fireEvent.drop(uploader, { dataTransfer: { files: [picture("second.png", "SECOND")] } });
+    expect(held.map((read) => read.file.name)).toEqual(["first.png", "second.png"]);
+    await held[1]!.finish();
+    await held[0]!.finish();
+    expect(screen.getByRole("radio", { name: "Your cover" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("SECOND");
+    expect((await deployedMetadata(deployed[0]!)).images).toEqual([{ name: "cover", file: "cover/second.png" }]);
+  });
+
+  it("says when a picture cannot be read, and lets the store be saved without it", async () => {
+    const held = holdFileReads();
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, again" } });
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("broken.png", "X")] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    held[0]!.fail();
+    expect(screen.getByText("We couldn't read that picture. Try another one.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("checks an upload named like a template as the creator's own, and saves the template's bytes once it is chosen", async () => {
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await screen.findByLabelText("Description");
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [picture("template-cover-2.jpeg", "LOOKALIKE")] } });
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    expect(await deployedCover(deployed[0]!)).toBe("template-cover-2.jpeg");
+  });
+
+  it("recognises a saved template cover by its content, until the creator chooses another", async () => {
+    const hash = await hashV1(templateBytes("template-cover-1.jpeg"));
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/content/entities/active")
+        ? Response.json([{ content: [{ file: "cover/saved.jpeg", hash }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/saved.jpeg" }], links: [] } }])
+        : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Template cover 1" })).toBeChecked());
+    expect(screen.getByRole("radio", { name: "Your cover" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Template cover 1" })).not.toBeChecked();
   });
 });
 
