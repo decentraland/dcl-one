@@ -407,6 +407,7 @@ pub fn spawn_jobs(
     jobs.spawn_periodic_leased(
         "badges-presence",
         crate::jobs::PeriodicCfg::every(settings.poll_interval)
+            .with_wake(crate::shared::notifications::wake::PRESENCE)
             .with_error_backoff(Duration::from_secs(60)),
         move |_ctx| {
             let (pool, settings, asset_base, retries) =

@@ -614,6 +614,7 @@ pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
     jobs.spawn_periodic_leased(
         "event-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+            .with_wake(crate::shared::notifications::wake::EVENTS)
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());

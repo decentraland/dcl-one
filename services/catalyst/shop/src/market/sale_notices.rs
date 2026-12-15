@@ -704,6 +704,10 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
     jobs.spawn_periodic_leased(
         "sale-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_wake(crate::shared::notifications::wake::TRADES)
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::SALES)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

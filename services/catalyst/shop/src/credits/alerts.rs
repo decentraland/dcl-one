@@ -53,6 +53,7 @@ use crate::http::Outbound;
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
 
+pub(crate) const WAKE: &str = "credits-alerts";
 pub const JOB_NAME: &str = "credits-alerts";
 
 /// A credit used on chain after its hold was released or expired.
@@ -1430,6 +1431,7 @@ pub fn spawn(jobs: &Jobs, credits: Credits, delivery: Delivery, writes_enabled: 
     jobs.spawn_periodic_leased(
         delivery.job_name(),
         PeriodicCfg::every(INTERVAL)
+            .with_wake(WAKE)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx: JobContext| {

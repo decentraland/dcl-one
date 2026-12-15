@@ -198,6 +198,10 @@ pub async fn webhook(
         alerts::record_pack_credited(&mut tx, purchase, &event_id).await?;
     }
     tx.commit().await?;
+    crate::jobs::notify(&state.credits.pool, alerts::WAKE).await;
+    if granted.is_some() {
+        crate::jobs::notify(&state.credits.pool, receipts::WAKE).await;
+    }
     // After the commit, so a rolled-back grant is never reported; past the
     // event's claim, so a redelivery never reports it twice.
     facts.record();

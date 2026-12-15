@@ -331,6 +331,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     jobs.spawn_periodic_leased(
         "rental-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_wake(crate::shared::notifications::wake::RENTALS)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

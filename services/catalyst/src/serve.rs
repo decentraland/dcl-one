@@ -1540,7 +1540,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         let communities = social.communities.clone();
         jobs.spawn_periodic_leased(
             "social-referral-rewards",
-            jobs::PeriodicCfg::every(Duration::from_secs(60)),
+            jobs::PeriodicCfg::every(Duration::from_secs(60))
+                .with_wake(crate::shared::notifications::wake::REFERRAL),
             move |_ctx| {
                 let communities = communities.clone();
                 async move {

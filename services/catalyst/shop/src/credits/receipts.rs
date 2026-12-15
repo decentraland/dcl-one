@@ -54,6 +54,7 @@ use crate::subscriptions::delivery::{
 use super::metrics;
 use super::stripe::StripeClient;
 
+pub(crate) const WAKE: &str = "credits-receipts";
 pub const JOB_NAME: &str = "credits-purchase-receipts";
 pub const BATCH: i64 = 50;
 pub const SUBJECT: &str = "Your purchase was successful";
@@ -491,6 +492,7 @@ pub fn spawn_job(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
     jobs.spawn_periodic_leased(
         JOB_NAME,
         PeriodicCfg::every(interval.max(Duration::from_secs(1)))
+            .with_wake(WAKE)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {

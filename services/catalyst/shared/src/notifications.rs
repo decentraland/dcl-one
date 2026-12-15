@@ -14,6 +14,24 @@ use uuid::Uuid;
 use crate::identity::Address;
 use crate::now_utc;
 
+/// Hints to re-read committed work. No addresses, event data or permissions
+/// cross the channel. The consumer still checks its own cursor and readiness.
+pub mod wake {
+    pub const LAND: &str = "land_fold";
+    pub const NFT: &str = "polygon_nft";
+    pub const SALES: &str = "polygon_sales";
+    pub const TRADES: &str = "trades";
+    pub const CATALOGUE: &str = "catalogue";
+    pub const RENTALS: &str = "rentals";
+    pub const TIPS: &str = "tips";
+    pub const COUPONS: &str = "coupons";
+    pub const EVENTS: &str = "event_intents";
+    pub const DELIVERY: &str = "notification_delivery";
+    pub const VOICE: &str = "voice_closed";
+    pub const REFERRAL: &str = "referral_tier";
+    pub const PRESENCE: &str = "badge_presence";
+}
+
 /// Calls `$callback!` with every notification type that has an email
 /// template, so this list and social's templates are one list.
 #[macro_export]
@@ -136,10 +154,20 @@ pub static DELIVERY_ROWS_SQL: LazyLock<String> = LazyLock::new(|| {
         END AS reason
     ) d
     ON CONFLICT (notification_id, channel) DO NOTHING
+    RETURNING state
 "#,
         EMAILABLE_SQL_LIST,
         details_flag("->'ignore_all_email'", false),
         details_flag("->'message_type'->n.type->'email'", true),
+    )
+});
+
+/// One hint per statement, visible only at commit. The same statement handles
+/// outbox rows in ambient transactions and standalone notification inserts.
+pub static DELIVERY_WAKE_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "(SELECT pg_notify('catalyst_jobs', '{}') FROM delivered WHERE state = 'pending' LIMIT 1)",
+        wake::DELIVERY
     )
 });
 
@@ -149,8 +177,8 @@ pub static UPSERT_TAIL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "ins AS (SELECT id, address, type FROM ups WHERE inserted),
         delivered AS ({})
-        SELECT count(*) FROM ins",
-        *DELIVERY_ROWS_SQL
+        SELECT count(*), {} FROM ins",
+        *DELIVERY_ROWS_SQL, *DELIVERY_WAKE_SQL
     )
 });
 

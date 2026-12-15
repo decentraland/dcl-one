@@ -234,6 +234,7 @@ where
 pub async fn item_on_sale(pool: &PgPool, item: &OnSaleItem, trigger: &str) -> sqlx::Result<u64> {
     let enqueued = enqueue_on(pool, item, trigger).await?;
     if enqueued > 0 {
+        crate::jobs::notify(pool, WAKE).await;
         tracing::info!(contract = %item.contract_address, item_id = %item.item_id, enqueued, trigger, "item on sale: waitlist deliveries enqueued");
     }
     Ok(enqueued)
@@ -324,8 +325,13 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
         }
         tx.commit().await?;
     }
+    if summary.enqueued > 0 {
+        crate::jobs::notify(pool, WAKE).await;
+    }
     Ok(summary)
 }
+
+pub(super) const WAKE: &str = "shop-availability-delivery";
 
 /// A claimed outbox row with what the send needs (the email read from the
 /// request at claim time, never copied into the outbox).

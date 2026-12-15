@@ -171,9 +171,10 @@ pub(super) async fn record(
             WHERE channel='events' AND creator_address=$5 AND kind='edited' AND created_at>$6-interval '1 minute')<2) \
         AND ($3<>'edited' OR NOT EXISTS (SELECT 1 FROM explore.moderation_hooks h \
             WHERE h.channel='events' AND h.subject=$2 AND h.kind='edited' AND h.edit_bucket>=date_trunc('minute',$6::timestamp)-interval '1 minute' \
-              AND h.created_at>$6-interval '60 seconds')) ON CONFLICT DO NOTHING")
+              AND h.created_at>$6-interval '60 seconds')) ON CONFLICT DO NOTHING RETURNING pg_notify('catalyst_jobs', $7)")
         .bind(Uuid::new_v4()).bind(event_id).bind(kind).bind(event)
-        .bind(creator).bind(at).execute(&mut **tx).await?;
+        .bind(creator).bind(at).bind(crate::moderation_hooks::WAKE_TOPIC)
+        .execute(&mut **tx).await?;
     Ok(())
 }
 

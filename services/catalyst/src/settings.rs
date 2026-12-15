@@ -157,7 +157,21 @@ pub(crate) fn jobs_from_config(
     let jobs = if config.node.job_leases_enabled {
         jobs::Jobs::with_leases(pool.clone(), lease_settings(config)?)
     } else {
-        jobs::Jobs::new()
+        jobs::Jobs::new().with_wake_pool(pool.clone())
+    };
+    // Only fleet jobs need deployment and client-event hints. API-only
+    // replicas listen for local cache reloads on the jobs channel alone.
+    let jobs = if !fleet_jobs {
+        jobs
+    } else if config.social.badges_processor_enabled {
+        use crate::social::badges::jobs::CLIENT_EVENTS_CHANNEL;
+        jobs.with_wake_channels(&[
+            ("new_deployment", "", "new_deployment"),
+            ("new_deployment", "profile:", "profile_deployment"),
+            (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
+        ])
+    } else {
+        jobs.with_wake_channels(&[("new_deployment", "profile:", "profile_deployment")])
     };
     Ok(jobs
         .with_fleet_jobs(fleet_jobs)

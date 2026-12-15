@@ -323,7 +323,8 @@ impl State {
                 self.settings
                     .community_voice_chat_polling_job_interval_ms
                     .max(1),
-            )),
+            ))
+            .with_wake(crate::shared::notifications::wake::VOICE),
             move |_job| {
                 let ctx = community_context.clone();
                 async move { ctx.poll_community_voice_notifications().await }

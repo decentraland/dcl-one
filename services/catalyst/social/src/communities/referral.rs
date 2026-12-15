@@ -492,6 +492,9 @@ impl Referral {
             .await
             .map_err(login_database_error)?;
         tx.commit().await.map_err(login_database_error)?;
+        if tier {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::REFERRAL).await;
+        }
         if total == TIERS_IRL_SWAG {
             self.slack.send_milestone(&referrer);
         }

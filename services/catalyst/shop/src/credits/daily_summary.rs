@@ -358,6 +358,8 @@ impl DailySummary {
         let mut conn = credits.pool.acquire().await?;
         // A pass that raced another past the check above adds nothing.
         if alerts::queue(&mut conn, DAILY_SUMMARY, &key, payload).await? {
+            drop(conn);
+            crate::jobs::notify(&credits.pool, alerts::WAKE).await;
             Ok(PassOutcome::Queued(day))
         } else {
             Ok(PassOutcome::AlreadyQueued(day))

@@ -354,6 +354,9 @@ pub fn spawn(
     jobs.spawn_periodic_leased(
         "royalty-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::SALES)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

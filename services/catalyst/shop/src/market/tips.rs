@@ -815,6 +815,7 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     jobs.spawn_periodic_leased(
         "tip-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_wake(crate::shared::notifications::wake::TIPS)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {

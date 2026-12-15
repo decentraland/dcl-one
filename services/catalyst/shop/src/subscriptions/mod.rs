@@ -112,6 +112,7 @@ impl State {
         jobs.spawn_periodic_leased(
             "shop-notify-availability",
             PeriodicCfg::every(self.settings.watch_interval.max(Duration::from_secs(1)))
+                .with_wake(crate::shared::notifications::wake::CATALOGUE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(600)),
             move |ctx| {
@@ -142,6 +143,7 @@ impl State {
         jobs.spawn_periodic_leased(
             "shop-notify-deliveries",
             PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)))
+                .with_wake(delivery::WAKE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {

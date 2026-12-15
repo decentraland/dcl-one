@@ -86,6 +86,11 @@ impl SocialDirectory for Directory {
         sqlx::query("INSERT INTO social.user_settings (address, private_messages_privacy, updated_at) VALUES ($1, $2, $3) ON CONFLICT (address) DO UPDATE SET private_messages_privacy = EXCLUDED.private_messages_privacy, updated_at = EXCLUDED.updated_at").bind(address).bind(privacy).bind(chrono::Utc::now().naive_utc()).execute(&self.pool).await?;
         Ok(())
     }
+    async fn community_voice_room_closed(&self, _community: CommunityId) {
+        // The leased sweep verifies the room and generation again before
+        // sending ENDED, including if the community has already reopened.
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::VOICE).await;
+    }
     async fn record_community_voice_ended(
         &self,
         community: CommunityId,

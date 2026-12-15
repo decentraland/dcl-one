@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use crate::events::hooks::Links;
 
+pub(crate) const WAKE_TOPIC: &str = "moderation_hook";
 const RETENTION_DAYS: i32 = 30;
 pub(crate) const CLEANUP_LIMIT: i64 = 1000;
 /// A place ingestion notice older than this is never delivered: it reports
@@ -123,7 +124,7 @@ pub(crate) async fn enqueue(
     let at = capture_at(tx).await?;
     sqlx::query(
         "INSERT INTO explore.moderation_hooks (id,channel,subject,kind,payload,creator_address,created_at,next_attempt_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7) RETURNING pg_notify('catalyst_jobs', $8)",
     )
     .bind(Uuid::new_v4())
     .bind(channel.as_str())
@@ -132,6 +133,7 @@ pub(crate) async fn enqueue(
     .bind(payload)
     .bind(creator_address)
     .bind(at)
+    .bind(WAKE_TOPIC)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -154,7 +156,7 @@ pub(crate) async fn enqueue_once(
     let at = capture_at(tx).await?;
     let queued = sqlx::query(
         "INSERT INTO explore.moderation_hooks (id,channel,subject,kind,payload,dedupe_key,edit_bucket,created_at,next_attempt_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING",
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING RETURNING pg_notify('catalyst_jobs', $9)",
     )
     .bind(Uuid::new_v4())
     .bind(channel.as_str())
@@ -164,6 +166,7 @@ pub(crate) async fn enqueue_once(
     .bind(dedupe_key)
     .bind(bucket)
     .bind(at)
+    .bind(WAKE_TOPIC)
     .execute(&mut **tx)
     .await?
     .rows_affected();
@@ -419,7 +422,7 @@ pub(crate) async fn pass(
     run_once(pool, client, endpoints, links, now).await
 }
 
-/// The leased worker, every minute. Without a configured endpoint it still
+/// The leased worker, on enqueue and every minute. Without an endpoint it still
 /// adopts and cleans up.
 pub(crate) fn spawn(
     pool: PgPool,
@@ -430,7 +433,7 @@ pub(crate) fn spawn(
 ) {
     jobs.spawn_periodic_leased(
         "moderation-hook",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)).with_wake(WAKE_TOPIC),
         move |_| {
             let (pool, client, endpoints, links) = (
                 pool.clone(),

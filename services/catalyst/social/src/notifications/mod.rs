@@ -216,9 +216,14 @@ impl State {
                 "SIGNING_KEY unset: notification emails stay pending (no unsubscribe link can be signed) until it is set"
             );
         }
+        let mut delivery =
+            PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)));
+        if configured && can_sign {
+            delivery = delivery.with_wake(crate::shared::notifications::wake::DELIVERY);
+        }
         jobs.spawn_periodic_leased(
             "notification-deliveries",
-            PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)))
+            delivery
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {

@@ -836,6 +836,56 @@ mod pg_tests {
     use super::*;
 
     #[tokio::test]
+    async fn delivery_hint_follows_only_committed_new_pending_rows() {
+        let Some(pool) = private_pool("delivery_hint").await else {
+            return;
+        };
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        let a = fresh_address();
+        sqlx::query(
+            "INSERT INTO social.subscriptions (address,email) VALUES ($1,'test@example.org')",
+        )
+        .bind(&a)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let batch = [
+            NewNotification::now(a.clone(), "bid_received", serde_json::json!({})),
+            NewNotification::now(a.clone(), "item_sold", serde_json::json!({})),
+        ];
+        let mut tx = pool.begin().await.unwrap();
+        insert_notifications(&mut *tx, &batch).await.unwrap();
+        tx.rollback().await.unwrap();
+        insert_notifications(
+            &pool,
+            &[NewNotification::now(
+                a,
+                "land_transfer_received",
+                serde_json::json!({}),
+            )],
+        )
+        .await
+        .unwrap();
+        insert_notifications(&pool, &batch).await.unwrap();
+        insert_notifications(&pool, &batch).await.unwrap();
+        // A final, separate notification gives a deterministic end marker.
+        sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for expected in [crate::shared::notifications::wake::DELIVERY, "done"] {
+            let message = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(message.payload(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn list_and_touch_records_the_fetch_once_per_window() {
         let Some(c) = store().await else { return };
         let pool = c.pool().clone();

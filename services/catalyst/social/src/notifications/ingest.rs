@@ -366,9 +366,10 @@ async fn upsert_addressed(
         ),
         ins AS (SELECT id, address, type FROM ups WHERE inserted),
         delivered AS ({delivery})
-        SELECT count(*) FILTER (WHERE inserted), count(*) FILTER (WHERE NOT inserted) FROM ups
+        SELECT count(*) FILTER (WHERE inserted), count(*) FILTER (WHERE NOT inserted), {wake} FROM ups
         "#,
         delivery = *DELIVERY_ROWS_SQL,
+        wake = *crate::shared::notifications::DELIVERY_WAKE_SQL,
         community_opt_out = community_opt_out("n.address", &uuid_or_null("n.scope_id")),
     );
     let ids: Vec<Uuid> = addressed.iter().map(Ingested::id).collect();
