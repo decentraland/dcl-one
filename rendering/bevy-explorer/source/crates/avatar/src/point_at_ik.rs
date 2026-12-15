@@ -214,20 +214,10 @@ pub(crate) fn apply_point_at_ik(
         // a paused avatar's fingers keep last frame's curl, which another curl would compound on
         (With<AvatarShape>, Without<PausedAnimation>),
     >,
+    poses: Query<&crate::pose_lod::PoseCadence>,
     parents: Query<&ChildOf>,
     mut tx: ParamSet<(Query<&mut Transform>, TransformHelper)>,
 ) {
-    let dt = time.delta_secs();
-    let alpha = if dt > 0.0 {
-        1.0 - (-dt / WEIGHT_TAU).exp()
-    } else {
-        0.0
-    };
-    let target_alpha = if dt > 0.0 {
-        1.0 - (-dt / TARGET_TAU).exp()
-    } else {
-        0.0
-    };
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
     // (finger_bone, axis, scaled_angle_rad) collected alongside arm writes;
     // applied as a post-multiplied curl onto whatever the animation set, so
@@ -235,6 +225,24 @@ pub(crate) fn apply_point_at_ik(
     let mut finger_curls: Vec<(Entity, Vec3, f32)> = Vec::new();
 
     for (avatar_entity, mut rig, point_at, is_local) in &mut avatars {
+        let Some(dt) = poses
+            .get(avatar_entity)
+            .map_or(Some(time.delta_secs()), |pose| pose.delta)
+        else {
+            continue;
+        };
+
+        let alpha = if dt > 0.0 {
+            1.0 - (-dt / WEIGHT_TAU).exp()
+        } else {
+            0.0
+        };
+        let target_alpha = if dt > 0.0 {
+            1.0 - (-dt / TARGET_TAU).exp()
+        } else {
+            0.0
+        };
+
         // PointAtSync.target_world is in DCL convention (z mirrored from bevy).
         let target_world = DclTranslation([
             point_at.target_world.x,

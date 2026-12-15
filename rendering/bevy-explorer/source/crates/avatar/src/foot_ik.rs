@@ -348,6 +348,7 @@ fn apply_foot_ik(
         ),
         With<AvatarShape>,
     >,
+    poses: Query<&crate::pose_lod::PoseCadence>,
     containing: ContainingScene,
     mut scenes: Query<&mut SceneColliderData>,
     global_ground: Query<Entity, With<GlobalGroundCollider>>,
@@ -366,9 +367,14 @@ fn apply_foot_ik(
     }
     *log_tick = log_tick.wrapping_add(1);
     let log_now = *log_tick % 60 == 1;
-    let dt = time.delta_secs();
-
     for (avatar_ent, rig, active_emote, mut runtime, layers, paused) in &mut avatars {
+        let Some(dt) = poses
+            .get(avatar_ent)
+            .map_or(Some(time.delta_secs()), |pose| pose.delta)
+        else {
+            continue;
+        };
+
         // Display-only avatars (booth/portrait/secondary cameras) shouldn't
         // raycast against world geometry. cache_foot_ik_rig already strips
         // their FootIkRig, but gate here too in case the layers flipped this

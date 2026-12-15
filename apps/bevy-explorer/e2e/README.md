@@ -204,6 +204,10 @@ the machine's GPU (`pnpm run gpu-probe`) with the results. At the end the demo a
 cleared, the session goes back to the Max Avatars setting, and nametags and the demo emote go
 back to what they were.
 
+For pose frequency comparisons use live remote players. Query `/avatar_pose_lod` and toggle
+`/avatar_pose_lod false` then `/avatar_pose_lod true` in preview mode. Compare at 10, 25
+and 50 m. Demo players lack the remote marker and keep full frequency.
+
 ## Loading-time check
 
 `scripts/loading-time.ts` measures the live web client at the fixed locations of

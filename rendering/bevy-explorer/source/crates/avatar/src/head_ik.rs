@@ -177,8 +177,14 @@ fn cache_head_ik_rig(
 /// before animation runs, so a clip with no track for a bone leaves it at
 /// rest instead of holding the previous frame's swing — the swing is only
 /// ever applied once.
-fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Transform>) {
-    for rig in &rigs {
+pub(super) fn reset_head_ik_chain(
+    rigs: Query<(&HeadIkRig, Option<&crate::pose_lod::PoseCadence>)>,
+    mut transforms: Query<&mut Transform>,
+) {
+    for (rig, pose) in &rigs {
+        if pose.is_some_and(|pose| pose.delta.is_none()) {
+            continue;
+        }
         for &(bone, _, _) in &rig.chain {
             if let Ok(mut t) = transforms.get_mut(bone) {
                 t.rotation = Quat::IDENTITY;
@@ -200,6 +206,7 @@ fn apply_head_ik(
         ),
         With<AvatarShape>,
     >,
+    poses: Query<&crate::pose_lod::PoseCadence>,
     parents: Query<&ChildOf>,
     mut tx: ParamSet<(Query<&mut Transform>, TransformHelper)>,
 ) {
@@ -213,24 +220,31 @@ fn apply_head_ik(
         }
         return;
     }
-    let dt = time.delta_secs();
-    let alpha = if dt > 0.0 {
-        1.0 - (-dt / config.smooth_seconds).exp()
-    } else {
-        0.0
-    };
-
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
 
     for (avatar_entity, mut rig, head_sync, point_at, emotes) in &mut avatars {
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
+        // Read the body only when applying a new pose. Smoothing spans the held frames.
+        let Some(dt) = poses
+            .get(avatar_entity)
+            .map_or(Some(time.delta_secs()), |pose| pose.delta)
+        else {
+            continue;
+        };
+
         let Ok(avatar_global) = tx.p1().compute_global_transform(avatar_entity) else {
             continue;
         };
         let bevy_yaw = avatar_global.rotation().to_euler(EulerRot::YXZ).0;
         let dcl_avatar_yaw = -bevy_yaw.to_degrees();
+
+        let alpha = if dt > 0.0 {
+            1.0 - (-dt / config.smooth_seconds).exp()
+        } else {
+            0.0
+        };
 
         // Subtract the body's frame-to-frame rotation from the stored
         // yaw offset before smoothing. The offset is body-relative, so a

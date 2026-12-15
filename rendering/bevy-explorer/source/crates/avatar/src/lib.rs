@@ -86,6 +86,7 @@ pub mod pause_hidden;
 pub mod point_at_ik;
 #[cfg(feature = "explorer")]
 pub mod point_at_marker;
+pub mod pose_lod;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
@@ -267,6 +268,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(pose_lod::PoseLodPlugin);
         app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_plugins(max_avatars::MaxAvatarsPlugin);
         app.add_systems(
@@ -2261,6 +2263,8 @@ fn process_avatar(
                 warn!("no attach points");
             }
 
+            #[cfg(feature = "explorer")]
+            let mut bones = Vec::with_capacity(target_armature_entities.len() + 1);
             // add AnimationTargets
             for (bone, ent) in target_armature_entities.iter() {
                 let mut path = VecDeque::default();
@@ -2293,12 +2297,21 @@ fn process_avatar(
                     }
                 }
 
+                #[cfg(feature = "explorer")]
+                bones.push(*ent);
                 commands.entity(*ent).try_insert(AnimationTarget {
                     id,
                     player: root_player_entity.parent(),
                 });
             }
 
+            #[cfg(feature = "explorer")]
+            {
+                bones.push(armature_node);
+                commands
+                    .entity(root_player_entity.parent())
+                    .try_insert(pose_lod::PoseCadence::new(bones));
+            }
             commands.entity(armature_node).try_insert(AnimationTarget {
                 id: AnimationTargetId::from_name(&Name::new("Armature")),
                 player: root_player_entity.parent(),

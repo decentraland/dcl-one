@@ -313,6 +313,11 @@ require preview mode. To add a section, follow the [plugin recipe](recipes.md#a-
 
 ## Test commands
 
+Use `/avatar_pose_lod` to read the remote pose policy. In preview mode set
+`/avatar_pose_lod false` for full rate or `/avatar_pose_lod true` for distance limits.
+Remote poses update every frame below 10 m, then at up to 30 Hz, 15 Hz and 8 Hz starting
+at 10 m, 25 m and 50 m. Movement and animation clocks continue between pose samples.
+
 > **Implementation and acceptance:** the web driver, HUD automation helper and native
 > automation modules are checked in. Verify command registration at the target revision
 > and record runtime evidence in the task report before claiming acceptance on a platform.
