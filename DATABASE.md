@@ -6246,6 +6246,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
     through a NAME route that was not issued for it (the settlement's kind of
     the same name, "Credits NAME route workload");
+  - `spent_elsewhere`, keyed by `chain:block:log`: a NAME's credit spent on
+    something other than its route (the same kind, same section);
 - **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the
   `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
@@ -7127,13 +7129,30 @@ node's was issued for), the settlement's `kind` is
 execution's `route_name` (the NAME, when this node issued the route). It is debited, keyed
 and consumed as the purchase or remainder it would have been, and its
 revocation is queued, but no `purchase_settled` feed line or purchase event is
-written: the `name_route_other_credit` alert is. The readers of
-`usage_settlements` take the kind as follows: the buyer's purchases history
-shows a credit whose first settlement has the kind as the NAME registration it
-paid (`route_name`, no item); the daily summary counts it as no item,
+written: the `name_route_other_credit` alert is.
+
+A NAME's credit can also be spent with no route at all, since the route's answer
+hands it out signed and the chain does not bind it. When no execution's window
+holds the log of a credit with a `primary_name_registration` line, its `kind` is
+`spent_elsewhere`, debited, keyed, consumed and revoked the same way, with its
+own alert and no feed line or purchase event. That needs proof that the index
+reads routes: the registry pairs an executor with the manager, and no row of
+`name_routes` for the credit has another `target` (one probe of
+`name_routes_authorization_idx`, only for such a log). Otherwise the log stays
+the `purchase` or `remainder` it would have been, so a NAME bought while the
+registry entry changes is never denied. A credit spent elsewhere first, and then
+through its own route with what is left, settles as `spent_elsewhere` and then
+`remainder`: its NAME shows in the history, but has no feed line, event or daily
+count.
+
+The readers of `usage_settlements` take the kind as follows: the buyer's
+purchases history shows a credit whose first settlement has the kind as the NAME
+registration it paid (`route_name`, no item), and one whose settlements are all
+`spent_elsewhere` with no NAME or item (it describes a credit by its first
+settlement of another kind); the daily summary counts either kind as no item,
 checkout or buyer, and its credits and MANA in the day's totals; the purchase
-audit, the unpaid-usage gauge and `cap_near_limit` sum it like any
-settlement; the fold's own replay reads the recorded kind and moves nothing.
+audit, the unpaid-usage gauge and `cap_near_limit` sum it like any settlement;
+the fold's own replay reads the recorded kind and moves nothing.
 
 The maintenance tick purges rows a day past `expires_at`, oldest first, in
 batches of the captcha purge's size, by `name_routes_expires_idx`, and only

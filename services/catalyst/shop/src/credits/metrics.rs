@@ -264,6 +264,7 @@ pub fn settlement(kind: &str, recovered: bool) {
     let kind = match kind {
         "purchase" => "purchase",
         super::settlement::NAME_ROUTE_OTHER_CREDIT => super::settlement::NAME_ROUTE_OTHER_CREDIT,
+        super::settlement::SPENT_ELSEWHERE => super::settlement::SPENT_ELSEWHERE,
         _ => "remainder",
     };
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);

@@ -2253,4 +2253,6 @@ const MAIN_STEP_LOCKS: &str = r#"
 0137 credits.usage_settlements ACCESS EXCLUSIVE
 0137 credits.usage_settlements constraint usage_settlements_route_name_check
 0137 credits.usage_settlements ACCESS EXCLUSIVE
+0138 credits.usage_settlements constraint usage_settlements_kind_check
+0138 credits.usage_settlements ACCESS EXCLUSIVE
 "#;
