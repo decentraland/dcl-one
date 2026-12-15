@@ -36,7 +36,7 @@ function Shell({ children }: { children: ReactNode }) {
 const head = (balance: DialogBalance) => () => <DialogHead title="Buy Item" balance={balance} busy={false} onClose={close} testId="kit" />;
 const asset = (props: Omit<Parameters<typeof DialogAsset>[0], "display">) => () => (
   <DialogBody>
-    <DialogAsset display={HAT} {...props} />
+    <DialogAsset display={HAT} priceTestId="kit-price" {...props} />
   </DialogBody>
 );
 
