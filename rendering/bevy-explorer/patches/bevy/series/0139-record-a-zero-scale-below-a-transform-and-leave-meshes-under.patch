@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000
 Subject: Record a zero scale below a transform and leave meshes under one out of rendering
-Date: 2026-12-15T14:56:03+00:00
+Date: 2026-12-15T15:57:31+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
@@ -110,7 +110,7 @@ index 03eee69669141120258b165be53766916f8356f6..7f6813b8d4e4f036531d12dd305682af
                              .collect();
                          (*type_id, entities)
 diff --git a/crates/bevy_render/src/mesh/components.rs b/crates/bevy_render/src/mesh/components.rs
-index 000de324e3702df259d824503ebe5e70dc044946..e9274be7f693b06581248a7150d65d24fd5e417f 100644
+index 000de324e3702df259d824503ebe5e70dc044946..c9e1f809923f4dbb3673ebbb80fa9184fcccbc2b 100644
 --- a/crates/bevy_render/src/mesh/components.rs
 +++ b/crates/bevy_render/src/mesh/components.rs
 @@ -1,16 +1,21 @@
@@ -139,7 +139,7 @@ index 000de324e3702df259d824503ebe5e70dc044946..e9274be7f693b06581248a7150d65d24
  use derive_more::derive::From;
  
  /// A component for 2D meshes. Requires a [`MeshMaterial2d`] to be rendered, commonly using a [`ColorMaterial`].
-@@ -102,6 +107,52 @@ impl AsAssetId for Mesh2d {
+@@ -102,6 +107,54 @@ impl AsAssetId for Mesh2d {
  #[component(on_add = view::add_visibility_class::<Mesh3d>)]
  pub struct Mesh3d(pub Handle<Mesh>);
  
@@ -171,7 +171,9 @@ index 000de324e3702df259d824503ebe5e70dc044946..e9274be7f693b06581248a7150d65d24
 +        self.mesh
 +            && !self.skinned
 +            && !self.render_zero_scale
-+            && self.zero_scaled.is_some_and(|zero_scaled| zero_scaled.0)
++            && self
++                .zero_scaled
++                .is_some_and(|zero_scaled| zero_scaled.get())
 +    }
 +}
 +
@@ -301,7 +303,7 @@ index 06500b07c8367bc4058e5579099625e2aa02c638..832f1bccad3f9fb6576faeac101bbaa4
  
  /// The affine of a [`Transform`] with degenerate parts made safe: a zero scale component
 diff --git a/crates/bevy_transform/src/components/transform.rs b/crates/bevy_transform/src/components/transform.rs
-index 0ea9e1930f366834622be40c6fd27240b5ed698a..331852da04793138fe17fd4924a67535a3f07567 100644
+index 0ea9e1930f366834622be40c6fd27240b5ed698a..0b5ad64233818795edaeb5405bd63e94b1c8c3ec 100644
 --- a/crates/bevy_transform/src/components/transform.rs
 +++ b/crates/bevy_transform/src/components/transform.rs
 @@ -66,7 +66,7 @@ fn assert_is_normalized(message: &str, length_squared: f32) {
@@ -313,7 +315,7 @@ index 0ea9e1930f366834622be40c6fd27240b5ed698a..331852da04793138fe17fd4924a67535
  )]
  #[cfg_attr(
      feature = "bevy_reflect",
-@@ -665,3 +665,31 @@ impl Mul<Vec3> for Transform {
+@@ -665,3 +665,37 @@ impl Mul<Vec3> for Transform {
      reflect(Serialize, Deserialize)
  )]
  pub struct TransformTreeChanged;
@@ -336,9 +338,15 @@ index 0ea9e1930f366834622be40c6fd27240b5ed698a..331852da04793138fe17fd4924a67535
 +    all(feature = "bevy_reflect", feature = "serialize"),
 +    reflect(Serialize, Deserialize)
 +)]
-+pub struct ZeroScaled(pub bool);
++pub struct ZeroScaled(pub(crate) bool);
 +
 +impl ZeroScaled {
++    /// Whether the entity or one of its ancestors has a scale of zero.
++    #[inline]
++    pub fn get(self) -> bool {
++        self.0
++    }
++
 +    /// Whether `transform` itself has a scale of zero.
 +    #[inline]
 +    pub(crate) fn of(transform: &Transform) -> Self {

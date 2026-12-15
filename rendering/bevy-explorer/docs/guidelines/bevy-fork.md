@@ -291,7 +291,8 @@ across workers:
   marks it changed and makes every direct child recompute whenever anything in the tree moves; a
   scene root has hundreds of direct children. A just-added global still reads as changed, so its
   children still propagate. The `plugins.rs` tests fail a pass that marks a hierarchy global
-  changed without changing its value.
+  changed without changing its value. The one exception is an entity whose `ZeroScaled` flips,
+  below.
 - `GlobalTransform::from(Transform)` and `mul_transform` sanitise the affine: a zero scale
   component becomes `f32::EPSILON` and non-finite parts fall back to identity. A singular
   affine decomposes to a NaN rotation, which reached colliders as NaN AABBs and crashed parry's
@@ -323,8 +324,9 @@ across workers:
   `ViewVisibility` and mesh extraction as they are; frustum culling can't do it, since a tiny
   box inside the frustum is visible. Lights below a zero scale still shine. Scene imposter bakes
   build their own list, without this check, so they still draw such meshes; a filter there must
-  also apply to the count of materials a bake waits for. A mesh whose shader sizes it without
-  the model scale needs `RenderZeroScaleMesh`, as the particle renderer has.
+  also apply to the count of materials a bake waits for. A mesh that must still draw below a
+  zero scale, as the particle renderer's does, needs `RenderZeroScaleMesh`. Nametags go without
+  it: an avatar scaled to nothing shows no tag.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a

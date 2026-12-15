@@ -837,6 +837,7 @@ mod tests {
         renderer_context::{FROZEN_BLOCK, STARTUP_TICKS},
         update_world::gltf_container::GLTF_LOADING,
     };
+    use bevy::render::mesh::{skinning::SkinnedMesh, RenderZeroScaleMesh};
     use bevy_console::{ConsoleCommandEntered, ConsoleResponder};
     use common::structs::OutOfWorld;
     use common::sync::MutexExt;
@@ -935,6 +936,68 @@ mod tests {
                 urn: None,
             },
         );
+    }
+
+    /// The check that the lists of what each view draws leave a mesh out by.
+    #[test]
+    fn scene_content_counts_the_meshes_left_out_for_a_zero_scale() {
+        let mut app = scene_state_app();
+        app.add_plugins(TransformPlugin)
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<SceneMaterial>::default())
+            .add_console_command::<SceneContent, _>(scene_content);
+        app.world_mut()
+            .spawn((PrimaryUser::default(), Transform::default()));
+        let root = loading_scene(&mut app, 1);
+        let world = app.world_mut();
+        world.entity_mut(root).insert(Transform::default());
+        let mesh = |world: &mut World, parent, scale| {
+            world
+                .spawn((
+                    Mesh3d::default(),
+                    InheritedVisibility::VISIBLE,
+                    Transform::from_scale(scale),
+                    ChildOf(parent),
+                    ContainerEntity {
+                        container: root,
+                        root,
+                        container_id: SceneEntityId::ROOT,
+                    },
+                ))
+                .id()
+        };
+        let shown = mesh(world, root, Vec3::ONE);
+        let flat = mesh(world, root, Vec3::new(1.0, 1.0, 0.0));
+        let zero = mesh(world, root, Vec3::ZERO);
+        let below = mesh(world, zero, Vec3::ONE);
+        let marked = mesh(world, root, Vec3::ZERO);
+        world.entity_mut(marked).insert(RenderZeroScaleMesh);
+        let skinned = mesh(world, root, Vec3::ZERO);
+        world.entity_mut(skinned).insert(SkinnedMesh::default());
+        app.update();
+
+        let content = read(&mut app, "/current_scene_content");
+        assert_eq!(
+            (&content["bodies"], &content["zeroScaleBodies"]),
+            (&json!(6), &json!(2))
+        );
+
+        let world = app.world_mut();
+        let mut culls = world.query::<(Entity, ZeroScaleCull)>();
+        let drawn = [shown, flat, zero, below, marked, skinned]
+            .map(|entity| ZeroScaleCull::drawn_entity(culls.get(world, entity)).is_some());
+        assert_eq!(drawn, [true, true, false, false, true, true]);
+
+        // a mesh taken from a pool is drawn, and left out again once it is back
+        for (scale, drawn) in [(Vec3::ONE, true), (Vec3::ZERO, false)] {
+            app.world_mut().get_mut::<Transform>(zero).unwrap().scale = scale;
+            app.update();
+            let world = app.world_mut();
+            for entity in [zero, below] {
+                let found = ZeroScaleCull::drawn_entity(culls.get(world, entity));
+                assert_eq!(found.is_some(), drawn);
+            }
+        }
     }
 
     #[test]
