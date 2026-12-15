@@ -11,7 +11,7 @@ import type { SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError } from "./sender";
 import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
-import { pairedCause, purchaseKey, type EthereumPurchase } from "./venue";
+import { pairedCause, purchaseKey, venueOf, type EthereumPurchase } from "./venue";
 
 const net = landNetwork(TEST_CHAIN);
 const MANA = manaToken(TEST_CHAIN).address;
@@ -716,6 +716,17 @@ describe("an email account's Ethereum purchase", () => {
       expect(chain.asked.slice(chain.asked.indexOf("eth_sendRawTransaction") + 1)).toEqual([]);
     });
 
+    it("should drop what the wallet signs once its store ended, the same account back or not", async () => {
+      const s = store();
+      const sign = signer.signTransaction;
+      signer.signTransaction = (tx) => (s.end(), sign(tx));
+      await s.refresh();
+      await s.confirm();
+      expect(signer.signed).toHaveLength(1);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
     it("should send no further step after a sign-out", async () => {
       const s = store();
       const take = chain.broadcast;
@@ -759,7 +770,9 @@ describe("an email account's Ethereum purchase", () => {
     ["an amount that is no number", { sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "" }], received: [{ assetType: 1, contractAddress: MANA, amount: "5.5", extra: "", beneficiary: MANA }] }],
   ])("should offer to look again, never stay looking, over a trade with %s", async (_, legs) => {
     const trade = { id: "t", contract: latestOffChainMarketplace(TEST_CHAIN).address, signer: MANA, signature: `0x${"11".repeat(65)}`, type: "public_nft_order", network: "ETHEREUM", chainId: TEST_CHAIN, checks: { uses: 1, expiration: clock + 1, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] }, ...legs };
-    const s = store({ kind: "trade", trade: trade as never, item: { name: "LAND", kind: "LAND" } });
+    const purchase: EthereumPurchase = { kind: "trade", trade: trade as never, item: { name: "LAND", kind: "LAND" } };
+    expect(venueOf(purchase, signer.address, TEST_CHAIN)).toBeNull();
+    const s = store(purchase);
     await s.refresh();
     expect(s.snapshot()).toMatchObject({ funds: { mana: { balance: null }, eth: null }, review: null, busy: false });
   });
