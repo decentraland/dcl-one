@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
-import type { Asset } from '../types';
+import type { Asset, ModelAsset } from '../types';
 import { Slider } from './Slider';
 
 type PreviewProps = { value: File; queued?: boolean; onScreenshot: (thumbnail?: string) => void };
@@ -221,6 +221,57 @@ describe('Slider', () => {
 
       expect(onCancel).toHaveBeenCalledTimes(1);
       expect(onSubmit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a model has textures that break the size constraints', () => {
+    const oversized = (index: number, textures: number): Asset => ({
+      ...model(index),
+      gltf: {} as ModelAsset['gltf'],
+      buffers: [],
+      images: [],
+      textureIssues: Array.from({ length: textures }, (_, texture) => ({
+        name: `image ${texture}`,
+        width: 2048,
+        height: 2048,
+        fitWidth: 1024,
+        fitHeight: 1024,
+      })),
+    });
+
+    it('should warn that the import resizes them, beside the import option', async () => {
+      await renderSlider([oversized(0, 2)]);
+
+      expect(
+        screen.getByText(
+          '2 textures of this model will be resized on import: each side of a texture must be a power of two, 1024 px at most.',
+        ),
+      ).toBeTruthy();
+      expect(importButton()).toBeTruthy();
+    });
+
+    it('should count the textures and their models when several assets are imported', async () => {
+      await renderSlider([oversized(0, 2), model(1), oversized(2, 1)]);
+
+      expect(screen.getByText(/^3 textures of 2 models will be resized on import/)).toBeTruthy();
+    });
+
+    it('should hand the model to the import with the textures it named', async () => {
+      await renderSlider([oversized(0, 1)]);
+
+      act(() => importButton().click());
+
+      expect(onSubmit).toHaveBeenCalledWith([
+        expect.objectContaining({ textureIssues: [expect.objectContaining({ fitWidth: 1024 })] }),
+      ]);
+    });
+  });
+
+  describe('when no model has textures to resize', () => {
+    it('should show no warning', async () => {
+      await renderSlider([model(0)]);
+
+      expect(screen.queryByText(/will be resized on import/)).toBeNull();
     });
   });
 

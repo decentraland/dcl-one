@@ -18,10 +18,21 @@ export type BaseAsset = {
   thumbnail?: string;
 };
 
+/** A texture that breaks the size constraints, and the size the import gives it. */
+export type TextureIssue = {
+  name: string;
+  width: number;
+  height: number;
+  fitWidth: number;
+  fitHeight: number;
+};
+
 export type ModelAsset = BaseAsset & {
   gltf: Gltf;
   buffers: BaseAsset[];
   images: BaseAsset[];
+  /** The textures the import resizes to meet the size constraints (`textures.ts`). */
+  textureIssues?: TextureIssue[];
 };
 
 export type Asset = ModelAsset | BaseAsset;

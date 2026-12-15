@@ -13,7 +13,24 @@ import {
   convertAssetToBinary,
   buildAssetPath,
 } from '../components/ImportAsset/utils';
+import { isModelAsset } from '../components/ImportAsset/types';
 import type { Asset, ValidationError } from '../components/ImportAsset/types';
+import { resizeModelTextures } from '../components/ImportAsset/textures';
+
+/**
+ * The asset as it is imported: a model whose textures break the size constraints has them
+ * resized, which the dialog announced before the import was confirmed. A model that cannot be
+ * resized imports as it was dropped, so one bad texture does not lose the whole import.
+ */
+async function withFittingTextures(asset: Asset): Promise<Asset> {
+  if (!isModelAsset(asset) || !asset.textureIssues?.length) return asset;
+  try {
+    return await resizeModelTextures(asset);
+  } catch (error) {
+    console.error(`Could not resize the textures of ${asset.blob.name}:`, error);
+    return asset;
+  }
+}
 
 export interface UseAssetImportOptions {
   /** Called after successful import with the imported asset paths */
@@ -126,7 +143,8 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
         const importBasePath = withAssetDir();
         const importedPaths: string[] = [];
 
-        for (const asset of assetsToImport) {
+        for (const pending of assetsToImport) {
+          const asset = await withFittingTextures(pending);
           const content = await convertAssetToBinary(asset);
           const assetPackageName = buildAssetPath(asset);
           const assetPath = `${importBasePath}/${assetPackageName}/${formatFileName(asset)}`;

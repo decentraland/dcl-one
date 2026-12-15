@@ -1,6 +1,7 @@
 import { validateBytes } from '@dcl/gltf-validator-ts';
 import type { Gltf, BaseAsset, ModelAsset, ValidationError, Asset, AssetType } from './types';
 import { isModelAsset } from './types';
+import { findTextureIssues } from './textures';
 
 const sampleIndex = (list: any[]) => Math.floor(Math.random() * list.length);
 
@@ -245,8 +246,15 @@ async function getModel(asset: BaseAsset, fileMap: Map<string, BaseAsset>): Prom
 
   const model = { ...asset, gltf, buffers, images };
   const error = await validateModelWithDependencies(model);
+  // A model whose textures cannot be read imports as it is: the check only announces a resize.
+  const textureIssues = error
+    ? []
+    : await findTextureIssues(model).catch(reason => {
+        console.error(`Could not read the textures of ${asset.blob.name}:`, reason);
+        return [];
+      });
 
-  return { ...model, error };
+  return { ...model, error, textureIssues };
 }
 
 async function processModels(files: BaseAsset[]): Promise<Asset[]> {

@@ -4,7 +4,9 @@ import { Error } from '../Error';
 import { Button } from '../../Button';
 import Spinner from '@atoms/Spinner';
 import { ModalTitleBar } from '../../Modal';
-import type { Asset } from '../types';
+import { Message, MessageType } from '../../ui/Message';
+import { MAX_TEXTURE_SIZE } from '../textures';
+import { isModelAsset, type Asset } from '../types';
 import { determineAssetType, formatFileName } from '../utils';
 import { AssetSlides } from './AssetSlides';
 import { useSliderAssets } from './useSliderAssets';
@@ -17,6 +19,26 @@ import './Slider.css';
 const MAX_LIVE_PREVIEWS = 6;
 
 const isModel = (asset: Asset) => determineAssetType(asset.extension) === 'Models';
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+/**
+ * What the import will do to the textures that break the size constraints, or nothing to say.
+ * Shown beside the import button: importing is how the user agrees to it.
+ */
+export function textureResizeNotice(assets: Asset[]): string | undefined {
+  const models = assets.filter($ => isModelAsset($) && !!$.textureIssues?.length);
+  if (!models.length) return undefined;
+  const textures = models.reduce(
+    (count, $) => count + (isModelAsset($) ? ($.textureIssues?.length ?? 0) : 0),
+    0,
+  );
+  const where = assets.length === 1 ? 'this model' : plural(models.length, 'model');
+  return (
+    `${plural(textures, 'texture')} of ${where} will be resized on import: each side of a ` +
+    `texture must be a power of two, ${MAX_TEXTURE_SIZE} px at most.`
+  );
+}
 
 enum ImportStep {
   UPLOAD = 'upload',
@@ -133,6 +155,8 @@ export function Slider({
     [setUploadedAssets],
   );
 
+  const resizeNotice = useMemo(() => textureResizeNotice(uploadedAssets), [uploadedAssets]);
+
   const manyAssets = uploadedAssets.length > 1;
   const importText = `Import${manyAssets ? ` all (${uploadedAssets.length})` : ''}`;
 
@@ -200,6 +224,11 @@ export function Slider({
           {/* The files were validated before this dialog opened, and the import waits for no
               preview but an avatar animation's (`emotesPending`): a model imported before its
               preview answered gets its thumbnail from the asset explorer. */}
+          <Message
+            className="texture-notice"
+            type={MessageType.WARNING}
+            text={resizeNotice}
+          />
           <div className="ModalActions">
             <Button
               variant="secondary"

@@ -158,3 +158,13 @@
   width: 14px;
   height: 14px;
 }
+
+/* What the import will do to the model's textures, above the actions */
+
+.Slider .texture-notice {
+  margin: 0;
+}
+
+.Slider .texture-notice span {
+  font-size: 14px;
+}
