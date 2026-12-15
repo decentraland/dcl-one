@@ -290,6 +290,23 @@ describe('minimap menu, closing', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('a pointer choice leaves no focus and the flyout closes on pointer exit', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Minimap settings' }), { detail: 1 })
+    const trigger = screen.getByRole('menuitem', { name: 'Minimap settings' })
+    fireEvent.mouseEnter(trigger)
+    const option = screen.getByRole('menuitemradio', { name: 'Fixed north' })
+    expect(fireEvent.mouseDown(option, { detail: 1 })).toBe(false)
+    fireEvent.click(option, { detail: 1 })
+    expect(option).not.toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    // Even a host that moves focus to the clicked option must still dismiss on exit.
+    act(() => option.focus())
+    fireEvent.mouseLeave(trigger.parentElement!)
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('keeps a keyboard-opened submenu open while its row has focus, and groups each radio set', async () => {
     const session = fakeSession()
     await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)

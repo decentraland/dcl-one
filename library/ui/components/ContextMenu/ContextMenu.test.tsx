@@ -4,6 +4,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { ContextMenu, Submenu } from './ContextMenu'
 
 describe('ContextMenu', () => {
+  it('focuses the first enabled option and names the group from its visible title', () => {
+    render(<ContextMenu focusFirst items={[
+      { kind: 'title', label: <span>Direction</span>, groupOptions: true },
+      { kind: 'option', label: 'East', disabled: true, checked: false },
+      { kind: 'option', label: 'West', checked: true }
+    ]} />)
+    const group = screen.getByRole('group', { name: 'Direction' })
+    expect(within(group).getByRole('menuitemradio', { name: 'West' })).toHaveFocus()
+  })
+
   it('is a menu named by its label, with a row for each item and a separator', () => {
     const onClick = vi.fn()
     render(
@@ -181,10 +191,10 @@ describe('ContextMenu', () => {
     expect(outer).not.toHaveBeenCalled()
   })
 
-  it('toggles once for a scripted click on the inert switch input', () => {
+  it('toggles once for a scripted click on the inert switch label', () => {
     const onChange = vi.fn()
     const view = render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
-    fireEvent.click(view.container.querySelector('input')!)
+    fireEvent.click(view.container.querySelector('label')!)
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenLastCalledWith(true)
   })

@@ -55,7 +55,7 @@ export type ContextMenuItem =
     }
 
 export interface ContextMenuProps {
-  /** Focus the first enabled row when opened from the keyboard. */
+  /** Focus the first enabled row on mount or when this becomes true. */
   focusFirst?: boolean
   items: ContextMenuItem[]
   'aria-label'?: string
@@ -108,18 +108,18 @@ function rowsOf(menu: HTMLElement): HTMLElement[] {
 export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
 
 // Keep the original row indices and one arrow-key sequence across labelled radio groups.
-function groupOptions(items: ContextMenuItem[], rows: ReactNode[]): ReactNode[] {
+function groupOptions(items: ContextMenuItem[], rows: ReactNode[], prefix: string): ReactNode[] {
   const result: ReactNode[] = []
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
-    if (item?.kind !== 'title' || !item.groupOptions || typeof item.label !== 'string') {
+    if (item?.kind !== 'title' || !item.groupOptions) {
       result.push(rows[i])
       continue
     }
     const start = i
     while (items[i + 1]?.kind === 'option') i++
     result.push(
-      <div role="group" aria-label={item.label} key={start}>
+      <div role="group" aria-labelledby={`${prefix}-group-${start}`} key={start}>
         {rows.slice(start, i + 1)}
       </div>
     )
@@ -187,7 +187,7 @@ export function ContextMenu({
 
           if (item.kind === 'title') {
             return (
-              <div className={styles.title} key={index}>
+              <div className={styles.title} id={item.groupOptions ? `${reasonsId}-group-${index}` : undefined} key={index}>
                 {item.label}
               </div>
             )
@@ -217,6 +217,9 @@ export function ContextMenu({
                 tabIndex={tabIndex(index)}
                 data-menu-row={index}
                 disabled={item.disabled}
+                // A pointer choice leaves the menu open. Keep the browser from focusing
+                // the button on mouse down, so a later Space cannot activate it again.
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={item.onClick}
               >
                 <span className={styles.icon} aria-hidden="true">
@@ -285,7 +288,7 @@ export function ContextMenu({
               {item.kind === 'submenu' && <Chevron />}
             </button>
           )
-        }))}
+        }), reasonsId)}
       </div>
   )
   return (
@@ -348,6 +351,7 @@ function ToggleItem({
       tabIndex={tabIndex}
       data-menu-row={index}
       onClick={(event) => {
+        if (event.target instanceof HTMLInputElement) return
         change(!on)
         if (pressedWith(event) === 'pointer') {
           // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
@@ -377,7 +381,7 @@ function ToggleItem({
       {/* The row is the control (a menuitemcheckbox, whose children are presentational): the switch only shows its
           state. Inert, it takes no focus or click, which lands on the row, and hidden, it is no second control. */}
       <span className={styles.toggleMark} aria-hidden="true" inert>
-        <Switch appearance="hud" checked={on} label={name ?? ''} labelHidden disabled={item.disabled} />
+        <Switch appearance="hud" checked={on} label={name ?? ''} labelHidden tabIndex={-1} disabled={item.disabled} />
       </span>
     </div>
   )
@@ -495,7 +499,7 @@ export function Submenu({
         setOpen(true)
       }}
       onMouseLeave={() => {
-        if (!flyout.current?.contains(document.activeElement)) setOpen(false)
+        if (!fromKeyboard.current || !flyout.current?.contains(document.activeElement)) setOpen(false)
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false)
