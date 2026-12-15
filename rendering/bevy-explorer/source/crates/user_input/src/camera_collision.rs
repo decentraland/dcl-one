@@ -1,5 +1,6 @@
 //! Third-person camera collisions against
-//! [`ColliderLayers::CAMERA`](scene_runner::update_world::mesh_collider::ColliderLayers::CAMERA).
+//! [`ColliderLayers::camera_around`](scene_runner::update_world::mesh_collider::ColliderLayers::camera_around)
+//! the player's head.
 
 use bevy::{ecs::system::ParamSet, prelude::*, render::mesh::MeshTag};
 use scene_material::{SceneMaterial, SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG};

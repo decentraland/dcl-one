@@ -33,6 +33,7 @@ fn a_trees_leaves_stop_only_the_camera() {
     let solid = Solid::Tree {
         capsules: &TRUNK,
         leaves,
+        reach: 2.0,
     };
     let mut data = SceneColliderData::default();
     let mut shapes = MeshShapes::default();
@@ -59,22 +60,71 @@ fn a_trees_leaves_stop_only_the_camera() {
     assert_eq!(nearest(&data, ColliderLayers::CAMERA), None);
 }
 
+/// A tree whose leaves have not loaded has no colliders yet, so one that goes while it waits
+/// leaves nothing behind.
 #[test]
 fn a_tree_waits_for_its_leaves_to_load() {
-    let meshes = Assets::<Mesh>::default();
     let solid = Solid::Tree {
         capsules: &TRUNK,
         leaves: Handle::default(),
+        reach: 1.0,
     };
     let mut data = SceneColliderData::default();
     assert!(!build_colliders(
         &mut data,
         Entity::from_raw(7),
         &solid,
-        &Transform::default(),
-        &meshes,
+        &Transform::from_xyz(0.0, 0.0, -5.0),
+        &Assets::<Mesh>::default(),
         &mut MeshShapes::default(),
     ));
+    data.update_bvh();
+
+    assert_eq!(nearest(&data, AVATAR), None);
+}
+
+/// A tree beside the patch whose leaves reach over it has its colliders; one out of reach, and a
+/// bush at the same place, do not.
+#[test]
+fn a_tree_whose_leaves_reach_the_patch_has_its_colliders() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .add_systems(Update, update_colliders);
+    let leaves = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::from(Cuboid::from_size(Vec3::splat(2.0))));
+    let ground = app
+        .world_mut()
+        .spawn((
+            TerrainCollider::at(IVec2::ZERO),
+            SceneColliderData::default(),
+        ))
+        .id();
+    let (_, edge) = TerrainCollider::at(IVec2::ZERO).patch().unwrap();
+    let mut spawn = |solid: Solid, beyond: f32| {
+        app.world_mut()
+            .spawn((
+                solid,
+                Transform::from_xyz(edge.x + beyond, 0.0, 0.0).with_scale(Vec3::splat(2.0)),
+            ))
+            .id()
+    };
+    let tree = Solid::Tree {
+        capsules: &TRUNK,
+        leaves,
+        reach: 5.0,
+    };
+    let reaching = spawn(tree.clone(), 9.0);
+    let beyond = spawn(tree, 11.0);
+    let bush = spawn(Solid::Capsules(&TRUNK), 9.0);
+    app.update();
+
+    let data = app.world().get::<SceneColliderData>(ground).unwrap();
+    let has = |entity, index| data.get_collider(&collider_id(entity, index)).is_some();
+    assert!(has(reaching, 0) && has(reaching, LEAVES));
+    assert!(!has(beyond, 0) && !has(beyond, LEAVES));
+    assert!(!has(bush, 0));
 }
 
 #[test]

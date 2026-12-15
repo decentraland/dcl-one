@@ -443,7 +443,9 @@ fn stones_collide_with_their_mesh() {
                 assert!(kind.asset.starts_with("bush"), "{prototype}");
                 assert!(!capsules.is_empty());
             }
-            Some(Solid::Tree { capsules, leaves }) => {
+            Some(Solid::Tree {
+                capsules, leaves, ..
+            }) => {
                 assert!(kind.asset.starts_with("tree"), "{prototype}");
                 assert!(!capsules.is_empty());
                 assert_eq!(leaves, mesh);

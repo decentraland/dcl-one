@@ -1,6 +1,6 @@
 //! Colliders for solid landscape props (trees, bush trunks, stones) over the ground collider's
 //! patch, rebuilt with it, and the hulls of the trees' leaves, which only the camera meets. The
-//! bushes don't stop the camera: the player walks through them.
+//! bushes don't stop the camera: the player walks through their leaves.
 
 use std::sync::LazyLock;
 
@@ -15,7 +15,10 @@ use scene_runner::update_world::{
     mesh_collider::{ColliderId, SceneColliderData, SharedShape},
 };
 
-use crate::terrain::{update_collider, TerrainCollider};
+use crate::{
+    landscape_trees::prototypes::PROTOTYPES,
+    terrain::{update_collider, TerrainCollider},
+};
 
 pub(crate) struct SolidsPlugin;
 
@@ -47,6 +50,8 @@ pub(crate) enum Solid {
     Tree {
         capsules: &'static [Capsule],
         leaves: Handle<Mesh>,
+        /// How far the model reaches from the trunk across the ground at scale 1 (m).
+        reach: f32,
     },
     /// The mesh's own triangles at the entity's scale (the stones), so the collider follows the
     /// rock's lumps rather than a capsule around them.
@@ -272,6 +277,10 @@ pub(crate) fn prototype_solid(prototype: usize, mesh: &Handle<Mesh>) -> Option<S
         WithLeaves(_) => Some(Solid::Tree {
             capsules: prototype_capsules(prototype),
             leaves: mesh.clone(),
+            reach: {
+                let (min, max) = PROTOTYPES[prototype].bounds;
+                min.abs().max(max.abs()).xz().length()
+            },
         }),
         ModelMesh => Some(Solid::Mesh(mesh.clone())),
     }
@@ -333,12 +342,14 @@ fn build_colliders(
             set_capsules(data, entity, capsules, transform, false);
             true
         }
-        Solid::Tree { capsules, leaves } => {
-            set_capsules(data, entity, capsules, transform, true);
+        Solid::Tree {
+            capsules, leaves, ..
+        } => {
             let Some(hull) = scaled_shape(leaves, transform, meshes, shapes, mesh_to_convex_hull)
             else {
                 return false;
             };
+            set_capsules(data, entity, capsules, transform, true);
             match hull {
                 Some(hull) => data.set_camera_shape(
                     &collider_id(entity, LEAVES),
@@ -412,9 +423,9 @@ fn scaled_shape(
     Some(shape)
 }
 
-/// Colliders for the solids over the ground collider's patch: all of them rebuilt when the
-/// patch moves, else only the solids that spawned or moved, and those whose mesh was still
-/// loading.
+/// Colliders for the solids over the ground collider's patch, and for the trees beside it whose
+/// leaves can reach over it: all of them rebuilt when the patch moves, else only the solids that
+/// spawned or moved, and those whose mesh was still loading.
 #[allow(clippy::too_many_arguments)]
 fn update_colliders(
     collider: Single<(Ref<TerrainCollider>, &mut SceneColliderData)>,
@@ -453,7 +464,11 @@ fn update_colliders(
     };
     let mut update = |entity: Entity, solid: &Solid, transform: &Transform| {
         let position = transform.translation.xz();
-        if position.cmplt(min).any() || position.cmpgt(max).any() {
+        let reach = match solid {
+            Solid::Tree { reach, .. } => reach * transform.scale.x,
+            Solid::Capsules(_) | Solid::Mesh(_) => 0.0,
+        };
+        if position.cmplt(min - reach).any() || position.cmpgt(max + reach).any() {
             waiting.remove(&entity);
             if built.remove(&entity) {
                 remove_colliders(&mut data, entity);

@@ -11,7 +11,7 @@ use bevy::{
     pbr::{wireframe::Wireframe, NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{mesh::VertexAttributeValues, render_asset::RenderAssetUsages},
+    render::render_asset::RenderAssetUsages,
 };
 use bevy_console::ConsoleCommand;
 use rapier3d_f64::{
@@ -26,7 +26,9 @@ use rapier3d_f64::{
 use crate::{
     gltf_resolver::GltfMeshResolver,
     update_world::{
-        gltf_container::{collider_shape, mesh_to_parry_shape, GltfProcessing},
+        gltf_container::{
+            collider_shape, mesh_to_convex_hull, mesh_to_parry_shape, GltfProcessing,
+        },
         mesh_renderer::truncated_cone::TruncatedCone,
     },
     ContainerEntity, PrimaryUser, RendererSceneContext, SceneSets,
@@ -2160,7 +2162,7 @@ impl SceneColliderData {
 pub const GROUND_COLLISION_MASK: u32 = 1 << 31;
 /// The landscape's trees and stones, for the camera. Like the ground's, the bit is above the
 /// protocol's layers.
-pub const LANDSCAPE_CAMERA_MASK: u32 = 1 << 30;
+pub(crate) const LANDSCAPE_CAMERA_MASK: u32 = 1 << 30;
 
 fn placed(shape: SharedShape, translation: Vec3, rotation: Quat) -> ColliderBuilder {
     ColliderBuilder::new(shape).position(Isometry::from_parts(
@@ -2415,31 +2417,17 @@ pub(crate) fn update_colliders<T: ColliderType>(
                     ..Default::default()
                 }
                 .into();
-                let Some(VertexAttributeValues::Float32x3(positions)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-                else {
-                    warn!("cylinder collider mesh has no positions; skipping");
-                    commands
-                        .entity(ent)
-                        .try_insert(ColliderBuildFailed::<T>::new(None, None));
-                    continue;
-                };
                 // scene-set radii can be degenerate (e.g. both zero → collinear points);
                 // parry returns None rather than a hull. Skip instead of panicking the
                 // whole engine (which would take down every co-tenant scene).
-                let Some(builder) = ColliderBuilder::convex_hull(
-                    &positions
-                        .iter()
-                        .map(|p| Point::from([p[0] as f64, p[1] as f64, p[2] as f64]))
-                        .collect::<Vec<_>>(),
-                ) else {
+                let Some(hull) = mesh_to_convex_hull(&mesh) else {
                     warn!("degenerate cylinder collider (convex hull failed); skipping");
                     commands
                         .entity(ent)
                         .try_insert(ColliderBuildFailed::<T>::new(None, None));
                     continue;
                 };
-                builder
+                ColliderBuilder::new(hull)
             }
             MeshColliderShape::Plane => ColliderBuilder::cuboid(0.5, 0.5, 0.005),
             MeshColliderShape::Sphere => ColliderBuilder::ball(0.5),
