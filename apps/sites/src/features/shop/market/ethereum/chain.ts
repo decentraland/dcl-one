@@ -6,7 +6,13 @@ import { decodeFunctionResult, encodeFunctionData, type Abi, type ContractFuncti
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { MAX_PRIORITY_FEE_PER_GAS } from "@shop/market/lib/sendIntent";
-import { rpc, RpcError } from "../lib/rpc";
+import { rpc as ask, RpcError } from "../lib/rpc";
+import { withDeadline } from "./deadline";
+
+/** How long one call may take: most are made holding the account's send lock. */
+export const RPC_DEADLINE_MS = 15_000;
+
+const rpc = <T = unknown>(chainId: EthereumChainId, method: string, params: unknown[]): Promise<T> => withDeadline(RPC_DEADLINE_MS, (signal) => ask<T>(chainId, method, params, signal));
 
 const QUANTITY = /^0x[0-9a-fA-F]+$/;
 
@@ -19,6 +25,40 @@ const blockTag = (block: bigint) => `0x${block.toString(16)}`;
 
 export async function headBlock(chainId: EthereumChainId): Promise<bigint> {
   return quantity(await rpc(chainId, "eth_blockNumber", []), "eth_blockNumber");
+}
+
+/** Waits between two asks of the same thing: the browser's timer, or a test's. */
+export type Sleep = (ms: number) => Promise<void>;
+
+/** How often, and how many times, a block a node doesn't have yet is asked for again: about a block's time. */
+const BLOCK_WAIT_MS = 1_500;
+const BLOCK_TRIES = 8;
+
+/**
+ * The head, once it is `floor` or past it: the RPC answers from many nodes, and one that lags would show the chain before
+ * a transaction of ours that is already mined. Null when no answer got there.
+ */
+export async function headAtLeast(chainId: EthereumChainId, floor: bigint, sleep: Sleep): Promise<bigint | null> {
+  for (let tries = 1; ; tries++) {
+    const head = await headBlock(chainId);
+    if (head >= floor) return head;
+    if (tries >= BLOCK_TRIES) return null;
+    await sleep(BLOCK_WAIT_MS);
+  }
+}
+
+const NO_SUCH_BLOCK = /header not found|unknown block|block not found|block .*not (?:yet )?available|missing trie node/i;
+
+/** `read`, asked again while the node that answers doesn't have the block it names yet. Any other failure is thrown. */
+export async function onceBlockIsThere<T>(read: () => Promise<T>, sleep: Sleep): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await read();
+    } catch (e) {
+      if (!(e instanceof RpcError) || !NO_SUCH_BLOCK.test(e.message) || tries >= BLOCK_TRIES) throw e;
+    }
+    await sleep(BLOCK_WAIT_MS);
+  }
 }
 
 /** A typed `eth_call` at `block`, so every read of one decision sees the same chain. */
@@ -67,6 +107,14 @@ export async function pendingNonce(chainId: EthereumChainId, account: string): P
 /** The account's mined transaction count at `block`. */
 export async function minedNonceAt(chainId: EthereumChainId, account: string, block: bigint): Promise<bigint> {
   return quantity(await rpc(chainId, "eth_getTransactionCount", [account, blockTag(block)]), "eth_getTransactionCount");
+}
+
+/** Whether the node knows the transaction `hash`, in its pool or mined. */
+export async function knowsTransaction(chainId: EthereumChainId, hash: Hex): Promise<boolean> {
+  const raw = await rpc<{ hash?: unknown } | null>(chainId, "eth_getTransactionByHash", [hash]);
+  if (!raw) return false;
+  if (typeof raw.hash !== "string" || raw.hash.toLowerCase() !== hash.toLowerCase()) throw new RpcError("RPC answered another transaction", null);
+  return true;
 }
 
 export type Receipt = { status: "success" | "reverted"; fee: bigint | null; blockNumber: bigint };

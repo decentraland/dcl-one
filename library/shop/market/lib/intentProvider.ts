@@ -20,7 +20,7 @@
 
 import { ReviewEndedError } from "../../model/review";
 import { reportIntentMismatch } from "./intentReports";
-import { checkSendIntent, readSendRequest, stepsOf, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "./sendIntent";
+import { checkSendIntent, readSendRequest, stepsOf, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "./sendIntent";
 import { boundKind, checkSigningIntent, IntentMismatchError, type MismatchReason, type SigningIntent } from "./signingIntent";
 
 /** The EIP-1193 surface this needs; structural, so any host's provider type fits. */
@@ -51,7 +51,7 @@ export class IntentRefusedError extends Error {
 
 // Held here and keyed by object, never on the objects themselves: nothing reading a provider or an intent finds them.
 const boundSigners = new WeakMap<object, BoundSign>();
-const boundSenders = new WeakMap<object, BoundSend>();
+const boundSenders = new WeakMap<object, { send: BoundSend; buildChainId: () => EthereumChainId }>();
 // An Ethereum purchase's steps asked for so far: the intent is spent once every step it takes is.
 const spentSteps = new WeakMap<object, Set<SendStep>>();
 const confirmed = new WeakSet<object>();
@@ -86,10 +86,13 @@ export function registerBoundSigner(provider: object, sign: BoundSign): void {
   boundSigners.set(provider, sign);
 }
 
-/** Registers the entry through which `provider` sends a confirmed Ethereum purchase, for `intentProvider` alone. Once. */
-export function registerBoundSender(provider: object, send: BoundSend): void {
+/**
+ * Registers the entry through which `provider` sends a confirmed Ethereum purchase, for `intentProvider` alone. Once.
+ * `buildChainId` is this build's Ethereum chain, the only one it sends on.
+ */
+export function registerBoundSender(provider: object, send: BoundSend, buildChainId: () => EthereumChainId): void {
   if (boundSenders.has(provider)) throw new Error("This wallet's bound sender is already registered.");
-  boundSenders.set(provider, send);
+  boundSenders.set(provider, { send, buildChainId });
 }
 
 /**
@@ -213,7 +216,7 @@ async function sendStep(provider: object, intent: ConfirmedIntent<EthereumPurcha
   let step: SendStep;
   try {
     tx = readSendRequest(first);
-    step = checkSendIntent(intent, tx, used, intent.chainId, Date.now());
+    step = checkSendIntent(intent, tx, used, bound.buildChainId(), Date.now());
   } catch (e) {
     const reason = reasonOf(e);
     return refuse(reason, reason === "step" ? "This step was already sent once." : "This isn't what you confirmed, so nothing was sent.");
@@ -222,5 +225,5 @@ async function sendStep(provider: object, intent: ConfirmedIntent<EthereumPurcha
   used.add(step);
   spentSteps.set(intent, used);
   if (used.size >= stepsOf(intent).length) spent.add(intent);
-  return bound(tx, intent, step);
+  return bound.send(tx, intent, step);
 }

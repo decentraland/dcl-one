@@ -10,7 +10,6 @@ import {
   approveCallData,
   checkEthereumPurchaseIntent,
   checkSendIntent,
-  confirmedMaxFee,
   resetCallData,
   stepsOf,
   readSendRequest,
@@ -346,10 +345,6 @@ describe("an allowance that is set but short", () => {
     expect(reason(() => checkSendIntent(withReset, resetTx({ gas: 60_001n }), new Set(), CHAIN_ID, NOW))).toBe("fee");
   });
 
-  it("should count the approve's gas twice in the confirmed ceiling", () => {
-    expect(confirmedMaxFee(withReset)).toBe((2n * 60_000n + 300_000n) * 40_000_000_000n);
-  });
-
   it("should refuse an approve whose reset is not a yes or no", () => {
     expect(reason(() => checkEthereumPurchaseIntent({ ...base, approve: { ...base.approve!, reset: "yes" as never } }, CHAIN_ID, NOW))).toBe("approve");
   });
@@ -374,11 +369,5 @@ describe("readSendRequest", () => {
 
   it("should refuse a quantity that is not hex", () => {
     expect(reason(() => readSendRequest({ ...params, gas: "60000" }))).toBe("fields");
-  });
-});
-
-describe("confirmedMaxFee", () => {
-  it("should be the steps' gas at the most per gas", () => {
-    expect(confirmedMaxFee(intent(VENUES.legacy))).toBe((60_000n + 300_000n) * 40_000_000_000n);
   });
 });

@@ -29,6 +29,10 @@ export type FakeChain = {
   asked: string[];
   sent: Hex[];
   headAnswers?: bigint[];
+  /** The transactions eth_getTransactionByHash knows, besides those it was sent and took. */
+  known: Set<string>;
+  /** The account's mined count at a block, instead of `minedNonce` at any. */
+  minedNonceAt?: (block: bigint) => bigint;
 };
 
 export function fakeChain(): FakeChain {
@@ -45,6 +49,7 @@ export function fakeChain(): FakeChain {
     broadcast: (raw) => keccak256(raw),
     asked: [],
     sent: [],
+    known: new Set(),
   };
 }
 
@@ -72,7 +77,9 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_maxPriorityFeePerGas":
         return hex(chain.tip);
       case "eth_getTransactionCount":
-        return params[1] === "pending" ? hex(chain.pendingNonce) : hex(chain.minedNonce);
+        return params[1] === "pending" ? hex(chain.pendingNonce) : hex(chain.minedNonceAt?.(BigInt(params[1] as string)) ?? chain.minedNonce);
+      case "eth_getTransactionByHash":
+        return chain.known.has((params[0] as string).toLowerCase()) ? { hash: params[0] } : null;
       case "eth_getTransactionReceipt": {
         const receipt = chain.receipts.get((params[0] as string).toLowerCase());
         return receipt
@@ -82,7 +89,9 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_sendRawTransaction": {
         const raw = params[0] as Hex;
         chain.sent.push(raw);
-        return chain.broadcast(raw);
+        const hash = await chain.broadcast(raw);
+        chain.known.add(hash);
+        return hash;
       }
       default:
         throw new RpcError(`unscripted ${method}`, -32601);

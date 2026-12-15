@@ -45,16 +45,22 @@ export async function readEthBalance(chainId: number, account: string): Promise<
 
 const RATE_STALE_MS = 60_000;
 
+/** The queries' keys: the rate is everyone's, a balance is its account's, removed with it on a sign-out. */
+export const ethereumKeys = {
+  ethUsdRate: ["shop-eth-usd-rate"] as const,
+  balance: (account: string, chainId: number) => ["private", account.toLowerCase(), "shop", "eth-balance", chainId] as const,
+};
+
 /** MANA/USD and ETH/USD for a purchase's screens. */
 export function useEthereumUsd(enabled: boolean): ShopEthereumUsd {
   const mana = useQuery({ ...manaRateQueryOptions({ chainId: CHAIN.ETHEREUM }), enabled, staleTime: RATE_STALE_MS, retry: false });
-  const eth = useQuery({ queryKey: ["shop-eth-usd-rate"], queryFn: () => readEthUsdRate(), enabled, staleTime: RATE_STALE_MS, retry: false });
+  const eth = useQuery({ queryKey: ethereumKeys.ethUsdRate, queryFn: () => readEthUsdRate(), enabled, staleTime: RATE_STALE_MS, retry: false });
   return { mana: mana.data ?? null, eth: eth.data ?? null };
 }
 
 /** The account's ETH and its USD rate, as the purchase's checks read them (Account › Wallets' ETH card). */
 export function useEthBalance(account: string | null, chainId: number): { balance: bigint | null | "checking"; usd: ShopUsdRate | null } {
-  const balance = useQuery({ queryKey: ["shop-eth-balance", chainId, account], queryFn: () => readEthBalance(chainId, account!), enabled: account !== null, staleTime: 15_000, retry: false });
-  const usd = useQuery({ queryKey: ["shop-eth-usd-rate"], queryFn: () => readEthUsdRate(), enabled: account !== null, staleTime: RATE_STALE_MS, retry: false });
+  const balance = useQuery({ queryKey: ethereumKeys.balance(account ?? "", chainId), queryFn: () => readEthBalance(chainId, account!), enabled: account !== null, staleTime: 15_000, retry: false });
+  const usd = useQuery({ queryKey: ethereumKeys.ethUsdRate, queryFn: () => readEthUsdRate(), enabled: account !== null, staleTime: RATE_STALE_MS, retry: false });
   return { balance: account === null ? null : balance.isPending ? "checking" : (balance.data ?? null), usd: usd.data ?? null };
 }

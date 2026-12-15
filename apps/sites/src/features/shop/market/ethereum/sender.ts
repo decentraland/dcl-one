@@ -1,15 +1,17 @@
 // The in-app wallet's bound sender (`@shop/market/lib/intentProvider`'s `registerBoundSender`): how one step of an email
 // account's Ethereum purchase, already checked against the confirmed intent, is sent. Holding the account's send lock
-// (`lock.ts`), it:
+// (`lock.ts`), with a deadline on everything it waits for, it:
 //  1. reads the capability again (the switch, and this browser's in-app session for the account);
 //  2. checks the step against the intent again, on this build's chain and clock;
-//  3. reads the account's records: a step of the same purchase still on its way (or unconfirmed) is refused, never
-//     signed again at a fresh nonce; each step needs the one before it mined first (the reset, the approve);
-//  4. pins a block and simulates the step there (an estimate that reverts signs nothing), after checking, before the
-//     approve, that the venue would still sell; its gas must fit the step's;
-//  5. builds the whole type-2 transaction (the pool's next nonce, never below one of its own unresolved records), signs
-//     it through the in-app wallet, and parses the signed bytes back: they must be exactly that transaction, from the
-//     account, or nothing is broadcast;
+//  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
+//     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
+//     its way, from any confirmation, is refused; one the network never got may be replaced, only at its own nonce, so at
+//     most one of the two can be mined;
+//  4. pins a block no older than the purchase's last mined step and simulates the step there (an estimate that reverts
+//     signs nothing), after checking, before the first step, that the venue would still sell; its gas must fit the step's;
+//  5. builds the whole type-2 transaction at the account's next nonce, never past a step of its own that the node doesn't
+//     know, signs it through the in-app wallet, and parses the signed bytes back: they must be exactly that transaction,
+//     from the account, or nothing is broadcast;
 //  6. writes the record (hash, nonce, most fee, time), then broadcasts. Only a pool's definitive refusal means nothing
 //     was sent (the record is marked refused); "already known", or any answer it can't be sure of, counts as sent and
 //     is watched by hash and nonce.
@@ -19,15 +21,25 @@ import { keccak256, parseTransaction, recoverTransactionAddress, type Hex } from
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { approveCallData, checkSendIntent, resetCallData, stepsOf, venueCallData, venueContract, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
-import { broadcast, estimateGasAt, headBlock, pendingNonce, type BroadcastOutcome } from "./chain";
+import { newAttemptId } from "@web-core/web-lock";
+import { broadcast, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, type BroadcastOutcome, type Sleep } from "./chain";
+import { withDeadline } from "./deadline";
 import type { SendLock } from "./lock";
-import { recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { resolveRecord } from "./resolve";
+import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
+import { resolveRecords, standingOf, type Standing } from "./resolve";
 import type { SignerFactory } from "./thirdweb";
-import { venueState } from "./venue";
+import { intentPurchaseKey, pairedCause, venueState } from "./venue";
+
+/** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
+export const SIGNER_DEADLINE_MS = 60_000;
+
+/** How often, and how many times, a step the node hasn't seen yet is looked for before this one is refused. */
+const REACHING_WAIT_MS = 1_500;
+const REACHING_TRIES = 3;
 
 /**
- * Why a step was not sent. `pending`: a step of this purchase is still on its way. `capability`: the switch or the
+ * Why a step was not sent. `pending`: a step of this purchase, or one before it at the account's nonces, is still on its
+ * way. `capability`: the switch or the
  * in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
  * why). `fee`: its gas no longer fits what was confirmed. `pool`: the pool refused it outright. `signer`: the wallet
  * couldn't sign it, or signed something else. `storage`, `lock`: this browser can't keep it sent once.
@@ -49,6 +61,7 @@ export class SendRefusedError extends Error {
 export type SenderDeps = {
   buildChainId: () => EthereumChainId;
   now: () => number;
+  sleep: Sleep;
   lock: SendLock;
   records: RecordStore;
   signer: SignerFactory;
@@ -56,17 +69,15 @@ export type SenderDeps = {
   capable: (account: string) => boolean;
 };
 
-/** The purchase a confirmed intent is, for its records: the same key the hook keeps its state under. */
-export function intentPurchaseKey(intent: EthereumPurchaseIntent): string {
-  const venue = intent.venue;
-  switch (venue.kind) {
-    case "legacy":
-      return `${intent.chainId}:legacy:${venue.nft.toLowerCase()}:${venue.tokenId}`;
-    case "trade":
-      return `${intent.chainId}:trade:${venue.marketplace.toLowerCase()}:${keccak256(venue.trade.signature)}`;
-    case "name":
-      return `${intent.chainId}:name:${venue.name.toLowerCase()}`;
-  }
+// The confirmation a record belongs to: one id per confirmed intent, for as long as the page holds it.
+const attempts = new WeakMap<object, string>();
+
+function attemptOf(intent: ConfirmedIntent<EthereumPurchaseIntent>): string {
+  const found = attempts.get(intent);
+  if (found) return found;
+  const made = newAttemptId();
+  attempts.set(intent, made);
+  return made;
 }
 
 /** The signed bytes are exactly `tx` from `account`: same type, chain, nonce, call, gas and fees, nothing more. */
@@ -119,46 +130,34 @@ export function createEthereumSender(deps: SenderDeps) {
       if (tx.from !== self || intent.account !== self) throw new SendRefusedError("intent");
 
       const purchase = intentPurchaseKey(intent);
-      let all: SendRecord[];
-      try {
-        all = await refreshed(self, chainId, deps.records.read(self), deps);
-      } catch {
-        throw new SendRefusedError("unreadable");
-      }
+      const attempt = attemptOf(intent);
+      const all = await readable(() => refreshed(self, chainId, deps));
       const mine = recordsOf(all, purchase);
-      if (mine.some(unresolved)) throw new SendRefusedError("pending");
-      if (mine.some((r) => r.step === step && r.outcome === "success")) throw new SendRefusedError("intent");
-      if (before.some((earlier) => !mine.some((r) => r.step === earlier && r.outcome === "success"))) throw new SendRefusedError("intent");
+      const open = all.filter((r) => unresolved(r) && onChain(r, chainId));
+      // A step of this purchase not settled yet: only one the network never got may be replaced, at its own nonce.
+      if (mine.some(unresolved)) await readable(() => nextNonce(self, chainId, all, purchase, deps));
+      const mined = (which: SendStep) => mine.some((r) => r.attempt === attempt && r.step === which && r.outcome === "success");
+      if (mined(step) || !before.every(mined)) throw new SendRefusedError("intent");
 
-      let block: bigint;
-      try {
-        block = await headBlock(chainId);
-      } catch {
-        throw new SendRefusedError("unreadable");
-      }
+      // Simulated where every step of this purchase that was mined shows, whichever node answers.
+      const block = await readable(() => headAtLeast(chainId, minedFloor(mine, purchase), deps.sleep));
+      if (block === null) throw new SendRefusedError("unreadable");
       if (step === order[0] && step !== "buy") {
         const state = await venueState(intent.venue, chainId, block, now);
-        if (state.kind === "ended") throw new SendRefusedError("simulation", causeFor(state.cause, intent));
+        if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
       }
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {
-        estimate = await estimateGasAt(chainId, call, block);
+        estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch {
         const state = await venueState(intent.venue, chainId, block, now);
-        throw new SendRefusedError("simulation", state.kind === "ended" ? causeFor(state.cause, intent) : null);
+        throw new SendRefusedError("simulation", state.kind === "ended" ? pairedCause(state.cause, intent.venue) : null);
       }
       if (estimate > tx.gas) throw new SendRefusedError("fee");
 
-      let nonce: number;
-      try {
-        const pool = await pendingNonce(chainId, self);
-        const own = all.filter(unresolved).reduce((most, r) => Math.max(most, r.nonce + 1), 0);
-        nonce = Math.max(pool, own);
-      } catch {
-        throw new SendRefusedError("unreadable");
-      }
+      const nonce = await readable(() => nextNonce(self, chainId, all, purchase, deps));
       const expected = step === "reset" ? resetCallData(intent) : step === "approve" ? approveCallData(intent) : venueCallData(intent);
       const to = (step === "buy" ? venueContract(intent) : intent.approve?.token) as Hex | undefined;
       if (!expected || !to || expected.toLowerCase() !== tx.data.toLowerCase() || to.toLowerCase() !== tx.to) throw new SendRefusedError("intent");
@@ -166,51 +165,83 @@ export function createEthereumSender(deps: SenderDeps) {
 
       let raw: Hex;
       try {
-        const signer = await deps.signer(self, chainId);
-        if (signer.address !== self) throw new Error("another account");
-        raw = await signer.signTransaction(signable);
+        raw = await withDeadline(SIGNER_DEADLINE_MS, async () => {
+          const signer = await deps.signer(self, chainId);
+          if (signer.address !== self) throw new Error("another account");
+          return signer.signTransaction(signable);
+        });
       } catch {
         throw new SendRefusedError("signer");
       }
       if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");
 
       const hash = keccak256(raw);
-      const record: SendRecord = { purchase, step, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: now };
+      // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
+      const same = all.find((r) => r.hash === hash);
+      const record: SendRecord = { purchase, step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: deps.now() };
+      const others = all.filter((r) => r !== same);
       try {
-        deps.records.write(self, [...all, record]);
+        deps.records.write(self, [...others, record]);
       } catch {
         throw new SendRefusedError("storage");
       }
       const outcome: BroadcastOutcome = await broadcast(chainId, raw, hash);
       if (outcome.kind === "refused") {
-        deps.records.write(self, [...all, { ...record, outcome: "refused" }]);
-        throw new SendRefusedError("pool");
+        // A transaction broadcast before may have got there then: this refusal says nothing of that one.
+        if (!same || !unresolved(same)) {
+          try {
+            deps.records.write(self, [...others, { ...record, outcome: "refused" }]);
+          } catch {
+            // It stays unresolved: it is looked for, and may be replaced at its nonce.
+          }
+        }
+        // Over a step of this purchase that was never settled, "nonce too low" can mean that one was mined: read it again.
+        throw new SendRefusedError(open.some((r) => r.purchase === purchase && r.nonce === nonce) ? "pending" : "pool");
       }
       return hash;
     });
   };
 }
 
-/** A cause fits its step: a listing's for a purchase, the NAME's for a registration, none otherwise. */
-function causeFor(cause: ShopEthereumRefusal | null, intent: EthereumPurchaseIntent): ShopEthereumRefusal | null {
-  if (cause === null) return null;
-  if (intent.venue.kind === "name") return cause === "name-taken" ? cause : null;
-  return cause === "sold" || cause === "listing-ended" ? cause : null;
+/** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
+async function readable<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (e) {
+    throw e instanceof SendRefusedError ? e : new SendRefusedError("unreadable");
+  }
+}
+
+/**
+ * The nonce a step of `purchase` is sent at: the account's next one, past the steps of its own that the node knows. A
+ * step it doesn't know leaves a gap nothing above can be mined over, so while one may still be reaching it nothing is
+ * sent, and once it is lost its nonce is the one used. The same purchase may only take the place of its own lost step.
+ */
+async function nextNonce(account: string, chainId: EthereumChainId, all: readonly SendRecord[], purchase: string, deps: Pick<SenderDeps, "now" | "sleep">): Promise<number> {
+  const here = all.filter((r) => onChain(r, chainId));
+  const open = here.filter(unresolved);
+  // A node that lags behind a mined step of ours still counts its nonce as free.
+  const used = here.reduce((next, r) => (unresolved(r) || r.outcome === "refused" ? next : Math.max(next, r.nonce + 1)), 0);
+  let next = 0;
+  let standings: Standing[] = [];
+  for (let tries = 1; ; tries++) {
+    next = Math.max(await pendingNonce(chainId, account), used);
+    standings = await Promise.all(open.map((r) => standingOf(chainId, r, next, deps.now())));
+    if (!standings.includes("reaching")) break;
+    if (tries >= REACHING_TRIES) throw new SendRefusedError("pending");
+    await deps.sleep(REACHING_WAIT_MS);
+  }
+  const taken = new Set(open.filter((_, i) => standings[i] === "known").map((r) => r.nonce));
+  let nonce = next;
+  while (taken.has(nonce)) nonce++;
+  if (open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce))) throw new SendRefusedError("pending");
+  return nonce;
 }
 
 /** The account's records with every unresolved one read again; what changed is written back. */
-async function refreshed(account: string, chainId: EthereumChainId, records: SendRecord[], deps: Pick<SenderDeps, "records">): Promise<SendRecord[]> {
-  let changed = false;
-  const next: SendRecord[] = [];
-  for (const record of records) {
-    if (!unresolved(record) || !record.purchase.startsWith(`${chainId}:`)) {
-      next.push(record);
-      continue;
-    }
-    const resolved = await resolveRecord(chainId, account, record);
-    if (resolved !== record) changed = true;
-    next.push(resolved);
-  }
-  if (changed) deps.records.write(account, next);
+async function refreshed(account: string, chainId: EthereumChainId, deps: Pick<SenderDeps, "records">): Promise<readonly SendRecord[]> {
+  const records = deps.records.read(account);
+  const next = await resolveRecords(chainId, account, records);
+  if (next !== records) deps.records.write(account, next);
   return next;
 }

@@ -48,7 +48,7 @@ describe("intentProvider with an Ethereum purchase", () => {
   beforeEach(() => {
     wallet = { request: vi.fn<Request>(async () => "plain") };
     send = vi.fn<BoundSend>(async () => HASH);
-    registerBoundSender(wallet, send);
+    registerBoundSender(wallet, send, () => 1);
     reports = [];
     setIntentMismatchReporter((report) => reports.push(report));
   });
@@ -111,6 +111,17 @@ describe("intentProvider with an Ethereum purchase", () => {
     });
   });
 
+  describe("when the wallet sends on another chain than the intent's", () => {
+    it("should refuse it and report the chain", async () => {
+      const elsewhere = { request: vi.fn<Request>(async () => "plain") };
+      registerBoundSender(elsewhere, send, () => 11155111);
+      const intent = confirmIntent(purchase());
+      await expect(intentProvider(elsewhere, intent, () => true).request(step(intent, "approve"))).rejects.toBeInstanceOf(IntentRefusedError);
+      expect(send).not.toHaveBeenCalled();
+      expect(reports.at(-1)?.reason).toBe("chain");
+    });
+  });
+
   describe("when the intent was not confirmed", () => {
     it("should refuse every step", async () => {
       const intent = purchase() as never;
@@ -163,7 +174,7 @@ describe("intentProvider with an Ethereum purchase", () => {
 
   describe("when a sender is registered twice", () => {
     it("should throw", () => {
-      expect(() => registerBoundSender(wallet, send)).toThrow();
+      expect(() => registerBoundSender(wallet, send, () => 1)).toThrow();
     });
   });
 });

@@ -305,9 +305,3 @@ export function checkSendIntent(intent: EthereumPurchaseIntent, tx: SendRequest,
   if (tx.maxPriorityFeePerGas > tx.maxFeePerGas || tx.maxPriorityFeePerGas > intent.fee.maxPriorityFeePerGas) mismatch("fee");
   return step;
 }
-
-/** What the steps can cost at most, in ETH wei: the ceiling the account confirmed. */
-export function confirmedMaxFee(intent: Pick<EthereumPurchaseIntent, "fee" | "approve">): bigint {
-  const approves = intent.approve === null ? 0n : intent.approve.reset ? 2n : 1n;
-  return (intent.fee.gas.buy + approves * (intent.fee.gas.approve ?? 0n)) * intent.fee.maxFeePerGas;
-}

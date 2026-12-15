@@ -10,6 +10,7 @@ import type { Hex } from "viem";
 import { getThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { thirdwebClientId } from "@/data/lib/auth/thirdweb/config";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { withDeadline } from "./deadline";
 
 /** A type-2 transaction exactly as the Shop built it. */
 export type SignableTransaction = {
@@ -54,6 +55,9 @@ export class InAppSignerUnavailableError extends Error {
   override name = "InAppSignerUnavailableError";
 }
 
+/** How long connecting may take. Within the sender's own deadline, so a connection that hangs is forgotten here first. */
+const CONNECT_DEADLINE_MS = 30_000;
+
 // One connected account per page, account and chain; a failed connection is forgotten so the next send tries again.
 const connected = new Map<string, Promise<TransactionSigner>>();
 
@@ -67,7 +71,7 @@ export const thirdwebSigner: SignerFactory = (account, chainId) => {
   const cacheKey = `${account.toLowerCase()}:${chainId}:${session.token.length}:${session.token.slice(-8)}`;
   const found = connected.get(cacheKey);
   if (found) return found;
-  const made = connectInApp(account, chainId, clientId, session.token);
+  const made = withDeadline(CONNECT_DEADLINE_MS, () => connectInApp(account, chainId, clientId, session.token));
   connected.set(cacheKey, made);
   made.catch(() => connected.delete(cacheKey));
   return made;

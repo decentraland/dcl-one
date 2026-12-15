@@ -5,12 +5,11 @@
 import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Hex } from "viem";
 
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
-import { CHAIN } from "@shop/model/chain";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { registrarAbi } from "@shop/names/name";
-import type { EthereumChainId, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
+import type { EthereumChainId, EthereumPurchaseIntent, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
 import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
 import { callAt } from "./chain";
 
@@ -36,17 +35,43 @@ export function purchaseChain(purchase: EthereumPurchase, buildChainId: Ethereum
   }
 }
 
+/** The one spelling of a purchase's key, from the page's purchase or from the intent's venue. */
+const keyOf = {
+  legacy: (chain: number, nft: string, tokenId: string) => `${chain}:legacy:${nft.toLowerCase()}:${decimalTokenId(tokenId)}`,
+  trade: (chain: number, marketplace: string, signature: Hex) => `${chain}:trade:${marketplace.toLowerCase()}:${keccak256(signature)}`,
+  name: (chain: number, name: string) => `${chain}:name:${name.toLowerCase()}`,
+};
+
 /** The key a purchase's records and state are kept under: the same item bought again is the same purchase. */
 export function purchaseKey(purchase: EthereumPurchase, buildChainId: EthereumChainId): string {
   const chain = purchaseChain(purchase, buildChainId);
   switch (purchase.kind) {
     case "legacy":
-      return `${chain}:legacy:${purchase.order.contractAddress.toLowerCase()}:${decimalTokenId(purchase.order.tokenId)}`;
+      return keyOf.legacy(chain, purchase.order.contractAddress, purchase.order.tokenId);
     case "trade":
-      return `${chain}:trade:${purchase.trade.contract.toLowerCase()}:${keccak256(purchase.trade.signature as Hex)}`;
+      return keyOf.trade(chain, purchase.trade.contract, purchase.trade.signature as Hex);
     case "name":
-      return `${chain}:name:${purchase.name.toLowerCase()}`;
+      return keyOf.name(chain, purchase.name);
   }
+}
+
+/** The same key from a confirmed intent, as the sender finds the purchase's records. */
+export function intentPurchaseKey({ chainId, venue }: Pick<EthereumPurchaseIntent, "chainId" | "venue">): string {
+  switch (venue.kind) {
+    case "legacy":
+      return keyOf.legacy(chainId, venue.nft, venue.tokenId.toString());
+    case "trade":
+      return keyOf.trade(chainId, venue.marketplace, venue.trade.signature);
+    case "name":
+      return keyOf.name(chainId, venue.name);
+  }
+}
+
+/** A cause fits its step: a listing's for a purchase, the NAME's for a registration, none otherwise. */
+export function pairedCause(cause: ShopEthereumRefusal | null, venue: EthereumVenue): ShopEthereumRefusal | null {
+  if (cause === null) return null;
+  if (venue.kind === "name") return cause === "name-taken" ? cause : null;
+  return cause === "sold" || cause === "listing-ended" ? cause : null;
 }
 
 /**
@@ -226,6 +251,3 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
 
 /** The book's MANA token on `chainId`, lowercase. */
 export const ethereumMana = (chainId: EthereumChainId): string => manaToken(chainId).address.toLowerCase();
-
-/** The chains this build sends on. */
-export const isEthereumChainId = (chainId: number): chainId is EthereumChainId => chainId === CHAIN.ETHEREUM || chainId === CHAIN.SEPOLIA;

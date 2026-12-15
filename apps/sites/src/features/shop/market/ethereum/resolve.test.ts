@@ -4,14 +4,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RpcError } from "../lib/rpc";
 import { broadcastOutcome } from "./chain";
 import { liveRecords, localRecordStore, RECORD_TTL_MS, type SendRecord } from "./records";
-import { resolveRecord } from "./resolve";
+import { LOST_AFTER_MS, resolveRecords, standingOf } from "./resolve";
 import { fakeChain, installChain, TEST_CHAIN, type FakeChain } from "./testing";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const HASH = `0x${"cd".repeat(32)}` as Hex;
-const record: SendRecord = { purchase: "1:name:juanito", step: "buy", hash: HASH, nonce: 4, maxFee: "1", sentAt: 1000 };
+const record: SendRecord = { purchase: "1:name:juanito", step: "buy", attempt: "a1", hash: HASH, nonce: 4, maxFee: "1", sentAt: 1000 };
+const OTHER_HASH = `0x${"ef".repeat(32)}` as Hex;
 
-describe("resolveRecord", () => {
+/** One record, resolved alone. */
+const resolveRecord = async (chainId: typeof TEST_CHAIN, account: string, one: SendRecord) => (await resolveRecords(chainId, account, [one]))[0];
+
+describe("resolveRecords", () => {
   let chain: FakeChain;
   let restore: () => void;
 
@@ -28,7 +32,7 @@ describe("resolveRecord", () => {
       [0, "reverted"],
     ] as const)("should read status %s as %s, with its fee", async (status, outcome) => {
       chain.receipts.set(HASH, { status, gasUsed: 21_000n, price: 2n, block: 99n });
-      await expect(resolveRecord(TEST_CHAIN, ACCOUNT, record)).resolves.toEqual({ ...record, outcome, fee: "42000" });
+      await expect(resolveRecord(TEST_CHAIN, ACCOUNT, record)).resolves.toEqual({ ...record, outcome, fee: "42000", block: "99" });
     });
   });
 
@@ -65,8 +69,67 @@ describe("resolveRecord", () => {
           return Reflect.get(target, key);
         },
       });
-      await expect(resolveRecord(TEST_CHAIN, ACCOUNT, record)).resolves.toEqual({ ...record, outcome: "success", fee: "1" });
+      await expect(resolveRecord(TEST_CHAIN, ACCOUNT, record)).resolves.toEqual({ ...record, outcome: "success", fee: "1", block: "100" });
     });
+  });
+
+  describe("when the nonce was used only in the last few blocks", () => {
+    it("should wait before it calls the step dropped, for a node that lags by less", async () => {
+      chain.minedNonceAt = (block) => (block >= 96n ? 5n : 4n);
+      await expect(resolveRecord(TEST_CHAIN, ACCOUNT, record)).resolves.toBe(record);
+      chain.minedNonceAt = (block) => (block >= 95n ? 5n : 4n);
+      await expect(resolveRecord(TEST_CHAIN, ACCOUNT, record)).resolves.toEqual({ ...record, outcome: "dropped" });
+    });
+  });
+
+  describe("when two records share a nonce", () => {
+    const replacement: SendRecord = { ...record, hash: OTHER_HASH, attempt: "a2", sentAt: 2000 };
+
+    it("should drop the other at once when one is mined, whichever it is", async () => {
+      for (const [mined, dropped] of [[record, replacement], [replacement, record]] as const) {
+        chain.receipts.clear();
+        chain.receipts.set(mined.hash, { status: 1, gasUsed: 1n, price: 1n, block: 100n });
+        const settled = await resolveRecords(TEST_CHAIN, ACCOUNT, [record, replacement]);
+        expect(settled.find((r) => r.hash === mined.hash)?.outcome).toBe("success");
+        expect(settled.find((r) => r.hash === dropped.hash)?.outcome).toBe("dropped");
+      }
+      expect(chain.asked).not.toContain("eth_getTransactionCount");
+    });
+
+    it("should drop one left open next to one already settled", async () => {
+      const settled = await resolveRecords(TEST_CHAIN, ACCOUNT, [record, { ...replacement, outcome: "success", block: "100" }]);
+      expect(settled[0]?.outcome).toBe("dropped");
+    });
+
+    it("should leave another chain's record at that nonce alone", async () => {
+      chain.receipts.set(HASH, { status: 1, gasUsed: 1n, price: 1n, block: 100n });
+      const elsewhere = { ...replacement, purchase: "11155111:name:juanito" };
+      const settled = await resolveRecords(TEST_CHAIN, ACCOUNT, [record, elsewhere]);
+      expect(settled[1]).toBe(elsewhere);
+    });
+  });
+});
+
+describe("standingOf", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+  });
+
+  afterEach(() => restore());
+
+  it("should read a step the node doesn't know as reaching it, then as lost", async () => {
+    await expect(standingOf(TEST_CHAIN, record, 4, record.sentAt + LOST_AFTER_MS - 1)).resolves.toBe("reaching");
+    await expect(standingOf(TEST_CHAIN, record, 4, record.sentAt + LOST_AFTER_MS)).resolves.toBe("lost");
+  });
+
+  it("should read one in the pool, or whose nonce is used, as known however old", async () => {
+    await expect(standingOf(TEST_CHAIN, record, 5, record.sentAt + LOST_AFTER_MS)).resolves.toBe("known");
+    chain.known.add(HASH);
+    await expect(standingOf(TEST_CHAIN, record, 4, record.sentAt + LOST_AFTER_MS)).resolves.toBe("known");
   });
 });
 
@@ -89,7 +152,9 @@ describe("the send records", () => {
   it("should keep only well-formed records younger than the TTL", () => {
     const now = 10 * RECORD_TTL_MS;
     const fresh = { ...record, sentAt: now - 1 };
-    expect(liveRecords([fresh, { ...record, sentAt: now - RECORD_TTL_MS }, { ...fresh, hash: "0x12" }, { ...fresh, outcome: "maybe" }, null], now)).toEqual([fresh]);
+    const { attempt: _, ...unattempted } = fresh;
+    const bad = [{ ...record, sentAt: now - RECORD_TTL_MS }, { ...fresh, hash: "0x12" }, { ...fresh, outcome: "maybe" }, unattempted, { ...fresh, attempt: "" }, { ...fresh, outcome: "success" }, { ...fresh, block: "0x1" }, null];
+    expect(liveRecords([fresh, ...bad], now)).toEqual([fresh]);
   });
 
   it("should refuse to go on when the browser can't keep a record", () => {

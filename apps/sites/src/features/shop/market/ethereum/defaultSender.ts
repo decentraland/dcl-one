@@ -11,6 +11,7 @@ import { thirdwebSigner } from "./thirdweb";
 export const defaultEthereumSend = createEthereumSender({
   buildChainId: () => landChainId() as EthereumChainId,
   now: Date.now,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   lock: webSendLock,
   records: localRecordStore(),
   signer: thirdwebSigner,

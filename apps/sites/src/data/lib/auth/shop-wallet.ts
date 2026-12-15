@@ -7,9 +7,10 @@ import type { AuthIdentity } from "@web-core/auth/identity";
 import type { ShellShopWallet } from "@play/shell/shop/purchase";
 import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
-import type { EthereumPurchaseIntent, SendRequest, SendStep } from "@shop/market/lib/sendIntent";
+import type { EthereumChainId, EthereumPurchaseIntent, SendRequest, SendStep } from "@shop/market/lib/sendIntent";
 import { boundKind, checkSigningIntent } from "@shop/market/lib/signingIntent";
 
+import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
 import { signInKindFor, type SignInKind } from "./signin-kind";
 import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
@@ -140,10 +141,14 @@ export function managedShopProvider(
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
     return signChecked(from, typed);
   });
-  registerBoundSender(provider, async (tx, intent, step) => {
-    if (intent.account.toLowerCase() !== self || tx.from.toLowerCase() !== self) throw new WalletError("The in-app wallet sends only for its own account.", 4100);
-    return send(self, tx, intent, step);
-  });
+  registerBoundSender(
+    provider,
+    async (tx, intent, step) => {
+      if (intent.account.toLowerCase() !== self || tx.from.toLowerCase() !== self) throw new WalletError("The in-app wallet sends only for its own account.", 4100);
+      return send(self, tx, intent, step);
+    },
+    () => landChainId() as EthereumChainId,
+  );
   return provider;
 }
 
