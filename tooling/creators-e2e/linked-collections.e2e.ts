@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { LINKED_CONTRACT, THIRD_PARTY_ID, linkedCollection, linkedItem, thirdParty } from './fixtures'
+import { LINKED_CONTRACT, THIRD_PARTY_ID, collection, linkedCollection, linkedItem, thirdParty } from './fixtures'
 import { launchApp, type App } from './helpers/app'
 import { byTestId, check, clickTestId, waitForEnabled, waitForTestId } from './helpers/dom'
 
@@ -67,5 +67,22 @@ describe('linked collections', () => {
     expect(app.builder.slots[THIRD_PARTY_ID]).toBe(8)
     expect(app.writes).toContain(`POST /builder-api/v1/collections/${draft.id}/tos`)
     await app.waitForEvent('bd_linked_items_published', { collection_id: draft.id, items: 2 })
+  })
+
+  it('says linked collections are unavailable only under the Linked filter', async () => {
+    app = await launchApp({
+      path: '/collections',
+      builder: { collections: [collection({ name: 'Summer Drop' }), linkedCollection()], isRegistryDown: true }
+    })
+    const { page } = app
+    const chips = () => page.$$eval(`${byTestId('status-filters')} button`, els => els.map(el => el.textContent?.trim()))
+    await waitForTestId(page, 'collections-grid')
+    expect(await chips()).toEqual(['All', 'Draft (1)', 'Published (0)', 'Linked'])
+    expect(await page.$(byTestId('linked-collections-unavailable'))).toBeNull()
+
+    await clickTestId(page, 'status-filter-linked')
+    await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('linked-collections-empty'))).toBeNull()
+    expect(await chips()).toEqual(['All', 'Draft (1)', 'Published (0)', 'Linked'])
   })
 })
