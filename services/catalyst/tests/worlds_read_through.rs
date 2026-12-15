@@ -28,9 +28,17 @@ use tower::ServiceExt;
 
 use catalyst::auth::hash::hash_bytes_v1;
 use catalyst::chain_index::{ChainIndex, IndexSettings};
+use catalyst::comms::access::Access;
+use catalyst::comms::world_identity::WorldName;
+use catalyst::config::Config;
+use catalyst::content::ContentState;
 use catalyst::content::deploy_remote_entity::ByteBudget;
-use catalyst::content::read_through::{Downloads, Fills, MAX_CONCURRENT_DOWNLOADS};
+use catalyst::content::read_through::{Downloads, Fills, MAX_CONCURRENT_DOWNLOADS, ReadThrough};
+use catalyst::content::{get_content, sync, validator};
+use catalyst::jobs::Jobs;
+use catalyst::shared::identity::Address;
 use catalyst::storage::Storage;
+use catalyst::worlds;
 use catalyst::worlds::mirror::MirrorSettings;
 use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
 use catalyst::worlds::{Settings, WorldReadThrough, WorldsState};
@@ -78,6 +86,8 @@ struct Upstream {
     gate: Option<Arc<Gate>>,
     /// Every request the upstream answered, whatever its path.
     requests: usize,
+    /// Simulate an unavailable origin while recording attempted requests.
+    unavailable: bool,
     /// Requests to a path the fake does not route (the catalogue `/index` among them).
     unrouted: usize,
     /// world -> its `/permissions` answer; `null` answers 500, and a world without one answers
@@ -248,6 +258,7 @@ async fn fake_other(State((s, _)): State<(Shared, String)>) -> StatusCode {
 
 async fn start_fake() -> (Shared, String) {
     let state: Shared = Arc::new(Mutex::new(Upstream::default()));
+    let observer = state.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let app = Router::new()
@@ -258,6 +269,21 @@ async fn start_fake() -> (Shared, String) {
         .route("/subgraph", post(fake_subgraph))
         .route("/contents/{hash}", get(fake_contents))
         .fallback(fake_other)
+        .layer(axum::middleware::from_fn(
+            move |request, next: axum::middleware::Next| {
+                let state = observer.clone();
+                async move {
+                    {
+                        let mut state = state.lock();
+                        if state.unavailable {
+                            state.requests += 1;
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                    }
+                    next.run(request).await
+                }
+            },
+        ))
         .with_state((state.clone(), base.clone()));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (state, base)
@@ -751,6 +777,337 @@ async fn without_read_through_a_world_not_held_stays_a_miss() {
 
     drop(node);
     scratch.teardown().await;
+}
+
+/// A local publish and an imported scene have the same durable holding: SQL names
+/// the original entity and files in the store, with no mirror source on the rows.
+async fn hold_local_scene(
+    pool: &sqlx::PgPool,
+    storage: &Storage,
+    fixture: &Shared,
+    name: &str,
+    access: &str,
+) -> (String, [String; 2]) {
+    let (entity_id, main) = add_world(fixture, name).await;
+    let model = hash_bytes_v1(&asset_of(name));
+    let (entity, chain) = {
+        let fixture = fixture.lock();
+        (
+            fixture.blobs[&entity_id].clone(),
+            fixture.chains[&entity_id].clone(),
+        )
+    };
+    let owner = address(OWNER_KEY);
+    let size = i64::try_from(entity.len()).unwrap();
+    storage
+        .store(&entity_id, entity.clone().into())
+        .await
+        .unwrap();
+    storage
+        .store(&main, format!("main.js of {name}").into_bytes().into())
+        .await
+        .unwrap();
+    storage.store(&model, asset_of(name).into()).await.unwrap();
+    sqlx::query("INSERT INTO worlds.worlds (name, owner, access_type) VALUES ($1, $2, $3)")
+        .bind(name)
+        .bind(&owner)
+        .bind(access)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+         VALUES ($1, $2, $3, $4, $5, ARRAY['0,0'], $6)",
+    )
+    .bind(name)
+    .bind(&entity_id)
+    .bind(sqlx::types::Json(chain))
+    .bind(sqlx::types::Json(serde_json::from_slice::<Value>(&entity).unwrap()))
+    .bind(owner)
+    .bind(size)
+    .execute(pool)
+    .await
+    .unwrap();
+    (entity_id, [main, model])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let pool = &scratch.pool;
+    let (retired, former_source) = start_fake().await;
+    let (peer, peer_source) = start_fake().await;
+    let config = Config::parse_env_for_tests([
+        ("DATABASE_URL", "postgres:///fixture"),
+        ("PUBLIC_URL", "https://node.example.org"),
+        ("SYNC_SOURCE", peer_source.as_str()),
+        ("READ_THROUGH_ENABLED", "true"),
+        ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
+        ("WORLDS_CONTENT_MIRROR_SOURCE", ""),
+        ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
+        ("BLOCKED_WORLD_NAMES", "blocked.dcl.eth"),
+    ])
+    .unwrap();
+    let folder =
+        std::env::temp_dir().join(format!("catalyst-worlds-cutover-{}", uuid::Uuid::new_v4()));
+    let storage = Arc::new(Storage::from_config(&folder).await.unwrap());
+    let local = "published.dcl.eth";
+    let selected = "selected.dcl.eth";
+    let outside = "outside.dcl.eth";
+    let (local_id, local_files) =
+        hold_local_scene(pool, &storage, &retired, local, "unrestricted").await;
+    let (selected_id, selected_files) =
+        hold_local_scene(pool, &storage, &retired, selected, "allow-list").await;
+    hold_local_scene(pool, &storage, &retired, "blocked.dcl.eth", "unrestricted").await;
+    let (outside_id, _) = add_world(&retired, outside).await;
+    let visitor = Address::parse(&address(INTRUDER_KEY)).unwrap();
+    for permission in ["access", "deployment"] {
+        sqlx::query("INSERT INTO worlds.world_permissions (world_name, permission, address) VALUES ($1, $2, $3)")
+            .bind(selected)
+            .bind(permission)
+            .bind(visitor.as_str())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    // Control: this origin can serve the excluded world, and the observer counts the request.
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let control_url = format!("{former_source}/world/{outside}/about");
+    let reply = client.get(&control_url).send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    retired.lock().unavailable = true;
+    let reply = client.get(control_url).send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retired.lock().requests, 2);
+    drop(storage);
+
+    // Rebuild the serving states and job registry over the same persisted inputs.
+    for admitted in [true, false] {
+        let storage = Arc::new(Storage::from_config(&folder).await.unwrap());
+        let http = catalyst::http::Outbound::for_tests();
+        let mirror = MirrorSettings::from_config(&config, &[]).unwrap();
+        assert!(mirror.is_none());
+        let worlds = Arc::new(WorldsState::new(
+            pool.clone(),
+            storage.clone(),
+            Settings::from_config(&config),
+            mirror,
+            http.clone(),
+        ));
+        let policy = Arc::new(
+            Policy::new(pool.clone(), PersonalWorldsPolicy::disabled(), None)
+                .with_name_deny_list(worlds.names.clone()),
+        );
+        assert!(worlds.attach_policy(policy.clone()));
+        let reads = Arc::new(
+            ReadThrough::from_config(
+                &config,
+                &[],
+                pool.clone(),
+                storage.clone(),
+                sync::sync_http_client(&config).unwrap(),
+                Arc::new(validator::Sources::new(
+                    storage.clone(),
+                    http,
+                    None,
+                    validator::Settings::default(),
+                )),
+            )
+            .unwrap()
+            .unwrap(),
+        );
+        assert!(worlds.attach_read_through(WorldReadThrough {
+            fills: Fills::with_negative_ttl(4, WAIT, NEGATIVE_TTL),
+            downloads: reads.downloads().clone(),
+            policy: policy.clone(),
+        }));
+        let jobs = Jobs::new().with_first_pass_now(true);
+        worlds.spawn_jobs(&jobs);
+        assert!(
+            jobs.report()
+                .iter()
+                .all(|job| job.name != "worlds-content-mirror")
+        );
+
+        let core = Arc::new(worlds::core::CoreState::new(
+            pool.clone(),
+            storage.clone(),
+            policy.clone(),
+            worlds::core::Settings::for_tests(None),
+            None,
+        ));
+        let blobs = Arc::new(ContentState::new(
+            pool.clone(),
+            catalyst::content::Settings::for_tests(),
+            storage.clone(),
+        ));
+        assert!(blobs.attach_read_through(reads));
+        let routes = worlds::router(worlds)
+            .merge(worlds::core::router(core))
+            .merge(
+                Router::new()
+                    .route("/contents/{hash}", get(get_content::get_world_content))
+                    .with_state(blobs.clone()),
+            );
+        let app = Router::new().nest("/worlds-content-server", routes).merge(
+            Router::new()
+                .route("/content/contents/{hash}", get(get_content::get_content))
+                .with_state(blobs.clone()),
+        );
+        let get = |path: String| {
+            app.clone().oneshot(
+                Request::get(format!("/worlds-content-server{path}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        for (name, id, files) in [
+            (local, &local_id, &local_files),
+            (selected, &selected_id, &selected_files),
+        ] {
+            let about = get(format!("/world/{name}/about")).await.unwrap();
+            assert_eq!(about.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(about.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let document: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                document["configurations"]["scenesUrn"],
+                json!([format!(
+                    "urn:decentraland:entity:{id}?=&baseUrl=https://node.example.org/worlds-content-server/contents/"
+                )])
+            );
+            for key in [id, &files[0], &files[1]] {
+                let file = get(format!("/contents/{key}")).await.unwrap();
+                assert_eq!(file.status(), StatusCode::OK);
+                let bytes = axum::body::to_bytes(file.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                assert_eq!(hash_bytes_v1(&bytes), *key);
+            }
+        }
+        for name in [outside, "blocked.dcl.eth"] {
+            assert_eq!(
+                get(format!("/world/{name}/about")).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        let miss = get(format!("/world/{outside}/scenes")).await.unwrap();
+        assert_eq!(miss.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(miss.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"scenes": [], "total": 0})
+        );
+        assert_eq!(world_rows(pool).await, (3, 3));
+        let permissions = get(format!("/world/{selected}/permissions")).await.unwrap();
+        assert_eq!(permissions.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(permissions.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let permissions: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            permissions["permissions"]["deployment"]["wallets"],
+            if admitted {
+                json!([visitor.as_str()])
+            } else {
+                json!([])
+            }
+        );
+        let world = WorldName::parse(selected).unwrap();
+        let access = policy
+            .can_access(
+                &world,
+                &visitor,
+                None,
+                None,
+                None,
+                chrono::Utc::now().naive_utc(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(matches!(access, Access::Allowed(_)), admitted);
+
+        assert_eq!(
+            peer.lock().requests,
+            0,
+            "held files and excluded world lookups must not ask peers"
+        );
+        if admitted {
+            sqlx::query(
+                "DELETE FROM worlds.world_permissions WHERE world_name = $1 AND address = $2",
+            )
+            .bind(selected)
+            .bind(visitor.as_str())
+            .execute(pool)
+            .await
+            .unwrap();
+        } else {
+            // A denied file stays unavailable. A missing referenced file may ask the
+            // remaining Content peer, but it cannot use the retired Worlds source.
+            assert_eq!(
+                get(format!("/contents/{outside_id}"))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(content_calls(&peer, &outside_id), 1);
+            let [main, model] = &selected_files;
+            let peer_calls = peer.lock().requests;
+            blobs.denylist.add(main);
+            assert_eq!(
+                get(format!("/contents/{main}")).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(peer.lock().requests, peer_calls);
+            blobs.denylist.remove(main);
+            storage.delete_strict(main).await.unwrap();
+            assert_eq!(
+                get(format!("/contents/{main}")).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(content_calls(&peer, main), 1);
+            storage
+                .store(main, format!("main.js of {selected}").into_bytes().into())
+                .await
+                .unwrap();
+            assert_eq!(
+                get(format!("/contents/{main}")).await.unwrap().status(),
+                StatusCode::OK
+            );
+            peer.lock().blobs.insert(model.clone(), asset_of(selected));
+            storage.delete_strict(model).await.unwrap();
+            let through_content = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/content/contents/{model}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(through_content.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(through_content.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(hash_bytes_v1(&bytes), *model);
+            assert_eq!(content_calls(&peer, model), 1);
+        }
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert_eq!(
+            retired.lock().requests,
+            2,
+            "only the controls reached the retired origin"
+        );
+    }
+    scratch.teardown().await;
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

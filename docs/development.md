@@ -90,6 +90,27 @@ again with a fresh generation, without limit. A stack started before this policy
 - Keep `settings.json` with the database; without it startup refuses to create credentials.
 - Use Linux for exact `en_US.utf8` collation comparisons.
 
+### Worlds after a one-time import
+
+Verify the selected Worlds and their files, settings, grants and access rules
+using the [Worlds migration mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md).
+Publish and manage those Worlds on this node after the handoff. These explicit
+settings stop the Worlds mirror and read-through.
+
+```dotenv
+WORLDS_CONTENT_MIRROR_ENABLED=false
+WORLDS_CONTENT_MIRROR_SOURCE=
+WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS=false
+```
+
+Under `mirror`, omitting the source restores the default Worlds host. With the
+source empty and the schedule off, a world the node does not hold gives 404 on
+`/about` and an empty unfiltered `/scenes` list. The node also stops using the
+Worlds source for blob misses. `READ_THROUGH_ENABLED` and `SYNC_SOURCE` still
+control direct CID reads from configured Content peers on both mounts. Verify
+an imported or local World and an unselected upstream World on a cold node and
+after restart, with the retired source unreachable.
+
 ## Production APIs in use
 
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.
@@ -115,7 +136,7 @@ Status values:
 | Places `places` (`/api/places`, `/api/worlds`). `PLACES_UPSTREAM_URL`, `WORLDS_UPSTREAM_URL`. Status: mirror | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | No target yet |
 | Events `events` (`/api/events`, `/api/events/{id}`). `EVENTS_UPSTREAM_URL`. Status: mirror | `explore/src/events/mirror.rs` | `@decentraland/apis` | `EVENTS_MIRROR_ADOPT` adopts the mirrored rows as local once the old service stops ([explore API parity ADR](adr/2026-11-05-explore-api-parity-contract.md)) |
 | Event posters `events-assets-099ac00` (`/poster/{file}`, `/poster-vertical/{file}`). `EVENTS_POSTER_UPSTREAM_URL`. Status: mirror | `explore/src/api/posters.rs` | `@decentraland/apis` | With a rewrite domain, event records use the node's `/events-assets-099ac00/poster/{file}` and `/events-assets-099ac00/poster-vertical/{file}` paths. A cache miss reads the poster from the upstream bucket. |
-| Worlds content server `worlds-content-server` (`/index`, `/world/{name}/{about,scenes,permissions}`, content). `WORLDS_CONTENT_MIRROR_SOURCE`. Read-through only in dev. Status: mirror | `services/catalyst/worlds/src/mirror.rs`, `content/src/read_through.rs` | `@decentraland/apis` | No target yet |
+| Worlds content server `worlds-content-server`. The scheduled mirror reads `/index`, `/world/{name}/{about,scenes,settings,permissions}` and scene files. With `READ_THROUGH_ENABLED`, a world with no held scenes can still fill on `/about` or an unfiltered `/scenes` when the scheduled mirror is off. A CID miss on the Content and Worlds mounts can use `WORLDS_CONTENT_MIRROR_SOURCE` after `SYNC_SOURCE`. `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` controls acceptance of a deployment grant asserted by the source during a fill. Status: mirror | `services/catalyst/worlds/src/mirror_catalogue.rs`, `worlds/src/mirror_reconcile.rs`, `worlds/src/mirror_upstream.rs`, `content/src/read_through.rs` | `@decentraland/apis` | Move publishing and permission changes to the node. Verify the selected imports and local Worlds with the origin unreachable, then [disable the Worlds source](#worlds-after-a-one-time-import). |
 | Communities `social-api` (`/v1/communities`), thumbnails from `assets-cdn`. `COMMUNITIES_UPSTREAM_URL`, `COMMUNITIES_MIRROR_THUMBNAIL_URL`, and the `catalyst communities mirror` CLI defaults (`src/main.rs`). Off in dev. Status: mirror | `services/catalyst/social/src/communities/mirror.rs` | `@decentraland/apis` | Import the catalog and [copy its thumbnails](../tooling/migration/README.md), verify local reads, then disable the communities mirror. |
 | Denylists `asset-bundle-registry` (`/denylist`, every 120 s) and `config` (`/denylist.json`). `DENYLIST_URLS`, `EXPLORER_DENYLIST_SOURCE_URL`, `DENY_LIST_URL` (comms; not set in dev). Status: mirror | `content/src/denylist.rs`, `explore/src/api/denylist.rs`, `comms/src/archipelago/mod.rs` | `@decentraland/apis` | No target yet |
 | Explorer lists and flags: `dcl-lists` (`/pois`, `/banned-names`), `feature-flags` (`/explorer.json`). `EXPLORER_LISTS_SOURCE_URL`, `EXPLORER_FEATURE_FLAGS_SOURCE_URL`. Status: mirror | `explore/src/api/lists.rs`, `explore/src/api/feature_flags.rs` | `@decentraland/apis` | No target yet |

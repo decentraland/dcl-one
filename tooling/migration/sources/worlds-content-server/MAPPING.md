@@ -52,8 +52,10 @@ grace window does not restart) and the later `updated_at`; `worlds-limits` refus
 object the imported rows name: the entity file of each DEPLOYED scene (its
 `entity_id`, the original signed bytes; `world_scenes.entity` is upstream's
 JSONB, never the bytes to serve), each of its content files, and each world's
-thumbnail. A world imported here is local, so neither the mirror nor
-read-through fetches its files.
+thumbnail. An imported local scene prevents a per-world fill and takes
+precedence over scheduled mirroring. A referenced blob missing from the node
+can still trigger content read-through when `READ_THROUGH_ENABLED` is set.
+The node tries `SYNC_SOURCE` before `WORLDS_CONTENT_MIRROR_SOURCE`.
 
 ```sh
 export WORLDS_CONTENT_SERVER_DATABASE_URL=postgres://...  TARGET_DATABASE_URL=postgres://...
@@ -134,6 +136,20 @@ thumbnail names, and fails (exit 1, listing them) when one is missing: run
   a `places` run before it leaves those URLs (it prints a notice), and the
   step re-scans fully, so running it again after the copy fixes them.
 
+### Verifying the selected Worlds
+
+For a one-time import, establish which Worlds the node will serve and preserve
+its local publications. Check the exact scene IDs, every required file, legacy
+thumbnail aliases, and any required bundles. Review `blob_missing` as well as
+the store verification. A previously mirrored or filled World can have a scene
+row before all of its files have arrived. Resolve missing files using the
+approved data while preserving content denials.
+
+Check that settings and parcel-scoped grants match the selected data, that
+valid access still works, and that a revoked wallet is refused. Once the node
+owns subsequent writes, [disable the Worlds source](../../../../docs/development.md#worlds-after-a-one-time-import).
+An upstream-only name outside the selection can stay absent.
+
 ## Per-world limits
 
 Upstream's per-world limit exceptions are not in its database: they are the
@@ -190,17 +206,16 @@ the columns' range are capped (`max_parcels` at 2^31-1).
 ## Blocked names: required cutover preflight
 
 Export the running source deployment's `BLOCKED_WORLD_NAMES` setting to a JSON
-array file and pass `--worlds-blocked-names FILE` for worlds runs (including dry
-runs). An explicitly confirmed empty array `[]` is accepted; a missing file or
-nonempty list stops the migration. Do not infer an empty list from the database:
-this restriction is deployment configuration, not a table.
+array and pass `--worlds-blocked-names FILE` for Worlds runs, including dry runs.
+An explicitly confirmed empty array `[]` is accepted. For a nonempty list,
+configure the target's `BLOCKED_WORLD_NAMES` and pass its effective setting as a
+JSON array with `--target-worlds-blocked-names FILE`. The migration requires the
+target to include every source name after trimming and lowercasing. Extra target
+blocks are allowed. Take both exports from the running configurations.
 
-The source blocks exact world names. The target's shared banned-name list removes
-`.eth`/`.dcl` when checking names, so copying this list could also block an
-unrelated sibling name. Setting `blocked_since` on existing worlds would miss
-blocked names without rows and does not establish equivalent admission checks.
-For a nonempty list, retain the current service owner until an equivalent target
-exact-name policy is implemented and verified across deployment and read routes.
+`BLOCKED_WORLD_NAMES` matches the whole world name, including for names without
+rows. Use it to carry the source's exact blocks. The shared banned-name list
+strips name suffixes during its checks and can affect sibling names.
 
 The `world_scene` load locks affected worlds and active identities in order,
 stages exact retiring bindings, deletes their backing scenes, then retires
