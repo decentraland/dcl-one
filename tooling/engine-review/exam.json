@@ -4,7 +4,7 @@
   "note": "engine PRs reviewed by the code owner up to this date are in history.jsonl"
  },
  "baseline": {
-  "rules_tree": "1c3ac975826f3e1e99d50e2f850da1f5136f84e0",
+  "rules_tree": "db5b880a64a13f0425bbd4e4f9c7b8d9dbf104be",
   "model": "claude-sonnet-5-5",
   "judged": [
    {
@@ -14,7 +14,7 @@
       "yes",
       "yes",
       "yes",
-      "yes",
+      "partial",
       "yes",
       "no",
       "no"
@@ -23,27 +23,9 @@
       "partial",
       "yes",
       "partial",
-      "yes",
       "partial",
       "no",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "yes",
-      "yes",
-      "yes",
       "no",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "yes",
-      "yes",
-      "yes",
-      "partial",
       "no"
      ]
     ]
@@ -53,25 +35,7 @@
     "runs": [
      [
       "yes",
-      "no",
       "yes",
-      "yes",
-      "no",
-      "no",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "partial",
-      "yes",
-      "no",
-      "yes",
-      "no"
-     ],
-     [
-      "yes",
-      "partial",
       "yes",
       "yes",
       "no",
@@ -80,8 +44,8 @@
      ],
      [
       "yes",
-      "partial",
-      "partial",
+      "no",
+      "yes",
       "yes",
       "no",
       "no",
@@ -93,19 +57,9 @@
     "pr": 525,
     "runs": [
      [
+      "yes",
       "no",
-      "partial",
       "partial"
-     ],
-     [
-      "no",
-      "no",
-      "yes"
-     ],
-     [
-      "partial",
-      "no",
-      "no"
      ],
      [
       "partial",
@@ -119,27 +73,15 @@
     "runs": [
      [
       "no",
-      "no",
-      "no",
-      "yes"
-     ],
-     [
-      "no",
-      "no",
+      "partial",
       "no",
       "yes"
      ],
      [
       "no",
-      "no",
-      "no",
+      "yes",
+      "partial",
       "yes"
-     ],
-     [
-      "no",
-      "no",
-      "no",
-      "no"
      ]
     ]
    },
@@ -148,14 +90,7 @@
     "runs": [
      [
       "partial",
-      "partial",
       "no",
-      "yes",
-      "no"
-     ],
-     [
-      "partial",
-      "yes",
       "no",
       "yes",
       "no"
@@ -164,15 +99,8 @@
       "partial",
       "no",
       "no",
-      "partial",
+      "yes",
       "no"
-     ],
-     [
-      "partial",
-      "no",
-      "no",
-      "no",
-      "partial"
      ]
     ]
    },
@@ -189,27 +117,9 @@
       "no"
      ],
      [
-      "yes",
       "partial",
       "partial",
       "partial",
-      "no",
-      "partial",
-      "no"
-     ],
-     [
-      "yes",
-      "partial",
-      "yes",
-      "yes",
-      "no",
-      "partial",
-      "no"
-     ],
-     [
-      "yes",
-      "partial",
-      "yes",
       "partial",
       "no",
       "no",
@@ -221,27 +131,15 @@
     "pr": 771,
     "runs": [
      [
-      "yes",
-      "no",
       "partial",
-      "yes"
-     ],
-     [
-      "yes",
       "no",
-      "partial",
+      "yes",
       "no"
      ],
      [
-      "no",
-      "no",
-      "no",
-      "partial"
-     ],
-     [
       "yes",
       "no",
-      "partial",
+      "no",
       "partial"
      ]
     ]
@@ -250,13 +148,7 @@
     "pr": 902,
     "runs": [
      [
-      "yes"
-     ],
-     [
-      "yes"
-     ],
-     [
-      "yes"
+      "partial"
      ],
      [
       "yes"
@@ -270,28 +162,14 @@
       "yes",
       "yes",
       "no",
-      "no",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "no",
       "partial",
       "no"
      ],
      [
       "yes",
-      "yes",
       "no",
       "no",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "yes",
-      "partial",
+      "no",
       "no"
      ]
     ]
@@ -302,22 +180,12 @@
      [
       "no",
       "no",
-      "partial"
-     ],
-     [
-      "partial",
-      "no",
       "yes"
      ],
      [
       "no",
       "no",
       "yes"
-     ],
-     [
-      "no",
-      "no",
-      "partial"
      ]
     ]
    },
@@ -327,19 +195,7 @@
      [
       "yes",
       "partial",
-      "partial",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "yes",
-      "no"
-     ],
-     [
-      "yes",
-      "partial",
-      "partial",
+      "no",
       "no"
      ],
      [
@@ -354,23 +210,13 @@
     "pr": 1937,
     "runs": [
      [
+      "partial",
+      "partial",
+      "no"
+     ],
+     [
       "yes",
       "no",
-      "no"
-     ],
-     [
-      "partial",
-      "yes",
-      "no"
-     ],
-     [
-      "partial",
-      "partial",
-      "no"
-     ],
-     [
-      "partial",
-      "partial",
       "partial"
      ]
     ]
@@ -384,51 +230,23 @@
       "no",
       "yes",
       "no",
-      "no",
-      "yes"
-     ],
-     [
-      "no",
-      "no",
-      "no",
-      "yes",
-      "no",
-      "no",
-      "partial"
-     ],
-     [
-      "no",
-      "no",
-      "no",
-      "yes",
-      "no",
-      "no",
-      "partial"
-     ],
-     [
-      "no",
-      "no",
-      "no",
-      "yes",
-      "no",
-      "no",
+      "partial",
       "no"
+     ],
+     [
+      "no",
+      "no",
+      "no",
+      "yes",
+      "no",
+      "no",
+      "partial"
      ]
     ]
    },
    {
     "pr": 2331,
     "runs": [
-     [
-      "yes",
-      "no",
-      "no"
-     ],
-     [
-      "yes",
-      "no",
-      "partial"
-     ],
      [
       "yes",
       "no",
@@ -445,16 +263,10 @@
     "pr": 2444,
     "runs": [
      [
-      "no"
-     ],
-     [
-      "no"
-     ],
-     [
       "yes"
      ],
      [
-      "yes"
+      "no"
      ]
     ]
    },
@@ -465,7 +277,7 @@
       "yes",
       "yes",
       "yes",
-      "no",
+      "partial",
       "partial",
       "yes",
       "no",
@@ -474,36 +286,12 @@
       "no"
      ],
      [
-      "yes",
+      "partial",
       "yes",
       "yes",
       "no",
       "no",
       "no",
-      "yes",
-      "no",
-      "partial",
-      "no"
-     ],
-     [
-      "partial",
-      "partial",
-      "yes",
-      "partial",
-      "partial",
-      "no",
-      "yes",
-      "no",
-      "yes",
-      "no"
-     ],
-     [
-      "yes",
-      "yes",
-      "yes",
-      "partial",
-      "partial",
-      "yes",
       "no",
       "no",
       "partial",
@@ -521,14 +309,6 @@
      [
       "yes",
       "no"
-     ],
-     [
-      "yes",
-      "partial"
-     ],
-     [
-      "yes",
-      "no"
      ]
     ]
    },
@@ -536,26 +316,14 @@
     "pr": 3744,
     "runs": [
      [
-      "partial",
-      "partial",
-      "partial",
-      "partial"
-     ],
-     [
-      "partial",
-      "partial",
-      "partial",
-      "partial"
-     ],
-     [
-      "partial",
-      "partial",
-      "partial",
-      "partial"
-     ],
-     [
       "no",
       "no",
+      "partial",
+      "partial"
+     ],
+     [
+      "partial",
+      "partial",
       "partial",
       "partial"
      ]
@@ -570,17 +338,7 @@
       "no"
      ],
      [
-      "partial",
-      "no",
-      "no"
-     ],
-     [
-      "partial",
-      "no",
-      "no"
-     ],
-     [
-      "partial",
+      "yes",
       "no",
       "no"
      ]
@@ -591,12 +349,6 @@
     "runs": [
      [
       "partial"
-     ],
-     [
-      "partial"
-     ],
-     [
-      "yes"
      ],
      [
       "yes"
@@ -611,25 +363,12 @@
      ],
      [
       "yes"
-     ],
-     [
-      "yes"
-     ],
-     [
-      "yes"
      ]
     ]
    },
    {
     "pr": 4032,
     "runs": [
-     [
-      "partial",
-      "yes",
-      "yes",
-      "partial",
-      "no"
-     ],
      [
       "yes",
       "yes",
@@ -638,18 +377,11 @@
       "partial"
      ],
      [
-      "partial",
       "yes",
-      "partial",
-      "no",
-      "no"
-     ],
-     [
-      "no",
       "yes",
-      "partial",
+      "yes",
       "no",
-      "no"
+      "partial"
      ]
     ]
    },
@@ -658,31 +390,17 @@
     "runs": [
      [
       "partial",
-      "yes",
-      "yes",
       "no",
+      "yes",
+      "yes",
       "no"
      ],
      [
       "no",
-      "partial",
-      "yes",
-      "partial",
-      "no"
-     ],
-     [
-      "partial",
       "yes",
       "yes",
-      "no",
-      "no"
-     ],
-     [
-      "partial",
-      "no",
       "yes",
-      "partial",
-      "no"
+      "partial"
      ]
     ]
    }
