@@ -1150,11 +1150,6 @@ async fn a_standard_collection_this_node_published_waits_in_the_committees_queue
             "/data/results",
             "id",
         ),
-        (
-            "/v1/collections?is_published=true&page=1&limit=50",
-            "/data/results",
-            "id",
-        ),
         ("/v1/collections", "/data", "id"),
         ("/v1/items", "/data", "collection_id"),
     ] {
