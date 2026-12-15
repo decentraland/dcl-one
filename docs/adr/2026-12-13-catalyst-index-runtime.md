@@ -186,10 +186,10 @@ same endpoint. When one is due, the other can join if it is due or eligible
 for an early invitation. The [group walker](../../services/catalyst/shop/src/market/chain_group.rs)
 checks whether the projections can share this window.
 
-1. Each projection supplies its filters. The walker combines allowed first
+1. Each projection supplies its filters. `routing::union` combines allowed first
    topics per contract and groups addresses with the same resulting topic
    set. One window can still require several `eth_getLogs` calls.
-2. After verification the walker tests each log against each member's
+2. After verification `routing::route` tests each log against each member's
    original filter. A transfer matching both reaches both. A sale matching
    only Sales reaches Sales. Each member receives its own coverage even
    when its matching set is empty.
@@ -412,7 +412,8 @@ Request counts alone cannot establish which reads were interchangeable.
 
 ### Adopting the shared window reader
 
-Shop uses one window reader for solo and grouped passes. Before another
+Shop shares a reader for solo and grouped passes. Historical bid repair
+still uses a separate header bracket for its checkpoint and predecessor. Before another
 domain adopts it, replay the same history through its current reader and
 through the shared reader. Compare checkpoints, persisted rows and consumer
 answers. Shop supplies the supervisor, pass lifecycle, `ChainIndex`
