@@ -1187,10 +1187,20 @@ impl UsageIndex {
 /// nothing reads the chain it could have been used on. It stays held until
 /// it is settled against that manager's log or released by hand.
 pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
+    fold_bound_sql(now_param, chain_param, "credits.authorizations.contract")
+}
+
+/// The chain time the CreditUsed index of `$chain` has folded through for the
+/// manager in `contract_column` (a NULL column takes the index's own manager),
+/// never past `$now`, and `-infinity` while that index can't say: no cursor,
+/// a cursor of another manager, or no fold yet. The one bound every sweep that
+/// waits on the index splices in: the credits' expiry ([`expiry_bound_sql`])
+/// and the NAME routes' purge (`maintenance::TICK_SQL`).
+pub(crate) fn fold_bound_sql(now_param: &str, chain_param: &str, contract_column: &str) -> String {
     format!(
         "LEAST({now_param}, \
          COALESCE((SELECT c.folded_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint \
-                   AND (credits.authorizations.contract IS NULL OR c.contract = credits.authorizations.contract)), \
+                   AND ({contract_column} IS NULL OR c.contract = {contract_column})), \
                   '-infinity'::timestamp))"
     )
 }

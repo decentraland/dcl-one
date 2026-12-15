@@ -1840,3 +1840,125 @@ async fn the_index_reads_only_the_executor_paired_with_its_manager() {
         db.drop().await;
     }
 }
+
+/// The tick purges a route only once the index has read past its expiry: a
+/// route whose expiry the index hasn't reached is kept, so its execution,
+/// indexed after, still carries it, and its own credit settles as the purchase.
+#[tokio::test]
+async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
+    let Some(db) = OwnDatabase::create("usage_name_route_purge").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "3000").await;
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    let route_credit = salt();
+    authorization(
+        &pool,
+        &route_credit,
+        &wallet.address,
+        1_000,
+        "authorized",
+        later,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, contract_address, item_id) \
+         VALUES ($1, 0, 1000, 1000, 'primary_mint', 'wearable', 137, '0x00000000000000000000000000000000000000c1', '0x00000000000000000000000000000000000000c1', '7')",
+    )
+    .bind(&route_credit)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let contract = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let executor = format!("{:#x}", super::name_route::TEST_EXECUTOR);
+    let (swap, fee) = (vec![7u8; 100], 12_505_475_327_361_825_191u128);
+    let data = super::name_route::route::execute_data(
+        super::name_route::route::POLYGON_TO_ETHEREUM.periphery,
+        &swap,
+        alloy_primitives::U256::from(fee),
+    );
+    // Expired two days ago: past the purge's day, not past what the index has read.
+    sqlx::query(
+        "INSERT INTO credits.name_routes (call_hash, sender, chain_id, manager, name, quote_id, expires_at, authorization_id, data_hash) \
+         VALUES ($1, $2, 137, $3, 'routename', 'q-1', timezone('UTC', now()) - interval '2 days', $4, $5)",
+    )
+    .bind(format!("0x{}", "ab".repeat(32)))
+    .bind(&wallet.address)
+    .bind(&contract)
+    .bind(&route_credit)
+    .bind(format!("{:#x}", super::name_route::route::data_hash(&data)))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tx = format!("0x{:064x}", 1);
+    let logs = vec![
+        executed_log(&executor, 1_501, 0, &tx, &swap, fee),
+        in_tx(
+            credit_used_log(
+                &contract,
+                1_501,
+                1,
+                &wallet.address,
+                &route_credit,
+                10u128.pow(20),
+                10u128.pow(19),
+            ),
+            &tx,
+        ),
+        credits_used_log(&contract, 1_501, 2, &tx, &wallet.address),
+    ];
+    let (index, _chain) = stub_index(&pool, 137, &contract, logs).await;
+
+    let routes = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM credits.name_routes")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    super::maintenance::run_once(&index.credits).await.unwrap();
+    assert_eq!(
+        routes().await,
+        1,
+        "kept: the index has read nothing past its expiry"
+    );
+
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.consumed >= 1, "{out:?}");
+    let settled: Vec<(String, String)> =
+        sqlx::query_as("SELECT authorization_id, kind FROM credits.usage_settlements")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        settled,
+        [(route_credit.clone(), "purchase".to_string())],
+        "its own credit settles as the purchase"
+    );
+
+    // A cursor of another manager speaks for nothing here: nothing is purged.
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = '0x00000000000000000000000000000000000000ff', folded_block_time = timezone('UTC', now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::maintenance::run_once(&index.credits).await.unwrap();
+    assert_eq!(
+        routes().await,
+        1,
+        "a cursor of another manager purges nothing"
+    );
+
+    // Once its own index has read past it, the route goes.
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = $1, folded_block_time = timezone('UTC', now())")
+        .bind(&contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::maintenance::run_once(&index.credits).await.unwrap();
+    assert_eq!(
+        routes().await,
+        0,
+        "purged once the index read a day past its expiry"
+    );
+}

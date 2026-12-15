@@ -977,7 +977,14 @@ async fn an_expired_route_is_not_relayed_and_the_tick_purges_it_a_day_later() {
         "an expired route is refused"
     );
 
-    let credits = crate::credits::store::Credits::new(lane.pool.clone());
+    // The index has read up to now: a route goes a day past its expiry.
+    sqlx::query("UPDATE credits.usage_index_cursor SET folded_block_time = timezone('UTC', now())")
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+    // A node with no usage index purges no route: nothing says its execution was read.
+    let unindexed = crate::credits::store::Credits::new(lane.pool.clone());
+    let credits = crate::credits::store::Credits::new(lane.pool.clone()).with_usage_index(137);
     crate::credits::maintenance::run_once(&credits)
         .await
         .unwrap();
@@ -992,6 +999,10 @@ async fn an_expired_route_is_not_relayed_and_the_tick_purges_it_a_day_later() {
     .execute(&lane.pool)
     .await
     .unwrap();
+    crate::credits::maintenance::run_once(&unindexed)
+        .await
+        .unwrap();
+    assert_eq!(stored(&lane.pool).await, 1, "no index: no purge");
     crate::credits::maintenance::run_once(&credits)
         .await
         .unwrap();

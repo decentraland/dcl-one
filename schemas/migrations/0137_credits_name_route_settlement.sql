@@ -48,5 +48,8 @@ ALTER TABLE IF EXISTS credits.usage_settlements DROP CONSTRAINT IF EXISTS usage_
 ALTER TABLE IF EXISTS credits.usage_settlements
     ADD CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit'));
 ALTER TABLE IF EXISTS credits.usage_settlements DROP CONSTRAINT IF EXISTS usage_settlements_route_name_check;
+-- `route_name` is new and NULL on every row, so this check is added NOT VALID:
+-- it holds for every row written from here on, with no scan under the lock.
+-- The fresh schema keeps it validated.
 ALTER TABLE IF EXISTS credits.usage_settlements
-    ADD CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit');
+    ADD CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit') NOT VALID;

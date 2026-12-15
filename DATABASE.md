@@ -6806,10 +6806,14 @@ audit, the unpaid-usage gauge and `cap_near_limit` sum it like any
 settlement; the fold's own replay reads the recorded kind and moves nothing.
 
 The maintenance tick purges rows a day past `expires_at`, oldest first, in
-batches of the captcha purge's size, by `name_routes_expires_idx`. A route
-purged after its execution was indexed is already on the execution. One
-purged before it (the index more than a day behind) leaves its own credit's
-spend flagged: an alert, not money.
+batches of the captcha purge's size, by `name_routes_expires_idx`, and only
+those whose expiry the CreditUsed index of their chain and manager has folded
+past (`expires_at < LEAST(now - 1 day, folded_block_time)`, the credits'
+expiry bound, `usage::fold_bound_sql`): an upper limit on the same index range
+scan, so the tick's work stays bounded. With no index on the node, or one of
+another manager, nothing is purged. So an execution is always indexed while its
+route is still there, and a stalled index keeps its routes until it catches
+up.
 
 Invariants: a route row names one sender, chain and manager, and is relayed at
 most once and only before its expiry, with the credit of its own
@@ -6821,7 +6825,9 @@ Migration step `0137_credits_name_route_settlement` adds `authorization_id`,
 check) to an applied `credits.name_routes`, `signature_withheld` (default
 false, so every existing credit stays as it is) to `credits.authorizations`,
 and `route_name` with the wider kind check (and the check tying the two) to
-`credits.usage_settlements`; it rewrites no row. `credits.name_route_executions`
+`credits.usage_settlements`; it rewrites no row. The check on `route_name`, a
+column NULL on every existing row, is added `NOT VALID`, so no settlement is
+scanned under the lock; the fresh schema has it validated. `credits.name_route_executions`
 is new, and `name_routes_data_hash_idx` and `name_routes_authorization_idx`
 are new on the applied table, all created by the schema's object pass.
 

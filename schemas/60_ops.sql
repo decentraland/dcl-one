@@ -874,8 +874,10 @@ CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (a
 -- `call_data` and `salt` are the rest of the signed call, and `fill_secs`
 -- Across's fill estimate: what a repeated request for the same live route is
 -- answered with, the same call re-signed (both signatures are deterministic),
--- never a new quote. No signature is kept. The maintenance tick purges rows a
--- day past their expiry.
+-- never a new quote. No signature is kept. The maintenance tick purges a row a
+-- day past its expiry, and only once the usage index of its chain and manager
+-- has read past that expiry, so an execution is never indexed after its
+-- route is gone.
 CREATE TABLE credits.name_routes (
     call_hash text NOT NULL,
     sender text NOT NULL,
@@ -904,7 +906,8 @@ CREATE TABLE credits.name_routes (
     CONSTRAINT name_routes_fill_secs_check CHECK (fill_secs >= 0)
 );
 
--- The maintenance tick's purge (expires_at < a day ago, oldest first).
+-- The maintenance tick's purge (expires_at a day ago and before the usage
+-- index's fold, oldest first).
 CREATE INDEX name_routes_expires_idx ON credits.name_routes (expires_at);
 
 -- The routes the usage index stamps on an indexed execution (one probe per
