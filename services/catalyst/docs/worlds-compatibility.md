@@ -54,6 +54,11 @@ A difference not listed here is a gap, not a decision.
   node's `SERVE_METRICS_BIND` endpoint in production. The
   `worlds_allowance_read_failures_total` counter increments once per
   terminal chain lookup failure.
+- **Access-log monitoring.** World joins and leaves feed a best-effort, in-memory
+  queue on each serving node. The counter `worlds_access_log_rows_dropped_total`
+  counts a rejected enqueue under `reason="queue_closed"` and each discarded row
+  of a failed database batch under `reason="insert_error"`. Abrupt process
+  termination can lose queued rows before the node reports them.
 - **Legacy content keys.** The worlds `/contents/{key}` route also accepts a
   64-hex sha256 key and serves the blob whose raw-leaf CIDv1 has that
   digest, which covers files of one chunk (256 KiB) or less. The mirror and
@@ -182,9 +187,20 @@ A difference not listed here is a gap, not a decision.
   to the stored owner. The owner-gated permission edits answer the same
   503 (upstream: 500). Publishes of one world are serialized, so a publish
   by a new holder always sees the owner it replaces.
-- **Capacity check fails closed.** When the live occupancy of a world cannot
-  be recovered, the comms mint answers 503 instead of counting zero
-  participants and admitting the user.
+- **Capacity check fails closed.** World player token mints, including
+  `/get-scene-adapter` for a World scene, reserve capacity across replicas.
+  The lobby and the combined scene rooms have separate budgets. Full scope,
+  unavailable occupancy and reservation store failures return 503. A wallet
+  or request source at its pending-grant quota gets 429. Either response
+  includes `Retry-After: 1`. See the
+  [World capacity decision](../../../docs/adr/2026-12-03-world-player-capacity.md).
+- **World scene retries.** Bevy Explorer treats both 429 and 503 as transient
+  during room admission. It waits for the longer of its own backoff and the
+  server retry interval. Unity Explorer retries room connection failures on
+  its five-second loop. Both clients return a failed password preflight to
+  the prompt for a manual retry.
+  [Bevy room recovery](../../../rendering/bevy-explorer/source/crates/comms/src/room_connection.rs) ·
+  [Unity room recovery](https://github.com/decentraland/unity-explorer/blob/4c85b8603e969aad463b5779db73272242c17505/Explorer/Assets/DCL/Multiplayer/Connections/Rooms/Connective/ConnectiveRoom.cs#L181-L206).
 - **Presence from LiveKit.** `/live-data` and
   `/wallet/{wallet}/connected-world` read the occupancy recovered from
   LiveKit every 30 seconds. A webhook can bring the next observation on
@@ -262,7 +278,7 @@ A difference not listed here is a gap, not a decision.
   transfer and publishing it, and while the index is behind, owner writes
   and admission answer 503); elsewhere from `MARKETPLACE_SUBGRAPH_URL`
   (upstream's marketplace subgraph), which has no default and only the
-  `mirror` posture sets. Without either a DCL NAME world has no owner for writes: publishes,
+  `mirror` posture sets, off mainnet. Without either a DCL NAME world has no owner for writes: publishes,
   the owner-gated permission, settings, undeploy and storage routes, and
   the owner's scene-admin rights (admins, bans, stream key, Cast) are
   refused (upstream reads the stored owner first, which keeps naming a
@@ -306,14 +322,23 @@ A difference not listed here is a gap, not a decision.
   right after the scene schema. Upstream refuses such a name at the
   permission check. `<address>.dcl.eth` is that address's personal world,
   which the address may publish without holding a NAME.
-- **Authority faults on writes fail closed.** When the name authority
-  cannot answer, a publish answers 403 `Not authorized: could not verify
-  deployment permissions (deploy denied)` and the world undeploy its
-  authority status (503 for a store fault). A grantee publish whose NAME
-  has no owner answers 400 `Cannot deploy scene "<id>" to world "<name>":
-  owner address could not be resolved.`, and a storage allowance that
-  cannot be read answers 503 `Deployment failed: the storage allowance
-  could not be determined right now`. Upstream answers 500 for these (400
+- **Authority faults on writes fail closed.** While the names index
+  cannot establish a NAME's holder (not current, a fold holds its
+  publication, or a transient database fault cut its read short), a
+  publish answers 503 with `source: nft-index` and `Retry-After`. For any
+  other fault, an ambiguous label included, it
+  answers 403 `Not authorized: could not verify deployment permissions
+  (deploy denied)`. A scoped grantee's owner lookup answers alike, and so
+  do the storage allowance's NAME reads (the owner a resumed partial batch
+  resolves there, and the NAMEs the owner holds). The
+  holder is checked again in the write's transaction, under the names
+  publication it holds: a fold withdrawn since validation is the 503, and
+  a holder replaced since then is the owner's 400 or a grantee's 409. The
+  world undeploy keeps its authority status (503 for a store fault). A
+  grantee publish whose NAME has no owner answers 400 `Cannot deploy scene
+  "<id>" to world "<name>": owner address could not be resolved.`, and a
+  storage allowance that cannot be read answers 503 `Deployment failed:
+  the storage allowance could not be determined right now`. Upstream answers 500 for these (400
   `Could not determine owner for world <name>` while sizing). A deploy 500
   is `{"error": "Internal Server Error"}`.
 - **Publish auth chains.** A contract-wallet (EIP-1654) chain is verified
@@ -353,9 +378,14 @@ A difference not listed here is a gap, not a decision.
   /64), not `cf-connecting-ip`. Deploys and settings uploads share one
   per-source budget (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`,
   `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`, the latter defaulting to one
-  maximum-size upload).
+  maximum-size upload). Each process applies its share of both among
+  `FLEET_API_PROCESSES`, the bytes never below one maximum-size upload, so
+  the default byte budget is not divided.
 - **Per-world limits** come from `MAX_PARCELS`, `MAX_FILE_COUNT` and the
-  `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`. Only a
+  `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`.
+  `MAX_PARCELS` defaults to 90,000 parcels per scene. Explicit settings and
+  per-world parcel overrides can set a smaller allowance; coordinate bounds,
+  upload limits and storage allowances still apply. Only a
   row with a size takes the world out of its owner's storage allowance; a
   row that sets parcels alone leaves the allowance in force. As upstream, an
   ENS world's size cap is `ENS_MAX_SIZE` whatever its override row says.

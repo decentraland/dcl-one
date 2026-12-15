@@ -102,7 +102,7 @@ pub async fn default_image() -> axum::response::Response {
         ],
         include_bytes!(concat!(
             env!("DCL_ONE_ROOT"),
-            "/apps/ui3/public/assets/event-default.webp"
+            "/apps/sites/public/assets/event-default.webp"
         ))
         .as_slice(),
     )
@@ -219,9 +219,15 @@ fn bucket_unavailable(operation: &str, options: Value, message: &str) -> ApiErro
 
 const POSTER_UPLOADS_PER_HOUR: u32 = 30;
 
-static POSTER_UPLOADS: std::sync::LazyLock<crate::rate::WindowLimiter> =
+/// One budget per signer for the node.
+static POSTER_UPLOADS: std::sync::LazyLock<crate::shared::fleet_limit::FleetLimiter> =
     std::sync::LazyLock::new(|| {
-        crate::rate::WindowLimiter::new(std::time::Duration::from_secs(3600), 100_000)
+        crate::shared::fleet_limit::FleetLimiter::new(
+            "explore.poster_uploads",
+            POSTER_UPLOADS_PER_HOUR,
+            std::time::Duration::from_secs(3600),
+        )
+        .with_max_buckets(100_000)
     });
 
 async fn upload(
@@ -236,10 +242,7 @@ async fn upload(
     state.user_writes()?;
     let signer = state.signer(&headers, method.as_str(), path).await?;
     super::profiles::require_profile(&state, &signer).await?;
-    if !POSTER_UPLOADS.try_acquire(&[(
-        signer.to_ascii_lowercase().as_str(),
-        POSTER_UPLOADS_PER_HOUR,
-    )]) {
+    if !POSTER_UPLOADS.allow(&state.pool, &signer).await {
         return Err(ApiError::http(429, "too many poster uploads, retry later"));
     }
     let poster = read_poster(multipart, kind).await?;
@@ -293,7 +296,7 @@ async fn upload(
     .bind(&name)
     .bind(&cid)
     .bind(mime)
-    .bind(size as i64)
+    .bind(crate::casts::len_i64(size))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

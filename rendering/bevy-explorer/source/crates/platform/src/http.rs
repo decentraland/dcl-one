@@ -67,7 +67,34 @@ where
     P: HttpAttemptPermit,
     F: Future<Output = Result<reqwest::Response, E>>,
 {
-    fetch_traced(request, send, headers_timeout, idle_timeout, on_chunk).await
+    fetch_traced(request, send, headers_timeout, idle_timeout, None, on_chunk).await
+}
+
+/// [`fetch_with_permit`] that reads the body only up to `max_body` bytes and drops the rest of
+/// the response, for a request that needs a file's first bytes from a host that may answer a
+/// `Range` request with the whole body.
+pub async fn fetch_prefix_with_permit<P, E, F>(
+    _permit: P,
+    request: reqwest::Request,
+    send: impl FnOnce(reqwest::Request) -> F,
+    headers_timeout: Duration,
+    idle_timeout: Duration,
+    max_body: usize,
+    on_chunk: impl FnMut(usize),
+) -> Result<FetchedResponse, FetchError<E>>
+where
+    P: HttpAttemptPermit,
+    F: Future<Output = Result<reqwest::Response, E>>,
+{
+    fetch_traced(
+        request,
+        send,
+        headers_timeout,
+        idle_timeout,
+        Some(max_body),
+        on_chunk,
+    )
+    .await
 }
 
 /// Fetch a request with separate timeouts for headers and inactivity between body chunks.
@@ -82,6 +109,7 @@ pub async fn fetch(
         |request| client.execute(request),
         headers_timeout,
         idle_timeout,
+        None,
         |_| {},
     )
     .await
@@ -93,6 +121,7 @@ async fn fetch_traced<E, F: Future<Output = Result<reqwest::Response, E>>>(
     send: impl FnOnce(reqwest::Request) -> F,
     headers_timeout: Duration,
     idle_timeout: Duration,
+    max_body: Option<usize>,
     on_chunk: impl FnMut(usize),
 ) -> Result<FetchedResponse, FetchError<E>> {
     let mut trace = crate::Trace::start(&request);
@@ -107,7 +136,7 @@ async fn fetch_traced<E, F: Future<Output = Result<reqwest::Response, E>>>(
             trace.response(&response);
         }
 
-        read_response(response, idle_timeout, on_chunk).await
+        read_response(response, idle_timeout, max_body, on_chunk).await
     }
     .await;
     if let Some(trace) = trace.as_mut() {
@@ -124,6 +153,7 @@ async fn fetch_traced<E, F: Future<Output = Result<reqwest::Response, E>>>(
 async fn read_response<E>(
     response: reqwest::Response,
     idle_timeout: Duration,
+    max_body: Option<usize>,
     mut on_chunk: impl FnMut(usize),
 ) -> Result<FetchedResponse, FetchError<E>> {
     if !response.status().is_success() {
@@ -140,6 +170,11 @@ async fn read_response<E>(
             Ok(Some(Ok(chunk))) => {
                 on_chunk(chunk.len());
                 body.extend_from_slice(&chunk);
+                if let Some(max_body) = max_body.filter(|max| body.len() >= *max) {
+                    // the rest of the body is dropped with the stream
+                    body.truncate(max_body);
+                    return Ok(FetchedResponse { headers, body });
+                }
             }
             Ok(Some(Err(e))) => return Err(FetchError::Body(e)),
             Ok(None) => return Ok(FetchedResponse { headers, body }),
@@ -207,6 +242,24 @@ impl TracedJsonResponse {
         }
         Ok(bytes?)
     }
+}
+
+/// The first `max` bytes of a response body. The rest is left unread, so the server does not size
+/// the allocation.
+pub async fn body_prefix(
+    response: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, reqwest::Error> {
+    let mut stream = Box::pin(response.bytes_stream());
+    let mut body = Vec::new();
+    while body.len() < max {
+        let Some(chunk) = stream.next().await else {
+            break;
+        };
+        let chunk = chunk?;
+        body.extend_from_slice(&chunk[..chunk.len().min(max - body.len())]);
+    }
+    Ok(body)
 }
 
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -413,6 +466,18 @@ mod admission_tests {
             _ => panic!("expected HTTP status and headers"),
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn body_prefix_keeps_a_short_body_and_cuts_a_long_one() {
+        for (max, expected) in [(8, &b"body"[..]), (4, b"body"), (3, b"bod"), (0, b"")] {
+            let (request, finish) = paused_body("400 Bad Request");
+            finish.send(()).unwrap();
+            let body = async_std::task::block_on(async_compat::Compat::new(async {
+                body_prefix(request.send().await.unwrap(), max).await
+            }));
+            assert_eq!(body.unwrap(), expected);
+        }
     }
 
     #[test]

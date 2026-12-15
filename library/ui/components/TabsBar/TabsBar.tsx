@@ -1,14 +1,35 @@
-import type { HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
-import { useLayoutEffect, useRef, type AnchorHTMLAttributes, type ComponentType } from 'react'
+import type { CSSProperties, HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type AnchorHTMLAttributes,
+  type ComponentType
+} from 'react'
 import { Tabs } from '../Tabs/Tabs'
 import styles from './TabsBar.module.css'
 import { assertNavigationEntries, isPlainLinkClick } from '../../link.helpers'
+import { breakpoints } from '../../foundations/layout/layout'
 
 type PanelTabsBarProps = {
+  /**
+   * `hud` is the Explorer HUD's strip, holding `Tabs` of the same appearance. Its variants are `pill` (filled
+   * pills, the selected one orange), `underline` (bare upper-case labels on a hairline, the selected one
+   * underlined), `section` and `shop` (large icon pills) and `subtab` (tall labels with a thick underline).
+   */
+  appearance?: 'default' | 'hud'
+  /**
+   * By default: `underline`, `compact` (the transparent underline bar), `pill` (rounded filter tabs), `pillIcon`
+   * (a row of the design system's pill-icon-text, space/8 apart) or `plain` (the row of `plain` tabs: no bar, rule or
+   * inline padding, the tabs space/8 apart, space/4 on a phone). `section`, `shop` and `subtab` exist for
+   * `appearance="hud"` only: the default appearance draws them as `underline`. The `hud` appearance has no `compact`,
+   * `pillIcon` or `plain`, and draws them as `pill`, as it does without a variant.
+   */
+  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'plain' | 'section' | 'shop' | 'subtab'
+  /** For `appearance="hud"`: equal-width tabs across the strip, with centred labels. Ignored otherwise. */
+  fill?: boolean
   label: string
   children: ReactNode
-  /** `compact` is the transparent underline bar. `pill` spaces rounded filter tabs. */
-  variant?: 'underline' | 'compact' | 'pill'
   /**
    * The bar's inline padding. Without it the variant's own (the Figma 64px for `underline`, none for
    * `pill`); `content` lines the first tab up with a page's content column: 16px, 32px from 1024px.
@@ -16,25 +37,87 @@ type PanelTabsBarProps = {
   inset?: 'content'
   /** Scrolls sideways instead of overflowing, with room inside the scroller for the tabs' focus ring. */
   scrollable?: boolean
+  /**
+   * `vertical` stacks the tabs in a column from 1024px wide, as decentraland.org's help center does; narrower, they
+   * wrap onto rows. While the column is on screen it has `aria-orientation="vertical"` and Up and Down move between
+   * the tabs as well as Left and Right; the rows keep Left and Right only, so Up and Down scroll the page. For
+   * `variant="pill"` of the default appearance only; other variants and `appearance="hud"` ignore it.
+   */
+  orientation?: 'horizontal' | 'vertical'
 } & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'role' | 'aria-label'>
 
 const KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End'])
+const VERTICAL_KEYS = new Set([...KEYS, 'ArrowUp', 'ArrowDown'])
+const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown'])
+/* Matches the column breakpoint in TabsBar.module.css (.vertical); range syntax leaves no gap at fractional widths. */
+const COLUMN_QUERY = `(width >= ${breakpoints.desktop}px)`
+
+function subscribeColumn(onChange: () => void) {
+  if (typeof window.matchMedia !== 'function') return () => {}
+  const query = window.matchMedia(COLUMN_QUERY)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+const isColumn = () =>
+  typeof window.matchMedia !== 'function' || window.matchMedia(COLUMN_QUERY).matches
+const noopSubscribe = () => () => {}
+/** The server renders the desktop column; the client corrects it after hydration on narrow screens. */
+const isColumnOnServer = () => true
+
+/** Whether a vertical tab list is currently drawn as a column rather than wrapped rows. */
+function useColumnLayout(vertical: boolean) {
+  const column = useSyncExternalStore(
+    vertical ? subscribeColumn : noopSubscribe,
+    vertical ? isColumn : isColumnOnServer,
+    isColumnOnServer
+  )
+  return vertical && column
+}
+const HUD_VARIANT = {
+  pill: 'hudPill',
+  underline: 'hudUnderline',
+  section: 'hudSection',
+  shop: 'hudShop',
+  subtab: 'hudSubtab'
+} as const
 
 /** A tab list: arrows, Home and End move focus between its tabs; a button tab is also activated. */
 function PanelTabsBar({
   label,
   children,
-  variant = 'underline',
+  appearance = 'default',
+  variant,
+  fill = false,
   inset,
   scrollable = false,
+  orientation = 'horizontal',
   className,
   onKeyDown,
   ...rest
 }: PanelTabsBarProps) {
+  const vertical = orientation === 'vertical' && appearance !== 'hud' && variant === 'pill'
+  const column = useColumnLayout(vertical)
+  const keys = column ? VERTICAL_KEYS : KEYS
+  const look =
+    appearance === 'hud'
+      ? [
+          styles[
+            HUD_VARIANT[!variant || variant === 'compact' || variant === 'pillIcon' || variant === 'plain' ? 'pill' : variant]
+          ],
+          fill && styles.hudFill
+        ]
+      : [
+          styles[
+            variant === 'compact' || variant === 'pill' || variant === 'pillIcon' || variant === 'plain'
+              ? variant
+              : 'underline'
+          ]
+        ]
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event)
-    if (event.defaultPrevented || !KEYS.has(event.key)) return
-    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'))
+    if (event.defaultPrevented || !keys.has(event.key)) return
+    // A disabled tab is shown but skipped, like a static heading standing in the strip.
+    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not(:disabled)'))
     const current = tabs.indexOf(event.target as HTMLElement)
     if (current < 0) return
     event.preventDefault()
@@ -44,7 +127,7 @@ function PanelTabsBar({
         ? 0
         : event.key === 'End'
           ? last
-          : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+          : (current + (NEXT_KEYS.has(event.key) ? 1 : -1) + tabs.length) % tabs.length
     const tab = tabs[next]!
     tab.focus()
     if (tab instanceof HTMLButtonElement) tab.click()
@@ -53,10 +136,12 @@ function PanelTabsBar({
     <div
       {...rest}
       role="tablist"
-      aria-label={label}
+      aria-label={label || undefined}
+      aria-orientation={vertical ? (column ? 'vertical' : undefined) : rest['aria-orientation']}
       className={[
         styles.root,
-        styles[variant],
+        ...look,
+        vertical && styles.vertical,
         inset === 'content' && styles.insetContent,
         scrollable && styles.scrollable,
         className
@@ -70,6 +155,14 @@ function PanelTabsBar({
   )
 }
 
+const HEX = /^#[0-9a-f]{6}$/i
+
+function campaignGradient(item: TabsBarItem): CSSProperties | undefined {
+  const [from, to] = item.accentColors ?? []
+  if (item.accent !== 'campaign' || !from || !to || !HEX.test(from) || !HEX.test(to)) return undefined
+  return { '--tabs-campaign-gradient': `linear-gradient(90deg, ${from}, ${to}, ${from})` } as CSSProperties
+}
+
 export type TabsBarItem = Readonly<{
   id: string
   label: string
@@ -80,6 +173,8 @@ export type TabsBarItem = Readonly<{
   mobileOnly?: boolean
   /** Apply the campaign gradient to the label while retaining the standard underline and focus ring. */
   accent?: 'campaign'
+  /** The campaign's own two `#rrggbb` stops for that gradient; the rainbow without them. */
+  accentColors?: readonly [string, string]
 }>
 /** Render one native anchor and forward children, className, data-label, aria-current and events. */
 export type TabsBarLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
@@ -226,6 +321,7 @@ function NavigationTabsBar({
                 className={styles.routeItem}
                 data-mobile-only={(item.mobileOnly && item.id !== activeId) || undefined}
                 data-accent={item.accent}
+                style={campaignGradient(item)}
                 data-mobile-hidden={(item.hiddenOnMobile && item.id !== activeId) || undefined}
               >
                 {LinkComponent ? (

@@ -3,6 +3,13 @@
 //! forward, and the give-up DELETE only takes rows that are still at the cap. Both
 //! properties live in SQL, so they are asserted against a real postgres
 //! (CATALYST_TEST_DATABASE_URL; one scratch database per test).
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures and measurements use small values"
+)]
 
 use catalyst::content::failed_deployments_store::LiveFailedDeploymentsStore;
 use catalyst::content::failed_deployments_store::prune_failed_deployments;
@@ -359,7 +366,7 @@ async fn the_due_page_is_ordered_by_deadline_then_id_and_holds_only_actionable_r
         cursor.as_ref().map(|c| c.entity_id.as_str()),
         Some("bafyd-now")
     );
-    assert_eq!(store.count_waiting(NOW_MS).await.unwrap(), 1);
+    assert_eq!(store.cycle_counts(NOW_MS).await.unwrap().waiting, 1);
 
     let (none, no_cursor) = due_ids(&store, cursor.as_ref(), 100).await;
     assert!(none.is_empty());
@@ -540,7 +547,7 @@ async fn two_workers_over_one_due_page_keep_the_fresher_failure_and_its_backoff(
 
     let (due_now, _) = due_ids(&store, None, 10).await;
     assert!(due_now.is_empty());
-    assert_eq!(store.count_waiting(NOW_MS).await.unwrap(), 1);
+    assert_eq!(store.cycle_counts(NOW_MS).await.unwrap().waiting, 1);
     let (due_later, _) = {
         let batch = store.select_due(deadline, CAP, None, 10).await.unwrap();
         (

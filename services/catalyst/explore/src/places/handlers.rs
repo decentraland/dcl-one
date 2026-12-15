@@ -21,6 +21,7 @@ use super::{
     live,
 };
 use crate::SharedState;
+use crate::casts;
 use crate::shared::errors::{ApiData, ApiDataTotal, ApiError};
 use crate::validate::{self, Flavour, QueryBody};
 
@@ -54,8 +55,10 @@ const WORLD_ORDER_BY: &[&str] = &["most_active", "like_score", "created_at"];
 /// The query of `GET /api/places` as the discovery server reads it
 /// (`get-places-handler.ts:12-34`, `query-params.ts:12-41`), plus places'
 /// own `only_excluded_from_ranking` (`getPlaceList.ts:49-51`), which it does
-/// not read. A flag is true only as `true`, except that one, read as gatsby
-/// `bool()` reads it. `limit` and `offset` are JavaScript non-negative
+/// not read, and dcl-one's `only_served_creator`, which narrows
+/// `creator_address` to the rows that serve that wallet as their
+/// `creator_address`. A flag is true only as `true`, except places' own, read
+/// as gatsby `bool()` reads it. `limit` and `offset` are JavaScript non-negative
 /// integers; any other value is the default. `categories` and `names` split
 /// on commas. More than 1000 positions, categories or names is a 400.
 /// `names` turns `positions` off. An empty text parameter is absent.
@@ -96,6 +99,7 @@ fn list_filters(pairs: &[(String, String)]) -> Result<PlaceListFilters, ApiError
         only_excluded_from_ranking: get("only_excluded_from_ranking").is_some_and(gatsby_bool),
         search: text("search"),
         creator_address: text("creator_address").map(|s| s.to_lowercase()),
+        only_served_creator: get("only_served_creator") == Some("true"),
         sdk: text("sdk"),
         order_by: PlaceOrderBy::parse_allowed(
             get("order_by"),
@@ -144,12 +148,16 @@ fn busiest_first(
     } else {
         rows.sort_by_key(count);
     }
-    let total = rows.len() as i64;
+    let total = casts::len_i64(rows.len());
     (rows.into_iter().skip(offset).take(limit).collect(), total)
 }
 
 /// `intParam` (`query-params.ts:27-32`): `Number(raw)` when that is a
 /// non-negative integer; blank or any other value is none.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "follows JavaScript's Number, which rounds above 2^53"
+)]
 fn js_uint(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     let digits = |radix: u32| {
@@ -165,7 +173,7 @@ fn js_uint(raw: &str) -> Option<i64> {
         Some("0b") => digits(2),
         _ => raw.parse::<f64>().ok(),
     }?;
-    (n.is_finite() && n.fract() == 0.0 && n >= 0.0).then_some(n as i64)
+    (n.is_finite() && n.fract() == 0.0 && n >= 0.0).then_some(casts::f64_i64(n))
 }
 
 /// Explicit favorites requests must not disguise a failed signed login as an empty list.
@@ -253,7 +261,7 @@ pub async fn get_place_list(
     }
     let counts = state.live.live_user_counts().await;
     let most_active = matches!(filters.order_by, PlaceOrderBy::MostActive);
-    let page = (filters.offset as usize, filters.limit as usize);
+    let page = (casts::page(filters.offset), casts::page(filters.limit));
     let mut hot = None;
     if most_active {
         filters.active = if counts.snapshot {
@@ -796,7 +804,7 @@ pub async fn get_world_names_list(
     State(state): State<SharedState>,
 ) -> Result<Json<ApiDataTotal<String>>, ApiError> {
     let names = state.places.world_names().await?;
-    let total = names.len() as i64;
+    let total = casts::len_i64(names.len());
     Ok(Json(ApiDataTotal::ok(names, total)))
 }
 
@@ -960,8 +968,8 @@ mod tests {
                  FROM (SELECT g, ((g % 300) - 150)::text || ',' || ((g / 300) - 150)::text AS pos \
                        FROM generate_series($1::int, $2::int) g) s",
             )
-            .bind(from as i32)
-            .bind((from + 999).min(places) as i32)
+            .bind(i32::try_from(from).unwrap())
+            .bind(i32::try_from((from + 999).min(places)).unwrap())
             .execute(&pool)
             .await
             .unwrap();
@@ -977,8 +985,8 @@ mod tests {
         )
         .bind(&settings.land_registry)
         .bind(owner)
-        .bind(covered as i32)
-        .bind(parcels as i32)
+        .bind(i32::try_from(covered).unwrap())
+        .bind(i32::try_from(parcels).unwrap())
         .execute(&pool)
         .await
         .unwrap();
@@ -1892,6 +1900,17 @@ mod tests {
         assert_eq!(f.sdk.as_deref(), Some("7"));
         assert_eq!(f.creator_address.as_deref(), Some("0xabc"));
         assert!(f.only_highlighted && f.only_excluded_from_ranking);
+        assert!(!f.only_served_creator);
+        assert!(
+            list_filters(&pairs(&[("only_served_creator", "true")]))
+                .unwrap()
+                .only_served_creator
+        );
+        assert!(
+            !list_filters(&pairs(&[("only_served_creator", "1")]))
+                .unwrap()
+                .only_served_creator
+        );
         assert!(f.positions.is_empty(), "names turn positions off");
         assert_eq!((f.limit, f.offset), (100, 2));
         // `places-repository/component.ts:65-67`: names and only_highlighted lift `world IS false`.

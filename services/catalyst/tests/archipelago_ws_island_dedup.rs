@@ -25,7 +25,8 @@ type WsStream =
 
 fn test_config(island_changed_dedup_ms: u64) -> Settings {
     let mut settings = archipelago::settings();
-    settings.server.island_changed_dedup_ms = island_changed_dedup_ms as f64;
+    settings.server.island_changed_dedup_ms =
+        f64::from(u32::try_from(island_changed_dedup_ms).unwrap());
     settings
 }
 
@@ -942,6 +943,7 @@ async fn an_assigned_socket_recovers_a_lost_move_and_reannounces_after_broker_re
     let state = catalyst::comms::archipelago::build_state(
         cfg,
         archipelago::gatekeeper(Some(bus.clone())),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
         &jobs,
     )
     .await

@@ -1,0 +1,185 @@
+/* Not in Figma: the Explorer HUD's colour picker, as the Backpack and the passport draw it. A light button
+   with the colour, or a button the host draws, opens a light popup 406px wide with preset toggles and hue,
+   saturation and brightness bars. Sizes are the HUD canvas's px (1920 by 1080). These rules sit outside the
+   cascade layer: its buttons and range inputs are native controls a host's reset would restyle. The shadow,
+   the layer, the 7px, 7.5px and 10.7px corners and the 2.14px ring have no token. */
+.root {
+  position: relative;
+  display: inline-flex;
+}
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 40px;
+  padding: 5px var(--dcl-space-8);
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-neutrals-snow);
+  color: var(--dcl-neutrals-shadow);
+  cursor: pointer;
+}
+.triggerText {
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.preview {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.chevron {
+  width: 10px;
+  height: 10px;
+  background: var(--dcl-neutrals-shadow);
+  clip-path: polygon(10% 30%, 50% 70%, 90% 30%, 100% 40%, 50% 90%, 0 40%);
+}
+.chevronUp {
+  transform: rotate(180deg);
+}
+.popup {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60; /* = HUD --z-overlay */
+  display: flex;
+  flex-direction: column;
+  gap: 23px;
+  width: 406px;
+  padding: 30px 70px 50px;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-neutrals-snow);
+  color: var(--dcl-neutrals-shadow);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25); /* = HUD --shadow-popup */
+}
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.label {
+  height: 20px;
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 20px;
+}
+.presets {
+  display: grid;
+  grid-template-columns: repeat(6, 40px);
+  gap: 6px 6.8px;
+  /* The colours start 15px under their label and end 46px above the first bar; the cells' 4px inset lines
+     them up with the bars. */
+  margin: 4px -4px -8px;
+}
+.preset {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 10.7px;
+  background: transparent;
+  cursor: pointer;
+}
+/* The ring runs round the cell's edge, clear of the colour inside it. */
+.preset[aria-checked='true'] {
+  box-shadow: inset 0 0 0 2.14px var(--dcl-primary-alt-primary-alt); /* = HUD --accent */
+}
+.tint {
+  position: absolute;
+  inset: 4px;
+  border-radius: 7.5px;
+  transform: scale(0.98);
+}
+.barRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.step {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dcl-neutrals-cloudy-sky);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+.step:first-child {
+  left: -30px;
+}
+.step:last-child {
+  right: -30px;
+}
+.step:hover:not(:disabled),
+.step:active:not(:disabled) {
+  color: var(--dcl-neutrals-shadow);
+}
+.step:disabled {
+  color: var(--dcl-transparencies-black-20);
+  cursor: default;
+}
+/* A chevron that points left; the increase button turns it round. */
+.arrow {
+  flex-shrink: 0;
+  width: 9.4px;
+  height: 16px;
+  fill: currentColor;
+}
+.step:last-child .arrow {
+  transform: scaleX(-1);
+}
+.track {
+  position: relative;
+  flex: 1;
+  height: 30px;
+  border-radius: var(--dcl-radius-sm);
+}
+.hueTrack {
+  background: linear-gradient(90deg, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff);
+}
+.satTrack {
+  background: linear-gradient(90deg, #000000, var(--hue));
+}
+.valTrack {
+  background: linear-gradient(90deg, #2b2b2b, #dcdcdc);
+}
+/* The input is 3.64px wider than the bar at each end, so the pin's centre runs from 10px inside one end of
+   the bar to 10px inside the other. */
+.range {
+  position: absolute;
+  inset: -10px -3.64px;
+  width: calc(100% + 7.28px);
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+}
+.range::-webkit-slider-runnable-track {
+  height: 50px;
+  background: transparent;
+}
+/* The pin: the handle picture with its own shadow, its shoulders above the bar and its foot below. */
+.range::-webkit-slider-thumb {
+  width: 27.27px;
+  height: 50px;
+  background: url('../../assets/slider-handle.webp') center / contain no-repeat;
+  transform: translateY(3px);
+  appearance: none;
+}
+.range::-moz-range-thumb {
+  width: 27.27px;
+  height: 50px;
+  border: 0;
+  border-radius: 0;
+  background: url('../../assets/slider-handle.webp') center / contain no-repeat;
+  transform: translateY(3px);
+}

@@ -277,6 +277,15 @@ pub trait AssignmentFence: Send + Sync {
     fn selected_maintenance_urgent(&self, _wallet: &str) -> bool {
         false
     }
+    /// The wallet's desire, taken before an island occupant read.
+    fn selected_occupant_generation(&self, _wallet: &str) -> Option<u64> {
+        None
+    }
+    /// A failed island occupant read begun at `generation`: the wallet's next maintenance pass
+    /// waits longer, unless a new desire came since.
+    fn selected_occupant_failed(&self, _wallet: &str, _generation: Option<u64>) {}
+    /// A completed island occupant read: maintenance returns to its usual pace.
+    fn selected_occupant_read(&self, _wallet: &str) {}
     fn observe_selected_hint(
         &self,
         _wallet: &str,
@@ -671,6 +680,33 @@ impl AssignmentFence for PgAssignmentFence {
             state.owned.is_some() || state.attempt.is_some()
         })
     }
+    fn selected_occupant_generation(&self, wallet: &str) -> Option<u64> {
+        let slot = self.selected.lock().get(wallet).cloned()?;
+        let generation = slot.desired.lock().generation;
+        Some(generation)
+    }
+    fn selected_occupant_failed(&self, wallet: &str, generation: Option<u64>) {
+        let Some(slot) = self.selected.lock().get(wallet).cloned() else {
+            return;
+        };
+        // `retry_at` before `desired`, as the reconciliation batch takes them.
+        let mut retry_at = slot.retry_at.lock();
+        if generation != Some(slot.desired.lock().generation) {
+            return;
+        }
+        let failures = slot
+            .occupant_failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        let wait = occupant_backoff(failures);
+        *retry_at = (*retry_at).max(tokio::time::Instant::now() + wait);
+    }
+    fn selected_occupant_read(&self, wallet: &str) {
+        if let Some(slot) = self.selected.lock().get(wallet) {
+            slot.occupant_failures
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     fn observe_selected_hint(
         &self,
         wallet: &str,
@@ -867,8 +903,16 @@ impl SelectedDesire {
         };
     }
 }
+/// 10 s, 20 s, then 30 s: well under the realm row's 90 s lapse.
+fn occupant_backoff(failures: u32) -> Duration {
+    Duration::from_secs(5)
+        .saturating_mul(1 << failures.min(3))
+        .min(Duration::from_secs(30))
+}
 struct SelectedWallet {
     owned_first: std::sync::atomic::AtomicBool,
+    /// Consecutive failed island occupant reads, for [`occupant_backoff`].
+    occupant_failures: std::sync::atomic::AtomicU32,
     retry_at: parking_lot::Mutex<tokio::time::Instant>,
     desired: parking_lot::Mutex<SelectedDesire>,
     state: tokio::sync::Mutex<SelectedBinding>,
@@ -970,6 +1014,8 @@ impl PgAssignmentFence {
                 let changed = generation != desired.generation;
                 drop(desired);
                 if changed {
+                    slot.occupant_failures
+                        .store(0, std::sync::atomic::Ordering::Relaxed);
                     *slot.retry_at.lock() = tokio::time::Instant::now();
                 }
             }
@@ -1013,6 +1059,7 @@ impl PgAssignmentFence {
         }
         let slot = std::sync::Arc::new(SelectedWallet {
             owned_first: std::sync::atomic::AtomicBool::new(false),
+            occupant_failures: std::sync::atomic::AtomicU32::new(0),
             retry_at: parking_lot::Mutex::new(tokio::time::Instant::now()),
             desired: parking_lot::Mutex::new(SelectedDesire {
                 session: session.into(),
@@ -1461,6 +1508,8 @@ impl PgAssignmentFence {
 }
 
 struct PgRealmLease {
+    // Read only by the unfenced test store.
+    #[cfg(any(test, feature = "test-support"))]
     generation_required: bool,
     selected: Option<SelectedLease>,
     read_only: bool,
@@ -1563,6 +1612,7 @@ impl PgAssignmentFence {
             .filter(PulseAdmissionStamp::valid);
         tx.commit().await.map_err(|_| FenceError::Unavailable)?;
         Ok(Box::new(PgRealmLease {
+            #[cfg(any(test, feature = "test-support"))]
             generation_required: self.generation_required,
             selected: None,
             read_only: false,
@@ -1681,9 +1731,9 @@ impl PgAssignmentFence {
             lane,
             authority_incarnation,
             owner_session,
-            owner_epoch: owner_epoch as u64,
-            assignment_revision: assignment_revision as u64,
-            fencing_token: fencing_token as u64,
+            owner_epoch: crate::casts::non_negative(owner_epoch),
+            assignment_revision: crate::casts::non_negative(assignment_revision),
+            fencing_token: crate::casts::non_negative(fencing_token),
             island_id,
         })
     }
@@ -1702,9 +1752,9 @@ impl RealmAssignmentLease for PgRealmLease {
             audience: self.audience.clone(),
             lane: REALM_LANE.to_string(),
             owner_session: self.session.clone(),
-            owner_epoch: self.owner_epoch as u64,
-            assignment_revision: (self.assignment_revision + 1) as u64,
-            fencing_token: self.fencing_token as u64,
+            owner_epoch: crate::casts::non_negative(self.owner_epoch),
+            assignment_revision: crate::casts::non_negative(self.assignment_revision + 1),
+            fencing_token: crate::casts::non_negative(self.fencing_token),
         }
     }
 
@@ -1989,6 +2039,107 @@ mod tests {
             fence.selected_reconciliation_targets().len(),
             1400,
             "shutdown enumeration is never due-filtered"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_occupant_reads_slow_a_wallet_to_a_bounded_pace() {
+        use crate::protocol::pulse::decentraland::pulse::PeerClusterChange;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
+            .unwrap();
+        let fence =
+            PgAssignmentFence::unfenced_test_with_limit(pool, "backoff-test".into(), 2).unwrap();
+        let wallet = "0x1111111111111111111111111111111111111111";
+        let hint = PeerClusterChange {
+            session: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            source_incarnation: "pulse".into(),
+            assignment_version: 1,
+            ..Default::default()
+        };
+        let due = vec![(wallet.to_owned(), hint.session.clone())];
+        fence.observe_selected_hint(wallet, &hint);
+        // An owned row this process has not renewed yet, as after a restart.
+        {
+            let slot = fence.selected.lock().get(wallet).unwrap().clone();
+            let mut state = slot.state.lock().await;
+            state.key = Some(SelectedKey {
+                session: hint.session.clone(),
+                source: "pulse".into(),
+                version: 1,
+                origin: 1,
+                identity: 1,
+            });
+            state.owned = Some(RealmRow {
+                session: hint.session.clone(),
+                epoch: 1,
+                revision: 1,
+                token: 1,
+                incarnation: "gatekeeper".into(),
+                assignment: None,
+                assignment_hash: None,
+                renewed: Some(chrono::Utc::now().naive_utc()),
+                lapsed: false,
+                renewal_due: false,
+            });
+        }
+        assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        let generation = fence.selected_occupant_generation(wallet);
+        for wait in [10, 20, 30, 30] {
+            fence.selected_occupant_failed(wallet, generation);
+            tokio::time::advance(Duration::from_secs(wait - 1)).await;
+            assert!(
+                fence
+                    .selected_reconciliation_batch(128, 128)
+                    .await
+                    .is_empty(),
+                "{wait}"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        }
+        fence.selected_occupant_read(wallet);
+        fence.selected_occupant_failed(wallet, generation);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a completed read restarts the pace"
+        );
+        fence.selected_occupant_failed(wallet, generation);
+        fence.observe_selected_hint(
+            wallet,
+            &PeerClusterChange {
+                assignment_version: 2,
+                ..hint.clone()
+            },
+        );
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a new desire is due at once"
+        );
+        assert_eq!(
+            fence.selected.lock()[wallet]
+                .occupant_failures
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        // A read begun before the new desire fails late: the usual 5 s pace, no backoff.
+        fence.selected_occupant_failed(wallet, generation);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a late failure from an older desire"
+        );
+        assert_eq!(
+            fence.selected.lock()[wallet]
+                .occupant_failures
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
         );
     }
 

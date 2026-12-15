@@ -38,8 +38,9 @@ impl ChainId {
         self == Self::POLYGON || self == Self::AMOY
     }
 
-    /// Ethereum purchases pay native gas from the buyer's wallet; Polygon
-    /// purchases go through the meta-transaction relay.
+    /// Whether a purchase on this chain pays native gas even through the relay:
+    /// Ethereum's do; on Polygon a relayed purchase does not (a route the relay
+    /// doesn't take, the buyer's own transaction, still does).
     pub fn native_gas_required(self) -> bool {
         !self.is_polygon()
     }
@@ -48,6 +49,31 @@ impl ChainId {
 impl fmt::Display for ChainId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
+    }
+}
+
+/// 2^63 as an f64: `i64::MAX as f64` without the cast. `-TWO_POW_63` is `i64::MIN`.
+pub const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+
+/// A chain id that does not fit the integer column it is stored in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("chain id {0} does not fit its column")]
+pub struct ChainIdOverflow(pub u64);
+
+/// `id` as the `bigint` (`i64`) or `integer` (`i32`) column that stores it.
+pub fn chain_id_column<T: TryFrom<u64>>(id: u64) -> Result<T, ChainIdOverflow> {
+    T::try_from(id).map_err(|_| ChainIdOverflow(id))
+}
+
+impl From<ChainIdOverflow> for sqlx::Error {
+    fn from(e: ChainIdOverflow) -> Self {
+        sqlx::Error::Encode(Box::new(e))
+    }
+}
+
+impl From<ChainIdOverflow> for crate::evm::errors::ApiError {
+    fn from(e: ChainIdOverflow) -> Self {
+        Self::Internal(e.to_string())
     }
 }
 
@@ -526,7 +552,8 @@ impl ManaWei {
         if cents.get() <= 0 || rate.is_zero() {
             return None;
         }
-        let usd_wei = U256::from(cents.get() as u64).checked_mul(U256::from(WEI_PER_MANA))?
+        let usd_wei = U256::from(u64::try_from(cents.get()).ok()?)
+            .checked_mul(U256::from(WEI_PER_MANA))?
             / U256::from(100u64);
         let scale = U256::from(10u64).checked_pow(U256::from(decimals))?;
         let base = usd_wei.checked_mul(scale)? / rate;
@@ -584,8 +611,8 @@ impl ManaWei {
         }
         let numerator = price_wei
             .0
-            .checked_mul(U256::from(remainder.get() as u64))?;
-        let denominator = U256::from(price.get() as u64);
+            .checked_mul(U256::from(u64::try_from(remainder.get()).ok()?))?;
+        let denominator = U256::from(u64::try_from(price.get()).ok()?);
         Some(Self(numerator.div_ceil(denominator)))
     }
 
@@ -658,6 +685,20 @@ pub enum Session {
 impl Session {
     pub fn has_wallet(self) -> bool {
         matches!(self, Self::Web3 { .. })
+    }
+
+    /// Whether this session may pay MANA settling on `chain`: a web3 wallet
+    /// anywhere; a web2 (managed) account only where the payment is a relayed
+    /// meta-transaction (no native gas), since its in-app signer signs EIP-712
+    /// data and holds no gas. For a MANA-only line the route must also be one
+    /// the relay takes (`policy`'s `relayed`). The chain refuses a payment
+    /// without the MANA; clients offer it only while the account holds some.
+    pub fn pays_mana_on(self, chain: ChainId) -> bool {
+        match self {
+            Self::Web3 { .. } => true,
+            Self::Web2 { .. } => !chain.native_gas_required(),
+            Self::SignedOut => false,
+        }
     }
 }
 
@@ -896,6 +937,18 @@ pub enum CustomEffect {
     /// drawing its own fixed amount) is not bound to the decoded inner call.
     /// The policy refuses it rather than judging the inner call.
     Call(Box<ExternalCall>),
+    /// The collection manager's `createCollection` naming `creator`: the
+    /// publication of a collection, whose fee a credit issued for it pays.
+    /// It settles no asset line, so the asset rule refuses it; the relay
+    /// accepts it only for the authorization this node issued for the same
+    /// call (`credits::publication::guard_relayed`).
+    CollectionPublication { creator: EvmAddress },
+    /// `execute` on dcl-one's own NAME executor (the contract registry's
+    /// `RegisterNameCrossChainExecutor_DCL_ONE`): a cross-chain NAME route.
+    /// Its forwarded route is not decoded here; the asset rule refuses it and
+    /// the relay accepts it only for a route this node checked and co-signed
+    /// for the same sender and call (`credits::name_route::guard_relayed`).
+    NameRoute,
     /// Arguments nobody decoded: never spendable with credits.
     Opaque,
 }
@@ -1012,8 +1065,28 @@ pub enum SettlementOperation {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chain_id_past_its_column_is_refused() {
+        assert_eq!(chain_id_column::<i32>(137), Ok(137));
+        assert_eq!(
+            chain_id_column::<i32>(1 << 31),
+            Err(ChainIdOverflow(1 << 31))
+        );
+        assert_eq!(
+            chain_id_column::<i64>(u64::MAX),
+            Err(ChainIdOverflow(u64::MAX))
+        );
+    }
 
     #[test]
     fn the_asset_type_codes_are_the_ones_from_code_reads() {

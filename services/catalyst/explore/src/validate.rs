@@ -191,8 +191,8 @@ fn is_date_time(value: &str) -> bool {
     let Some(caps) = TIME.captures(time) else {
         return false;
     };
-    let hour: u32 = caps[1].parse().unwrap_or(99);
-    let minute: u32 = caps[2].parse().unwrap_or(99);
+    let hour: i32 = caps[1].parse().unwrap_or(99);
+    let minute: i32 = caps[2].parse().unwrap_or(99);
     let second: f64 = caps[3].parse().unwrap_or(99.0);
     if hour > 23 || minute > 59 || second >= 61.0 {
         return false;
@@ -212,8 +212,7 @@ fn is_date_time(value: &str) -> bool {
         }
         _ => (0, 0),
     };
-    let utc_minutes =
-        (hour as i32 * 60 + minute as i32 - tz_hour * 60 - tz_minute).rem_euclid(24 * 60);
+    let utc_minutes = (hour * 60 + minute - tz_hour * 60 - tz_minute).rem_euclid(24 * 60);
     utc_minutes == 23 * 60 + 59
 }
 
@@ -466,7 +465,7 @@ fn regex_for(pattern: &'static str) -> &'static Regex {
 /// A schema number as JSON.stringify prints it: `0`, not `0.0`.
 fn number_json(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 1e15 {
-        json!(n as i64)
+        json!(crate::casts::f64_i64(n))
     } else {
         json!(n)
     }
@@ -992,12 +991,39 @@ pub static UPDATE_RANKING_BODY: LazyLock<ObjectSchema> = LazyLock::new(|| {
         .closed()
 });
 
-/// places `Place/schemas.ts:367-378` / `World/schemas.ts:295-306`.
+/// An operator's `highlighted_image`: an `https://` URL or a root-relative
+/// path (`/images/...`, served by the places site), in printable ASCII
+/// (percent-encode anything else). The character after the prefix is
+/// neither `/` nor `\`, so it is never protocol-relative (`//host`, or `/\host`,
+/// which browsers read the same way).
+pub const HIGHLIGHTED_IMAGE_PATTERN: &str = r"^(https://|/)[!-.0-\[\]-~][!-~]*$";
+pub const HIGHLIGHTED_IMAGE_MAX_LENGTH: usize = 2048;
+
+/// `highlighted_image`: a URL, or `null` to clear it.
+fn highlighted_image() -> Prop {
+    string_rules(StringRules {
+        max_length: Some(HIGHLIGHTED_IMAGE_MAX_LENGTH),
+        pattern: Some(HIGHLIGHTED_IMAGE_PATTERN),
+        ..Default::default()
+    })
+    .nullable()
+}
+
+/// places `Place/schemas.ts:367-378` / `World/schemas.ts:295-306`, plus the
+/// optional `highlighted_image` this node accepts beside the flag.
 pub static UPDATE_HIGHLIGHT_BODY: LazyLock<ObjectSchema> = LazyLock::new(|| {
-    ObjectSchema::new(vec![("highlighted", boolean())])
-        .required(&["highlighted"])
-        .closed()
+    ObjectSchema::new(vec![
+        ("highlighted", boolean()),
+        ("highlighted_image", highlighted_image()),
+    ])
+    .required(&["highlighted"])
+    .closed()
 });
+
+/// The `highlighted_image` of a console highlight body, whose other keys
+/// (`place_id`, `world_id`) the console reads itself.
+pub static HIGHLIGHTED_IMAGE_FIELD: LazyLock<ObjectSchema> =
+    LazyLock::new(|| ObjectSchema::new(vec![("highlighted_image", highlighted_image())]));
 
 /// places `Place/schemas.ts:380-392`.
 pub static UPDATE_DISABLED_BODY: LazyLock<ObjectSchema> = LazyLock::new(|| {

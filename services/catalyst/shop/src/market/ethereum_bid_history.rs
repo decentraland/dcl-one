@@ -3,8 +3,8 @@
 //! accounting) before it also read `BidCreated` and `BidCancelled`, so a
 //! cursor past the bid contract's deployment lacks the earlier creations and
 //! cancellations. This repair fills them in bounded windows after each
-//! publication, with the walk's spare request budget, and refolds every
-//! Ethereum bid in the transaction of its last window. The Ethereum bid book
+//! publication, with the walk's spare request budget, and refolds Ethereum
+//! bids in separately committed key pages. The Ethereum bid book
 //! is read only while the repair is complete and explains the cursor
 //! ([`complete_on`]); sales accounting never waits on it.
 //!
@@ -20,6 +20,7 @@ use anyhow::Context;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
+use super::casts;
 use super::chain_walk::{self, ChainNet, LogGroup, LogSource, Owner};
 use super::{ethereum_sales, sales_index};
 use crate::chain_index::rpc::BlockHeader;
@@ -42,8 +43,17 @@ pub(super) async fn record(
     let checkpoint = |(block, hash): (i64, Option<&str>)| {
         [block.to_string(), hash.unwrap_or_default().to_owned()]
     };
+    // A discontinuous forward marker starts another archive. Its private
+    // checkpoint cannot certify coverage on that branch.
     sqlx::query(
-        "INSERT INTO shop.worker_progress AS p (worker, scope, position, ceiling, key_position, key_ceiling)
+        "WITH discard AS (
+           DELETE FROM shop.ethereum_bid_refold r WHERE NOT EXISTS (
+             SELECT 1 FROM shop.worker_progress p JOIN shop.chain_cursor c
+               ON c.indexer='sales' AND c.network='ethereum'
+             WHERE p.worker=r.worker AND p.scope=r.scope AND p.key_ceiling=$4
+               AND p.key_position[2]=c.reorg_rewinds::text)
+         )
+         INSERT INTO shop.worker_progress AS p (worker, scope, position, ceiling, key_position, key_ceiling)
          SELECT $1, 1, least($2::bigint - 1, $3), $3, ARRAY[NULL::text, c.reorg_rewinds::text], $5
          FROM shop.chain_cursor c WHERE c.indexer='sales' AND c.network='ethereum'
          ON CONFLICT (worker, scope) DO UPDATE SET (position, ceiling, key_position, key_ceiling) = (
@@ -70,6 +80,9 @@ pub(super) async fn record(
 /// completes needs no refold here: the rewind clears the fold marker, so the
 /// next fold rebuilds every bid before the book publishes again.
 pub(super) async fn rewind(conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM shop.ethereum_bid_refold")
+        .execute(&mut *conn)
+        .await?;
     sqlx::query(
         "WITH retained AS (
             SELECT (c.reorg_rewinds + 1)::text AS next_rewind,
@@ -123,18 +136,18 @@ async fn read_window(
 ) -> anyhow::Result<(BlockHeader, BlockHeader, Vec<sales_index::SaleEvent>, usize)> {
     let chain = source.chain_id().await?;
     anyhow::ensure!(
-        chain.value == ChainNet::Ethereum.chain_id() as u64,
+        chain.value == ChainNet::Ethereum.chain_id_u64(),
         "the bid history repair reads Ethereum mainnet"
     );
     let before = source.header(block).await?;
     anyhow::ensure!(before.value.hash == hash, "bid history checkpoint diverged");
-    let lower = source.header(position as u64).await?;
+    let lower = source.header(casts::to_u64(position)?).await?;
     anyhow::ensure!(
         position_hash.is_none_or(|h| h == lower.value.hash),
         "bid history predecessor changed"
     );
     let upper = source.header(to).await?;
-    let from = position as u64 + 1;
+    let from = casts::to_u64(position)? + 1;
     let group = [LogGroup {
         addresses: vec![ethereum_sales::ERC721_BID.into()],
         topics: json!([[
@@ -156,7 +169,7 @@ async fn read_window(
         .chunk_by(|a, b| chain_walk::log_position(a).0 == chain_walk::log_position(b).0)
         .enumerate()
     {
-        let number = chain_walk::log_position(&logs[0]).0 as u64;
+        let number = casts::to_u64(chain_walk::log_position(&logs[0]).0)?;
         if i == remaining {
             reached_block = number - 1;
             break;
@@ -170,14 +183,14 @@ async fn read_window(
                     .is_some_and(|h| h.eq_ignore_ascii_case(&header.value.hash)),
                 "a bid event is missing its canonical block hash"
             );
-            match sales_index::decode_log(log, header.value.timestamp) {
-                Ok(Some(row)) => rows.push(row),
-                Ok(None) => {}
-                Err(error) => {
-                    let (block, log_index) = chain_walk::log_position(log);
-                    tracing::warn!(block, log_index, error = %error, "skipping an undecodable bid event")
-                }
-            }
+            // As the forward walk: an event it cannot decode fails the
+            // window, rather than leave its bid out of a history the repair
+            // would then call complete.
+            let row = sales_index::decode_log(log, header.value.timestamp).map_err(|error| {
+                let (block, log_index) = chain_walk::log_position(log);
+                anyhow::anyhow!("an undecodable bid event at {block}:{log_index}: {error}")
+            })?;
+            rows.extend(row);
         }
     }
     let reached = source.header(reached_block).await?;
@@ -187,7 +200,7 @@ async fn read_window(
         Some(source.header(to).await?)
     };
     let end = upper_after.as_ref().unwrap_or(&reached);
-    let lower_after = source.header(position as u64).await?;
+    let lower_after = source.header(casts::to_u64(position)?).await?;
     anyhow::ensure!(
         lower.value == lower_after.value && upper.value == end.value,
         "bid history window bounds changed"
@@ -211,9 +224,8 @@ async fn read_window(
 }
 
 /// One repair window after a publication of the Ethereum sales walk: the
-/// requests it sent. The last window refolds every Ethereum bid in its
-/// transaction, so the book never holds a fold that missed a repaired
-/// creation once the repair reads complete.
+/// requests it sent. The last window stages the completing refold. Its marker
+/// stays below the ceiling until the last key page commits.
 pub(super) async fn step(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -223,7 +235,16 @@ pub(super) async fn step(
 ) -> anyhow::Result<usize> {
     let progress = || {
         sqlx::query_as::<_, (i64, i64, Option<String>, i32)>(
-            "SELECT position, ceiling, key_position[1], c.reorg_rewinds FROM shop.worker_progress p JOIN shop.chain_cursor c
+            // A preceding binary can finish its atomic refold during takeover.
+            // Retire that completed checkpoint on the first new-owner pass.
+            // No owner check: it deletes only a checkpoint whose marker
+            // reached its ceiling, which is the same delete for any process,
+            // a superseded one included.
+            "WITH retired AS (
+               DELETE FROM shop.ethereum_bid_refold r USING shop.worker_progress m
+               WHERE m.worker=r.worker AND m.scope=r.scope AND m.position=m.ceiling
+             )
+             SELECT position, ceiling, key_position[1], c.reorg_rewinds FROM shop.worker_progress p JOIN shop.chain_cursor c
              ON p.key_ceiling = ARRAY[c.last_block::text, coalesce(c.last_block_hash, '')]
              AND p.key_position[2]=c.reorg_rewinds::text
              WHERE worker = $1 AND scope = 1 AND c.indexer='sales' AND c.network='ethereum' AND c.chain_id=1",
@@ -253,6 +274,20 @@ pub(super) async fn step(
     if position >= ceiling {
         return Ok(0);
     }
+    let staged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM shop.ethereum_bid_refold r JOIN shop.chain_cursor c
+           ON c.indexer='sales' AND c.network='ethereum' AND c.rebuilds=r.rebuilds
+           WHERE r.archive_position=$1 AND r.archive_ceiling=$2 AND r.rewinds=$3)",
+    )
+    .bind(position)
+    .bind(ceiling)
+    .bind(rewinds)
+    .fetch_one(pool)
+    .await?;
+    if staged {
+        super::ethereum_bid_refold::run(pool, owner).await?;
+        return Ok(0);
+    }
     // No transaction stays open while the archive answers. The bracket's
     // requests come first; the rest bounds the per-event header checks.
     let (block, hash): (i64, String) = sqlx::query_as(
@@ -265,12 +300,12 @@ pub(super) async fn step(
     .bind(rewinds)
     .fetch_one(pool)
     .await?;
-    let to = (ceiling as u64).min((position as u64).saturating_add(window_blocks));
+    let to = casts::to_u64(ceiling)?.min(casts::to_u64(position)?.saturating_add(window_blocks));
     let (lower, end, rows, requests) = tokio::time::timeout(
         Duration::from_secs(30),
         read_window(
             source,
-            (block as u64, &hash),
+            (casts::to_u64(block)?, &hash),
             (position, position_hash.as_deref()),
             to,
             remaining,
@@ -305,7 +340,7 @@ pub(super) async fn step(
     )
     .bind(position)
     .bind(&lower.hash)
-    .bind(end.number as i64)
+    .bind(casts::to_i64(end.number)?)
     .bind(&end.hash)
     .fetch_one(&mut *tx)
     .await?;
@@ -313,30 +348,54 @@ pub(super) async fn step(
         !conflicts,
         "the bid history repair disagrees with a retained checkpoint"
     );
-    let advanced = sqlx::query(
-        "UPDATE shop.worker_progress SET position=$4, key_position[1]=$5
-        WHERE worker=$1 AND scope=1 AND position=$2 AND ceiling=$3 AND key_position[2]=$6::integer::text",
+    // Two archive reads may finish against the same published header.
+    // Once fenced, only the reader that still owns this window may stage it.
+    let owed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM shop.worker_progress p
+         WHERE worker=$1 AND scope=1 AND position=$2 AND ceiling=$3
+           AND p.key_position[2]=$4::integer::text
+           AND NOT EXISTS (SELECT 1 FROM shop.ethereum_bid_refold r
+             JOIN shop.chain_cursor c ON c.indexer='sales' AND c.network='ethereum'
+             WHERE r.archive_position=p.position AND r.archive_ceiling=p.ceiling
+               AND r.rewinds=c.reorg_rewinds AND r.rebuilds=c.rebuilds))",
     )
     .bind(WORKER)
     .bind(position)
     .bind(ceiling)
-    .bind(end.number as i64)
-    .bind(&end.hash)
     .bind(rewinds)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    anyhow::ensure!(
-        advanced.rows_affected() == 1,
-        "bid history repair range changed"
-    );
+    if !owed {
+        return Ok(requests);
+    }
     sales_index::insert_events(&mut tx, ChainNet::Ethereum, &rows).await?;
-    if end.number as i64 == ceiling {
-        // The forward folds never saw the repaired creations (they sit below
-        // their `since`): every Ethereum bid is folded again from its whole
-        // history before the marker reads complete.
-        sales_index::fold_in(&mut tx, None, owner).await?;
+    let staged = end.number == casts::to_u64(ceiling)?
+        && super::ethereum_bid_refold::stage(&mut tx, position, ceiling, &end.hash).await?;
+    if !staged {
+        let advanced = sqlx::query(
+            "UPDATE shop.worker_progress SET position=$4, key_position[1]=$5
+            WHERE worker=$1 AND scope=1 AND position=$2 AND ceiling=$3 AND key_position[2]=$6::integer::text",
+        )
+        .bind(WORKER)
+        .bind(position)
+        .bind(ceiling)
+        .bind(casts::to_i64(end.number)?)
+        .bind(&end.hash)
+        .bind(rewinds)
+        .execute(&mut *tx)
+        .await?;
+        anyhow::ensure!(
+            advanced.rows_affected() == 1,
+            "bid history repair range changed"
+        );
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
+    if staged && let Err(error) = super::ethereum_bid_refold::run(pool, owner).await {
+        if error.is::<super::chain_walk::Fenced>() {
+            return Err(error);
+        }
+        tracing::warn!(%error, "committed bid archive window, key refold will retry");
+    }
     Ok(requests)
 }

@@ -25,7 +25,7 @@ use catalyst_storage::Storage;
 use super::http::ApiError;
 use super::settings_policy::{
     DESCRIPTION_MAX_LENGTH, DESCRIPTION_MIN_LENGTH, MAX_CATEGORIES, TITLE_MAX_LENGTH,
-    TITLE_MIN_LENGTH, VALID_RATINGS, js_truthy, storable_skybox_time, storable_thumbnail_hash,
+    TITLE_MIN_LENGTH, VALID_RATINGS, js_truthy, storable_skybox_time, storable_thumbnail_hash_on,
     text_len,
 };
 
@@ -60,7 +60,9 @@ pub use queries::{
     list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
 };
 pub(crate) use settings::scene_settings_from_entity;
-pub use settings::{get_world_settings, update_world_settings, world_manifest};
+pub use settings::{
+    get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
+};
 
 #[cfg(test)]
 use queries::collect_content_hashes;
@@ -331,6 +333,25 @@ pub struct SceneDeployment<'a> {
     pub forward_to: Option<&'a str>,
     /// The storage allowance the publish is charged to, re-checked before commit.
     pub quota: Option<&'a super::quota::QuotaCharge>,
+    /// The NAME authorization the publish was validated under, re-checked
+    /// in the write's transaction after the world's locks ([`PublishCheck`]).
+    pub name_check: Option<&'a dyn PublishCheck>,
+}
+
+/// What a publish re-checks inside the transaction that writes it, after
+/// that transaction took the world's locks: the authorization it was
+/// validated under, still standing. An `Err` rolls the write back and is
+/// the publish's answer.
+#[async_trait::async_trait]
+pub trait PublishCheck: Send + Sync {
+    async fn confirm_on(&self, conn: &mut sqlx::PgConnection) -> Result<(), ApiError>;
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Tests: pauses a publish's write transaction right after its
+    /// [`PublishCheck`], with everything it holds still held.
+    pub(crate) static AFTER_NAME_CHECK: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
 }
 
 pub(crate) struct DerivedSceneSettings {

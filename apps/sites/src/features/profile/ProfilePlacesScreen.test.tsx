@@ -100,7 +100,7 @@ describe("ProfilePlacesScreen", () => {
         expect(await screen.findByText("2 places")).toBeTruthy();
         const card = screen.getByRole("link", { name: "ABC Clubhouse" });
         expect(card.getAttribute("href")).toBe("/places/p1");
-        expect(screen.getByRole("link", { name: "Medieval Plaza" }).getAttribute("href")).toBe("/places/abcdcl.dcl.eth");
+        expect(screen.getByRole("link", { name: "Medieval Plaza" }).getAttribute("href")).toBe("/places/world/abcdcl.dcl.eth");
         expect(screen.getAllByRole("link", { name: "Alice" })[0]?.getAttribute("href")).toBe(`/profile/${A}`);
         expect(screen.getByText("-31,-27")).toBeTruthy();
         expect(screen.getByText("abcdcl.dcl.eth")).toBeTruthy();
@@ -376,7 +376,8 @@ describe("ProfilePlacesScreen", () => {
           expect(chip("Favourites").getAttribute("aria-selected")).toBe("true");
           expect(chip("My Places").getAttribute("aria-selected")).toBe("false");
           expect(screen.getByRole("tabpanel", { name: /Favourites/ }).getAttribute("aria-labelledby")).toBe(chip("Favourites").id);
-          expect(await screen.findByText("Nothing saved yet", { selector: "p" })).toBeTruthy();
+          expect((await screen.findByText("Nothing saved yet", { selector: "p" })).getAttribute("aria-hidden")).toBe("true");
+          expect(screen.getAllByRole("status").filter((node) => node.textContent === "Nothing saved yet")).toHaveLength(1);
           expect(net.fetchFavoritePlaces).toHaveBeenCalledWith(identity, expect.anything(), expect.anything());
           expect(screen.getByRole("link", { name: "Explore places" }).getAttribute("href")).toBe("/places");
         });

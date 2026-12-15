@@ -4,6 +4,8 @@ import { readTarget, spec, until } from '../driver/index.ts'
 const scenario = spec(import.meta.url)
 const panel = { role: 'dialog', name: 'Debug panel' } as const
 const button = (name: string) => ({ role: 'button', name } as const)
+const openDebugPanel = { role: 'menuitem', name: 'Open Debug Panel' } as const
+const imposterDebug = { role: 'switch', name: 'Debug imposters' } as const
 
 scenario('every registered debug reading resolves or explains what it is waiting for', async ({ explorer }) => {
   const sections = await explorer.json<{ title: string; query: string; fields: [string, string][] }[]>('/debug_panel')
@@ -49,7 +51,7 @@ scenario('the debug panel shows live plugin data and can play an avatar emote', 
   }
   if (nativeHud) {
     await explorer.hud.click(sidebarSettings)
-    await explorer.hud.wait(button('Debug panel'))
+    await explorer.hud.wait(openDebugPanel)
     const cef = await until(() => explorer.json<{
       paintSize: [number, number] | null
       bitmapMiBPerSecond: number | null
@@ -66,7 +68,7 @@ scenario('the debug panel shows live plugin data and can play an avatar emote', 
     await explorer.hud.click(launcher)
   } else {
     if (!nativeHud) await explorer.hud.click(sidebarSettings)
-    await explorer.hud.click(button('Debug panel'))
+    await explorer.hud.click(openDebugPanel)
   }
   try {
     await explorer.hud.wait(panel)
@@ -82,6 +84,25 @@ scenario('the debug panel shows live plugin data and can play an avatar emote', 
     await until(() => explorer.hud.get(panel), (read) => read.text.includes(new URL(world.realm).origin), {
       timeoutMs: 10_000, what: 'the panel to display the current realm'
     })
+    await expand('LOD')
+    const lodState = () => explorer.json<{ debug_imposters: boolean }>('/lod_state')
+    const { debug_imposters: initialImposterDebug } = await lodState()
+    assert.equal(
+      await explorer.run(`/debug_imposters ${initialImposterDebug}`),
+      `debug imposters: ${initialImposterDebug}`,
+    )
+    const waitImposterDebug = (enabled: boolean) => until(lodState, (state) => state.debug_imposters === enabled,
+      { timeoutMs: 10_000, what: `imposter coloring to be ${enabled ? 'on' : 'off'}` })
+    try {
+      await explorer.hud.click(imposterDebug)
+      await waitImposterDebug(!initialImposterDebug)
+      await explorer.hud.click(imposterDebug)
+      await waitImposterDebug(initialImposterDebug)
+    } finally {
+      if ((await lodState()).debug_imposters !== initialImposterDebug) {
+        await explorer.run(`/debug_imposters ${initialImposterDebug}`)
+      }
+    }
     await explorer.run('/session_graphics fps 47')
     await expand('Performance')
     await waitTarget(47)
@@ -124,10 +145,10 @@ scenario('the debug panel shows live plugin data and can play an avatar emote', 
     const open = await explorer.hud.get(panel)
     await explorer.clickAt(open.x / 2, open.y + 10)
     await explorer.hud.click(sidebarSettings)
-    await explorer.hud.wait(button('Debug panel'))
+    await explorer.hud.wait(openDebugPanel)
     // Escape closes the popup first, and the debug panel stays
     await explorer.escape()
-    await explorer.hud.waitHidden(button('Debug panel'))
+    await explorer.hud.waitHidden(openDebugPanel)
     assert.equal(await explorer.hud.isVisible(panel), true)
     await expand('Avatar')
     // a scene's movement animation outranks a triggered emote while it is not idle (the scene

@@ -7,12 +7,13 @@
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
+use chrono::Timelike;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::alerts::{self, Delivery, PassOutcome};
 use super::store::{Credits, now};
-use super::tests::{FakeMarket, MockBroker, OwnDatabase, scratch_wallet, seed_wallet};
+use super::tests::{FakeMarket, MockPayments, OwnDatabase, scratch_wallet, seed_wallet};
 use super::usage_tests::{
     auth_status, authorization, one_used_credit_index, salt, used_credit_index,
 };
@@ -193,7 +194,7 @@ async fn submit(pool: &PgPool, id: &str, tx_hash: &str) {
 }
 
 /// The sweep alerts a submitted credit that expired with no use indexed,
-/// only where the CreditUsed index bounds it: not one never submitted, not
+/// once the CreditUsed index has read past it: not one never submitted, not
 /// one with a use indexed, not one whose transaction went through by another
 /// credit of the same wallet (another wallet's credit in it does not count),
 /// and once.
@@ -206,12 +207,14 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let earlier = now() - chrono::Duration::minutes(10);
     let later = now() + chrono::Duration::minutes(10);
-    // Without the index the sweep runs on the clock: nothing is alerted.
+    // Without the index nothing has read the chain past any expiry: the
+    // sweep releases no pledge and alerts nothing.
     let unindexed = salt();
     authorization(&pool, &unindexed, &wallet, 500, "authorized", earlier).await;
     submit(&pool, &unindexed, &salt()).await;
-    let clock_only = Credits::new(pool.clone());
-    assert_eq!(clock_only.expire_stale_authorizations().await.unwrap(), 1);
+    let no_index = Credits::new(pool.clone());
+    assert_eq!(no_index.expire_stale_authorizations().await.unwrap(), 0);
+    assert_eq!(auth_status(&pool, &unindexed).await, "authorized");
     assert!(
         alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED)
             .await
@@ -255,12 +258,12 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     .await
     .unwrap();
 
-    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 5);
+    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 6);
     assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 0);
     let submitted = alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED).await;
     let mut keys: Vec<&str> = submitted.iter().map(|(key, _, _)| key.as_str()).collect();
     keys.sort_unstable();
-    let mut expected = [alone.as_str(), other_wallets.as_str()];
+    let mut expected = [alone.as_str(), other_wallets.as_str(), unindexed.as_str()];
     expected.sort_unstable();
     assert_eq!(keys, expected, "{submitted:?}");
     let (_, payload, _) = submitted.iter().find(|(key, _, _)| key == &alone).unwrap();
@@ -322,6 +325,40 @@ async fn attempt(
     id
 }
 
+/// An authorization of `wallet` for the publication fee of the collection
+/// `contract`, whose line names no item, token or name.
+async fn publication_attempt(
+    pool: &PgPool,
+    wallet: &str,
+    contract: &str,
+    status: &str,
+    age: chrono::Duration,
+) -> String {
+    let id = salt();
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at, created_at) \
+         VALUES ($1, $2, 500, 1, $3, $4, $5)",
+    )
+    .bind(&id)
+    .bind(wallet)
+    .bind(status)
+    .bind(now() - chrono::Duration::minutes(1))
+    .bind(now() - age)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract) \
+         VALUES ($1, 0, 500, 500, 'publication_fee', 'collection', 137, $2)",
+    )
+    .bind(&id)
+    .bind(contract)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
 /// The tick alerts a wallet whose purchases of one item expired three times
 /// within half an hour of the newest: an older attempt, another item and
 /// another wallet do not count, and attempts swept long after they were made
@@ -337,10 +374,11 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         Outbound::for_tests(),
         Settings::for_tests(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockBroker::configured()),
+        Arc::new(MockPayments::default()),
         None,
     );
-    let worker = state.outbox_worker();
+    super::usage_tests::index_folded_past_now(&pool).await;
+    let credits = state.credits.clone().with_usage_index(137);
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let contract = format!("0x{}", "a".repeat(40));
     let minutes = chrono::Duration::minutes;
@@ -353,12 +391,17 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &other, &contract, 7, "authorized", minutes(5)).await;
     // A long TTL and a late sweep: all three attempts are older than half an
     // hour when swept, yet created within 25 minutes of one another.
+    let publisher = scratch_wallet().address;
+    let collection = format!("0x{}", "c".repeat(40));
+    publication_attempt(&pool, &publisher, &collection, "expired", minutes(20)).await;
+    publication_attempt(&pool, &publisher, &collection, "released", minutes(10)).await;
+    publication_attempt(&pool, &publisher, &collection, "authorized", minutes(5)).await;
     let slow = scratch_wallet().address;
     attempt(&pool, &slow, &contract, 9, "expired", minutes(60)).await;
     attempt(&pool, &slow, &contract, 9, "released", minutes(45)).await;
     let slow_newest = attempt(&pool, &slow, &contract, 9, "authorized", minutes(35)).await;
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     let of = async |address: &str| -> Vec<(String, Value, String)> {
         alerts_of(&pool, alerts::REPEATED_EXPIRY)
             .await
@@ -384,11 +427,19 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         "keyed by the newest attempt"
     );
     assert!(of(&other).await.is_empty());
+    let published = of(&publisher).await;
+    assert_eq!(
+        published.len(),
+        1,
+        "a publication fee's line names a collection and nothing else: {published:?}"
+    );
+    assert_eq!(published[0].1["item"], collection);
+    assert_eq!(published[0].1["attempts"], 3);
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     assert_eq!(of(&wallet).await.len(), 1);
     attempt(&pool, &wallet, &contract, 7, "authorized", minutes(1)).await;
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     let repeated = of(&wallet).await;
     assert_eq!(repeated.len(), 2, "{repeated:?}");
     assert_eq!(repeated[1].1["attempts"], 4);
@@ -666,7 +717,7 @@ async fn a_refused_connection_is_retried_without_naming_the_webhook() {
 }
 
 /// Slack's 429 holds the alert for its `Retry-After`, and the rest of the
-/// pass with it, unposted.
+/// pass with it. A held alert still gets its first post after the age limit.
 #[tokio::test]
 async fn slack_rate_limiting_holds_the_rest_of_the_pass() {
     let Some(db) = OwnDatabase::create("alerts_rate_limited").await else {
@@ -690,7 +741,7 @@ async fn slack_rate_limiting_holds_the_rest_of_the_pass() {
     .await
     .unwrap();
     drop(conn);
-    let t0 = now() + chrono::Duration::seconds(1);
+    let t0 = now().with_nanosecond(0).unwrap() + chrono::Duration::hours(1);
     let out = delivery.run_pass(&credits, t0).await.unwrap();
     assert_eq!(
         out,
@@ -704,19 +755,166 @@ async fn slack_rate_limiting_holds_the_rest_of_the_pass() {
         1,
         "the second is held, not posted"
     );
-    let rows: Vec<(String, chrono::NaiveDateTime)> =
-        sqlx::query_as("SELECT last_error, next_attempt_at FROM credits.alerts ORDER BY id")
-            .fetch_all(&db.pool)
-            .await
-            .unwrap();
-    assert_eq!(rows[0].0, "Slack answered 429 Too Many Requests");
-    assert_eq!(rows[1].0, "held while Slack rate limits");
-    for (_, next) in &rows {
-        let wait = *next - t0;
-        assert!(
-            wait > chrono::Duration::seconds(118) && wait <= chrono::Duration::seconds(121),
-            "{wait}"
+    let rows: Vec<(String, i32, chrono::NaiveDateTime)> = sqlx::query_as(
+        "SELECT last_error, attempts, next_attempt_at FROM credits.alerts ORDER BY id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let next = t0 + chrono::Duration::seconds(120);
+    assert_eq!(
+        rows,
+        vec![
+            ("Slack answered 429 Too Many Requests".into(), 1, next),
+            (
+                format!(
+                    "held while Slack rate limits since {}",
+                    t0.and_utc().to_rfc3339()
+                ),
+                0,
+                next,
+            ),
+        ]
+    );
+
+    *hook.status.lock().unwrap() = StatusCode::BAD_GATEWAY;
+    let late = t0 + alerts::MAX_AGE;
+    let out = delivery.run_pass(&credits, late).await.unwrap();
+    assert_eq!(
+        out,
+        PassOutcome {
+            retried: 1,
+            failed: 1,
+            ..PassOutcome::default()
+        }
+    );
+    {
+        let bodies = hook.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[1]["text"].as_str().unwrap().contains("0xdef"));
+    }
+    let out = delivery
+        .run_pass(&credits, late + chrono::Duration::seconds(30))
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        PassOutcome {
+            failed: 1,
+            ..PassOutcome::default()
+        }
+    );
+    assert_eq!(hook.bodies.lock().unwrap().len(), 2);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn sustained_slack_rate_limiting_expires_only_the_purchase_held_for_two_days() {
+    let Some(db) = OwnDatabase::create("alerts_hold_age").await else {
+        return;
+    };
+    let credits = Credits::new(db.pool.clone());
+    let (url, hook) = webhook(StatusCode::TOO_MANY_REQUESTS).await;
+    *hook.headers.lock().unwrap() = vec![("retry-after", "120".into())];
+    let delivery = Delivery::new(Some(url), SHOP, Outbound::for_tests());
+
+    queue_one(&db.pool).await;
+    let t0 = now().with_nanosecond(0).unwrap() + chrono::Duration::hours(1);
+    let cutoff = t0 + chrono::Duration::days(2);
+    // A second single alert comes due first on the cutoff pass and gets the 429.
+    // The two old purchases then share one held message.
+    sqlx::query(
+        "INSERT INTO credits.alerts (kind, dedupe_key, payload, created_at, next_attempt_at, last_error) \
+         VALUES ($1, '0xdef', jsonb_build_object('salt', '0xdef'), $3, $3, NULL), \
+                ($2, 's1', '{}'::jsonb, $4, $5, 'held while Slack rate limits'), \
+                ($2, 's2', '{}'::jsonb, $4, $3, NULL)",
+    )
+    .bind(alerts::SUBMITTED_UNCONSUMED)
+    .bind(alerts::PURCHASE_SETTLED)
+    .bind(cutoff)
+    .bind(t0 - chrono::Duration::days(3))
+    .bind(t0)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    for at in [t0, t0 + chrono::Duration::seconds(120)] {
+        assert_eq!(
+            delivery.run_pass(&credits, at).await.unwrap(),
+            PassOutcome {
+                retried: 2,
+                ..PassOutcome::default()
+            }
         );
+    }
+    // The first posted alert gives up under the normal 24-hour rule. The
+    // second posted alert and s2 retry, and s1 reaches its hold ceiling.
+    assert_eq!(
+        delivery.run_pass(&credits, cutoff).await.unwrap(),
+        PassOutcome {
+            retried: 2,
+            failed: 2,
+            ..PassOutcome::default()
+        }
+    );
+    let purchases =
+        sqlx::query_as::<_, (String, String, i32, String, Option<chrono::NaiveDateTime>)>(
+            "SELECT dedupe_key, status, attempts, last_error, finished_at \
+         FROM credits.alerts WHERE kind = $1 ORDER BY id",
+        )
+        .bind(alerts::PURCHASE_SETTLED)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        purchases,
+        [
+            (
+                "s1".into(),
+                "failed".into(),
+                0,
+                "Slack hold age limit reached".into(),
+                Some(cutoff),
+            ),
+            (
+                "s2".into(),
+                "pending".into(),
+                0,
+                format!(
+                    "held while Slack rate limits since {}",
+                    cutoff.and_utc().to_rfc3339()
+                ),
+                None,
+            ),
+        ]
+    );
+    {
+        let bodies = hook.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        for (body, salt) in bodies.iter().zip(["0xabc", "0xabc", "0xdef"]) {
+            assert!(body["text"].as_str().unwrap().contains(salt));
+        }
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn slack_retry_after_is_capped_at_thirty_minutes() {
+    let Some(db) = OwnDatabase::create("alerts_retry_after_cap").await else {
+        return;
+    };
+    let credits = Credits::new(db.pool.clone());
+    let (url, hook) = webhook(StatusCode::TOO_MANY_REQUESTS).await;
+    let delivery = Delivery::new(Some(url), SHOP, Outbound::for_tests());
+    queue_one(&db.pool).await;
+
+    let mut due = now().with_nanosecond(0).unwrap() + chrono::Duration::hours(1);
+    for retry_after in [86_400, i64::MAX] {
+        *hook.headers.lock().unwrap() = vec![("retry-after", retry_after.to_string())];
+        let out = delivery.run_pass(&credits, due).await.unwrap();
+        assert_eq!(out.retried, 1);
+        due += chrono::Duration::minutes(30);
+        assert_eq!(alert_row(&db.pool).await.3, due);
     }
     db.drop().await;
 }
@@ -728,7 +926,6 @@ fn the_alerts_webhook_must_be_a_public_https_endpoint() {
     let parse = |url: &str| {
         Settings::parse(RawSettings {
             writes_enabled: true,
-            require_purchase_intent: false,
             mana_price_max_staleness_secs: 3600,
             credits_usd_pegged_feed_max_age_secs: 3_600,
             alerts_slack_webhook: Some(url.into()),

@@ -325,7 +325,8 @@ class PlayImportTests(unittest.TestCase):
         for name in contract.REQUIRED:
             self.write('build/' + name, b'\0asm\x01\0\0\0fixture' if name.endswith('.wasm') else b'fixture')
         self.write('build/build-info.json', json.dumps({'revision': SHA, 'engine': {
-            'revision': SHA, 'inputs': contract.engine_inputs(self.root), 'optimized': True}}))
+            'revision': SHA, 'inputs': contract.engine_inputs(self.root), 'optimized': True}, 'preview': {
+            'revision': SHA, 'inputs': contract.preview_inputs(self.root), 'optimized': True}}))
         contract.pack(self.build, self.root)
         root_patch = patch.object(play, 'ROOT', self.root)
         root_patch.start()
@@ -384,6 +385,7 @@ class PlayImportTests(unittest.TestCase):
     def test_production_refuses_unoptimized_pr_build(self):
         info = contract.read_json(self.build / 'build-info.json')
         info['engine']['optimized'] = False
+        info['preview']['optimized'] = False
         self.write('build/build-info.json', json.dumps(info))
         contract.pack(self.build, self.root, optimized=False)
         play.install(self.build)
@@ -412,6 +414,46 @@ class PlayImportTests(unittest.TestCase):
             self.write('build/build-info.json', json.dumps({**info, 'engine': value}))
             with self.subTest(engine=value), self.assertRaises(ValueError):
                 contract.pack(self.build, self.root)
+
+    def test_avatar_preview_provenance_is_required_and_follows_its_own_inputs(self):
+        info = contract.read_json(self.build / 'build-info.json')
+        for value in (None, {}, {**info['preview'], 'inputs': 'bad'},
+                      {**info['preview'], 'revision': ''}, {**info['preview'], 'optimized': False}):
+            self.write('build/build-info.json', json.dumps({**info, 'preview': value}))
+            with self.subTest(preview=value), self.assertRaises(ValueError):
+                contract.pack(self.build, self.root)
+        # A PR that changes only the preview restores main's optimized engine and compiles its own:
+        # the artifact is unoptimized, which production refuses.
+        self.write('build/build-info.json', json.dumps({**info, 'preview': {**info['preview'], 'optimized': False}}))
+        with self.assertRaisesRegex(ValueError, 'optimization flag'):
+            contract.pack(self.build, self.root)
+        contract.pack(self.build, self.root, optimized=False)
+        play.install(self.build)
+        with self.assertRaisesRegex(ValueError, 'optimized'):
+            play.install(self.build, production=True)
+        self.write('build/build-info.json', json.dumps(info))
+        contract.pack(self.build, self.root)
+        engine, preview, whole = (contract.engine_inputs(self.root), contract.preview_inputs(self.root),
+                                  contract.inputs(self.root))
+        # The preview's crate recompiles the preview but never the engine; its page and packaging
+        # change only the assembled artifact; its build outputs and prose are no inputs.
+        self.write(contract.PREVIEW + 'src/lib.rs', 'fn preview() {}\n')
+        self.assertEqual(contract.engine_inputs(self.root), engine)
+        self.assertNotEqual(contract.preview_inputs(self.root), preview)
+        preview = contract.preview_inputs(self.root)
+        self.assertNotEqual(contract.inputs(self.root), whole)
+        whole = contract.inputs(self.root)
+        for name in ('web/preview.js', 'tools/package.py'):
+            self.write(contract.PREVIEW + name, 'changed')
+            self.assertEqual(contract.preview_inputs(self.root), preview)
+            self.assertNotEqual(contract.inputs(self.root), whole)
+            whole = contract.inputs(self.root)
+        for name in ('README.md', 'target/wasm32-unknown-unknown/release/x.wasm', 'web/pkg/x.wasm'):
+            self.write(contract.PREVIEW + name, 'ignored')
+            self.assertEqual((contract.inputs(self.root), contract.preview_inputs(self.root)), (whole, preview))
+        # An engine change recompiles the preview from the same crates.
+        self.write(contract.SOURCE + 'src/lib.rs', 'fn engine() { changed() }\n')
+        self.assertNotEqual(contract.preview_inputs(self.root), preview)
 
     def test_production_cannot_import_local_builds_or_only_print_a_path(self):
         for option in (['--from-build', str(self.build)], ['--print-directory']):
@@ -488,12 +530,58 @@ class PlayImportTests(unittest.TestCase):
         self.write(crate, 'pub fn layout_sliced() {}\n')
         self.assertNotEqual(key, contract.engine_inputs(self.root))
 
+    def test_the_library_path_crates_are_engine_and_artifact_inputs_in_git_and_in_the_nix_contract(self):
+        # The engine, the web build included, compiles basisu and the satellite map tiles from library/.
+        crates = ['library/vendor/basisu/src/lib.rs', 'library/dcl-satellite-tiles/src/lib.rs']
+        for crate in crates:
+            self.write(crate, 'pub fn tile() {}\n')
+        def git(*args):
+            return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false',
+                                            *args], cwd=self.root, text=True).strip()
+        git('init', '-q')
+        git('config', 'maintenance.auto', 'false')
+        git('config', 'gc.auto', '0')
+        git('add', '.')
+        git('commit', '-qm', 'fixture')
+        engine, artifact = contract.engine_inputs(self.root), contract.inputs(self.root)
+        self.assertEqual(engine, contract.engine_inputs(self.root, git('rev-parse', 'HEAD')))
+        self.assertEqual(artifact, contract.inputs(self.root, git('rev-parse', 'HEAD')))
+        filtered = self.root / 'nix-contract'
+        for name in git('ls-files').splitlines():
+            target = filtered / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / name, target)
+        self.assertEqual(engine, contract.engine_inputs(filtered))
+        self.assertEqual(artifact, contract.inputs(filtered))
+        for crate in crates:
+            with self.subTest(crate=crate):
+                self.assertIn(crate, contract.input_files(self.root, engine_only=True))
+                for tree in (self.root, filtered):
+                    (tree / crate).write_text('pub fn tile_changed() {}\n')
+                git('commit', '-qam', f'change {crate}')
+                head = git('rev-parse', 'HEAD')
+                for changed in (contract.engine_inputs(self.root, head), contract.engine_inputs(filtered)):
+                    self.assertNotEqual(engine, changed)
+                for changed in (contract.inputs(self.root, head), contract.inputs(filtered)):
+                    self.assertNotEqual(artifact, changed)
+                for tree in (self.root, filtered):
+                    (tree / crate).write_text('pub fn tile() {}\n')
+                git('commit', '-qam', f'restore {crate}')
+                self.assertEqual(engine, contract.engine_inputs(filtered))
+
     def test_an_in_tree_crate_edit_invalidates_the_artifact(self):
         # bevy_dui and rpc-rust are compiled from tracked bytes. No .git here: the walk Nix's
         # filtered contract takes.
         name = 'rendering/bevy-explorer/vendor/bevy_dui/src/lib.rs'
         key = contract.engine_inputs(self.root)
         self.write(name, name + ' changed\n')
+        self.assertNotEqual(key, contract.engine_inputs(self.root))
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            play.install(self.build)
+
+    def test_commerce_contract_changes_invalidate_the_engine(self):
+        key = contract.engine_inputs(self.root)
+        self.write(contract.COMMERCE_WIRE, '{"events":{}}')
         self.assertNotEqual(key, contract.engine_inputs(self.root))
         with self.assertRaisesRegex(ValueError, 'inputs differ'):
             play.install(self.build)
@@ -515,7 +603,7 @@ class PlayImportTests(unittest.TestCase):
                 contract.pack(self.build, self.root)
                 play.install(self.build)
 
-    def test_root_ui_exports_and_components_are_not_hud_inputs(self):
+    def test_library_ui_files_the_hud_does_not_import_are_not_hud_inputs(self):
         def git(*args):
             return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false',
                                             *args], cwd=self.root, text=True).strip()
@@ -596,15 +684,32 @@ class PlayImportTests(unittest.TestCase):
         spec.loader.exec_module(smoke)
         entity = 'baf' + 'a' * 56
         self.write(f'build/bridge-scene/static/{entity}', '{"content": []}')
+        # The movement scene as scripts/scene-export.mjs exports it: content beside the realm.
+        movement = 'baf' + 'b' * 56
+        self.write(f'build/movement-scene/static/{movement}', '{"content": []}')
+        self.write('build/movement-scene/static/MovementScene/about', json.dumps({'configurations': {
+            'scenesUrn': [f'urn:decentraland:entity:{movement}?=&baseUrl=../']}}))
+        # A packaged avatar preview (rendering/avatar-preview/tools/package.py).
+        script, module = 'preview.0123456789abcdef.js', 'pkg.fedcba9876543210/dcl_avatar_preview_bg.wasm'
+        self.write('build/avatar-preview/index.html', f"<script>import('../assets/avatar-preview/{script}')</script>")
+        self.write('build/avatar-preview/assets/' + script, 'export {}')
+        self.write('build/avatar-preview/assets/' + module, b'\0asm\x01\0\0\0preview')
         meta = contract.pack(self.build, self.root)
-        self.assertEqual(meta['format'], 3)
+        self.assertEqual(meta['format'], 4)
         self.assertNotIn('upstream_revision', meta)
         self.write('apps/sites/content/docs/_media.json',
                    json.dumps({'/docs/media/fixture.png': {'bytes': 7}}))
         responses = {f'http://sites:5212/play/{name}': (self.build / name).read_bytes()
                      for name in (*meta['files'], contract.MANIFEST)}
+        error_page = b'<!doctype html><title>Page not found</title>'
+        missing = 'http://api:5210/image-smoke-missing-page'
+        document = {'status': 404, 'headers': {'content-type': 'text/html; charset=utf-8'},
+                    'sha256': contract.digest(error_page)}
         responses.update({
-            'http://api:5210/about': b'{}',
+            'http://sites:5212/errors/404.html': error_page,
+            'http://sites:5212/avatar-preview/': (self.build / 'avatar-preview/index.html').read_bytes(),
+            f'http://sites:5212/assets/avatar-preview/{module}': (self.build / 'avatar-preview/assets' / module).read_bytes(),
+            'http://api:5210/health': b'{}',
             'http://api:5210/places/api/places?limit=1': b'[]',
             'http://sites:5212/': b'fixture',
             'http://sites:5212/docs/index.md': b'fixture',
@@ -618,6 +723,7 @@ class PlayImportTests(unittest.TestCase):
             'http://sites:5212/ui-gallery/hud.html': b'fixture',
         })
         requested = []
+        headers = {}
         bootstraps = 0
         def docker(*args, check=True):
             nonlocal bootstraps
@@ -627,6 +733,9 @@ class PlayImportTests(unittest.TestCase):
                                                  'Env': ['CAST_BOT_BIN=/nix/store/fixture-cast-bot/bin/cast-bot']}}])
             elif args[0] == 'run' and '--entrypoint' in args:
                 requested.append(args[args.index('--entrypoint') + 1])
+            elif args[0] == 'exec' and args[2] == 'node' and args[-1] == missing:
+                requested.append(missing)
+                stdout = json.dumps(document)
             elif args[0] == 'exec' and args[2] == 'node':
                 url, mode = args[-2:]
                 requested.append(url)
@@ -634,6 +743,9 @@ class PlayImportTests(unittest.TestCase):
                 if data is None:
                     return subprocess.CompletedProcess(args, 1, '', '')
                 stdout = json.dumps({'bytes': len(data), 'sha256': contract.digest(data),
+                                     'etag': f'W/"{contract.digest(data)[:32]}"', 'lastModified': None,
+                                     'cacheControl': headers.get(
+                                         url, 'public, max-age=31536000, immutable' if '/assets/' in url else 'public, max-age=0'),
                                      'body': json.loads(data) if mode == 'json'
                                      else data.decode() if mode == 'text' else None})
             elif args[-2:] == ('schema', 'apply'):
@@ -651,6 +763,14 @@ class PlayImportTests(unittest.TestCase):
                     patch('sys.stdout', output):
                 smoke.main()
             return output
+        for override, message in [
+            ({'status': 200}, 'retain HTTP 404'),
+            ({'headers': {'content-type': 'text/plain'}}, 'HTML error document'),
+            ({'headers': {'content-type': 'text/html', 'x-accel-redirect': '/elsewhere'}}, 'ordinary HTTP response'),
+            ({'sha256': contract.digest(b'different')}, 'identical error documents'),
+        ]:
+            with self.subTest(override=override), patch.dict(document, override), self.assertRaisesRegex(AssertionError, message):
+                run()
         # The gallery must answer, keep its noindex page and serve its assets and HUD canvas.
         gallery = {url: responses[url] for url in responses if '/ui-gallery/' in url}
         for url, broken, message in (
@@ -663,15 +783,77 @@ class PlayImportTests(unittest.TestCase):
                 responses[url] = broken
                 run()
         responses.update(gallery)
+        # The avatar preview: the same build's page, revalidated, and its immutable module.
+        preview = {url: responses[url] for url in responses if 'avatar-preview/' in url}
+        page, wasm = 'http://sites:5212/avatar-preview/', f'http://sites:5212/assets/avatar-preview/{module}'
+        for url, body, header, message in (
+                (page, b'another page', None, 'different avatar preview page'),
+                (page, None, 'public, max-age=31536000, immutable', 'page must revalidate'),
+                (wasm, b'\0asm\x01\0\0\0another', None, 'different avatar preview bytes'),
+                (wasm, None, 'public, max-age=0', 'modules must be immutable')):
+            with self.subTest(url=url, message=message), self.assertRaisesRegex(AssertionError, message):
+                responses.update(preview)
+                headers.clear()
+                if body is not None:
+                    responses[url] = body
+                if header is not None:
+                    headers[url] = header
+                run()
+        responses.update(preview)
+        headers.clear()
         requested.clear()
         output = run()
-        for url in gallery:
+        for url in [*gallery, missing, 'http://sites:5212/errors/404.html']:
             self.assertIn(url, requested)
         self.assertIn('/nix/store/fixture-cast-bot/bin/cast-bot', requested)
         self.assertIn('http://sites:5212/play/bridge/about', requested)
         self.assertIn(f'http://sites:5212/play/bridge-scene/static/{entity}', requested)
+        self.assertIn('http://sites:5212/play/movement-scene/static/MovementScene/about', requested)
+        self.assertIn(f'http://sites:5212/play/movement-scene/static/{movement}', requested)
+        # A realm other than the one built, or a scene other than the one built behind it, fails the smoke.
+        about = 'http://sites:5212/play/movement-scene/static/MovementScene/about'
+        scene = f'http://sites:5212/play/movement-scene/static/{movement}'
+        built = {url: responses[url] for url in (about, scene)}
+        for url, broken, message in (
+                (about, json.dumps({'configurations': {'scenesUrn': [
+                    f'urn:decentraland:entity:{movement}?=&baseUrl=../']}, 'other': 1}).encode(), 'bundled movement scene'),
+                (scene, b'{"content": [{"file": "bin/game.js"}]}', 'not the compiled bundle')):
+            with self.subTest(url=url), self.assertRaisesRegex(AssertionError, message):
+                responses.update(built)
+                responses[url] = broken
+                run()
+        responses.update(built)
         self.assertIn(f'Sites serves verified Bevy producer {SHA}', output.getvalue())
         self.assertIn('Image smoke passed:', output.getvalue())
+
+    def test_movement_scene_edits_rebuild_the_artifact_but_not_the_engine(self):
+        # The engine loads the scene's export (scripts/scene-export.mjs); it compiles none of it.
+        engine = contract.engine_inputs(self.root)
+        for name in ('movement-scene/src/index.ts', 'scripts/scene-export.mjs'):
+            with self.subTest(name=name):
+                self.write(contract.SOURCE + name, 'export const step = 2;\n')
+                with self.assertRaisesRegex(ValueError, 'inputs differ'):
+                    play.install(self.build)
+                self.assertEqual(engine, contract.engine_inputs(self.root))
+
+    def test_an_lfs_input_is_its_object_whether_pulled_or_a_pointer(self):
+        # The web build pulls the movement scene's Git LFS files before it packs; Sites checks out
+        # their pointers, and a commit's blobs are the pointers.
+        clip = contract.SOURCE + 'movement-scene/assets/clip.glb'
+        data = b'glTF pulled bytes'
+        self.write(clip, data)
+        produced = contract.inputs(self.root)
+        self.write(clip, f'version https://git-lfs.github.com/spec/v1\noid sha256:{contract.digest(data)}\n'
+                         f'size {len(data)}\n')
+        self.assertEqual(contract.inputs(self.root), produced)
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
+        subprocess.run([*git, 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run([*git, 'add', '-A'], cwd=self.root, check=True)
+        subprocess.run([*git, 'commit', '-q', '-m', 'pointers'], cwd=self.root, check=True)
+        self.assertEqual(contract.inputs(self.root, 'HEAD'), produced)
+        # another object is another input
+        self.write(clip, b'glTF other bytes')
+        self.assertNotEqual(contract.inputs(self.root), produced)
 
     def test_tooling_only_async_edits_do_not_invalidate_shipped_web_inputs(self):
         artifact = contract.inputs(self.root)
@@ -826,7 +1008,7 @@ class PlayImportTests(unittest.TestCase):
         self.assertEqual([call.kwargs['producer'] for call in download.call_args_list], [SHA, 'd' * 40])
         self.assertEqual(inputs.call_count, 4)  # The tree, the base (read once in fetch) and two producer revisions.
         self.assertEqual([call.args[0][:2] for call in git.call_args_list],
-                         [['git', 'cat-file'], ['git', 'log']] + [['git', 'cat-file']] * 2)
+                         [['git', 'cat-file'], ['git', 'log']] + [['git', 'cat-file'], ['git', 'diff']] * 2)
 
     def test_inputs_at_fingerprints_a_present_commit_and_gives_none_for_a_missing_one(self):
         git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
@@ -874,8 +1056,12 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision else 'moved-on'
 
+        def preview_inputs(root=contract.ROOT, revision=None):
+            return meta['preview']['inputs'] if revision else 'moved-on'
+
         with patch.object(contract, 'inputs', side_effect=inputs), \
-                patch.object(contract, 'engine_inputs', side_effect=engine_inputs):
+                patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                patch.object(contract, 'preview_inputs', side_effect=preview_inputs):
             with self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(self.build, self.root)
             self.assertEqual(contract.verify(self.build, self.root, producer=SHA)['build_revision'], SHA)
@@ -891,12 +1077,14 @@ class PlayImportTests(unittest.TestCase):
             (destination / contract.PRODUCER_VALIDATION).write_text(json.dumps(record))
             with patch.object(contract, 'inputs', side_effect=inputs), \
                     patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                    patch.object(contract, 'preview_inputs', side_effect=preview_inputs), \
                     self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(destination, self.root, trust_inputs=True)
         # The bindings are still the tree's, whatever built the engine.
         self.write(contract.BINDINGS + '/Example.ts', 'different protocol')
         with patch.object(contract, 'inputs', side_effect=inputs), \
                 patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                patch.object(contract, 'preview_inputs', side_effect=preview_inputs), \
                 self.assertRaisesRegex(ValueError, 'bindings differ'):
             contract.verify(destination, self.root, producer=SHA)
 
@@ -934,13 +1122,17 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision == SHA else 'moved-on'
 
+        def preview_inputs(root=contract.ROOT, revision=None):
+            return meta['preview']['inputs'] if revision == SHA else 'moved-on'
+
         with patch.object(play, 'api', side_effect=[{'workflow_runs': [run()]}, {'total_count': 1, 'jobs': [passed]},
                                                     {'total_count': 1, 'artifacts': [record]}]) as api, \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
                 patch.object(play.subprocess, 'run', side_effect=command), \
                 patch.object(contract, 'inputs', side_effect=inputs), \
-                patch.object(contract, 'engine_inputs', side_effect=engine_inputs):
+                patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                patch.object(contract, 'preview_inputs', side_effect=preview_inputs):
             destination = play.fetch()
         self.assertEqual(api.call_count, 3)
         self.assertEqual(json.loads((destination / contract.MANIFEST).read_text())['build_revision'], SHA)
@@ -1165,14 +1357,32 @@ class PlayImportTests(unittest.TestCase):
             play.verify_production(receipt, wait=60)
         sleep.assert_called_once()
 
-    def test_prepared_images_cannot_publish_after_failure_cancel_rerun_or_identity_change(self):
+    def test_prepared_images_cannot_publish_after_failure_cancel_or_identity_change(self):
         receipt, _, _ = self.production_receipt()
-        for candidate in (run(conclusion='failure'), run(conclusion='cancelled'), run(run_attempt=2),
-                          run(head_sha='b' * 40), run(head_branch='feature'), run(id=43),
+        for candidate in (run(conclusion='failure'), run(conclusion='cancelled'),
+                          run(conclusion='failure', run_attempt=2), run(head_sha='b' * 40),
+                          run(head_branch='feature'), run(id=43),
                           run(head_repository={'full_name': 'other/project'})):
             with self.subTest(candidate=candidate), patch.object(play, 'api', return_value=candidate), \
                     self.assertRaises(ValueError):
                 play.verify_production(receipt)
+
+    def test_rerun_of_failed_jobs_publishes_images_prepared_in_an_earlier_attempt(self):
+        receipt, jobs, record = self.production_receipt()
+        with patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
+                {'total_count': 1, 'artifacts': [record]}]):
+            play.verify_production(receipt)
+        with patch.object(play, 'api', return_value=run(run_attempt=2, status='in_progress', conclusion=None)), \
+                self.assertRaisesRegex(RuntimeError, 'still pending'):
+            play.verify_production(receipt)
+        for artifacts in ([{**record, 'id': 2}], [record, {**record, 'id': 2}]):
+            with self.subTest(artifacts=artifacts), patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
+                    {'total_count': len(artifacts), 'artifacts': artifacts}]), \
+                    self.assertRaisesRegex(ValueError, 'missing, expired or changed'):
+                play.verify_production(receipt)
+        receipt.write_text(json.dumps({**json.loads(receipt.read_text()), 'run_attempt': 2}))
+        with patch.object(play, 'api', return_value=run()), self.assertRaisesRegex(ValueError, 'identity changed'):
+            play.verify_production(receipt)
 
     def test_recovered_github_read_still_rejects_a_failed_production_run(self):
         receipt, _, _ = self.production_receipt()
@@ -1487,6 +1697,58 @@ class PlayImportTests(unittest.TestCase):
                 result = error
             return result, [call.args[0]['id'] for call in download.call_args_list]
 
+    def test_stacked_pr_skips_incompatible_main_builds_before_the_download_limit(self):
+        main = [run(id=60 - n, head_sha=f'{n}' * 40, created_at=self.OLDER) for n in range(7)]
+        main[0].update(status='in_progress', conclusion=None)
+        with patch.object(play, 'different_bindings', side_effect=[True] * 6 + [False]):
+            result, downloads = self.non_engine_pr(main, [self.build])
+        self.assertEqual(result, self.build)
+        self.assertEqual(downloads, [54])
+
+    def test_incompatible_history_has_a_separate_fetch_limit(self):
+        main = [run(id=100 - n, head_sha=f'{n:040x}', created_at=self.OLDER) for n in range(51)]
+        with patch.object(play, 'different_bindings', return_value=True) as compare:
+            error, downloads = self.non_engine_pr(main, [])
+        self.assertIn('Stopped after 50 main revisions', str(error))
+        self.assertIn('Rebase on main', str(error))
+        self.assertIn('regenerate the tracked Sites bindings', str(error))
+        self.assertEqual(compare.call_count, 50)
+        self.assertEqual(downloads, [])
+
+    def test_incompatible_history_stops_at_the_read_deadline(self):
+        with patch.object(play, 'different_bindings', side_effect=[True, False]) as compare, \
+                patch.object(play.time, 'monotonic', side_effect=[0, 30]):
+            error, downloads = self.non_engine_pr([run(), run(id=43, head_sha='d' * 40)], [self.build], wait=30)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(compare.call_count, 1)
+        self.assertEqual(downloads, [])
+
+    def test_polling_incompatible_revisions_does_not_exhaust_the_history_limit(self):
+        pending = run(status='in_progress', conclusion=None)
+        recent = [run(id=100 + n, head_sha=f'{n:040x}') for n in range(play.MAX_INCOMPATIBLE)]
+        with patch.object(play, 'poll_runs', return_value=iter([*recent, run()])), \
+                patch.object(play, 'different_bindings', side_effect=lambda sha: sha != SHA), \
+                patch.object(play.time, 'sleep'):
+            result, downloads = self.non_engine_pr([pending], [None, self.build], wait=30)
+        self.assertEqual(result, self.build)
+        self.assertEqual(downloads, [42, 42])
+
+    def test_binding_comparison_only_excludes_a_confirmed_difference(self):
+        for code in (0, 1, 128):
+            with patch.object(play.subprocess, 'run', return_value=subprocess.CompletedProcess([], code)) as git:
+                self.assertEqual(play.different_bindings(SHA), code == 1)
+                self.assertEqual(git.call_args.args[0][-4:], [SHA, 'HEAD', '--', contract.BINDINGS])
+
+    def test_smoke_reuse_wait_is_bounded_and_never_extends_a_shorter_wait(self):
+        pending = run(status='in_progress', conclusion=None)
+        for cap, wait, limit in [('900', 5400, 900), ('900', 30, 30), ('', 30, 30),
+                                 ('invalid', 30, 30), ('-1', 30, 30)]:
+            with self.subTest(cap=cap, wait=wait), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS=cap), \
+                    patch.object(play.time, 'monotonic', side_effect=[0, limit]):
+                error, downloads = self.non_engine_pr([pending], [None], wait=wait)
+            self.assertIn(f'after the {limit} s wait', str(error))
+            self.assertEqual(downloads, [42])
+
     def test_non_engine_pr_stops_after_five_rejected_builds_older_than_its_base(self):
         main = [run(id=60 - n, head_sha=f'{n}' * 40, created_at=self.OLDER) for n in range(6)]
         error, downloads = self.non_engine_pr(main, ValueError('Explorer build inputs differ'))
@@ -1697,6 +1959,7 @@ class PlayImportTests(unittest.TestCase):
                 run(id=60, status='in_progress', conclusion=None), finished]}), \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
+                patch.object(play, 'different_bindings', return_value=False), \
                 patch.object(play, 'inputs_at', return_value='main'), \
                 patch.object(contract, 'inputs', return_value='ours'), \
                 patch.object(play, 'download_run', side_effect=[None, self.build]) as download, \
@@ -1825,13 +2088,24 @@ class PlayImportTests(unittest.TestCase):
 class HudSharedSourcesTests(unittest.TestCase):
     """The checked resolver graph supplies all consumers without a second import parser."""
 
-    def test_checked_graph_contains_only_foundations_for_the_ui_consumer(self):
+    def test_checked_graph_contains_the_shared_entry_and_the_components_the_hud_imports(self):
         root = Path(__file__).resolve().parents[2]
-        manifest = contract.shared_inputs.read_manifest(root)
+        # At the revision, so a checkout without the graph's Git LFS assets still reads it.
+        manifest = contract.shared_inputs.read_manifest(root, 'HEAD')
         paths = {row['path'] for row in manifest['files']}
         self.assertTrue(any(p.startswith('library/ui/foundations/') for p in paths))
-        self.assertNotIn('library/ui/index.ts', paths)
-        self.assertFalse(any(p.startswith('library/ui/components/') for p in paths))
+        self.assertIn('library/ui/index.ts', paths)
+        self.assertIn('library/ui/components/Skeleton/Skeleton.tsx', paths)
+        # A composed stylesheet is an input of the stylesheet that composes it.
+        composed = {(edge['from'], edge['to']) for edge in manifest['edges'] if edge['kind'].endswith(':composes')}
+        self.assertIn(('library/ui/components/JumpInCTA/JumpInCTA.module.css',
+                       'library/ui/components/CtaButton/CtaButton.module.css'), composed)
+        self.assertIn(('library/ui/components/ButtonDownload/ButtonDownload.module.css',
+                       'library/ui/components/ButtonFrame/ButtonFrame.module.css'), composed)
+        # And so is what that stylesheet composes in turn.
+        self.assertIn(('library/ui/components/CtaButton/CtaButton.module.css',
+                       'library/ui/foundations/typography/text-styles.module.css'), composed)
+        self.assertFalse(any(p.startswith('library/ui/figma/') for p in paths))
 
     def test_native_and_nix_consume_the_checked_graph(self):
         root = Path(__file__).resolve().parents[2]

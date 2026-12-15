@@ -1,4 +1,9 @@
 // from: catalyrst/crates/catalyrst-comms/tests/v4_assignment_fence/recovery.rs
+#![allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures and measurements use small values"
+)]
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -7,7 +12,7 @@ use catalyst::comms::gatekeeper::admission::cluster::fence::TokenFence;
 use catalyst::comms::gatekeeper::admission::cluster::peer_state::ClusterPeerState;
 use catalyst::comms::gatekeeper::admission::cluster::sockets::{IslandDelivery, IslandSockets};
 use catalyst::comms::gatekeeper::admission::cluster::subscriber::{
-    ClusterGateway, ClusterSubscriber, GatewayError, IslandOccupant,
+    ClusterGateway, ClusterSubscriber, GatewayError, IslandOccupant, OccupantError,
 };
 use catalyst::comms::gatekeeper::bus::{InProcessBus, RequestError};
 use catalyst::comms::gatekeeper::livekit::Removal;
@@ -90,7 +95,7 @@ impl ClusterGateway for RecordingGateway {
         Ok(true)
     }
 
-    async fn island_occupant(&self, _: &str, _: &str) -> Result<IslandOccupant, GatewayError> {
+    async fn island_occupant(&self, _: &str, _: &str) -> Result<IslandOccupant, OccupantError> {
         Ok(self
             .occupant
             .lock()

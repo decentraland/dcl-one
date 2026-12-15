@@ -116,9 +116,14 @@ async fn start_server(cfg: Settings, bans: &Bans) -> (u16, AppState, Jobs) {
 /// The connector beside `gatekeeper`, whose LiveKit mints its grants and evicts its kicks.
 async fn start_server_beside(cfg: Settings, gatekeeper: SharedState) -> (u16, AppState, Jobs) {
     let jobs = Jobs::new();
-    let state = connector::build_state(cfg, gatekeeper, &jobs)
-        .await
-        .expect("state");
+    let state = connector::build_state(
+        cfg,
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &jobs,
+    )
+    .await
+    .expect("state");
     connector::spawn_jobs(&state, &jobs);
     state.gatekeeper.spawn_jobs(&jobs);
     let port = archipelago::serve(state.clone()).await;
@@ -581,7 +586,7 @@ async fn remove_participant_calls_livekit_room_service() {
             .await
             .unwrap()
             .token_floor
-            >= cutoff as u64
+            >= u64::try_from(cutoff).unwrap()
     );
     jobs.shutdown(Duration::from_secs(2)).await;
 
@@ -604,7 +609,7 @@ async fn remove_participant_calls_livekit_room_service() {
             .await
             .unwrap()
             .token_floor
-            >= cutoff as u64
+            >= u64::try_from(cutoff).unwrap()
     );
     jobs.shutdown(Duration::from_secs(2)).await;
     server.abort();

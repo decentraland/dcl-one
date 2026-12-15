@@ -254,6 +254,40 @@ pub(super) fn own_rows_sql() -> impl Iterator<Item = &'static str> {
     crate::copies::origin::place_rows_sql().into_iter()
 }
 
+/// The reads a `creator_address` filter matches, each served by an index of
+/// its own (schemas/10_explore.sql; a test pins them): the row's column (the
+/// creator a derived place's scene names, else its signed deployer; a
+/// mirrored place's owner, else its creator), `metadata_creator` (the creator
+/// a derived place's scene names, null when it names none) and the document's
+/// own `creator_address` (a mirrored place's creator; a derived document
+/// repeats its column). None reads the `raw.deployer` key.
+pub(super) const CREATOR_FILTER_EXPRS: [&str; 3] = [
+    SERVED_CREATOR_EXPR,
+    "LOWER(raw->>'metadata_creator')",
+    "LOWER(raw->>'creator_address')",
+];
+
+/// The column a row serves as `creator_address` (rows.rs `place_columns`),
+/// lowercased as its index (`place_creator_idx`) is.
+const SERVED_CREATOR_EXPR: &str = "LOWER(creator_address)";
+
+/// `CREATOR_FILTER_EXPRS` against the lowercased bind `$idx`, a BitmapOr over
+/// their indexes. With `served_only` (`only_served_creator`) the column alone,
+/// so every row matched serves the wallet asked for as its `creator_address`:
+/// a mirrored document's own creator selects no row. A derived row's column
+/// is the creator its scene names, which any deployer can set to any wallet,
+/// else its signed deployer.
+fn creator_filter_sql(idx: usize, served_only: bool) -> String {
+    if served_only {
+        return format!("{SERVED_CREATOR_EXPR} = ${idx}");
+    }
+    let legs: Vec<String> = CREATOR_FILTER_EXPRS
+        .iter()
+        .map(|expr| format!("{expr} = ${idx}"))
+        .collect();
+    format!("({})", legs.join(" OR "))
+}
+
 #[cfg(test)]
 pub(super) fn build_where(f: &PlaceListFilters, road_positions: bool) -> (String, Vec<Bind>) {
     build_where_from(f, road_positions, 1, false)
@@ -387,7 +421,8 @@ pub(super) fn build_where_from(
     // to the catalogue by `operated_positions_in_catalogue`; empty while the
     // index is absent).
     if let Some(owner) = &f.owner {
-        // The served `owner` (rows.rs): the document's, else the deployer's.
+        // The served `owner` (rows.rs): the document's (a derived place's is the
+        // one its scene names, else its signed deployer), else the served creator.
         let mut owner_clause = format!("LOWER(COALESCE(raw->>'owner', creator_address)) = ${idx}");
         binds.push(Bind::Text(owner.to_lowercase()));
         idx += 1;
@@ -412,7 +447,7 @@ pub(super) fn build_where_from(
         idx += 1;
     }
     if let Some(addr) = &f.creator_address {
-        clauses.push(format!("LOWER(creator_address) = ${idx}"));
+        clauses.push(creator_filter_sql(idx, f.only_served_creator));
         binds.push(Bind::Text(addr.to_lowercase()));
         idx += 1;
     }
@@ -634,6 +669,18 @@ mod tests {
             4,
             "schemas/10_explore.sql must generate place and place_world_local with {expr}"
         );
+    }
+
+    /// Every read a creator filter matches has an index of the same
+    /// expression on `explore.place`, which holds the derived and the
+    /// mirrored rows alike, so the filter stays a BitmapOr of index scans.
+    #[test]
+    fn every_creator_filter_read_has_an_index() {
+        let schema = squeezed(SCHEMA);
+        for expr in CREATOR_FILTER_EXPRS {
+            let index = format!("ON explore.place ({expr});");
+            assert_eq!(schema.matches(index.as_str()).count(), 1, "{index}");
+        }
     }
 
     /// Both catalogue legs generate every typed column from the expression
@@ -1210,11 +1257,38 @@ mod tests {
             ..Default::default()
         };
         let (where_clause, binds) = build_where(&f, false);
-        assert!(where_clause.contains("LOWER(creator_address) ="));
+        assert!(
+            where_clause.contains(
+                "(LOWER(creator_address) = $1 OR LOWER(raw->>'metadata_creator') = $1 \
+                 OR LOWER(raw->>'creator_address') = $1)"
+            ),
+            "{where_clause}"
+        );
         match binds.last().unwrap() {
             Bind::Text(s) => assert_eq!(s, "0xabc"),
             _ => panic!("expected creator text bind"),
         }
+        // `only_served_creator` keeps the column leg alone, and is nothing
+        // without a creator to match.
+        let served = PlaceListFilters {
+            only_served_creator: true,
+            ..f
+        };
+        let (where_clause, binds) = build_where(&served, false);
+        assert!(
+            where_clause.ends_with("LOWER(creator_address) = $1"),
+            "{where_clause}"
+        );
+        assert!(!where_clause.contains("metadata_creator"), "{where_clause}");
+        assert!(matches!(binds.as_slice(), [Bind::Text(s)] if s == "0xabc"));
+        let flag_alone = PlaceListFilters {
+            only_served_creator: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            build_where(&flag_alone, false).0,
+            build_where(&PlaceListFilters::default(), false).0
+        );
     }
 
     /// `Place/model.ts:630`: the places with players lead the `most_active`
@@ -1365,7 +1439,7 @@ mod tests {
         let served = squeezed(super::super::rows::place_columns());
         assert!(
             served.contains(
-                "COALESCE((SELECT CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), CASE WHEN EXISTS (SELECT 1 FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id AND ic.imported > 0) THEN NULL ELSE like_score_num END) AS like_score"
+                "CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END AS like_score"
             ),
             "{served}"
         );

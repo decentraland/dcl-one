@@ -6,6 +6,7 @@
 //! routes fold wei with.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -50,6 +51,16 @@ impl<'a> Params<'a> {
             Some(s) => s.parse::<f64>().ok().or(default),
             None => default,
         }
+    }
+
+    /// [`Self::get_number`] as an integer: the fraction dropped, out-of-range
+    /// values saturated, NaN as 0.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "float-to-int `as` saturates; the page readers clamp the result"
+    )]
+    pub fn get_integer(&self, key: &str) -> Option<i64> {
+        self.get_number(key, None).map(|n| n as i64)
     }
 
     /// Presence, not truth: upstream reads its boolean flags as "the key is there".
@@ -100,11 +111,13 @@ impl<'a> Params<'a> {
 
 /// `{"ok": false, "message": ...}`: the marketplace-server error envelope
 /// every market route answers with (distinct from the lambdas' `{error, message}`).
-#[derive(Debug)]
+/// Cloneable, so a memoized read can hand one failure to every request that
+/// waited on it: the database error is shared, not copied.
+#[derive(Debug, Clone)]
 pub enum ApiError {
     Http { code: u16, message: String },
     InvalidParameter(InvalidParameterError),
-    Database(sqlx::Error),
+    Database(Arc<sqlx::Error>),
     Internal(String),
 }
 
@@ -139,8 +152,18 @@ impl From<InvalidParameterError> for ApiError {
     }
 }
 
+/// A cancelled statement is counted here as the read request's cut
+/// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        Self::from(Arc::new(e))
+    }
+}
+
+/// [`From<sqlx::Error>`] for an error already shared.
+impl From<Arc<sqlx::Error>> for ApiError {
+    fn from(e: Arc<sqlx::Error>) -> Self {
+        crate::db::read_scope::observe(&e);
         ApiError::Database(e)
     }
 }
@@ -182,6 +205,11 @@ impl std::fmt::Display for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::Database(e) = &self {
+            // Also counts a cut constructed without `From`; a read route's
+            // layer answers it with the statement bound's 503.
+            crate::db::read_scope::observe(e);
+        }
         let code = match &self {
             ApiError::Http { code, .. } => *code,
             ApiError::InvalidParameter(_) => 400,
@@ -471,6 +499,15 @@ impl From<super::graph::Network> for Network {
     }
 }
 
+/// `chain` as the wire's `ChainId`. The index settings admit only the
+/// supported chains, so the network's default never stands in for a served one.
+pub(super) fn wire_chain(chain: i64, network: Network) -> ChainId {
+    u64::try_from(chain)
+        .ok()
+        .and_then(|c| ChainId::try_from(c).ok())
+        .unwrap_or_else(|| network.chain_id())
+}
+
 pub const NETWORK_VALUES: &[&str] = &["ETHEREUM", "MATIC"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -589,8 +626,9 @@ pub fn bn_add(a: &str, b: &str) -> String {
         carry = s / 10;
         out.push(b'0' + (s % 10) as u8);
     }
+    // Two digits and a carry sum to at most 19, so the last carry is 1.
     if carry > 0 {
-        out.push(b'0' + carry as u8);
+        out.push(b'1');
     }
     while out.len() > 1 && out.last() == Some(&b'0') {
         out.pop();

@@ -32,7 +32,7 @@ impl AppSetting for LandscapeDistanceSetting {
     }
 
     fn description(&self) -> String {
-        "Landscape Distance\n\nHow far from you, in metres, the hills are shaped and the coast's cliffs are drawn. Beyond it the ground flattens; the cliffs stop at 768 m however far this is set.".to_owned()
+        "Landscape Distance\n\nHow far from you, in metres, the hills are shaped, the coast's cliffs are drawn and the trees stand. Beyond it the ground flattens; the cliffs stop at 768 m however far this is set.".to_owned()
     }
 
     fn category() -> SettingCategory {

@@ -1,7 +1,12 @@
 //! Archipelago and Pulse socket tests, one binary for several files so a build links few
 //! test executables. tooling/catalyst-test.sh runs `sockets_*` binaries within the core
 //! budget their wall-clock limits need. Each file stays a module named after it.
-#![allow(clippy::unwrap_used, reason = "test support")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support"
+)]
 
 // Support shared by several modules, loaded once; the modules `use crate::<name>`.
 #[path = "support/archipelago.rs"]
@@ -33,6 +38,8 @@ mod pulse_batch_bandwidth;
 mod pulse_cluster_lookup;
 #[path = "pulse_nats_live.rs"]
 mod pulse_nats_live;
+#[path = "pulse_population_members.rs"]
+mod pulse_population_members;
 #[path = "pulse_webtransport_loopback.rs"]
 mod pulse_webtransport_loopback;
 #[path = "pulse_webtransport_wire.rs"]

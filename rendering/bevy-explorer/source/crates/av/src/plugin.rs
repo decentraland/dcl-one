@@ -27,8 +27,8 @@ use crate::audio_source_native::AudioSourcePluginImpl;
 #[cfg(feature = "html")]
 use crate::audio_source_wasm::AudioSourcePluginImpl;
 use crate::{
-    audio_source::AudioSourcePlugin, AVPlayer, AVPlayerConfig, AudioStream, InScene,
-    ShouldBePlaying, Stream, VideoPlayer,
+    audio_source::AudioSourcePlugin, AVPlayer, AVPlayerConfig, AudioStream, EngineVideo, InScene,
+    ShouldBePlaying, Stream, VideoPlayer, MAX_ENGINE_VIDEOS,
 };
 #[cfg(any(feature = "ffmpeg", feature = "html"))]
 use crate::{video_player::VideoPlayerPlugin, video_stream::VideoSink, AVPlayerSinks, AVSinks};
@@ -44,13 +44,22 @@ pub struct AVPlayerPlugin;
 
 impl Plugin for AVPlayerPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
-        app.add_plugins(VideoPlayerPlugin);
+        app.add_plugins(AVPlayerCorePlugin);
         #[cfg(all(not(test), feature = "ffmpeg"))]
         app.add_plugins(AudioSinkPlugin);
-        app.add_plugins(crate::debug_panel::MediaDebugPanelPlugin);
         app.add_plugins(AudioSourcePlugin);
         app.add_plugins(AudioSourcePluginImpl);
+    }
+}
+
+/// `AudioStream` and `VideoPlayer`, without audio output or scene audio sources.
+pub(crate) struct AVPlayerCorePlugin;
+
+impl Plugin for AVPlayerCorePlugin {
+    fn build(&self, app: &mut App) {
+        #[cfg(any(feature = "ffmpeg", feature = "html"))]
+        app.add_plugins(VideoPlayerPlugin);
+        app.add_plugins(crate::debug_panel::MediaDebugPanelPlugin);
         app.init_resource::<MonotonicTimestamp<PbAudioEvent>>();
         app.init_resource::<MonotonicTimestamp<PbVideoEvent>>();
 
@@ -99,11 +108,6 @@ impl Plugin for AVPlayerPlugin {
     }
 }
 
-// Retain the raw optional position and the whole request: configuration changes can carry
-// a previous seek, while an identical explicit replacement requests that seek again.
-#[derive(Component)]
-struct LastAVPlayer<T: AVPlayer>(T);
-
 fn av_player_on_insert<T: AVPlayer>(
     trigger: Trigger<OnInsert, T>,
     mut commands: Commands,
@@ -112,12 +116,11 @@ fn av_player_on_insert<T: AVPlayer>(
         Option<&T::Source>,
         Option<&T::Config>,
         Option<&T::Position>,
-        Option<&LastAVPlayer<T>>,
     )>,
 ) {
     let entity = trigger.target();
     debug!("{} {} updated.", disqualified::ShortName::of::<T>(), entity);
-    let Ok((av_player, maybe_source, mut maybe_config, mut maybe_position, previous)) =
+    let Ok((av_player, maybe_source, mut maybe_config, mut maybe_position)) =
         av_players.get_mut(entity)
     else {
         return;
@@ -150,12 +153,7 @@ fn av_player_on_insert<T: AVPlayer>(
     }
 
     let new_position = av_player.position();
-    let requested_position = av_player.requested_position();
-    let seek_requested = requested_position.is_some()
-        && previous.is_none_or(|previous| {
-            requested_position != previous.0.requested_position() || *av_player == previous.0
-        });
-    if seek_requested || maybe_position.is_none() {
+    if maybe_position.is_none_or(|position| ((**position) - *new_position).abs() >= 0.5) {
         debug!(
             "{}'s {} updated",
             entity,
@@ -163,9 +161,6 @@ fn av_player_on_insert<T: AVPlayer>(
         );
         commands.entity(entity).try_insert(new_position);
     }
-    commands
-        .entity(entity)
-        .try_insert(LastAVPlayer(av_player.clone()));
 }
 
 fn av_player_on_remove<T: AVPlayer>(
@@ -176,13 +171,13 @@ fn av_player_on_remove<T: AVPlayer>(
     audio_timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
     video_timestamp: Res<MonotonicTimestamp<PbVideoEvent>>,
     #[cfg(any(feature = "ffmpeg", feature = "html"))] time: Res<Time>,
+    engine_videos: Query<(), With<EngineVideo>>,
 ) {
     let entity = trigger.target();
     commands.entity(entity).try_remove::<(
         T::Source,
         T::Config,
         T::Position,
-        LastAVPlayer<T>,
         InScene,
         ShouldBePlaying<T>,
         Stream,
@@ -207,6 +202,9 @@ fn av_player_on_remove<T: AVPlayer>(
         );
         return;
     };
+    if engine_videos.contains(entity) {
+        return;
+    }
     let Ok(mut renderer_scene_context) = renderer_scene_contexts.get_mut(container_entity.root)
     else {
         debug!("Invalid RendererSceneContext {}.", container_entity.root);
@@ -424,14 +422,23 @@ fn video_player_should_be_playing(
         Has<InScene>,
         Has<ShouldBePlaying<VideoPlayer>>,
         &GlobalTransform,
+        Has<EngineVideo>,
     )>,
     user: Single<&GlobalTransform, With<PrimaryUser>>,
     config: Res<AppConfig>,
-    mut scratch_should_be_playing: Local<BTreeSet<ShouldBePlayingCandidate>>,
+    mut scratch_scene_videos: Local<BTreeSet<ShouldBePlayingCandidate>>,
+    mut scratch_engine_videos: Local<BTreeSet<ShouldBePlayingCandidate>>,
     mut scratch_shouldnt_be_playing: Local<Vec<Entity>>,
 ) {
-    for (entity, source, config, has_in_scene, has_should_be_playing, global_transform) in
-        av_players
+    for (
+        entity,
+        source,
+        config,
+        has_in_scene,
+        has_should_be_playing,
+        global_transform,
+        is_engine_video,
+    ) in av_players
     {
         if !config.playing() || (is_livekit_video(source) && !has_in_scene) {
             if has_should_be_playing {
@@ -440,40 +447,44 @@ fn video_player_should_be_playing(
             continue;
         }
 
-        scratch_should_be_playing.insert(ShouldBePlayingCandidate {
+        let candidate = ShouldBePlayingCandidate {
             entity,
             in_scene: has_in_scene,
             has_should_be_playing,
             distance_to_player: FloatOrd(
                 global_transform.translation().distance(user.translation()),
             ),
-        });
+        };
+        if is_engine_video {
+            scratch_engine_videos.insert(candidate);
+        } else {
+            scratch_scene_videos.insert(candidate);
+        }
     }
 
-    // Removing first for better Trigger ordering
-    for ent in scratch_should_be_playing
-        .iter()
-        .skip(config.max_videos)
-        // Only call remove on those that have `ShouldBePlaying`
-        // The `filter` MUST be after the `skip`
-        .filter(|candidate| candidate.has_should_be_playing)
-        .map(|candidate| candidate.entity)
-        .chain(scratch_shouldnt_be_playing.drain(..))
-    {
+    // Removing first for better Trigger ordering: both caps take their slots back before either
+    // gives one out
+    let caps = [
+        (&*scratch_scene_videos, config.max_videos),
+        (&*scratch_engine_videos, MAX_ENGINE_VIDEOS),
+    ];
+    for ent in scratch_shouldnt_be_playing.drain(..).chain(
+        caps.iter()
+            .flat_map(|(candidates, cap)| over_cap(candidates, *cap)),
+    ) {
         commands
             .entity(ent)
             .try_remove::<ShouldBePlaying<VideoPlayer>>();
     }
-
-    for candidate in scratch_should_be_playing.iter().take(config.max_videos) {
-        if candidate.distance_to_player == FloatOrd(f32::MAX) {
-            if candidate.has_should_be_playing {
-                commands
-                    .entity(candidate.entity)
-                    .try_remove::<ShouldBePlaying<VideoPlayer>>();
-            }
-        } else {
-            if !candidate.has_should_be_playing {
+    for (candidates, cap) in caps {
+        for candidate in candidates.iter().take(cap) {
+            if candidate.distance_to_player == FloatOrd(f32::MAX) {
+                if candidate.has_should_be_playing {
+                    commands
+                        .entity(candidate.entity)
+                        .try_remove::<ShouldBePlaying<VideoPlayer>>();
+                }
+            } else if !candidate.has_should_be_playing {
                 commands
                     .entity(candidate.entity)
                     .try_insert(ShouldBePlaying::<VideoPlayer>::default());
@@ -481,8 +492,21 @@ fn video_player_should_be_playing(
         }
     }
 
-    scratch_should_be_playing.clear();
-    scratch_shouldnt_be_playing.clear();
+    scratch_scene_videos.clear();
+    scratch_engine_videos.clear();
+}
+
+/// The candidates past the first `cap` that are playing and must stop.
+fn over_cap(
+    candidates: &BTreeSet<ShouldBePlayingCandidate>,
+    cap: usize,
+) -> impl Iterator<Item = Entity> + '_ {
+    candidates
+        .iter()
+        .skip(cap)
+        // The `filter` MUST be after the `skip`
+        .filter(|candidate| candidate.has_should_be_playing)
+        .map(|candidate| candidate.entity)
 }
 
 fn receiver_image_added(
@@ -660,6 +684,48 @@ mod tests {
         assert!(!world
             .entity(screens[2])
             .contains::<ShouldBePlaying<VideoPlayer>>());
+    }
+
+    #[test]
+    fn engine_videos_play_under_their_own_cap_and_leave_the_scene_slot() {
+        let mut world = base_world();
+        let mut spawn = |distance: f32, engine: bool| {
+            let mut player = world.spawn((
+                VideoPlayerSource("https://example.org/a.mp4".to_owned()),
+                VideoPlayerConfig {
+                    playing: true,
+                    volume: 1.,
+                    playback_rate: 1.,
+                    r#loop: true,
+                },
+                InScene,
+                GlobalTransform::from_translation(Vec3::new(distance, 0., 0.)),
+            ));
+            if engine {
+                player.insert(EngineVideo);
+            }
+            player.id()
+        };
+        // the NFTs are nearer than the scene's screen, and there is one more than their cap
+        let nfts: Vec<Entity> = (0..=MAX_ENGINE_VIDEOS)
+            .map(|i| spawn(1. + i as f32, true))
+            .collect();
+        let screen = spawn(10., false);
+
+        world
+            .run_system_cached(video_player_should_be_playing)
+            .unwrap();
+
+        let playing = |world: &World, entity: Entity| {
+            world
+                .entity(entity)
+                .contains::<ShouldBePlaying<VideoPlayer>>()
+        };
+        assert!(playing(&world, screen));
+        assert!(nfts[..MAX_ENGINE_VIDEOS]
+            .iter()
+            .all(|nft| playing(&world, *nft)));
+        assert!(!playing(&world, nfts[MAX_ENGINE_VIDEOS]));
     }
 
     #[test]
@@ -1009,7 +1075,7 @@ mod tests {
         assert_eq!(set.get(&entity_3).unwrap(), &entity_3);
     }
     #[test]
-    fn published_toolkit_retained_position_does_not_rewind_configuration_changes() {
+    fn toolkit_two_stage_restarts_seek_but_repeated_state_and_controls_do_not() {
         #[derive(Resource, Default)]
         struct Seeks(usize);
         let mut app = App::new();
@@ -1028,110 +1094,32 @@ mod tests {
         };
         let player = app.world_mut().spawn(VideoPlayer(data.clone())).id();
         let initial = app.world().resource::<Seeks>().0;
-        data.position = Some(0.);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(data.clone()));
-        assert_eq!(app.world().resource::<Seeks>().0, initial + 1);
-        data.playing = Some(false);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(data.clone()));
-        data.volume = Some(0.5);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(data.clone()));
-        data.playing = Some(true);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(data.clone()));
-        data.r#loop = Some(true);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(data.clone()));
-        data.spatial = Some(true);
-        app.world_mut().entity_mut(player).insert(VideoPlayer(data));
-        assert_eq!(app.world().resource::<Seeks>().0, initial + 1);
-    }
-
-    #[test]
-    fn explicit_seek_to_zero_is_forwarded_each_time_without_seeking_on_config_changes() {
-        #[derive(Resource, Default)]
-        struct Seeks(usize);
-        let mut app = App::new();
-        app.init_resource::<Seeks>();
-        app.add_observer(av_player_on_insert::<VideoPlayer>);
-        app.add_observer(
-            |_: Trigger<OnInsert, crate::VideoPlayerPosition>, mut seeks: ResMut<Seeks>| {
-                seeks.0 += 1;
-            },
-        );
-        let player = app
-            .world_mut()
-            .spawn(VideoPlayer(PbVideoPlayer {
-                src: "video.mp4".to_owned(),
-                playing: Some(true),
-                ..Default::default()
-            }))
-            .id();
-        let initial = app.world().resource::<Seeks>().0;
-        let restart = PbVideoPlayer {
-            src: "video.mp4".to_owned(),
-            playing: Some(true),
-            position: Some(0.),
-            ..Default::default()
-        };
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(restart.clone()));
-        assert_eq!(app.world().resource::<Seeks>().0, initial + 1);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(restart));
-        assert_eq!(app.world().resource::<Seeks>().0, initial + 2);
-        for playing in [false, true] {
-            app.world_mut()
-                .entity_mut(player)
-                .insert(VideoPlayer(PbVideoPlayer {
-                    src: "video.mp4".to_owned(),
-                    playing: Some(playing),
-                    volume: Some(0.5),
-                    ..Default::default()
-                }));
+        for restart in 1..=3 {
+            for (playing, position) in [(false, -1.), (true, 0.)] {
+                data.playing = Some(playing);
+                data.position = Some(position);
+                app.world_mut()
+                    .entity_mut(player)
+                    .insert(VideoPlayer(data.clone()));
+                app.update();
+            }
+            assert_eq!(app.world().resource::<Seeks>().0, initial + 2 * restart);
+            for _ in 0..60 {
+                app.world_mut()
+                    .entity_mut(player)
+                    .insert(VideoPlayer(data.clone()));
+                app.update();
+                assert_eq!(app.world().resource::<Seeks>().0, initial + 2 * restart);
+            }
+            for playing in [false, true] {
+                data.position = None;
+                data.playing = Some(playing);
+                data.volume = Some(0.5);
+                app.world_mut()
+                    .entity_mut(player)
+                    .insert(VideoPlayer(data.clone()));
+                assert_eq!(app.world().resource::<Seeks>().0, initial + 2 * restart);
+            }
         }
-        assert_eq!(app.world().resource::<Seeks>().0, initial + 2);
-    }
-    #[test]
-    fn changing_video_source_without_a_seek_resets_its_position() {
-        let mut app = App::new();
-        app.add_observer(av_player_on_insert::<VideoPlayer>);
-        let player = app
-            .world_mut()
-            .spawn(VideoPlayer(PbVideoPlayer {
-                src: "first.mp4".to_owned(),
-                position: Some(12.),
-                ..Default::default()
-            }))
-            .id();
-        assert_eq!(
-            app.world()
-                .get::<crate::VideoPlayerPosition>(player)
-                .unwrap()
-                .0,
-            12.
-        );
-        app.world_mut()
-            .entity_mut(player)
-            .insert(VideoPlayer(PbVideoPlayer {
-                src: "second.mp4".to_owned(),
-                ..Default::default()
-            }));
-        assert_eq!(
-            app.world()
-                .get::<crate::VideoPlayerPosition>(player)
-                .unwrap()
-                .0,
-            0.
-        );
     }
 }

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToString } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Tooltip } from './Tooltip'
 
 const box = (left: number, top: number, width: number, height: number) =>
@@ -35,6 +35,50 @@ afterEach(() => {
 })
 
 describe('Tooltip', () => {
+  it('leaves Escape to the parent only after dismissing the inline tip', async () => {
+    const user = userEvent.setup()
+    const dismiss = vi.fn()
+    render(
+      <div
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.defaultPrevented) dismiss()
+        }}
+      >
+        <Tooltip label="On the left" side="left" arrow>
+          <button>Left</button>
+        </Tooltip>
+      </div>
+    )
+    await user.tab()
+    await user.keyboard('{Escape}')
+    expect(dismiss).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    expect(dismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('dismisses an inline tip with Escape until the next focus or pointer entry', async () => {
+    const user = userEvent.setup()
+    render(
+      <Tooltip label="On the left" side="left" arrow>
+        <button>Left</button>
+      </Tooltip>
+    )
+    const trigger = screen.getByRole('button')
+    await user.tab()
+    const tip = screen.getByRole('tooltip')
+    await user.keyboard('{ArrowLeft}')
+    expect(tip).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+    expect(tip).not.toBeVisible()
+    await user.tab()
+    await user.tab()
+    expect(tip).toBeVisible()
+    await user.keyboard('{Escape}')
+    await user.hover(trigger)
+    expect(tip).toBeVisible()
+  })
+
   it('a label and a shortcut render inside the wrapper with no portal', () => {
     const { container } = render(
       <Tooltip label="Rare" shortcut="R" side="top" className="tip">
@@ -63,6 +107,28 @@ describe('Tooltip', () => {
 
     await user.unhover(screen.getByRole('button', { name: 'Tool' }))
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('keeps an interactive portal tip hidden until the trigger is measured', () => {
+    let visibilityDuringMeasurement: string | undefined
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      if (this.querySelector('button')) {
+        visibilityDuringMeasurement =
+          document.querySelector<HTMLElement>('[role="tooltip"]')?.style.visibility
+      }
+      return box(100, 80, 40, 20)
+    })
+
+    render(
+      <Tooltip portal open interactive trigger="manual" content={<button>Select</button>}>
+        <button>Open overlay</button>
+      </Tooltip>
+    )
+
+    expect(visibilityDuringMeasurement).toBe('hidden')
+    expect(screen.getByRole('tooltip')).toHaveStyle({ left: '152px', top: '90px' })
   })
 
   it('rich content shows in place of the label', async () => {
@@ -293,6 +359,52 @@ describe('Tooltip', () => {
     const tip = screen.getByRole('tooltip')
     expect(tip.style.left).toBe('8px')
     expect(tip.style.top).toBe('238px')
+  })
+
+  it('points at the anchor after the dark tooltip shifts away from the viewport edge', async () => {
+    const user = userEvent.setup()
+    layout(box(12, 300, 40, 20), box(0, 0, 200, 50))
+    render(
+      <Tooltip label="Wide" side="top" keepInViewport surface="dark-bold">
+        <button>Edge</button>
+      </Tooltip>
+    )
+
+    await user.hover(screen.getByRole('button', { name: 'Edge' }))
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveClass('tt__tip--arrow')
+    expect(tip.style.getPropertyValue('--tt-arrow-offset')).toBe('24px')
+  })
+
+  it('a dark tooltip placed by the stylesheet keeps its pointer centred', async () => {
+    const user = userEvent.setup()
+    render(
+      <Tooltip label="Copied" side="top" portal surface="dark-bold">
+        <button>Copy</button>
+      </Tooltip>
+    )
+
+    await user.hover(screen.getByRole('button', { name: 'Copy' }))
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveClass('darkBold', 'tt__tip--arrow')
+    expect(tip.style.getPropertyValue('--tt-arrow-offset')).toBe('')
+  })
+
+  it('a bare tip ignores the dark surface and draws no pointer', async () => {
+    const user = userEvent.setup()
+    render(
+      <Tooltip content={<span>Card</span>} side="top" portal bare surface="dark-bold">
+        <button>Bare</button>
+      </Tooltip>
+    )
+
+    await user.hover(screen.getByRole('button', { name: 'Bare' }))
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip).not.toHaveClass('darkBold')
+    expect(tip).not.toHaveClass('tt__tip--arrow')
   })
 
   it('a tip that fits stays on its side', async () => {
@@ -864,6 +976,60 @@ describe('when a portal tip is open', () => {
     expect(wrapper).not.toHaveAttribute('aria-describedby')
   })
 
+  describe('and keyboard focus opened it', () => {
+    // jsdom does not track keyboard modality: the focused element is the keyboard-focused one.
+    let restore: () => void
+    beforeEach(() => {
+      const matches = Element.prototype.matches
+      const spy = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+        this: Element,
+        selector: string
+      ) {
+        return selector === ':focus-visible'
+          ? this === document.activeElement
+          : matches.call(this, selector)
+      })
+      restore = () => spy.mockRestore()
+    })
+    afterEach(() => restore())
+
+    it('stays open when the pointer passes over and leaves, and closes when focus leaves', async () => {
+      const user = userEvent.setup()
+      render(
+        <Tooltip label="Move" portal>
+          <button>Tool</button>
+        </Tooltip>
+      )
+      await user.tab()
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Move')
+
+      await user.hover(screen.getByRole('button', { name: 'Tool' }))
+      await user.unhover(screen.getByRole('button', { name: 'Tool' }))
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Move')
+
+      act(() => screen.getByRole('button', { name: 'Tool' }).blur())
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    })
+
+    it('stays closed after Escape when a delayed hover passes over and leaves', async () => {
+      const user = userEvent.setup()
+      render(
+        <Tooltip label="Move" portal enterDelay={30}>
+          <button>Tool</button>
+        </Tooltip>
+      )
+      await user.tab()
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('tooltip')).toBeNull()
+
+      await user.hover(screen.getByRole('button', { name: 'Tool' }))
+      await user.unhover(screen.getByRole('button', { name: 'Tool' }))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 80)))
+
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    })
+  })
+
   it('closes on a press outside the anchor and the tip', async () => {
     const user = userEvent.setup()
     render(
@@ -1143,5 +1309,90 @@ describe('when tooltip content or availability changes', () => {
     )
     expect(html).toContain('Action')
     expect(html).not.toContain('role="tooltip"')
+  })
+})
+
+describe('when the tip takes the hud appearance', () => {
+  it('should keep the tip in the page beside its anchor, with the hud classes and the shortcut', () => {
+    const { container } = render(
+      <Tooltip appearance="hud" label="Friends" shortcut="L" side="top" className="host">
+        <button>Open</button>
+      </Tooltip>
+    )
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveTextContent('Friends[L]')
+    expect(tip.parentElement).toBe(container.firstElementChild)
+    expect(tip.className).toMatch(/\bhud\b|_hud_/)
+    expect(tip).toHaveClass('tt__tip--top')
+    expect(container.firstElementChild).toHaveClass('host')
+    expect(container.firstElementChild!.className).toMatch(/hudRoot/)
+    expect(container.firstElementChild!.className).not.toMatch(/\broot\b|_root_/)
+  })
+
+  it('should mark the rail, the paragraph and the end-aligned tips', () => {
+    render(
+      <>
+        <Tooltip appearance="hud" variant="rail" label="rail">
+          <button>a</button>
+        </Tooltip>
+        <Tooltip appearance="hud" side="bottom" multiline label="paragraph">
+          <button>b</button>
+        </Tooltip>
+        <Tooltip appearance="hud" side="bottom" align="end" label="end">
+          <button>c</button>
+        </Tooltip>
+      </>
+    )
+    expect(screen.getByText('rail').className).toMatch(/hudRail/)
+    expect(screen.getByText('paragraph').className).toMatch(/hudMultiline/)
+    expect(screen.getByText('end').className).toMatch(/hudEnd/)
+  })
+
+  it('should not align a rail or a paragraph tip to the end', () => {
+    render(
+      <>
+        <Tooltip appearance="hud" variant="rail" side="top" align="end" label="rail">
+          <button>a</button>
+        </Tooltip>
+        <Tooltip appearance="hud" side="bottom" multiline align="end" label="paragraph">
+          <button>b</button>
+        </Tooltip>
+      </>
+    )
+    expect(screen.getByText('rail').className).not.toMatch(/hudEnd/)
+    expect(screen.getByText('paragraph').className).not.toMatch(/hudEnd/)
+  })
+
+  it('should stay in the page when a floating option is passed', () => {
+    const { container } = render(
+      <Tooltip appearance="hud" portal keepInViewport label="Friends">
+        <button>Open</button>
+      </Tooltip>
+    )
+    expect(screen.getByRole('tooltip').parentElement).toBe(container.firstElementChild)
+  })
+
+  it('should draw no tip while disabled or without a label', () => {
+    render(
+      <>
+        <Tooltip appearance="hud" label="Friends" disabled>
+          <button>a</button>
+        </Tooltip>
+        <Tooltip appearance="hud" label="">
+          <button>b</button>
+        </Tooltip>
+      </>
+    )
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('should leave the default tip without the hud classes', () => {
+    const { container } = render(
+      <Tooltip label="Friends" variant="rail" multiline>
+        <button>Open</button>
+      </Tooltip>
+    )
+    expect(screen.getByRole('tooltip').className).not.toMatch(/hud/)
+    expect(container.firstElementChild!.className).not.toMatch(/hudRoot/)
   })
 })

@@ -19,7 +19,7 @@ use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::js_sys;
 use web_time::Instant;
 
-const TICK_HZ: u32 = 30;
+const TICK_HZ: u32 = 60;
 const SCENE_THREADS: usize = 1;
 const COMPUTE_THREADS: u32 = 0;
 
@@ -81,7 +81,8 @@ pub fn headless_run(options: JsValue) -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
 
     let launch = launch_options(&options)?;
-    crate::launch::latch(&launch).map_err(|e| JsValue::from_str(&format!("headless_run: {e}")))?;
+    crate::launch::latch(&launch, None)
+        .map_err(|e| JsValue::from_str(&format!("headless_run: {e}")))?;
     let realm = launch
         .realm
         .clone()

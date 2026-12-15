@@ -83,7 +83,7 @@ impl Adapter {
             let sample = bytes[..6]
                 .iter()
                 .fold(0_u64, |value, byte| value * 256 + u64::from(*byte));
-            sample as f64 / (1_u64 << 48) as f64
+            crate::casts::approx_u64_f64(sample) / crate::casts::approx_u64_f64(1_u64 << 48)
         });
         if let Err(error) = self.send_with_delays(message, &delays).await {
             // The source awaits and swallows these effects after its SQL write.
@@ -185,9 +185,10 @@ fn js_truthy(value: &Value) -> bool {
 fn retry_delays(mut random: impl FnMut() -> f64) -> Vec<Duration> {
     let mut delays = (0..MAX_ATTEMPTS - 1)
         .map(|attempt| {
-            Duration::from_millis(
-                ((random() + 1.0) * 1000.0 * 1.96821_f64.powi(attempt as i32)).round() as u64,
-            )
+            let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
+            Duration::from_millis(crate::casts::f64_to_u64(
+                ((random() + 1.0) * 1000.0 * 1.96821_f64.powi(exponent)).round(),
+            ))
         })
         .collect::<Vec<_>>();
     delays.sort();
@@ -281,7 +282,8 @@ fn action(settings: &Settings, style: &str) -> Value {
     json!({"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":"View Referral Dashboard","emoji":true},"url":settings.dashboard,"style":style}]})
 }
 fn timing_message(settings: &Settings, referrer: &str, newest: i64, previous: i64) -> Value {
-    let minutes = (((newest - previous) as f64 / 60_000.0) * 100.0).round() / 100.0;
+    let minutes =
+        ((crate::casts::approx_f64(newest - previous) / 60_000.0) * 100.0).round() / 100.0;
     let iso = |ms| {
         chrono::DateTime::from_timestamp_millis(ms)
             .expect("database timestamp")
@@ -306,6 +308,13 @@ fn milestone_message(settings: &Settings, referrer: &str) -> Value {
         section("*📊 Details:*\n• Referrer has successfully invited 100 users\n• Tier milestone unlocked\n• Ready for outreach and communication\n\n*💬 Next Steps:*\n• Monitor for email submission from referrer".into()),action(settings,"primary") ]})
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,13 +600,16 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slack_effect_budget_cancels_stalled_headers_and_bodies_and_releases_permits() {
         let fixture: Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"),
             "/services/catalyst/tests/fixtures/conformance/social/provider-boundary-source-cases.json"))).unwrap();
         // This source capture remains unchanged: our finite budget is deliberate.
         assert_eq!(fixture["slack"]["axios_timeout_ms"], 0);
         for stalled_body in [false, true] {
+            // Keep the same clock for the entire request. Real socket I/O
+            // must reach the stall before virtual time can advance.
+            let hold = crate::shared::test_wait::hold_paused_clock();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}/chat.postMessage", listener.local_addr().unwrap());
             let (entered, received) = tokio::sync::oneshot::channel();
@@ -634,7 +646,8 @@ mod tests {
                 (started.elapsed(), result)
             });
             received.await.unwrap();
-            tokio::time::pause();
+            hold.send(())
+                .expect("the paused clock guard expired before Slack stalled");
             // Awaiting the task lets the runtime drive its timer and advance
             // only to the next deadline. advance()+yield_now() does not promise
             // that expired timers have run. The driver rounds both the deadline
@@ -643,12 +656,11 @@ mod tests {
             let error = result.unwrap_err();
             assert!(error.to_string().contains("time budget"), "{error}");
             assert!(
-                elapsed <= EFFECT_TIMEOUT + Duration::from_millis(2),
+                (EFFECT_TIMEOUT..=EFFECT_TIMEOUT + Duration::from_millis(2)).contains(&elapsed),
                 "Slack effect took {elapsed:?} with stalled_body={stalled_body}"
             );
             eprintln!("Slack stalled_body={stalled_body}: budget error after {elapsed:?}");
             assert_eq!(adapter.slots.available_permits(), 100);
-            tokio::time::resume();
             release.send(()).unwrap();
             server.await.unwrap();
         }

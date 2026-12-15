@@ -344,7 +344,7 @@ impl NotificationsStore {
                 .bind(now)
                 .fetch_one(&self.pool)
                 .await?;
-            return Ok(inserted as u64);
+            return Ok(crate::casts::nonneg_u64(inserted));
         };
         if list.is_empty() {
             return Ok(0);
@@ -378,7 +378,7 @@ impl NotificationsStore {
             .bind(now)
             .fetch_one(&self.pool)
             .await?;
-        Ok(inserted as u64)
+        Ok(crate::casts::nonneg_u64(inserted))
     }
 
     pub async fn mark_read(&self, address: &Address, ids: &[Uuid]) -> Result<u64, ApiError> {
@@ -404,7 +404,7 @@ impl NotificationsStore {
         .bind(now_utc())
         .fetch_one(&self.pool)
         .await?;
-        Ok(updated as u64)
+        Ok(crate::casts::nonneg_u64(updated))
     }
 
     /// The subscription row (the defaults without one) and, read on its own,
@@ -784,14 +784,26 @@ pub(crate) mod test_support {
         occurred_ms: i64,
         read: bool,
     ) -> Uuid {
+        seed_notification_with_metadata(pool, address, occurred_ms, read, serde_json::json!({}))
+            .await
+    }
+
+    pub async fn seed_notification_with_metadata(
+        pool: &PgPool,
+        address: &Address,
+        occurred_ms: i64,
+        read: bool,
+        metadata: Json,
+    ) -> Uuid {
         let id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO social.notifications (id, address, type, occurred_at, read, read_at) VALUES ($1, $2, 'bid_received', $3, $4, CASE WHEN $4 THEN $3 END)",
+            "INSERT INTO social.notifications (id, address, type, occurred_at, read, read_at, metadata) VALUES ($1, $2, 'bid_received', $3, $4, CASE WHEN $4 THEN $3 END, $5)",
         )
         .bind(id)
         .bind(address)
         .bind(ms_to_naive(occurred_ms).unwrap())
         .bind(read)
+        .bind(metadata)
         .execute(pool)
         .await
         .unwrap();
