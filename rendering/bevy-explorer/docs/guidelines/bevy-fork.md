@@ -99,7 +99,11 @@ across workers:
   `PipelineCompilationHandler` that is notified as pipelines compile.
 - **Skinning, where skins use storage buffers**: the joint matrix buffer holds one world matrix
   per joint entity, shared by every skin that names the joint and written once a frame when
-  the joint moves; slot 0 is the identity. A second buffer, `SkinUniforms::skin_joints_buffer`,
+  the joint moves. Slot 0 is the identity. The renderer marks 4 KiB blocks on slot assignment
+  and joint movement. It writes each changed block on two consecutive uploads so both
+  alternating buffers receive it. Adjacent blocks share a write. After seven writes the
+  remaining changes share one range, bounding the cost of fragmented updates. Growing
+  the buffers initializes both in full. A second buffer, `SkinUniforms::skin_joints_buffer`,
   holds each skin's inverse bindposes with the joint's slot in the bottom row's first
   component; a skin's entries are uploaded when the skin is added. A joint with no transform
   when its skin is added renders at the identity until it has one. Once a frame, before any
