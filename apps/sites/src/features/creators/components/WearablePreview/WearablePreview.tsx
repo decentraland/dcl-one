@@ -62,7 +62,8 @@ function frameAllow(): string {
 const blobIds = new WeakMap<object, number>()
 let nextBlobId = 1
 
-function blobId(blob: object): number {
+/** A number for a blob's identity: JSON drops a blob's files, so two of them are told apart by this. */
+export function blobId(blob: object): number {
   let id = blobIds.get(blob)
   if (!id) blobIds.set(blob, (id = nextBlobId++))
   return id
@@ -109,7 +110,7 @@ export function WearablePreview({
     if (start.current.failed) return
     start.current.failed = true
     stopClock.current()
-    if (fatal) callbacks.current.onRendererFailed?.(fatal, { started: start.current.started })
+    if (fatal) callbacks.current.onRendererFailed?.(fatal, { started: start.current.started || start.current.loaded })
     else callbacks.current.onRendererFailed?.()
   }
   const failStart = useRef(() => undefined as void)
@@ -152,12 +153,11 @@ export function WearablePreview({
         stopClock.current()
         callbacks.current.onLoad?.(payload?.renderer)
       } else if (type === PreviewMessageType.ERROR) {
-        // Before the renderer came up, it could not start; after, the error is about this mount's content.
-        // The Bevy page marks the errors of its fatal path (a panic, an error from the engine module)
-        // `fatal`: one before the first `load` is a failed start even after `started`, since the renderer is
-        // gone; after a `load` it fails this mount only.
-        if (renderer === 'bevy' && payload?.fatal === true && !start.current.loaded)
-          failRenderer.current(new Error(payload.message))
+        // Before the renderer came up, it could not start; after, the error is about this mount's content. The
+        // Bevy page marks the errors of its fatal path (a panic, an error from the engine module) `fatal`: this
+        // frame's engine is gone, before or after its first `load`. The host hears it with whether the engine had
+        // come up (`started`, or a `load`, which a page that never says `started` sends only once it is up).
+        if (renderer === 'bevy' && payload?.fatal === true) failRenderer.current(new Error(payload.message))
         else failStart.current()
         if (renderer === 'unity') start.current.answered = true
         callbacks.current.onError?.(new Error(payload?.message))

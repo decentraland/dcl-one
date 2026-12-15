@@ -142,18 +142,18 @@ suite drives these pages with every service faked; see its README.
   then, by timing the second half of an incompressible 512KiB download. An `error` from a Bevy frame after it came up,
   before or after its first `load` (a model that fails, a profile lookup that fails), is not a failed start: that
   preview shows its load-failed state and the page stays on Bevy, unless the page marks it `fatal: true` (a panic in
-  the engine or an error thrown from the engine's module: the renderer is gone). Such an error before the frame's
-  first `load` and before `started` is a failed start; one after `started` may come from the content (a model that
-  makes the engine panic), so that preview mounts a fresh Bevy frame for the same content once, without failing the
-  start. If the fresh frame dies after `started` too, the content fails: the editor and the live preview show their
-  load-failed state for it, the thumbnail editor its load-failed message, and the draft processor fails the file as an
-  invalid model (`error`); the page stays on Bevy and other content mounts a fresh Bevy frame. A fresh frame that dies
-  before `started` is a failed start. A fatal error after a `load` fails only that preview. The same holds for a Unity
-  frame's `error` after its first `load`. In the draft processor, a Bevy `error` that names the draft's own model
-  fails that file at once as an invalid model, and the batch goes on; one naming an earlier draft is ignored; any
-  other (a failed profile lookup, or a panic after a `load`) mounts a fresh frame and runs the draft again, once,
-  before the file fails as timed out, or as an invalid model when that frame dies after `started` before drawing. Each
-  pick is reported as `bd_preview_renderer_picked`.
+  the engine or an error thrown from the engine's module: the renderer is gone). Such an error before `started` is a
+  failed start. One after `started`, before or after the frame's first `load`, means that frame's engine is gone and
+  may come from the content (a model that makes the engine panic), so the preview mounts a fresh Bevy frame once for
+  the content it was showing or was sent next, without failing the start, and sends nothing more to the dead frame. If
+  the fresh frame dies after `started` too, the content fails: the editor and the live preview show their load-failed
+  state for it, the thumbnail editor its load-failed message, and the draft processor fails the file as an invalid
+  model (`error`); the page stays on Bevy and other content mounts a fresh Bevy frame. A fresh frame that dies before
+  `started` is a failed start. The same holds for a Unity frame's `error` after its first `load`. In the draft
+  processor, a Bevy `error` that names the draft's own model fails that file at once as an invalid model, and the
+  batch goes on; one naming an earlier draft is ignored; any other (a failed profile lookup) mounts a fresh frame and
+  runs the draft again, once, before the file fails as timed out, or as an invalid model when that frame dies after
+  `started` before drawing. Each pick is reported as `bd_preview_renderer_picked`.
 - **Review mode is read-only and complete**: the properties panel is always shown, disabled, so a curator reads every
   item's metadata, not only its model.
 - **Name and description:** at most 32 and 64 characters, no `:` (both are fields of the on-chain metadata). Rarity is

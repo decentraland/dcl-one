@@ -191,6 +191,33 @@ describe('AvatarPreview', () => {
     expect(reportBevyFailed).not.toHaveBeenCalled()
   })
 
+  it('mounts a fresh frame when a frame that drew dies, and sends the next subject to it, not to the dead one', () => {
+    const onError = vi.fn()
+    const { rerender } = render(<AvatarPreview id="preview" source={source} avatar={avatar} onError={onError} />)
+    act(() => previewProps[previewProps.length - 1].onLoad?.())
+    const drew = iframe()
+
+    // the next subject makes the engine panic after it had drawn the first one
+    const other = { kind: 'items' as const, items: [{ id: 'panicking-item' } as Item] }
+    rerender(<AvatarPreview id="preview" source={other} avatar={avatar} onError={onError} />)
+    frameDies(true)
+    const fresh = iframe()
+    expect(fresh).not.toBe(drew)
+    expect(onError).not.toHaveBeenCalled()
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+
+    // it dies again on the same subject: that subject fails alone
+    frameDies(true)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+
+    // the subject after it goes to a fresh frame, not to the one that died
+    const third = { kind: 'items' as const, items: [{ id: 'good-item' } as Item] }
+    rerender(<AvatarPreview id="preview" source={third} avatar={avatar} onError={onError} />)
+    expect(iframe()).not.toBe(fresh)
+    expect(previewProps[previewProps.length - 1]).toMatchObject({ renderer: 'bevy' })
+  })
+
   it('reports the failed start for a frame that dies before it started, the fresh one included', () => {
     render(<AvatarPreview id="preview" source={source} avatar={avatar} />)
     frameDies(true)

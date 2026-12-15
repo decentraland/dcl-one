@@ -211,6 +211,21 @@ describe('ThumbnailModal', () => {
     expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
   })
 
+  it('mounts a fresh Bevy frame when the frame dies after it drew, then shows the load-failed state if that one dies too', () => {
+    renderer = 'bevy'
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+    act(() => previewProps?.onLoad?.())
+    const drew = screen.getByTestId('thumbnail-preview').querySelector('iframe')
+
+    frameDies(true)
+    expect(screen.getByTestId('thumbnail-preview').querySelector('iframe')).not.toBe(drew)
+    expect(screen.queryByTestId('thumbnail-load-error')).not.toBeInTheDocument()
+
+    frameDies(true)
+    expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+  })
+
   it('reports the failed start for a frame that dies before it started, the fresh one included', () => {
     renderer = 'bevy'
     renderModal({ 'hat.glb': new Blob(['glb']) })

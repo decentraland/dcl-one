@@ -11,6 +11,7 @@ import { config } from '@/data/lib/creators/config'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import { useBevyFrameFailures } from '../../hooks/useBevyFrameFailures'
+import { blobId } from '../WearablePreview/WearablePreview'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 import {
@@ -46,17 +47,9 @@ type Props = {
   testId?: string
 }
 
-const blobIds = new WeakMap<Blob, number>()
-let nextBlobId = 1
-
 /** The subject as a value that changes with it: its items and definition, a file told apart by its identity. */
 function contentKey(source: AvatarPreviewSource): string {
-  return JSON.stringify(source, (_key, value: unknown) => {
-    if (!(value instanceof Blob)) return value
-    let id = blobIds.get(value)
-    if (!id) blobIds.set(value, (id = nextBlobId++))
-    return `blob:${id}`
-  })
+  return JSON.stringify(source, (_key, value: unknown) => (value instanceof Blob ? `blob:${blobId(value)}` : value))
 }
 
 /**

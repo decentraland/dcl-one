@@ -270,16 +270,43 @@ describe('WearablePreview', () => {
     expect(calls).toEqual(['renderer failed', 'error'])
   })
 
-  it('keeps the after-a-draw handling for a fatal error after the first load: the mount fails, the renderer stays', () => {
-    const onError = vi.fn()
-    const onRendererFailed = vi.fn()
-    render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
+  it("reports a fatal error after the first load as the frame's engine gone, after `started`, then the error", () => {
+    const calls: unknown[][] = []
+    render(
+      <WearablePreview
+        id="preview"
+        renderer="bevy"
+        onError={error => calls.push(['error', error])}
+        onRendererFailed={(...args) => calls.push(['renderer failed', ...args])}
+      />
+    )
 
     fromFrame('started')
     fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
     fromFrame(PreviewMessageType.ERROR, { message: 'panicked', fatal: true })
 
-    expect(onError).toHaveBeenCalledWith(new Error('panicked'))
+    expect(calls).toEqual([
+      ['renderer failed', new Error('panicked'), { started: true }],
+      ['error', new Error('panicked')]
+    ])
+  })
+
+  it('counts a frame that drew as started for a fatal error, also from a page that never says `started`', () => {
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
+    fromFrame(PreviewMessageType.ERROR, { message: 'panicked', fatal: true })
+    expect(onRendererFailed).toHaveBeenCalledWith(new Error('panicked'), { started: true })
+  })
+
+  it('still reports nothing more than the error for a non-fatal Bevy error after the first load', () => {
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
+    fromFrame('started')
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
+    fromFrame(PreviewMessageType.ERROR, { message: 'the model could not be read' })
+    expect(onError).toHaveBeenCalledWith(new Error('the model could not be read'))
     expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
