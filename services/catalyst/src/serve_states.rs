@@ -54,7 +54,7 @@ pub(super) async fn ops_states(
             analytics,
         )));
     }
-    credits.spawn_jobs(jobs);
+    credits.spawn_jobs(jobs).await;
     shop::credits::goals::spawn_job(&credits, jobs);
 
     let rpc = ops::rpc::State::new(

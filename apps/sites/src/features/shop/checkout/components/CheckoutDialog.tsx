@@ -301,7 +301,7 @@ export function DialogAsset({
   priceCredits: number;
   priceMana?: DialogMana & { wei: ManaWei };
   quantity?: number;
-  /** The price's test id, where a dialog reads it. */
+  /** The price's test id, where a dialog reads it: on the MANA or the Credits amount, whichever the row draws. */
   priceTestId?: string;
   testId?: string;
   /** The category flap's test id: each dialog names its own. */
@@ -330,7 +330,7 @@ export function DialogAsset({
           </div>
         ) : (
           <div className={styles.price}>
-            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} />
+            <ShopCatalogueCreditsAmount credits={priceCredits * quantity} colour full coinClassName={styles.priceIco} testId={priceTestId} />
           </div>
         )}
       </div>
