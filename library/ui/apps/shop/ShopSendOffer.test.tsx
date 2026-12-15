@@ -55,6 +55,15 @@ describe('when the offer dialog shows its form', () => {
     expect(ready.onSend).toHaveBeenCalledOnce()
   })
 
+  it('should offer Cancel beside Send offer, which closes without sending', () => {
+    const step = form({ price: '12.5', canSend: true })
+    const onClose = vi.fn()
+    render(<ShopSendOffer item={ITEM} step={step} onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(step.onSend).not.toHaveBeenCalled()
+  })
+
   it('should show a price error on its field', () => {
     render(<ShopSendOffer item={ITEM} step={form({ price: '5000', priceError: "You don't have enough MANA." })} onClose={() => {}} />)
     expect(screen.getByLabelText('Price')).toHaveAccessibleDescription(expect.stringContaining("You don't have enough MANA."))
@@ -62,7 +71,8 @@ describe('when the offer dialog shows its form', () => {
 
   it('should hold the fields and the close button while the offer is being sent', () => {
     render(<ShopSendOffer item={ITEM} step={form({ price: '12', canSend: true, busy: true, status: <p>Sign your bid in your wallet…</p> })} onClose={() => {}} />)
-    expect(screen.getByRole('button', { name: 'Sending offer…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
     expect(screen.getByLabelText('Price')).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
     expect(screen.getByText('Sign your bid in your wallet…')).toBeInTheDocument()

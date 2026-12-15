@@ -20065,11 +20065,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "9ca7f0933b54a0082335ac477ec99c4b8abe63d42ae4d38206ef358ed7a80479"
+      "sha256": "4fd71be5356e9b20ad32be00a1ca5d0da946e8291b686cf26860211185148149"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "d00bbf57e0f3dfb01a760ebf32bb4343ba5a00e6fbf68ae7258cd1fdc623aee4"
+      "sha256": "10ee988fe5fbb636767e1030c271a7095d988bbbf5f07a13f008bece77427948"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",

@@ -6,10 +6,10 @@
 // owns the item; this owns the offer's reads and its write.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
 
-import { ShopManaAmount, ShopSendOffer, type RarityTagRarity, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, ShopManaAmount, ShopSendOffer, type RarityTagRarity, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
@@ -107,28 +107,38 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     enabled: signs && !isOwner,
   });
   const mine = existing.data?.results.filter((b) => !!account && b.bidder.toLowerCase() === account.toLowerCase()) ?? [];
-  const balance = useQuery({
+  const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
-    enabled: signs && !!account,
     queryFn: () => readManaBalance(chainId as ChainId, account!),
-    staleTime: 30_000,
-  });
+  };
+  const balance = useQuery({ ...balanceRead, enabled: signs && !!account, staleTime: 30_000 });
   const creator = useProfile(subject.creator ?? null);
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   const write = useWrite();
   const amount = useMemo(() => parseManaInput(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = expiresAtMs < now();
-  const short = amount !== null && balance.data !== undefined && balance.data < amount;
-  const invalidPrice = price !== "" && !amount;
+  const invalidDate = !(expiresAtMs > now());
+  const short = amount !== null && balance.isSuccess && balance.data < amount;
+  // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
+  const covered = amount !== null && balance.isSuccess && balance.data >= amount;
+  const invalidPrice = price.trim() !== "" && !amount;
+  // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
+  const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
   const openMyOffers = useLinkClickHandler<HTMLAnchorElement>(myOffersHref);
 
   const submit = () => {
-    if (!amount || short || invalidDate || write.busy || !provider) return;
+    if (!amount || !covered || invalidDate || write.busy || sending.current || !provider) return;
     const target = subject.target;
-    void write.run("Preparing your bid…", "Bid placed.", async (progress, review) => {
+    sending.current = true;
+    const sent = write.run("Checking your MANA balance…", "Bid placed.", async (progress, review) => {
+      // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
+      const held = await qc.fetchQuery({ ...balanceRead, staleTime: 0 }).catch(() => {
+        throw new Error("We couldn't check your MANA balance. Nothing was sent.");
+      });
+      if (held < amount) throw new Error("You don't have enough MANA for this offer. Nothing was sent.");
+      if (!(expiresAtMs > now())) throw new Error("The expiration date has already passed. Nothing was sent.");
       // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
       const confirmed = confirmIntent({
         kind: "bid",
@@ -143,6 +153,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
       return trade.id;
+    });
+    void sent.finally(() => {
+      sending.current = false;
     });
   };
 
@@ -166,16 +179,34 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 kind: "form",
                 network: manaNetwork(chainId),
                 price,
-                onPrice: (value) => setPrice(value.replace(/[^\d.]/g, "")),
-                priceError: short ? "You don't have enough MANA." : invalidPrice ? "Enter a positive MANA amount." : undefined,
+                // Kept as typed: dropping a character could turn one amount into another ("2,5" into 25).
+                onPrice: setPrice,
+                priceError: short ? "You don't have enough MANA." : invalidPrice ? "Enter a MANA amount, with a point for decimals, such as 2.5." : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(now()),
                 onExpiresAt: (value) => setExpiresAt(value || dateInputValue(now() + DEFAULT_BID_DAYS * DAY)),
                 expiresAtError: invalidDate ? "This date has already passed." : undefined,
-                note: relayed ? "Pay with Polygon MANA to have gas fees covered for you by the DAO (item must be at least 1 MANA)." : undefined,
-                status: write.state.kind === "idle" ? undefined : <WriteStatus state={write.state} />,
+                status: (
+                  <>
+                    <WriteStatus state={write.state} />
+                    {write.busy ? null : balance.isError ? (
+                      <Alert
+                        tone="error"
+                        control={
+                          <Button size="sm" variant="secondary" onClick={() => void balance.refetch()}>
+                            Try again
+                          </Button>
+                        }
+                      >
+                        We couldn&apos;t read your MANA balance, so the offer can&apos;t go out yet.
+                      </Alert>
+                    ) : balance.isPending ? (
+                      <p role="status">Checking your MANA balance…</p>
+                    ) : null}
+                  </>
+                ),
                 busy: write.busy,
-                canSend: !!amount && !short && !invalidDate && !write.busy,
+                canSend: covered && !invalidDate && !write.busy,
                 onSend: submit,
               };
 
@@ -203,7 +234,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         price: subject.price ? <ShopManaAmount wei={subject.price} chainId={chainId} size={20} /> : undefined,
       }}
       step={step}
-      balance={signs && balance.data !== undefined ? <ShopManaAmount wei={balance.data} chainId={chainId} /> : undefined}
+      balance={signs && balance.isSuccess ? <ShopManaAmount wei={balance.data} chainId={chainId} /> : undefined}
       notice={notice}
       onClose={onClose}
     />

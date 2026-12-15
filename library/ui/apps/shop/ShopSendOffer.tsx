@@ -1,10 +1,11 @@
 // An offer on an item or a token, as the design system's Web file draws it (Send Offer (DCL-ONE), 3628:11047): the web
-// modal with its title bar and the buyer's MANA balance, a line saying what to set, the item as a cart-item, the price
-// and the expiration date side by side (stacked on a phone), and Send offer across the card; then "Offer sent!" with
-// the success illustration, My offers and Continue shopping, one under the other on a phone. Not in the design, kept
-// from the page it replaces: a notice above the item (the network, an earlier offer), a note under the fields (who pays
-// the gas), the write's progress, and a message in place of the fields when the buyer can't offer. The caller owns the
-// offer, the balance and the write; this only draws them.
+// modal with its title bar and the buyer's MANA balance, a line saying what to set, the item as a cart-item, and the
+// price and the expiration date side by side (stacked on a phone); then "Offer sent!" with the success illustration, My
+// offers and Continue shopping, one under the other on a phone. Two differences from the design: Cancel beside Send
+// offer, as the Shop's other dialogs have it, where the design draws Send offer alone across the card; and what the page
+// it replaces also showed, a notice above the item (the network, an earlier offer), the write's progress, and a message
+// in place of the fields when the buyer can't offer. The caller owns the offer, the balance and the write; this only
+// draws them.
 
 import { useId, type MouseEventHandler, type ReactNode } from 'react'
 
@@ -46,9 +47,7 @@ export type ShopSendOfferStep =
       minExpiresAt: string
       onExpiresAt: (value: string) => void
       expiresAtError?: string
-      /** Under the fields in the small secondary text, such as who pays the gas. */
-      note?: ReactNode
-      /** The write's progress or failure, under the note. */
+      /** The write's progress or failure, or what the form still waits for, under the fields. */
       status?: ReactNode
       /** A write is running: the fields and the close button wait. */
       busy?: boolean
@@ -114,9 +113,14 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
       onClose={onClose}
       actions={
         step.kind === 'form' ? (
-          <Button size="xl" className={styles.send} type="submit" form={formId} disabled={!step.canSend || busy}>
-            {busy ? 'Sending offer…' : 'Send offer'}
-          </Button>
+          <>
+            <Button size="lg" viewport="responsive" variant="secondary" disabled={busy} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!step.canSend || busy}>
+              {busy ? 'Sending…' : 'Send offer'}
+            </Button>
+          </>
         ) : undefined
       }
     >
@@ -167,7 +171,6 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 onChange={(event) => step.onExpiresAt(event.target.value)}
               />
             </div>
-            {step.note != null ? <div className={styles.note}>{step.note}</div> : null}
             {step.status}
           </form>
         ) : (

@@ -1,7 +1,6 @@
 /* The offer dialog (ShopSendOffer) on the web modal with its title bar (Modal layout="titled"), as Send Offer (DCL-ONE)
    draws it: the line, the item and the fields 32px apart (space/32), the price and the expiration date side by side
-   16px apart and stacked on a phone, Send offer across the content. "Offer sent!": the 64px success illustration 16px
-   over the body/md text, centred. */
+   16px apart and stacked on a phone. "Offer sent!": the 64px success illustration 16px over the body/md text, centred. */
 @layer dcl.components {
   .body {
     display: flex;
@@ -29,17 +28,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--dcl-space-16);
     align-items: start;
-  }
-
-  /* Not in the design: who pays the gas, under the fields. */
-  .note {
-    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
-    color: var(--dcl-text-secondary-on-brand);
-  }
-
-  /* Send offer spans the content, as the design's xl button does. */
-  .send {
-    width: 100%;
   }
 
   .sent {
