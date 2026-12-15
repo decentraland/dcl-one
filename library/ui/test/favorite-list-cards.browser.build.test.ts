@@ -71,13 +71,33 @@ describe('when the account’s lists are drawn as catalogue cards', () => {
       expect(drawn.map((c) => c.count)).toEqual([null, '1', '2', '3', '4', '4'])
       expect(drawn.map((c) => c.links)).toEqual([1, 1, 1, 1, 1, 1])
       expect(drawn[0]!.glyph).toBe(40)
-      if (width === 1440) {
-        // One row at this width: every card takes the row's height, the long description's included.
-        const heights = await b.evaluate<number[]>(
-          `Array.from(document.querySelectorAll('[data-testid="shop-list-row"] article'), (a) => Math.round(a.getBoundingClientRect().height))`
-        )
-        expect(new Set(heights).size).toBe(1)
-      }
+      // Cards in one row take the row's height, the long description's included, whatever number of columns the width
+      // gives (five at 1440px, two at 390px, where the long card shares the last row).
+      const boxes = await b.evaluate<
+        {
+          top: number
+          height: number
+          title: number
+          titleLine: number
+          text: number
+          textLine: number
+        }[]
+      >(
+        `Array.from(document.querySelectorAll('[data-testid="shop-list-row"] article'), (a) => {
+          const box = a.getBoundingClientRect(), title = a.querySelector('h2'), text = a.querySelector('p')
+          return { top: Math.round(box.top), height: Math.round(box.height),
+            title: title.getBoundingClientRect().height, titleLine: parseFloat(getComputedStyle(title).lineHeight),
+            text: text.getBoundingClientRect().height, textLine: parseFloat(getComputedStyle(text).lineHeight) }
+        })`
+      )
+      const rows = new Map<number, number[]>()
+      for (const { top, height } of boxes) rows.set(top, [...(rows.get(top) ?? []), height])
+      for (const heights of rows.values()) expect(new Set(heights).size).toBe(1)
+      if (width === 390) expect(rows.get(boxes.at(-1)!.top)).toHaveLength(2)
+      // The long name and description are cut, not grown: one line of name, two of description.
+      const long = boxes.at(-1)!
+      expect(Math.round(long.title / long.titleLine)).toBe(1)
+      expect(Math.round(long.text / long.textLine)).toBe(2)
       for (const card of drawn.slice(1)) {
         for (const cell of card.cells) {
           expect(cell.x).toBeGreaterThanOrEqual(0)
