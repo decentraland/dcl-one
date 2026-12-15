@@ -55,6 +55,11 @@ const DEFAULT_TARGET_Y = 0.95;
 const DEFAULT_FOV = 26.2;
 const DEFAULT_BETA = 0.12;
 const DEFAULT_BACKGROUND = '#4b4852'; // wearable-preview's
+// the floor shadow's darkness, the light rig's default (`LightRig::default` in `src/stage.rs`; keep
+// the two the same): what `shadow=off` gives back once it is dropped
+const FLOOR_SHADOW = 0.35;
+// the Unity renderer's drag: half a turn for a drag across the panel's height, in every mode
+const DRAG_SPEED = Math.PI;
 // wearable-preview's emote names (PreviewEmote) that the catalyst's base-emotes collection has;
 // the rest (idle, walk, run, jump, fashion poses, love) are its own files and fall back to idle
 const BASE_EMOTES = {
@@ -126,6 +131,9 @@ export function parseOptions(search) {
     disableFace: flag(p.get('disableFace')),
     showSceneBoundaries: flag(p.get('showSceneBoundaries')) || flag(p.get('showAnimationReference')),
     mode: p.get('mode'),
+    // wearable-preview's floor options: `off` takes the floor's shadow or glow away
+    shadow: p.get('shadow'),
+    glow: p.get('glow'),
   };
 }
 
@@ -258,6 +266,7 @@ function onEngineEvent(json) {
     case 'metrics':
     case 'springBones':
     case 'springBonePoses':
+    case 'cameraState':
     case 'requestFailed': {
       const pending = state.pending.get(event.id);
       if (!pending) break;
@@ -443,12 +452,21 @@ function registerDefinition(def) {
   };
 }
 
+// the items sent as definitions, in the Unity renderer's order: `url`, `base64`, `blob`, then
+// `blobs` (several unpublished items, worn together). As there, a later one takes its category
+// from an earlier one, and one sent twice is worn once. `own` are the page's own items among them:
+// the `blob` draft when there is one, every other definition then being a piece of its outfit;
+// else all of them
 async function inlineDefinitions(o) {
   const defs = [];
   for (const url of o.urls || []) defs.push(await getJson(url));
   for (const b64 of o.base64s || []) defs.push(JSON.parse(atob(b64)));
   if (o.blob) defs.push(o.blob);
-  return defs.map(registerDefinition);
+  for (const blob of Array.isArray(o.blobs) ? o.blobs : []) defs.push(blob);
+  const all = defs.map(registerDefinition);
+  const items = all.filter((item, i) => !all.slice(i + 1).some((later) => later.urn === item.urn
+    || (!item.isEmote && !later.isEmote && item.category && later.category === item.category)));
+  return { items, own: o.blob ? [all[defs.indexOf(o.blob)]] : items };
 }
 
 // the Unity renderer's builder dresses a base avatar, not a profile: the categories nothing
@@ -467,18 +485,18 @@ const BUILDER_FACE = {
 const BUILDER_SKIN = '#cc9b76';
 
 // the urns among `worn` that are the page's own items, whose model failing is an `error` in place of
-// `load`: every item the host sends as a definition (a draft), else the one item of a page that
-// names exactly one. Two or more named items are an outfit, which draws without one that fails, as
-// a profile's or the defaults' wearables do
-function ownItems(drafts, named, worn) {
-  const own = new Set((drafts.length ? drafts : named.length === 1 ? named : []).map((i) => i.urn));
+// `load`: the definitions' own items (`inlineDefinitions`: the `blob` draft, else every definition),
+// else the one item of a page that names exactly one. Two or more named items are an outfit, which
+// draws without one that fails, as a profile's or the defaults' wearables do
+function ownItems(defined, named, worn) {
+  const own = new Set((defined.length ? defined : named.length === 1 ? named : []).map((i) => i.urn));
   return worn.filter((i) => own.has(i.urn)).map((i) => i.urn);
 }
 
 // builder mode, as the Unity renderer loads it: the page's own items, then the requested urns (the
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
-// and eyes. Only an emote of the page's own plays; a urn emote is not worn. A profile gives only
+// and eyes. Only an emote sent as a definition plays; a urn emote is not worn. A profile gives only
 // its body shape, when the page names none (`options.bodyShape || profile.avatar.bodyShape`); its
 // wearables and colours stay out.
 async function resolveBuilder(o, peer) {
@@ -487,8 +505,9 @@ async function resolveBuilder(o, peer) {
   const urns = o.urns || [];
   const described = await describe(peer, urns);
   const requested = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [], ...described.get(urn.toLowerCase()) }));
-  const local = await inlineDefinitions(o);
+  const { items: local, own } = await inlineDefinitions(o);
   const wearables = [...local, ...requested].filter((i) => !i.isEmote);
+  const itemEmote = local.find((i) => i.isEmote)?.urn ?? null;
   const covered = new Set(wearables.map((i) => i.category).filter(Boolean));
   const defaults = [];
   if (!o.disableDefaultWearables) {
@@ -502,12 +521,13 @@ async function resolveBuilder(o, peer) {
     outfit: {
       op: 'outfit', bodyShape,
       wearables: [...wearables.map((i) => i.urn), ...defaults],
-      requested: ownItems(local, requested, wearables),
+      requested: ownItems(own, requested, wearables),
       skin: hexOf(o.skin, BUILDER_SKIN), hair: hexOf(o.hair, '#000000'), eyes: hexOf(o.eyes, '#000000'),
       hideFace: !!o.disableFace,
     },
-    itemEmote: local.find((i) => i.isEmote)?.urn ?? null,
-    emoteOwn: true,
+    itemEmote,
+    // by the same rule as a wearable: beside a `blob` wearable, an emote draft is a piece of the outfit
+    emoteOwn: !!itemEmote && ownItems(own, requested, local).includes(itemEmote),
     solo: null,
     locked: false,
   };
@@ -561,7 +581,7 @@ async function resolveOutfit(o) {
   // its category's slot from the profile's, as in the Unity renderer
   const items = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [],
     ...described.get(urn.toLowerCase()), ...(urn === item?.urn && item.category === 'emote' ? { isEmote: true } : {}) }));
-  const drafts = await inlineDefinitions(o);
+  const { items: drafts, own } = await inlineDefinitions(o);
   const named = [...items];
   items.push(...drafts);
   itemEmote = items.find((i) => i.isEmote)?.urn ?? null;
@@ -575,14 +595,14 @@ async function resolveOutfit(o) {
   const locked = !!solo && !fits(solo);
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
-  outfit.requested = ownItems(drafts, named, worn);
+  outfit.requested = ownItems(own, named, worn);
   // shown even where another wearable would hide it: the item is what the page is about
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;
   for (const k of ['skin', 'hair', 'eyes']) if (outfit[k] && !outfit[k].startsWith('#')) outfit[k] = '#' + outfit[k];
   // the emote is the previewed item, whose model failing is an `error`, only by the same rule as a
   // wearable; among other named items it is a piece of an outfit
-  const emoteOwn = !!itemEmote && ownItems(drafts, named, items).includes(itemEmote);
+  const emoteOwn = !!itemEmote && ownItems(own, named, items).includes(itemEmote);
   return { outfit, itemEmote, emoteOwn, solo, locked };
 }
 
@@ -659,7 +679,7 @@ function cameraFrom(o) {
       orthographic: o.projection === 'orthographic',
       autoRotate: false,
       interactive: o.camera !== 'static',
-      dragSpeed: (0.5 * Math.PI) / 180,
+      dragSpeed: DRAG_SPEED,
       lockAlpha: !!o.lockAlpha,
       lockRadius: true,
       panning: false,
@@ -670,7 +690,7 @@ function cameraFrom(o) {
     };
   }
   // the Unity renderer: input in marketplace and builder only; auto-rotation in marketplace, and
-  // there only when no emote item plays; a builder avatar turns four times faster under the drag
+  // there only when no emote item plays; the same drag speed in every mode
   const interactive = o.camera !== 'static' && (mode === 'marketplace' || mode === 'builder');
   const zoom = zoomRange(o);
   return {
@@ -681,7 +701,7 @@ function cameraFrom(o) {
     autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
-    dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
+    dragSpeed: DRAG_SPEED,
     lockAlpha: !!o.lockAlpha,
     lockBeta: !!o.lockBeta,
     lockRadius: !!o.lockRadius,
@@ -744,7 +764,7 @@ const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 // the view a page that names no `mode` opens on: the avatar when the page names a urn, an item by
 // `url` or `base64`, or a profile, else the item on its own (a draft sent as `blob`, a marketplace
 // item)
-const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.profile);
+const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.blobs?.length || o.profile);
 
 // a host's camera call, or, while a sized capture is in flight, held until the last one ends
 function cameraCall(cmd) {
@@ -784,8 +804,18 @@ async function apply(prepared) {
     // the Unity renderer's jesus mode (the download page): its particles off the avatar
     command({ op: 'effect', shown: modeOf(o) === 'jesus' });
     // the Unity renderer's glow around the feet, at its own strength, where the shop and the
-    // builder show the avatar; the profile modes keep the shadow alone
-    command({ op: 'light', glow: ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0 });
+    // builder show the avatar; the profile modes keep the shadow alone. `shadow=off` and
+    // `glow=off` take either away, as wearable-preview's options do (the creators' thumbnail editor)
+    // the shadow is sent only when `shadow=off` takes it away or gives it back, so the rig's own
+    // darkness (and web/compare.html's tuning) stands otherwise
+    const shadowOff = o.shadow === 'off';
+    const shadow = shadowOff ? 0 : state.shadowOff ? FLOOR_SHADOW : undefined;
+    state.shadowOff = shadowOff;
+    command({
+      op: 'light',
+      glow: o.glow !== 'off' && ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0,
+      ...(shadow === undefined ? {} : { shadow }),
+    });
     command({ op: 'background', color: o.disableBackground ? null : (o.background ? (o.background.startsWith('#') ? o.background : '#' + o.background) : DEFAULT_BACKGROUND) });
     command(outfit);
     command(solo
@@ -956,9 +986,16 @@ const controller = {
 };
 
 // `?debug=1`: where each spring chain of the subject in view ends, against the bone it hangs off
-// (metres, one point a chain), for checking that the bones swing
+// (metres, one point a chain), for checking that the bones swing; and where the drag left the view
 if (new URL(location.href).searchParams.get('debug') === '1') {
-  window.__preview = { springBonePoses: async () => (await request('springBonePoses')).tips };
+  window.__preview = {
+    springBonePoses: async () => (await request('springBonePoses')).tips,
+    // the subject's turn, the camera's pitch, the item's tilt (radians) and the view
+    camera: async () => {
+      const { alpha, pitch, tilt, itemView } = await request('cameraState');
+      return { alpha, pitch, tilt, itemView };
+    },
+  };
 }
 
 // --- the Unity renderer's controls (index.html lays them out) ---
@@ -1147,7 +1184,7 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
   const overrides = state.overrides;
   let prepared;
   if (modeOf(initial) === 'marketplace' && initial.urns?.length && !initial.contractAddress &&
-      !initial.urls?.length && !initial.base64s?.length && !initial.blob) {
+      !initial.urls?.length && !initial.base64s?.length && !initial.blob && !initial.blobs?.length) {
     prepared = resolveOutfit(initial);
     // apply reports the original rejection if this scene survives boot. An update or failed
     // module can discard it before then.
@@ -1155,6 +1192,8 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
   }
   try {
     await loadModule();
+    // the engine's module is downloaded and compiled: a host may time the engine's start from here
+    send('module_loaded', null);
     start(canvas, baseDomain || baseDomainFor(options()), onEngineEvent, new URLSearchParams(location.search).get('flags'));
   } catch (e) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);
