@@ -153,7 +153,7 @@ describe('backpack page clicks', () => {
     })
     await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     // Only slot 0 (Outfit 1) equals the equipped set → exactly one equipped slot.
-    expect(document.querySelectorAll('[class*="outfitEquipped"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-state="outfit"][class*="equipped"]')).toHaveLength(1)
   })
 
   it('outfits: a click shows the outfit on the avatar without equipping it', async () => {

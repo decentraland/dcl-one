@@ -41,6 +41,7 @@ import {
   WearableCard,
   WearableSlot,
   EmoteSlot,
+  OutfitSlot,
   GeneralHidePreview,
   type ShopCardRarity,
   type WearableCardRarity,
@@ -390,6 +391,13 @@ const videoLabels = {
   seek: 'Seek video',
   loading: 'Loading video'
 }
+
+const outfitLabels = (slot: number) => ({
+  save: `Save outfit in slot ${slot}`,
+  preview: `Outfit ${slot}`,
+  delete: `Delete outfit ${slot}`,
+  busy: `Saving outfit ${slot}`
+})
 
 export const cardEntries: GalleryEntry[] = [
   {
@@ -1167,6 +1175,28 @@ export const cardEntries: GalleryEntry[] = [
               rarity="legendary"
               selected
             />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'OutfitSlot',
+    group: 'Cards',
+    summary:
+      'A saved outfit slot of the Explorer HUD backpack: empty, inviting a save, busy, or holding an outfit.',
+    components: ['OutfitSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, inviting a save, busy, and a saved outfit',
+        note: 'Point at the saved outfit for its delete and EQUIP buttons. A host passes its own silhouette and picture.',
+        render: () => (
+          <div className={layout.row}>
+            <OutfitSlot state="empty" labels={outfitLabels(1)} />
+            <OutfitSlot state="empty" invite labels={outfitLabels(2)} />
+            <OutfitSlot state="busy" labels={outfitLabels(3)} />
+            <OutfitSlot state="outfit" equipped labels={outfitLabels(4)} picture={covers.emote} />
           </div>
         )
       }

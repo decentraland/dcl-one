@@ -241,7 +241,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it("should fill each slot with the HUD's sweeping placeholder", () => {
-      const placeholders = Array.from(document.querySelectorAll('[class*="outfitSkeleton"]'))
+      const placeholders = Array.from(document.querySelectorAll('[data-state="loading"] > *'))
       expect(placeholders.length).toBeGreaterThan(0)
       for (const placeholder of placeholders) expect(placeholder.className).toMatch(/sweep/)
     })
@@ -320,11 +320,11 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player delete a saved outfit', () => {
-      expect(screen.getByRole('button', { name: 'Delete Outfit 1' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete Outfit 1' })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player equip a saved outfit', () => {
-      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toBeDisabled()
+      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toHaveAttribute('aria-disabled', 'true')
     })
   })
 
@@ -338,7 +338,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player equip another outfit', () => {
-      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toBeDisabled()
+      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toHaveAttribute('aria-disabled', 'true')
     })
   })
 
@@ -351,7 +351,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should show a spinner in that outfit\'s EQUIP button', () => {
-      expect(within(equipButtonOf(1)).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+      expect(equipButtonOf(1).querySelector('[data-loading-indicator]')).not.toBeNull()
     })
 
     it('should mark that EQUIP button busy and not let it be pressed again', () => {
@@ -360,7 +360,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player equip another outfit', () => {
-      expect(equipButtonOf(2)).toBeDisabled()
+      expect(equipButtonOf(2)).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player show that outfit again', () => {
@@ -368,7 +368,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player delete that outfit', () => {
-      expect(screen.getByRole('button', { name: 'Delete Outfit 1', hidden: true })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete Outfit 1', hidden: true })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player show another outfit', () => {
@@ -376,7 +376,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player delete another outfit', () => {
-      expect(screen.getByRole('button', { name: 'Delete Outfit 2' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete Outfit 2' })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player save into an empty slot', () => {

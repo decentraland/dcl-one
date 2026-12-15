@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
-import styles from '../../features/backpack/BackpackPage.module.css'
 import { fakeProfileState, fakeSession } from '../harness'
 
 function renderBackpack(over: Record<string, unknown> = {}) {
@@ -151,7 +150,7 @@ describe('the saved outfits prompt to save', () => {
   const grey = { color: { r: 0.5, g: 0.5, b: 0.5, a: 1 } }
   const outfit = { bodyShape: '', eyes: grey, hair: grey, skin: grey, wearables: [], forceRender: [] }
   const prompting = () =>
-    screen.getAllByRole('button', { name: /^Save outfit in slot/ }).filter((b) => b.classList.contains(styles.outfitFirstEmpty))
+    screen.getAllByRole('button', { name: /^Save outfit in slot/ }).filter((b) => /invite/.test(b.className))
 
   const renderOutfits = (outfits: { slot: number; outfit: typeof outfit }[]) => {
     const s = fakeSession()
