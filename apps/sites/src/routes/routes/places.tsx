@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ComponentProps } from "react";
 import { dehydrate, HydrationBoundary, QueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, useRouteLoaderData } from "react-router";
 
@@ -32,6 +32,7 @@ import {
   CATEGORY_OPTIONS,
   effectiveSearch,
   liveFeedQuery,
+  LIVE_NOW_LIMIT,
   liveMinUsersFrom,
   parseCategory,
   parseSection,
@@ -43,9 +44,10 @@ import { dappsFlagsAnswer, isUnread } from "@/data/lib/feature-flags.server";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { detectPlatform, type DetectedPlatform } from "@/features/download/options";
 import { modalPlace, placeCard, placeJumpIn, type CreatorProfiles } from "@/features/places/cards";
+import { usePlaceDetailViewer } from "@/features/places/usePlaceViewer";
 import { PlaceCardActions, type ActionNotice } from "@/features/places/PlaceCardActions";
 import { PLACES_PAGE_VIEW } from "@/features/places/page-view";
-import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators } from "@/features/places/hooks";
+import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators, usePlacesHydrated } from "@/features/places/hooks";
 
 import { PLACES_SECTION, destinationMeta, sectionCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
@@ -53,6 +55,7 @@ import type { Route } from "./+types/places";
 
 const STORY: StoryId = "misc/browse-places";
 const SEARCH_DEBOUNCE_MS = 300;
+const MAX_SEARCH_SUGGESTIONS = 5;
 /** Placeholder cards while a section loads: one row on the widest grid. */
 const SKELETONS = 4;
 
@@ -86,10 +89,7 @@ const BAND_LABELS: ExploreBandLabels = {
 const MODAL_LABELS = {
   close: "Close",
   jumpIn: "Jump in",
-  copyLink: "Copy link",
   copied: "Copied!",
-  by: "By",
-  whatToExpect: "What to expect",
 };
 const COPY = {
   live: "Live Now",
@@ -203,7 +203,6 @@ export function resetPlacesFlagsRead(): void {
   flagsRead = null;
 }
 
-const subscribeHydration = () => () => {};
 
 export default function Places({ loaderData }: Route.ComponentProps) {
   const server = loaderData && "dehydratedState" in loaderData ? loaderData : undefined;
@@ -226,16 +225,18 @@ export default function Places({ loaderData }: Route.ComponentProps) {
 
 type ExplorerProps = { loaderSid?: string; loaderPlatform?: DetectedPlatform; unavailable: boolean; liveMinUsers: number };
 
+function CardDetail(props: Pick<ComponentProps<typeof JumpInModal>, "place" | "onClose" | "onJumpIn">) {
+  const { identity, isConnected } = useAuth();
+  const viewer = usePlaceDetailViewer(isConnected ? identity : null, props.place.id);
+  return <JumpInModal {...props} labels={MODAL_LABELS} viewerActions={viewer} />;
+}
+
 function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }: ExplorerProps) {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const view = readView(params);
   const rawSearch = params.get("search") ?? "";
-  const hydrated = useSyncExternalStore(
-    subscribeHydration,
-    () => true,
-    () => false,
-  );
+  const hydrated = usePlacesHydrated();
   const [platform] = useState<DetectedPlatform>(
     () => loaderPlatform ?? (typeof navigator === "undefined" ? { kind: "unknown" } : detectPlatform(navigator.userAgent)),
   );
@@ -266,6 +267,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
+  const liveLoading = showsLive(view) && live.isPending;
   // Under a category the grid is the complete filtered result, so Live Now takes nothing out of it.
   const exploreRows = useMemo(() => {
     if (view.category !== "all") return browse.rows;
@@ -304,6 +306,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   // Search types into the field at once and reaches the URL (and the feed) once typing pauses.
   const [searchInput, setSearchInput] = useState(rawSearch);
+  const searchResultsReady = view.search && view.search === effectiveSearch(searchInput) && !held;
+
   const lastPushed = useRef(rawSearch);
   useEffect(() => {
     // Back and forward bring another search: the field follows the URL.
@@ -362,7 +366,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     const place = places.get(card.id);
     const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
-    else void navigate(card.href);
+    else void navigate(card.href, { state: { fromPlaces: true } });
   };
   // On desktop, as source: an empty Explore card opens JUMP IN in place and a busy one the place page;
   // Favourites and My places always open JUMP IN (source reads their rows as empty); Live Now cards always
@@ -386,15 +390,16 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   }
 
   return (
-    <SitesLayout active="explore">
+    <SitesLayout active="explore" shadeOnScroll>
       <PlacesPage
         title="Places"
         status={status}
         live={
-          liveCards.length ? (
+          liveLoading || liveCards.length ? (
             <LiveNow
               title={COPY.live}
               cards={liveCards}
+              skeletons={liveLoading ? LIVE_NOW_LIMIT : 0}
               cardLabels={CARD_LABELS}
               labels={{ previous: "Previous live places", next: "More live places", goTo: (n, title) => `Show ${title} (${n})` }}
               renderActions={renderActions}
@@ -411,6 +416,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
             switched.current = true;
             setParam("tab", section === "all" ? null : section);
           }}
+          suggestions={{ places: searchResultsReady ? sectionCards.slice(0, MAX_SEARCH_SUGGESTIONS) : [], onOpen: onOpenLive }}
           search={searchInput}
           onSearch={setSearchInput}
           category={view.category}
@@ -429,9 +435,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
         {notice?.error && <span key={notice.id}>{notice.message}</span>}
       </Toast>
       {modal ? (
-        <JumpInModal
+        <CardDetail
           place={modalPlace(modal.place, modal.card, window.location.origin)}
-          labels={MODAL_LABELS}
           onClose={() => setModal(null)}
           onJumpIn={(event) => jumpIn(modal.place, event)}
         />

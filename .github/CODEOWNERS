@@ -74,6 +74,7 @@
 /tooling/migration/ @decentraland/apis
 /tooling/tests/migration_*.py @decentraland/apis
 /tooling/tests/test_migration.py @decentraland/apis
+/tooling/tests/test_migration_content.py @decentraland/apis
 
 # creator-sdk
 /apps/dcl-scene-cli/ @decentraland/client
@@ -105,6 +106,7 @@
 /library/ui/ @decentraland/web-applications
 /library/web-core/ @decentraland/web-applications
 /tooling/creators-e2e/ @decentraland/web-applications
+/tooling/ui-control-ceiling.json @decentraland/web-applications
 /tooling/ui-kit-ceiling.json @decentraland/web-applications
 /tooling/ui-token-floor.json @decentraland/web-applications
 

@@ -18,18 +18,23 @@ pub(super) const MEMBER_PASS_INTERVAL: Duration = Duration::from_secs(1);
 impl PulseServer {
     /// Every native member now, in no particular order, stamped `now_ms`.
     ///
-    /// The active peers of the snapshot board, minus any scene listener and any peer that is
-    /// no longer its wallet's live binding: a duplicate session's replacement is bound before
-    /// the evicted one is cleaned up, so the stale one must not list the wallet a second time.
+    /// The active peers of the snapshot board that are still authenticated (a session being
+    /// disconnected stays on the board until its cleanup, up to a few seconds) and, when avatar
+    /// admission is on, hold a valid admission. Scene listeners are left out. So is a peer that
+    /// is no longer its wallet's live binding: binding a wallet to a new session does not evict
+    /// the older one, so two handshakes of one wallet applied back to back leave the older one
+    /// active until it is torn down, and it must not list the wallet a second time.
     pub(super) fn member_records(&self, now_ms: i64) -> Vec<Member> {
         self.board
             .active_peers()
             .iter()
             .filter_map(|&peer| {
-                if self
-                    .peers
-                    .get(&peer)
-                    .is_none_or(|state| state.is_listener())
+                if !self.is_authenticated(peer)
+                    || !self.avatar_admitted(peer)
+                    || self
+                        .peers
+                        .get(&peer)
+                        .is_none_or(|state| state.is_listener())
                 {
                     return None;
                 }
@@ -55,12 +60,12 @@ impl PulseServer {
                     parcel,
                     updated_ms: now_ms,
                 };
-                // A record the readers would refuse must never reach the stream: one bad record
-                // would stop every `serve` from applying it.
+                // A record the readers would drop is left out here, so what Pulse publishes is
+                // what every reader keeps.
                 if member.valid() {
                     Some(member)
                 } else {
-                    tracing::warn!("a member record readers would refuse was left out of the pass");
+                    tracing::warn!("a member record readers would drop was left out of the pass");
                     None
                 }
             })

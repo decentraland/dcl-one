@@ -57,6 +57,7 @@ function SegmentedSwitchBase<V extends string>({
 }: SharedProps<V> & { kind: 'icon' | 'text'; segments: readonly Segment<V>[] }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([])
   const selectedIndex = segments.findIndex(segment => segment.value === value)
+  const iconOnly = segments.every(segment => segment.iconOnly)
   // An unknown value selects nothing; the first option then holds the Tab stop so the group stays reachable.
   const tabStop = selectedIndex === -1 ? 0 : selectedIndex
 
@@ -86,6 +87,7 @@ function SegmentedSwitchBase<V extends string>({
       aria-labelledby={ariaLabelledBy}
       aria-disabled={disabled || undefined}
       data-kind={kind}
+      data-icon-only={iconOnly || undefined}
       data-size={size}
       data-device={device}
       className={[styles.root, className].filter(Boolean).join(' ')}

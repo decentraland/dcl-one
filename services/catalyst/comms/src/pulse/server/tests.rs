@@ -117,6 +117,97 @@ fn authed(srv: &mut PulseServer, peer: u32, wallet: &str) {
     srv.board.set_active(peer);
 }
 
+#[tokio::test(start_paused = true)]
+async fn world_avatar_admission_excludes_guest_and_removes_expired_views() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Policy {
+        unavailable: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl AvatarAuthority for Policy {
+        async fn admit(&self, _: &str, wallet: &str, _: &str) -> AvatarAdmissionVerdict {
+            if self.unavailable.load(Ordering::SeqCst) {
+                AvatarAdmissionVerdict::Unavailable
+            } else if wallet == "guest" {
+                AvatarAdmissionVerdict::Denied
+            } else {
+                AvatarAdmissionVerdict::Allowed(Duration::from_secs(10))
+            }
+        }
+    }
+
+    let policy = Arc::new(Policy::default());
+    let mut server = PulseServer::new().with_avatar_authority(policy.clone());
+    let now = 100;
+    let teleport = client_msg(client_message::Message::Teleport(teleport_request(
+        0,
+        "invitation-only",
+    )));
+    authed(&mut server, 0, "guest");
+    server.request_avatar_placement(
+        0,
+        now,
+        Placement::Initial(Box::new(PlayerInitialState {
+            state: Some(valid_state(0)),
+            realm: "invitation-only".into(),
+            ..Default::default()
+        })),
+    );
+    assert!(server.board.try_read(0).is_none());
+    for (peer, wallet) in [(1, "invited-a"), (2, "invited-b")] {
+        authed(&mut server, peer, wallet);
+        assert_eq!(
+            server.dispatch(peer, channel::RELIABLE, &teleport, 0, now),
+            Action::Applied
+        );
+        assert!(server.board.try_read(peer).is_none());
+    }
+    for _ in 0..3 {
+        if let Some(update) = server.avatar_admissions.as_mut().unwrap().completed().await {
+            server.apply_avatar_update(update, now);
+        }
+    }
+    assert_eq!(
+        server.dispatch(0, channel::RELIABLE, &teleport, 0, now),
+        Action::Applied
+    );
+    assert!(server.board.try_read(0).is_none());
+    let out = server.simulate(now + 50);
+    assert!(out.iter().all(|m| m.target != 0));
+    assert!(out.iter().any(|m| m.target == 1
+        && matches!(&m.message.message,
+        Some(server_message::Message::PlayerJoined(j)) if j.user_id == "invited-b")));
+    assert!(out.iter().all(|m| !matches!(&m.message.message,
+        Some(server_message::Message::PlayerJoined(j)) if j.user_id == "guest")));
+
+    policy.unavailable.store(true, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(9)).await;
+    let admissions = server.avatar_admissions.as_mut().unwrap();
+    let instant = tokio::time::Instant::now();
+    assert!(admissions.expire(instant).is_empty());
+    admissions.schedule(instant);
+    for _ in 0..3 {
+        assert!(admissions.completed().await.is_none());
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for peer in admissions.expire(tokio::time::Instant::now()) {
+        server.suspend_avatar(peer);
+    }
+    assert!(server.board.try_read(1).is_none());
+    assert!(server.board.try_read(2).is_none());
+    assert!(server.avatar_departures.iter().any(|m| m.target == 1
+        && matches!(&m.message.message,
+        Some(server_message::Message::PlayerLeft(left)) if left.subject_id == 2)));
+    assert!(server.simulate(now + 10_200).iter().all(|m| !matches!(
+        &m.message.message,
+        Some(server_message::Message::PlayerJoined(_))
+    )));
+}
+
 #[test]
 fn gameplay_from_unauthenticated_peer_is_ignored() {
     let mut srv = PulseServer::new();
@@ -2206,6 +2297,7 @@ async fn run_uses_the_configured_simulation_base_tick() {
 
 mod listener_grant;
 mod population;
+mod scene_animation;
 mod scene_listener;
 mod socket_errors;
 
@@ -2365,7 +2457,7 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
         ),
         (
             client_message::Message::Input(PlayerStateInput {
-                state: Some(invalid),
+                state: Some(invalid.clone()),
             }),
             DisconnectReason::InvalidInputField,
         ),
@@ -2500,7 +2592,10 @@ fn baseline_input_boundaries_realms_count_utf16() {
             ),
             accepted
         );
-        assert_eq!(realm_length(&realm, 255) && !realm.is_empty(), accepted);
+        assert_eq!(
+            realm_within_limit(&realm, 255) && !realm.is_empty(),
+            accepted
+        );
     }
 }
 
@@ -2529,36 +2624,36 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
         let mut srv = PulseServer::new();
         authed(&mut srv, 1, "wallet");
         let mut state = valid_state(0);
-        let input = |state| {
+        let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
-                state: Some(state),
+                state: Some(state.clone()),
             }))
         };
-        srv.dispatch(1, 0, &input(state), 0, 0);
+        srv.dispatch(1, 0, &input(&state), 0, 0);
         change(&mut state);
-        srv.dispatch(1, 0, &input(state), 0, 100);
+        srv.dispatch(1, 0, &input(&state), 0, 100);
         assert_eq!(srv.board.last_seq(1), 1);
-        srv.dispatch(1, 0, &input(state), 0, 200);
+        srv.dispatch(1, 0, &input(&state), 0, 200);
         assert_eq!(srv.board.last_seq(1), 1);
     }
     let mut srv = PulseServer::new();
     authed(&mut srv, 1, "wallet");
     let mut state = valid_state(0);
-    let input = |state| {
+    let input = |state: &PlayerState| {
         client_msg(client_message::Message::Input(PlayerStateInput {
-            state: Some(state),
+            state: Some(state.clone()),
         }))
     };
     state.state_flags = PlayerAnimationFlags::PointingAt as u32;
     state.point_at_x = Some(1);
-    srv.dispatch(1, 0, &input(state), 0, 0);
+    srv.dispatch(1, 0, &input(&state), 0, 0);
     assert_eq!(srv.board.try_read(1).unwrap().point_at_x, None);
     state.point_at_x = Some(2);
-    srv.dispatch(1, 0, &input(state), 0, 100);
+    srv.dispatch(1, 0, &input(&state), 0, 100);
     assert_eq!(srv.board.last_seq(1), 0);
     state.point_at_y = Some(3);
     state.point_at_z = Some(4);
-    srv.dispatch(1, 0, &input(state), 0, 200);
+    srv.dispatch(1, 0, &input(&state), 0, 200);
     assert_eq!(srv.board.last_seq(1), 1);
     for axis in 0..3 {
         match axis {
@@ -2566,18 +2661,18 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
             1 => state.point_at_y = Some(4),
             _ => state.point_at_z = Some(5),
         }
-        srv.dispatch(1, 0, &input(state), 0, 300 + axis * 100);
+        srv.dispatch(1, 0, &input(&state), 0, 300 + axis * 100);
         assert_eq!(srv.board.last_seq(1), 2 + axis);
     }
     state.state_flags = 0;
-    srv.dispatch(1, 0, &input(state), 0, 700);
+    srv.dispatch(1, 0, &input(&state), 0, 700);
     assert_eq!(srv.board.try_read(1).unwrap().point_at_x, None);
     state.point_at_x = Some(7);
-    srv.dispatch(1, 0, &input(state), 0, 800);
+    srv.dispatch(1, 0, &input(&state), 0, 800);
     assert_eq!(srv.board.last_seq(1), 5);
     state.point_at_x = Some(1 << 17);
     assert_eq!(
-        srv.dispatch(1, 0, &input(state), 0, 900),
+        srv.dispatch(1, 0, &input(&state), 0, 900),
         Action::Reject {
             reply: None,
             reason: DisconnectReason::InvalidInputField
@@ -2667,15 +2762,15 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
             );
         }
         srv.simulate(1050);
-        let input = |state| {
+        let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
-                state: Some(state),
+                state: Some(state.clone()),
             }))
         };
-        srv.dispatch(1, 0, &input(valid_state(0)), 0, 1100);
+        srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1100);
         srv.simulate(1150);
         let baseline = srv.board.last_seq(1);
-        srv.dispatch(1, 0, &input(valid_state(0)), 0, 1200);
+        srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1200);
         assert!(
             !srv.simulate(1250).iter().any(|m| m.target == 0),
             "duplicate movement emitted observer traffic"
@@ -2683,7 +2778,7 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
         for n in 1..=changes {
             let mut state = valid_state(0);
             state.position_x += n;
-            srv.dispatch(1, 0, &input(state), 0, 1300 + n * 100);
+            srv.dispatch(1, 0, &input(&state), 0, 1300 + n * 100);
         }
         assert_eq!(srv.board.try_read_seq(1, baseline).is_some(), retained);
         srv.peers.get_mut(&0).unwrap().request_resync(1, baseline);

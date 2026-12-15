@@ -348,7 +348,7 @@ describe("the other pages", () => {
     expect(collection.data.seo.title).toBe("Halloween 2019");
   });
 
-  it("the overview primes the active campaign and its rail; the event page its single items; an item page reads no campaign", async () => {
+  it("the overview primes the active campaign and its rail; the event page the campaign alone; an item page reads no campaign", async () => {
     const item = { ...{ contractAddress: C, itemId: "7", id: `${C}-7`, name: "Hat", category: "wearable", rarity: "epic", network: "MATIC", chainId: 137 } };
     const campaign = {
       id: "jollydays-2026", name: "JollyDays", label: { en: "JollyDays" }, tabName: "JollyDays", theme: null, mainTag: "jollydays", tags: [],
@@ -368,7 +368,7 @@ describe("the other pages", () => {
     const rail = overview.data.queries.find(([key]) => key[0] === "shop-campaign-rail")![1] as { id: string }[];
     expect(rail.map((i) => i.id)).toEqual([`${C}-7`]);
     const event = await loadShopPage("event", { request: request("/shop/event"), params: {}, client, now, env: {} });
-    expect(event.data.queries.map(([key]) => key)).toEqual([["shop-campaign"], ["shop-campaign-items", "jollydays-2026", 5]]);
+    expect(event.data.queries.map(([key]) => key)).toEqual([["shop-campaign"]]);
     const before = asked.filter((u) => u.includes("/campaigns/active")).length;
     await loadShopPage("collection", { request: request(`/shop/collection/${C}`), params: { contractAddress: C }, client, now, env: {} });
     expect(asked.filter((u) => u.includes("/campaigns/active")).length).toBe(before);
