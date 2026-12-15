@@ -2659,10 +2659,6 @@
         {
           "name": "gift-thumbnail.png",
           "kind": "regular"
-        },
-        {
-          "name": "gift.png",
-          "kind": "regular"
         }
       ]
     },
@@ -3859,15 +3855,7 @@
           "kind": "regular"
         },
         {
-          "name": "hear.png",
-          "kind": "regular"
-        },
-        {
           "name": "hear.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "hush.png",
           "kind": "regular"
         },
         {
@@ -5519,6 +5507,10 @@
           "kind": "regular"
         },
         {
+          "name": "BadgeModel.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "NameEditModal.module.css",
           "kind": "regular"
         },
@@ -5573,6 +5565,10 @@
       "entries": [
         {
           "name": "ProfileCard.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "userMenu.tsx",
           "kind": "regular"
         }
       ]
@@ -6031,6 +6027,10 @@
         },
         {
           "name": "backpackModal.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "badgeModel.test.tsx",
           "kind": "regular"
         },
         {
@@ -7785,6 +7785,14 @@
         },
         {
           "name": "illustration-error.png",
+          "kind": "regular"
+        },
+        {
+          "name": "illustration-pending.png",
+          "kind": "regular"
+        },
+        {
+          "name": "illustration-sign-in.png",
           "kind": "regular"
         },
         {
@@ -9806,6 +9814,14 @@
           "kind": "regular"
         },
         {
+          "name": "PlaceRating.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "PlaceShareMenu.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "PlacesPage.module.css",
           "kind": "regular"
         },
@@ -10481,6 +10497,10 @@
         },
         {
           "name": "PlaceCard",
+          "kind": "directory"
+        },
+        {
+          "name": "PlaceDetailPanel",
           "kind": "directory"
         },
         {
@@ -11916,6 +11936,10 @@
         {
           "name": "ModalSingleCTA.figma.ts",
           "kind": "regular"
+        },
+        {
+          "name": "useMobileDialogMotion.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -12325,6 +12349,23 @@
         },
         {
           "name": "PlaceCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/PlaceDetailPanel",
+      "entries": [
+        {
+          "name": "PlaceDetailPanel.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "PlaceDetailPanel.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "PlaceDetailPanel.tsx",
           "kind": "regular"
         }
       ]
@@ -13606,7 +13647,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/sandbox_host.js",
-      "sha256": "c8ff85943a9ac3903606f515d8ebb37a1bdbdd5dbc2870d44b7a3ca850fe3b57"
+      "sha256": "a13e8ab91b6cbf44e74b37c980692d59cf714e97c4a33f91bbee36e6cc7ef3f0"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/scene_fetch.js",
@@ -13766,7 +13807,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
-      "sha256": "6998d18407637d3f47d36cd8dffc303c0d9765e28b1ec3bf0d8c39e0c6cdb33c"
+      "sha256": "a6b5f7662bda4640c37e444eac6d599cf27aaa362298274595c4ffa1e3153655"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/project.ts",
@@ -14102,7 +14143,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
-      "sha256": "6f11c53f862644ae9e4da796f4703f7010b8e48555f58e3b94fd0fd403ed60ca"
+      "sha256": "baf77ab3e2c644b13c1f97752e7dbb8d7c271c13c7baf4cfb1ac0f7dffd1e77e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -14524,7 +14565,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "12f6524bfc4f539f4faf2ebaa2d54bb9ae928dc2ca48aa760d90d2f1ff757881"
+      "sha256": "2f84faccd13a240d7a5e6a93c5a91ebd2a75a337035c1d8faa5e9eaa2e6e56cd"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14564,7 +14605,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "e2249c658cf844a682aad37e0505f5490be3d167cb226f20b9f939e4e2f038d9"
+      "sha256": "db5b8c217b4ec1def82918b23aaf8ab9d558511ea82ffe9916d09a0deef7c901"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -15927,10 +15968,6 @@
       "sha256": "7edae38888ca350efeee67db26dc3acf357bc62d7b3531e9be469c2fe8e46b42"
     },
     {
-      "path": "library/ui/apps/hud/assets/gifting/gift.png",
-      "sha256": "fa12fdfcbee4b1d4bbe10b891f424815e2ff3269d2d535ca4a6fe4956618a2b0"
-    },
-    {
       "path": "library/ui/apps/hud/assets/loading-tips/add-friends.webp",
       "sha256": "8b83dec2200ad54ed79fe3487973891ff7e783f6ec37a8f723dfff00db72fd57"
     },
@@ -16939,16 +16976,8 @@
       "sha256": "4b66dff3da0c3564ce3222c00c780fd339278bf5ed5682ebf889d21e284f08ab"
     },
     {
-      "path": "library/ui/apps/hud/assets/voice/hear.png",
-      "sha256": "7ab3ffefa98dcc7f64f389e440f269c6ffc1a8b391194259d4935ed15082348f"
-    },
-    {
       "path": "library/ui/apps/hud/assets/voice/hear.webp",
       "sha256": "7a2a8a46f1d8c23f525ba102a7310b47b1fe1d381095ef80884eb8fb4ff84b18"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/voice/hush.png",
-      "sha256": "602d8e1796fd01698796141b27a2032ee5b14119667cd758ebe4c51ee24df4d8"
     },
     {
       "path": "library/ui/apps/hud/assets/voice/join-stream.png",
@@ -17064,7 +17093,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
-      "sha256": "660b6887371f8f48904ea2c2f19dd907b12130ee8d4441dd00a1672e0bd59d24"
+      "sha256": "3b307bdc02c771b0bb0fd3c698876cebb85c069aa471ef76a3e69c526a222e2d"
     },
     {
       "path": "library/ui/apps/hud/design/HeaderButton.tsx",
@@ -17268,11 +17297,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ProfileCard.module.css",
-      "sha256": "48fa5f53c5cf714038d1ba44198dce1377f3ee4d3c74bc26816aae071bd1cd04"
+      "sha256": "0aa268dc4000d4666343f0cd447d4c08da7dbabdd1f0dab1555b8b82d30ee193"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "sha256": "ffc761157b9073fc5ec26f393f50622f2c90c3fd370d8cf272015ee721dc5b75"
+      "sha256": "bd3d7eb7c378f1502a266e433ac494ea031b107ab3669fc730a4806b0bac2393"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ReactionLane.module.css",
@@ -17360,11 +17389,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "e297d53730378828cf1b6ea06747e04b6b72976bedf2f8dd412e3d8fb0d2d768"
+      "sha256": "b527d95385f03bcafa618ab30a2a4ae36f0aa2dc9378f073fbb0139931abbfdb"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
-      "sha256": "79083e76ee35010981688e3ce6597fc7df7a3113cccfb4137ed7655955542431"
+      "sha256": "4df5233f3790ec5f445bab35fbc435afd40e86538dabd6ca6499a115a801397e"
     },
     {
       "path": "library/ui/apps/hud/features/communities/LoadMore.module.css",
@@ -17376,11 +17405,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/MemberMenu.module.css",
-      "sha256": "799c7bc10eafae9be35712352135193a0d017439878a6e2276459926fb057174"
+      "sha256": "6e1fc363271a7dabdb6bacd08d9c580047d465870c32489c0fd2699744c40f2b"
     },
     {
       "path": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
-      "sha256": "9288199893bb1c3e1bb83be0ad70df0cbfe0d2878294563cd9129e917fbbca3e"
+      "sha256": "21eed4166efbd2eadde49b5cb128f1426ed223ee084387e3ce68ab975df8a95a"
     },
     {
       "path": "library/ui/apps/hud/features/communities/RequestRowActions.tsx",
@@ -18243,6 +18272,10 @@
       "sha256": "f562e998f36902a7069a8288e0b093be6a6a984234fc6530a9f558463a2b530a"
     },
     {
+      "path": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "sha256": "1723a1618d9bbbe5fb29aa6aa350deb2e806563c2e073180c13249531f22e7a7"
+    },
+    {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.module.css",
       "sha256": "f8b315584a2c3cbbcfb82a96fb5a04aa81e7b5fc12497eae797e81568b91db0b"
     },
@@ -18280,11 +18313,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "c405c159effe0b49be1b76770fdc98516e9aec34275b6843351bed7595dc0a7f"
+      "sha256": "c1e3ae35de93fd1124a1d7d41e9f515fdbe1eebf653c6773fbdc8b4939135af3"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "0571c6ee8f695266730f98a0819e40f4753d7617ae0fcd3d153ba8a29925c7d5"
+      "sha256": "8bba6a183fb1dc82b94a6da7b2f55e529293d4b7b2f3a26439135d31e92b89d8"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -18293,6 +18326,10 @@
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
       "sha256": "1031df8a70e242326c0599edbafbbaeaa5ef89cb87ba9335d6868c9ff7712aff"
+    },
+    {
+      "path": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "sha256": "c405d0107b4a44ae3d065a5133403cb5fae57381fec2ca435be34121666ee7a0"
     },
     {
       "path": "library/ui/apps/hud/features/rewards/RewardPopup.module.css",
@@ -18679,6 +18716,10 @@
       "sha256": "f21d9198421ac81f57ee14398efe4c349f97f34b9ab0759e699960dca4407c86"
     },
     {
+      "path": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "sha256": "09d3cb68ea1cfa2250f779f714c9702ca9a875e2b49a922084f975f99bedf79c"
+    },
+    {
       "path": "library/ui/apps/hud/test/bindingLabels.bench.ts",
       "sha256": "503a4cd527c6b998633226f3404edb6e327808a4f9b9a25629f2c6bf6eacee98"
     },
@@ -18980,7 +19021,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.memberMenu.test.tsx",
-      "sha256": "8abaafa3708d8ecc3c2a0abf6d89aa920351101399271d01ac24223fb76ad5dd"
+      "sha256": "0a01d538254779a0846d372b871a05d0d6928215be04066ca1572245bc42ec13"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
@@ -18988,7 +19029,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.requestMenu.test.tsx",
-      "sha256": "d9a29021e81bd22a189ff1215752d88f9b20d9bff37ee7d3ee24c925514d1c99"
+      "sha256": "e1f73ada9e628e3f5e0a9d1e5504fba5ef5634531812817b96d2778bccf8413e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.test.tsx",
@@ -19016,7 +19057,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.focus.test.tsx",
-      "sha256": "a58f418ead24f3240c04c736443a64815ec87b8ff8974e2ec76d771d6428a193"
+      "sha256": "5f94c2f157e8845f33f0ae15f18eaa68e25c2345adfea5aff4931ff47d315058"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.render.test.tsx",
@@ -19088,11 +19129,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/giftEntryPoints.test.tsx",
-      "sha256": "234e59ea9590bebef33620c7d6a190b3de0a2b09a05a32627b7f1889319d1308"
+      "sha256": "d3f837166a2bbd5fea62be40d18b230f038d0c973cffa911b2cb348aaa620517"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/giftGuestRecipient.test.tsx",
-      "sha256": "aea8112dcf73844f8f46e147176ffb8e72fcd18b81cd142b7a9435a7cdcc5dc2"
+      "sha256": "2138f47ab5864792c2bbc0a96e153f1e6bedc9f2357362a54ecd8ac077395832"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/giftPicker.test.tsx",
@@ -19132,7 +19173,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/jumpToFriend.test.tsx",
-      "sha256": "ebc92d0f5e1a7a6da021eab206835ec76e446bc67ab3ca187ad1cb1ed9d0a4e4"
+      "sha256": "435e4d62039ce675241fa6f318968a0f0fd6f81bb5d8df7d1dfb44c8d96e64c4"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/keyBindingsApply.test.ts",
@@ -19220,7 +19261,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nearbyMutes.test.tsx",
-      "sha256": "ee94ffc7c692fec476f95fe479a006b7258f781b16df140be2ccff2e8de0f23e"
+      "sha256": "3d22645156ab0c4d8dc07df939b4c1df03bdb0312a3073157cf03f0e91e0c98d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nearbyVoice.test.tsx",
@@ -19308,7 +19349,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profileCardContainer.test.tsx",
-      "sha256": "3e081577de586f84188b588fa1c3a902171c1f09b522ea4c43fdb330631e192f"
+      "sha256": "31abd3f9d6cd94fe0875097aebcd93659b710a36fce482fd46fd105a281f04cd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/rewardPopup.session.test.tsx",
@@ -19496,7 +19537,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profileCard.test.tsx",
-      "sha256": "00ed5d3b87eeb30decd25477a33cff42a576e17f4f3563a9d6c4137af5a81c93"
+      "sha256": "ba8049270043ffcf412feed929867674364aafddc2733d3cb3908223d81e4fc9"
     },
     {
       "path": "library/ui/apps/hud/test/profileStore.test.ts",
@@ -21072,11 +21113,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "e21b2ed9582e2a7c1b83001593d060e216227aae38dcf6b9311ce71836d96e8f"
+      "sha256": "da51fc88059249981c20c29d792c23f7add2e166830732352fa403fa974a1b50"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "d44eeda372f111bbfc0ecbea588c6b24ceabe8858103bc29039687c014c29804"
+      "sha256": "3372209c81cc9da1e3a2b8c6e4db356675972c1c50ac937583410d6625dde34e"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -21444,7 +21485,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6f101b55ebf5f452b16c6548dd2b4136463146a0e6a28d8ba082689f124f9e13"
+      "sha256": "976c375d6e1c1925972af70efb0c86b7b5712c156533e82ecbd85c855722d004"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21512,11 +21553,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
-      "sha256": "379da1937a9abeb933bf1646f8c6b674dd8fdea183257f438edf3df4e1e74a48"
+      "sha256": "52b797e110e4d36c66e0580d99ad95f29f683686e70d36524b571c0a5ab9a4a8"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "sha256": "9a0c17ee9a5663c7d434ae7fe3a02e3f85cbb275edeef1def384e6791b61f384"
+      "sha256": "a30e0556118743b48caeccf693195832584540876e9856eb6314094260474f7a"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
@@ -21528,11 +21569,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.module.css",
-      "sha256": "587b8762a7a3f17d19b0efea6beec260a8fd20af2f5884b3fc183e6e53320577"
+      "sha256": "0c69d36a0a4a0bd502d41b9475ce2b04965f71460ef1165bbe3bca25afc1ac09"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "sha256": "e11eeccd7b49b2e039305fbb476ee8a97cb9cc31001a8185ca6b34c97c1e32ca"
+      "sha256": "44f40c38da6cfec7c42fe544ed1af3e2214acc3e29824576a448d763b88fbc7f"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.module.css",
@@ -21541,6 +21582,14 @@
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.tsx",
       "sha256": "5197365f779fa3ded8f94bfb83aa2fd52af8fbc59349960c95800460c2ba3d5b"
+    },
+    {
+      "path": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "sha256": "c3b9a9469e3bfbfbed2a36f8ef1beb0ae72a7e2171033ab9d308bf5f769aae40"
+    },
+    {
+      "path": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "sha256": "0e62fbaba83d4e02ee8e1b6e59539ee7b8ef6d1efdb5da30594be66943eeda0b"
     },
     {
       "path": "library/ui/apps/sites/places/PlacesPage.module.css",
@@ -22076,11 +22125,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "3472bf204fe7473480f2967586fe1a1a886234db536e31973f85a0f0550bd869"
+      "sha256": "127d9e5e25706aa042c950c8bef7c62bdf6d6bbc04ebc60018edf52e1a02ccfd"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "5fd8af76d0fb16a3a27edacac7793261261a0121f94260ebf917cd6e53e247b6"
+      "sha256": "f223edc312cba15bbf6c9b88091ef4dc145057f97ab50896e432cdbf5e4c04b6"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -22088,11 +22137,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
-      "sha256": "b89a712034d0e19184bd91348969738e5f1941e4d8a4ac7a39e3981802e3ed57"
+      "sha256": "2bfe82c75ed4c0dc457acbce585756555670d654ced7900bc7857c6c1a206338"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.tsx",
-      "sha256": "41e3e470056a334d3e625c295d1622316a860eef94498e7453da33c31ddcf675"
+      "sha256": "9e588627f6c07f6edf909c73df0574dc4ee97cc96298f33044eb2a864fa53c23"
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
@@ -22176,11 +22225,11 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.module.css",
-      "sha256": "b69a93ee09b92ee76a03204ab39bb0b40ba8859cc9efa90dfcd721be972a98ad"
+      "sha256": "5338c3f58b8c6b1f21afd99cdb7677a228d6c9a046f2a53df74adcba06f7237a"
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "6c51a6c206ef859d3c1dc96a9d8c7d3cdb38a876dcd889440a94a3e8cb85af1b"
+      "sha256": "cd5393da9c01d2f50a9629400a443d2689eb6f1e9cc179e83ce284dc4e061a08"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -22360,11 +22409,15 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "9e313111449a6e61da8a266826b93b201bfe1925b2945dfff04a699bdec696a1"
+      "sha256": "0e504b15da4107910620ee789236cfd7cd4d74cc0d07023eb0be6ce3ebb92d42"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "a4bb8c00fb48bcde9e6ab84ff039c4faf09fd083314102c721908b1da56cc16a"
+      "sha256": "0bce16393fd3a1cc24c0e88c78c72757ba3c0cdbccba0e3ba4ac3805850c9d4d"
+    },
+    {
+      "path": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "sha256": "b52f8f22f0d9bfad84969383accdb18bc2dec2deb145a1d4cfb0cad9502cbf4c"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -22537,6 +22590,14 @@
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "sha256": "dca228bdea033f41ffe70bddf1e05507eea7bad94ed0d2906035001c47d30031"
+    },
+    {
+      "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "sha256": "d52d6dc02605da52a6d7f9a34d59fc7d498b5b16ef0edb8a49daf4324c3198e5"
+    },
+    {
+      "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "sha256": "69b6d554f4bbf50104442ed60c6a2f7178f202d3147d063a7f76a2a18e4e9aa1"
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.module.css",
@@ -23024,7 +23085,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "9c20becc2e04b39345e29aa1df1a600ed23bd593ba10163369e065fa2f0f6c5d"
+      "sha256": "f8ece19aa9c30cf82fe0ebff0c5d51e8ebb7e1084f4d6f966e5b74b41163e1a4"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -32895,66 +32956,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/call.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/call.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/call.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/hear.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/hear.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/hear.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/hush.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/hush.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
-      "to": "library/ui/apps/hud/assets/voice/hush.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -32996,6 +32997,21 @@
     {
       "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
       "to": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ProfileCardPresentation.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
       "kind": "test:runtime"
     },
     {
@@ -34680,6 +34696,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -34740,6 +34771,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -34751,6 +34797,21 @@
     {
       "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -34916,6 +34977,21 @@
     {
       "from": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
       "to": "library/ui/apps/hud/features/profile/Passport.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
       "kind": "test:runtime"
     },
     {
@@ -48164,6 +48240,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
       "to": "library/explorer-core/engine/profileEdit.ts",
       "kind": "native:runtime"
@@ -48930,21 +49036,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/ui/apps/hud/assets/passport/chat.png",
       "kind": "native:runtime"
     },
@@ -49125,6 +49216,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
       "kind": "native:runtime"
     },
@@ -49166,6 +49272,21 @@
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
       "kind": "test:runtime"
     },
     {
@@ -49406,6 +49527,21 @@
     {
       "from": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
       "to": "library/ui/apps/hud/features/voiceChat/callGate.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -55316,6 +55452,96 @@
     {
       "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/badgeModel.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "kind": "test:runtime"
     },
     {
@@ -75165,6 +75391,21 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
       "kind": "native:runtime"
     },
@@ -80265,6 +80506,21 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/places/PlacesPage.tsx",
       "kind": "native:runtime"
     },
@@ -81270,6 +81526,36 @@
     },
     {
       "from": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/JumpInModal.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -81315,17 +81601,17 @@
     },
     {
       "from": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81420,21 +81706,36 @@
     },
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:composes"
     },
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "production:composes"
     },
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "test:composes"
     },
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/sites/places/JumpInModal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
       "to": "library/ui/apps/sites/places/PlaceDetail.module.css",
       "kind": "native:runtime"
     },
@@ -81446,6 +81747,21 @@
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
       "to": "library/ui/apps/sites/places/PlaceDetail.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81480,21 +81796,6 @@
     },
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
       "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
       "kind": "native:runtime"
     },
@@ -81521,51 +81822,6 @@
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -81641,6 +81897,126 @@
     {
       "from": "library/ui/apps/sites/places/PlaceGrid.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/apps/sites/places/PlaceDetail.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/apps/sites/places/PlaceDetail.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/apps/sites/places/PlaceDetail.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -86055,6 +86431,21 @@
     },
     {
       "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "native:runtime"
     },
@@ -87011,6 +87402,351 @@
     {
       "from": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/art.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/art.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/art.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/business.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/business.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/business.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/education.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/education.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/education.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/fashion.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/fashion.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/fashion.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/game.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/game.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/game.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/music.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/music.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/music.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/shop.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/shop.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/shop.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/social.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/social.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/social.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/sports.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/sports.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/categories/sports.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/icons/layer-poi.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/icons/layer-poi.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/icons/layer-poi.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/parcels.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/parcels.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/parcels.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/players.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/players.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/players.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/places/like-rate.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/places/like-rate.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/places/like-rate.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/places/visits.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/places/visits.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/places/visits.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -89940,6 +90676,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/ModalCard/ModalCard.tsx",
       "kind": "native:runtime"
     },
@@ -90236,6 +90987,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "kind": "test:runtime"
     },
     {
@@ -94185,6 +94951,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
       "kind": "type"
     },
@@ -94221,6 +94992,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
       "kind": "type"
     },
     {
@@ -94576,6 +95352,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/badgeModel.test.tsx",
       "kind": "type"
     },
     {
@@ -96550,6 +97331,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/places/PlaceRating.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/places/PlaceShareMenu.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/places/PlacesPage.tsx",
       "kind": "type"
     },
@@ -97075,6 +97866,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Modal/useMobileDialogMotion.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ModalCard/ModalCard.tsx",
       "kind": "type"
     },
@@ -97181,6 +97977,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
       "kind": "type"
     },
     {
@@ -99700,21 +100501,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/gifting/gift.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/loading-tips/add-friends.webp",
       "kind": "native:asset"
     },
@@ -103495,21 +104281,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/voice/hear.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/voice/hear.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/voice/hear.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/voice/hear.webp",
       "kind": "native:asset"
     },
@@ -103521,21 +104292,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/voice/hear.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/voice/hush.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/voice/hush.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/voice/hush.png",
       "kind": "test:asset"
     },
     {

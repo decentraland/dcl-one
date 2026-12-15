@@ -730,6 +730,8 @@ export interface Badge {
   /** The latest reached tier's name, e.g. 'Bronze' — for the tier ring. */
   tier?: string
   image?: string
+  /** The 3D picture's textures, for an untiered badge (a tiered badge's are on its tiers). */
+  textures3d?: BadgeTextures3d
   /** Unix millis when the badge (or, for tiered badges, its latest tier) was unlocked. */
   unlockedAt?: number
   /** Not earned yet. Only your own passport lists these. */
@@ -738,6 +740,8 @@ export interface Badge {
   progress?: { done: number; target: number }
   /** Every tier in order, for tiered badges. */
   tiers?: BadgeTier[]
+  /** A tiered badge whose tiers come in a later copy of the profile: they are on their way. */
+  tiersPending?: boolean
 }
 
 export interface BadgeTier {
@@ -745,8 +749,17 @@ export interface BadgeTier {
   name: string
   description: string
   image?: string
+  textures3d?: BadgeTextures3d
   /** Unix millis when it was reached; absent while locked. */
   unlockedAt?: number
+}
+
+/** The badges service's `assets.3d`: the textures the passport lights and animates its big badge with. */
+export interface BadgeTextures3d {
+  baseColor: string
+  normal: string
+  /** Height (R), roughness (G) and metallic (B). */
+  hrm: string
 }
 
 /** The about-me field grid on the passport (all optional). */

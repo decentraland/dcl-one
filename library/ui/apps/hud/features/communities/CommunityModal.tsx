@@ -43,6 +43,7 @@ import { openCommunityEditModal } from './CommunityCreateModal'
 import { RequestRowActions } from './RequestRowActions'
 import { openPassport } from '../profile/Passport'
 import { openMemberMenu, type CardAction } from './MemberMenu'
+import { USER_MENU_ICON } from '../profileCard/userMenu'
 import { confirmUnblock } from '../friends/friendDialogs'
 import { openFriendRequest } from '../friends/FriendRequestPopup'
 import type {
@@ -411,11 +412,11 @@ const MEMBER_ACTION_LABEL: Record<CommunityMemberAction, string> = {
   ban: 'Ban'
 }
 const MEMBER_ACTION_ICON: Record<CommunityMemberAction, React.ReactNode> = {
-  demote: <MenusRevokeOp size={20} />,
-  promote: <MenusGrantOp size={20} />,
-  transfer: <MenusTransferCommunity size={20} />,
-  kick: <MenusRemoveMember size={20} />,
-  ban: <MenusBanMember size={20} />
+  demote: <MenusRevokeOp size={USER_MENU_ICON} />,
+  promote: <MenusGrantOp size={USER_MENU_ICON} />,
+  transfer: <MenusTransferCommunity size={USER_MENU_ICON} />,
+  kick: <MenusRemoveMember size={USER_MENU_ICON} />,
+  ban: <MenusBanMember size={USER_MENU_ICON} />
 }
 const TRANSFER_NEEDS_NAME = 'Community ownership can only be transferred to users who own a NAME.'
 
