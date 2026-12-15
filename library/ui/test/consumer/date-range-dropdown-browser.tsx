@@ -5,7 +5,7 @@ import '../../foundations/foundations.css'
 // A DateRangeDropdown with presets in a page as wide as the viewport; `?align=start|center|end` puts its inline trigger
 // at that edge of the row. `?months=text|select` bounds the picker by `min` (2026-09-01 or `?min=`) and names the first
 // month by text or by its month and year selects: without presets unless `?presets=1`, with two months at every width if
-// `?compact=0`, and in the language of `?locale=`.
+// `?compact=0`, in the language of `?locale=`, and in the Shop's look with `?variant=shop`.
 const query = new URLSearchParams(location.search)
 const align = query.get('align') ?? 'start'
 const months = query.get('months')
@@ -27,6 +27,7 @@ createRoot(document.getElementById('root')!).render(
     {months ? (
       <DateRangeDropdown
         {...range}
+        variant={query.get('variant') === 'shop' ? 'shop' : undefined}
         monthSelect={months === 'select'}
         min={query.get('min') ?? '2026-09-01'}
         presets={query.has('presets') ? presets : undefined}

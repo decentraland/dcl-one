@@ -173,6 +173,8 @@ type MonthSelectProps =
   | { monthSelect?: false; min?: string; max?: string; theme?: 'dark' | 'light' }
 
 type PickerProps = MonthSelectProps & {
+  /** `shop` is the Shop's violet panel and pill, narrower and denser. It is dark: `theme` has no effect on it. */
+  variant?: 'default' | 'shop'
   /** Date-only ISO strings (YYYY-MM-DD). The start and end are inclusive. */
   value: DateRange
   onApply: (range: DateRange) => void
@@ -302,6 +304,7 @@ type SingleDayProps = {
   min?: string
   max?: string
   monthSelect?: never
+  variant?: never
   locale?: string
   theme?: 'dark' | 'light'
   labels?: Pick<DateRangeLabels, 'previousMonth' | 'nextMonth' | 'keyboardHint'>
@@ -314,7 +317,8 @@ export function DateRangePicker(props: RangeProps) {
 }
 
 function CalendarPicker(props: SingleDayProps | RangeProps) {
-  const { min, max, locale, theme = 'dark' } = props
+  const { min, max, locale } = props
+  const theme = props.variant === 'shop' ? 'dark' : (props.theme ?? 'dark')
   const labels = { ...defaults, ...props.labels }
   const single = props.selection === 'day'
   const compact = single || Boolean(props.compact)
@@ -436,7 +440,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     }
   }
   return (
-    <div className={styles.picker} data-theme={theme} data-compact={compact || undefined} data-month-select={Boolean(selects) || undefined}>
+    <div className={styles.picker} data-theme={theme} data-variant={props.variant === 'shop' ? 'shop' : undefined} data-compact={compact || undefined} data-month-select={Boolean(selects) || undefined}>
       {presets.length > 0 && (!compact || !showCalendar) && (
         <div className={styles.presets}>
           {presets.filter(({ range }) => usable(range)).map(({ id, label, range }) => (
@@ -532,7 +536,7 @@ export function DateRangeDropdown(picker: (RangeProps | SingleDayProps) & { trig
     return () => document.removeEventListener('pointerdown', outside)
   }, [open])
   return (
-    <div ref={root} className={styles.dropdown} data-theme={picker.theme ?? 'dark'} onBlur={(event) => {
+    <div ref={root} className={styles.dropdown} data-theme={picker.variant === 'shop' ? 'dark' : (picker.theme ?? 'dark')} data-variant={picker.variant === 'shop' ? 'shop' : undefined} onBlur={(event) => {
       // The focus leaving the dropdown (Tab past its last control) dismisses it as an outside press does.
       if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }} onKeyDown={(event) => {

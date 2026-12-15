@@ -740,3 +740,28 @@ describe('DateRangePicker resized after moving to another month', () => {
     expect(select).toHaveFocus()
   })
 })
+
+describe("DateRangePicker in the Shop's look", () => {
+  const props = { value: { start: '2026-10-20', end: '2026-10-26' }, locale: 'en-US', onApply: vi.fn(), onCancel: vi.fn() }
+  const marks = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-theme]')].map(({ dataset }) => [dataset.variant, dataset.theme])
+
+  it.each([
+    { variant: 'shop' as const, theme: undefined, expected: ['shop', 'dark'] },
+    { variant: 'shop' as const, theme: 'light' as const, expected: ['shop', 'dark'] },
+    { variant: undefined, theme: 'light' as const, expected: [undefined, 'light'] },
+    { variant: undefined, theme: undefined, expected: [undefined, 'dark'] }
+  ])('should mark the dropdown and its panel as $expected for variant $variant and theme $theme', async ({ variant, theme, expected }) => {
+    const user = userEvent.setup()
+    const { container } = render(<DateRangeDropdown {...props} variant={variant} theme={theme} triggerLabel="Period" />)
+    await user.click(screen.getByRole('button', { name: 'Period' }))
+    expect(marks(container)).toEqual([expected, expected])
+  })
+
+  it('should not be offered for a single day', () => {
+    const day = (
+      // @ts-expect-error A single-day calendar has no Shop look.
+      <DateRangeDropdown selection="day" variant="shop" triggerLabel="Day" value="2026-12-15" today="2026-12-15" todayLabel="Today" onSelect={vi.fn()} />
+    )
+    expect(day).toBeDefined()
+  })
+})

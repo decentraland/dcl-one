@@ -38,6 +38,7 @@ export default function StoreRangePicker({ range, onChange }: { range: StoreRang
   return (
     <div role="group" aria-label={t("myStore.period")}>
       <DateRangeDropdown
+        variant="shop"
         monthSelect
         triggerLabel={range.key === "custom" ? rangeLabel(startOf(value.start), startOf(value.end)) : t(`myStore.period${range.key}`)}
         value={value}
