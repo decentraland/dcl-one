@@ -79,7 +79,8 @@ across workers:
 
 - On web, the glTF loader removes `COPY_DST` from embedded sampled BC7 images eligible
   for sharing (single-level, single-layer, block-aligned 2D images of at least 64 KiB).
-  The renderer shares immutable storage by dimensions, format and BLAKE3 digest. Views and
+  The loader hashes the pixels before publishing the image. The renderer shares immutable
+  storage by dimensions, format and BLAKE3 digest. Views and
   samplers stay per image. The per-world index holds up to 2,048 weak references and
   discards expired entries first.
 
@@ -92,7 +93,7 @@ across workers:
 - `Material2dPlugin` prepares its materials after `GpuImage`, as `MaterialPlugin` does, so a
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
-  a texture without `COPY_DST` is re-created even at an unchanged size.
+  an immutable texture without `COPY_DST` can still be reused on a shared upload hit.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets

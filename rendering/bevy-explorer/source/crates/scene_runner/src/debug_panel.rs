@@ -232,6 +232,7 @@ impl Plugin for SceneDebugPanelPlugin {
                 fields: &[
                     ("Resident image assets", "count"),
                     ("Retained image bytes (CPU)", "bytes"),
+                    ("BC7 uploads avoided since startup", "bc7Hits"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -806,14 +807,19 @@ fn scene_list_state(mut input: ConsoleCommand<SceneListState>, list: Res<SceneLi
 #[command(name = "/texture_cache_state")]
 struct TextureState;
 
-fn texture_state(mut input: ConsoleCommand<TextureState>, images: Res<Assets<Image>>) {
+fn texture_state(
+    mut input: ConsoleCommand<TextureState>,
+    images: Res<Assets<Image>>,
+    stats: Option<Res<bevy::render::texture::SampledUploadStats>>,
+) {
     if input.take().is_some() {
         let bytes: usize = images
             .iter()
             .filter_map(|(_, image)| image.data.as_ref())
             .map(Vec::len)
             .sum();
-        input.reply_ok(json!({"count":images.len(),"bytes":bytes}).to_string());
+        let hits = stats.map_or(0, |stats| stats.hits());
+        input.reply_ok(json!({"count":images.len(),"bytes":bytes,"bc7Hits":hits}).to_string());
     }
 }
 

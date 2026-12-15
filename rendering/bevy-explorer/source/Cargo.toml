@@ -569,6 +569,8 @@ wayland-client = { workspace = true }
 windows = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# Only Explorer requires SIMD. The avatar preview also consumes the render fork.
+blake3 = { version = "1.8.3", features = ["wasm32_simd"] }
 ipfs = { workspace = true, features = ["web-worker"] }
 cap = { workspace = true }
 # parking_lot only parks with Atomics.wait (instead of panicking on contention) behind its
@@ -634,12 +636,12 @@ draco-oxide-core = { git = "https://github.com/decentraland/dcl-one", rev = "ffb
 # patch series there (rendering/bevy-explorer/docs/guidelines/bevy-fork.md). The workspace and the
 # ecosystem crates name these six crates by crates.io version; the other subcrates follow from
 # the same checkout as Bevy's path dependencies.
-bevy = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
-bevy_ecs = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
-bevy_math = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
-bevy_color = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
-bevy_transform = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
-bevy_platform = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
+bevy = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
+bevy_ecs = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
+bevy_math = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
+bevy_color = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
+bevy_transform = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
+bevy_platform = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
 
 ffmpeg-next = { git = "https://github.com/decentraland/dcl-one", rev = "0a8f3cf998262fc4749fb7c86eea93b48f0b8254" }
 parry3d-f64 = { git = "https://github.com/decentraland/dcl-one", rev = "2943100ea8674045ee96e67e3805578aea31fed4" }
@@ -672,7 +674,7 @@ opener = { git = "https://github.com/decentraland/dcl-one", rev = "9fec930b69093
 # by git. These entries point them at the same commits. With Cargo.lock present Cargo does not
 # read those repositories; a resolve without Cargo.lock reads each branch once.
 [patch."https://github.com/robtfm/bevy"]
-bevy = { git = "https://github.com/decentraland/dcl-one", rev = "cd9f917fdef28e1b03f456a00e22e501e267c9bb" }
+bevy = { git = "https://github.com/decentraland/dcl-one", rev = "acfd2308337097b7b9b7eb0b1fa15ab019f2901b" }
 
 [patch."https://github.com/robtfm/bevy_ecss"]
 bevy_ecss = { git = "https://github.com/decentraland/dcl-one", rev = "da37b8fbfd7d2561257254f4ae9370ca33a71acb" }
