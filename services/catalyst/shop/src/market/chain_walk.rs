@@ -3196,6 +3196,8 @@ pub(crate) async fn close(
         .record(started.elapsed().as_secs_f64());
     let may_publish = folded.context("folding")?;
     if close.fold_since == Some(out.indexed_to) {
+        // fold_since must come from the cursor snapshot that seeded indexed_to.
+        // Rewinds and divergence exit the pass before reaching this point.
         // The fold may have repaired rows, but its progress is already
         // durable. Fence the pass before reading the heads as usual.
         let mut conn = pool.acquire().await?;
