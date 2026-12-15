@@ -14,12 +14,14 @@ import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { CreatorSaleForm, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueForm } from "@/features/shop/seller/components/IssueModal";
+import { PrimaryListForm } from "@/features/shop/seller/components/PrimaryListModal";
 import { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView } from "@/features/shop/seller/pages/MyStore";
+import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";
 import type { ImportItem } from "@/features/shop/seller/lib/import";
 import type { SalesSummary } from "@shop/market/sales";
+import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
@@ -334,7 +336,15 @@ describe("My store", () => {
         },
       ]),
     });
+    const capsule = await screen.findByRole("button", { name: "Ethereum capsule" });
+    expect(capsule).toHaveAttribute("aria-expanded", "false");
+    const period = screen.getByRole("group", { name: "Period" });
+    expect(within(period).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(period).getByRole("button", { name: "7 days" }));
+    expect(within(period).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(period).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(await screen.findByRole("button", { name: "Ethereum capsule" }));
+    expect(screen.getByRole("button", { name: "Ethereum capsule" })).toHaveAttribute("aria-expanded", "true");
     const publicRow = (await screen.findAllByTestId("store-item")).find((row) => row.textContent?.includes("Ethereum wearable"))!;
     expect(within(publicRow).queryByRole("button", { name: "Issue copies" })).toBeNull();
     expect(within(publicRow).queryByRole("button", { name: "Put on sale" })).toBeNull();
@@ -668,7 +678,55 @@ const publishable: PublishableItem = {
   minters: [],
 };
 
+describe("Store tiles", () => {
+  it("say how sales and earnings moved against the period before", () => {
+    const stats = { sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: null } as unknown as StoreStats;
+    render(<StoreTiles period="7d" stats={stats} trend={{ sold: { current: 12, previous: 8, pct: 50 }, earnings: { current: 30, previous: 0, pct: null }, collectors: { total: 4, repeat: 1, repeatPct: 25, top: [], topSharePct: 0 }, buyers: [], quietDays: null, royalties: null }} />);
+    expect(within(screen.getByTestId("store-tile-sold")).getByTestId("store-delta")).toHaveAccessibleName("Up 50% vs the 7 days before");
+    expect(within(screen.getByTestId("store-tile-earnings")).getByTestId("store-delta")).toHaveTextContent("new");
+  });
+});
+
 describe("Discounts, issuance and the listing import", () => {
+  it("the discount form takes a preset or a typed percentage, refuses one out of range, and runs for the chosen days and units", async () => {
+    const now = () => Date.UTC(2026, 0, 1, 12);
+    await renderAlone(
+      <CreatorSaleForm
+        collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
+        onClose={() => {}}
+        now={now}
+      />,
+    );
+    const percentage = screen.getByLabelText("Discount percentage");
+    expect(screen.getByRole("button", { name: "20%" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "50%" }));
+    expect(screen.getByRole("button", { name: "50%" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "20%" })).toHaveAttribute("aria-pressed", "false");
+    expect(percentage).toHaveValue(50);
+    fireEvent.change(percentage, { target: { value: "95" } });
+    expect(screen.getByText("A discount is between 5% and 70%.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review discount" })).toBeDisabled();
+    fireEvent.change(percentage, { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Runs for"), { target: { value: "14" } });
+    fireEvent.change(screen.getByLabelText("Units at the discounted price (optional)"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review discount" }));
+    expect(screen.getByText(`30% off, starts now, ends ${new Date(now() + 14 * 86_400_000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}, for 5 units`)).toBeInTheDocument();
+  });
+
+  it("putting an item on sale takes whole credits, says why a price is refused, and describes the price", async () => {
+    await renderAlone(<PrimaryListForm item={publishable} onClose={() => {}} />);
+    const price = screen.getByLabelText("Price (Credits)");
+    expect(price).toHaveAccessibleDescription(expect.stringContaining("Priced in whole Credits (1 Credit = $0.10)"));
+    fireEvent.change(price, { target: { value: "2.5" } });
+    expect(price).toBeInvalid();
+    expect(screen.getByText("Enter a whole number of Credits.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeDisabled();
+    fireEvent.change(price, { target: { value: "25" } });
+    expect(price).toBeValid();
+    expect(price).toHaveAccessibleDescription(expect.stringContaining("(1 Credit = $0.10): $2.50."));
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeEnabled();
+  });
+
   it("previews a discount in whole credits and refuses to publish on a node without its coupons index", async () => {
     const { setShopClient } = await import("@shop/api/document-client");
     const { fakeShop } = await import("@/features/shop/market/testing");
@@ -722,7 +780,9 @@ describe("Discounts, issuance and the listing import", () => {
     const address = screen.getByPlaceholderText("0x…");
     fireEvent.change(address, { target: { value: "nope" } });
     expect(screen.getByText("Enter a valid address (0x…).")).toBeInTheDocument();
+    expect(address).toBeInvalid();
     fireEvent.change(address, { target: { value: BOOK.reseller } });
+    expect(address).toBeValid();
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "4" } });
     expect(screen.getByText("You can issue at most 3 more copies of this item.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Issue 4 copies" })).toBeDisabled();
@@ -739,7 +799,15 @@ describe("Discounts, issuance and the listing import", () => {
     onTestFinished(marketplaceOn());
     await renderAlone(<ImportListingsView creations={[creation]} owned={[owned]} />);
     expect(screen.getAllByTestId("shop-import-row")).toHaveLength(1);
-    expect(screen.getByLabelText("Include Neon Jacket")).toBeChecked();
+    const include = screen.getByRole("checkbox", { name: "Include Neon Jacket" });
+    expect(include).toBeChecked();
+    fireEvent.click(include);
+    expect(include).not.toBeChecked();
+    expect(screen.getByText(/^0 items selected/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "List 0 items" })).toBeDisabled();
+    fireEvent.click(include);
+    expect(screen.getByRole("button", { name: "List 1 item" })).toBeEnabled();
+    expect(screen.getByLabelText("Price in Credits for Neon Jacket")).toHaveValue("15");
     const ownedPanel = screen.getByTestId("shop-import-owned");
     expect(ownedPanel).toHaveTextContent("Resales stay in MANA");
     expect(within(ownedPanel).queryByRole("checkbox")).toBeNull();

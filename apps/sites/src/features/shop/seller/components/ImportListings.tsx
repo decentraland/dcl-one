@@ -5,14 +5,13 @@
 // the listing-import restriction). Items import one at a time, each telling which wallet prompt or wait
 // it is in; a failure after the old listing came down says the item is now unlisted.
 
-import accessibility from "../../ShopAccessibility.module.css";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 
-import { Button, EmptyState } from "@dcl/one-ui";
+import { Button, Checkbox, EmptyState, InputWebCreatorTools } from "@dcl/one-ui";
 import { CENTS_PER_CREDIT, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -125,20 +124,24 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
               return (
                 <li key={c.oldTradeId} className="mk-row" data-testid="shop-import-row">
                   <label className="mk-row__main mk-inline-check">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={!!selected[c.oldTradeId]}
                       disabled={running || outcome?.state === "done"}
-                      onChange={(e) => setSelected((s) => ({ ...s, [c.oldTradeId]: e.target.checked }))}
+                      onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
                       aria-label={`Include ${c.name}`}
                     />
                     <span>{c.name}</span>
                     <span className="mk-row__sub">({wei === null ? "?" : <ManaAmount wei={wei} />})</span>
                   </label>
-                  <label className="mk-field">
-                    <span className={accessibility.visuallyHidden}>Price in Credits for {c.name}</span>
-                    <input inputMode="numeric" value={prices[c.oldTradeId] ?? ""} onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))} disabled={running || outcome?.state === "done"} placeholder="Credits" />
-                  </label>
+                  <InputWebCreatorTools
+                    label={`Price in Credits for ${c.name}`}
+                    labelHidden
+                    inputMode="numeric"
+                    value={prices[c.oldTradeId] ?? ""}
+                    onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))}
+                    disabled={running || outcome?.state === "done"}
+                    placeholder="Credits"
+                  />
                   <span className="mk-row__sub" role={outcome?.state === "failed" ? "alert" : "status"}>
                     {outcome?.state === "done" ? "Listed in the Shop" : outcome?.state === "working" ? outcome.phase : outcome?.state === "failed" ? outcome.message : c.suggestedCredits === null ? "Set a price" : ""}
                   </span>

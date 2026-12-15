@@ -5,7 +5,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { Button, FieldError, InputWebCreatorTools } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
@@ -63,15 +63,22 @@ export function IssueForm({
       <p className="mk-hint">Send fresh copies of “{item.name}” to any address. {item.remainingSupply.toLocaleString("en-US")} left to issue.</p>
       {rows.map((row, i) => (
         <div className="mk-actions" key={i} role="group" aria-label={`Recipient ${i + 1}`}>
-          <label className="mk-field">
-            <span className="mk-field__label">Address</span>
-            <input value={row.address} placeholder="0x…" onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, address: e.target.value } : r)))} disabled={write.busy} />
-            {row.address.trim() && !isValidIssueAddress(row.address) ? <p className="mk-field__error">Enter a valid address (0x…).</p> : null}
-          </label>
-          <label className="mk-field">
-            <span className="mk-field__label">Amount</span>
-            <input type="number" min={1} value={row.amount} onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, amount: Number(e.target.value) } : r)))} disabled={write.busy} />
-          </label>
+          <InputWebCreatorTools
+            label="Address"
+            value={row.address}
+            placeholder="0x…"
+            error={row.address.trim() && !isValidIssueAddress(row.address) ? "Enter a valid address (0x…)." : undefined}
+            onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, address: e.target.value } : r)))}
+            disabled={write.busy}
+          />
+          <InputWebCreatorTools
+            label="Amount"
+            type="number"
+            min={1}
+            value={row.amount}
+            onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, amount: Number(e.target.value) } : r)))}
+            disabled={write.busy}
+          />
           {rows.length > 1 ? (
             <Button size="sm" variant="outline" onClick={() => setRows(rows.filter((_, j) => j !== i))} disabled={write.busy}>
               Remove recipient
@@ -87,7 +94,7 @@ export function IssueForm({
           {total} {total === 1 ? "copy" : "copies"} to issue
         </span>
       </div>
-      {total > item.remainingSupply ? <p className="mk-field__error">You can issue at most {item.remainingSupply} more copies of this item.</p> : null}
+      {total > item.remainingSupply ? <FieldError>{`You can issue at most ${item.remainingSupply} more copies of this item.`}</FieldError> : null}
       <div className="mk-actions">
         <Button size="md" type="submit" disabled={!valid || write.busy}>
           {write.busy ? "Issuing…" : `Issue ${total} ${total === 1 ? "copy" : "copies"}`}

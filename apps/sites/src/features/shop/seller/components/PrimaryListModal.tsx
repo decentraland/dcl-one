@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, InputWebCreatorTools } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
@@ -92,14 +92,16 @@ export function PrimaryListForm({ item, chainId = settlementChainId(), onClose, 
       <p className="mk-hint">
         From your collection “{item.collectionName}” · {item.remainingSupply.toLocaleString("en-US")} available
       </p>
-      <label className="mk-field">
-        <span className="mk-field__label">Price (Credits)</span>
-        <input inputMode="numeric" value={credits} onChange={(e) => setCredits(e.target.value)} placeholder="10" disabled={write.busy} aria-invalid={credits && !valid ? true : undefined} />
-        {credits && !valid ? <p className="mk-field__error">Enter a whole number of Credits.</p> : null}
-        <p className="mk-field__help">
-          Priced in whole Credits (1 Credit = $0.10){valid ? `: ${formatUsd(usdCents(value * CENTS_PER_CREDIT))}` : ""}. Buyers pay with Credits, or with MANA from a web3 wallet; you are paid in MANA.
-        </p>
-      </label>
+      <InputWebCreatorTools
+        label="Price (Credits)"
+        inputMode="numeric"
+        value={credits}
+        onChange={(e) => setCredits(e.target.value)}
+        placeholder="10"
+        disabled={write.busy}
+        error={credits && !valid ? "Enter a whole number of Credits." : undefined}
+        hint={`Priced in whole Credits (1 Credit = $0.10)${valid ? `: ${formatUsd(usdCents(value * CENTS_PER_CREDIT))}` : ""}. Buyers pay with Credits, or with MANA from a web3 wallet; you are paid in MANA.`}
+      />
       <p className="mk-hint">The first listing from a collection asks you to let the Shop mint it (once, no gas); then you confirm the listing.</p>
       <div className="mk-actions">
         <Button size="md" type="submit" disabled={!valid || write.busy}>

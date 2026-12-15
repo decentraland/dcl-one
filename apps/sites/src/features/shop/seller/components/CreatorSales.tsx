@@ -8,7 +8,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { Button, EmptyState } from "@dcl/one-ui";
+import { Button, Chip, EmptyState, FieldError, InputWebCreatorTools, WebSelect } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
@@ -108,30 +108,20 @@ export function CreatorSaleForm({ collection, chainId = settlementChainId(), onC
             <legend className="mk-field__label">Discount</legend>
             <div className="mk-toolbar__filters">
               {PRESETS.map((p) => (
-                <button key={p} type="button" className="mk-chip" aria-pressed={pct === p} onClick={() => setPct(p)}>
-                  {p}%
-                </button>
+                <Chip key={p} variant="filter" labelStyle="plain" label={`${p}%`} selected={pct === p} onClick={() => setPct(p)} />
               ))}
-              <label className="mk-inline-check">
-                Custom
-                <input type="number" min={MIN_SALE_PCT} max={MAX_SALE_PCT} value={pct} onChange={(e) => setPct(Number(e.target.value))} aria-label="Discount percentage" />
-              </label>
             </div>
           </fieldset>
-          <label className="mk-field">
-            <span className="mk-field__label">Runs for</span>
-            <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
-              {DURATIONS.map((d) => (
-                <option key={d} value={d}>
-                  {d === 1 ? "1 day" : `${d} days`}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="mk-field">
-            <span className="mk-field__label">Units at the discounted price (optional)</span>
-            <input inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="No limit" />
-          </label>
+          {/* Outside the fieldset: market.css styles every input inside an .mk-field, which would draw a second frame. */}
+          <InputWebCreatorTools label="Discount percentage" type="number" min={MIN_SALE_PCT} max={MAX_SALE_PCT} value={pct} onChange={(e) => setPct(Number(e.target.value))} />
+          <WebSelect label="Runs for" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            {DURATIONS.map((d) => (
+              <option key={d} value={d}>
+                {d === 1 ? "1 day" : `${d} days`}
+              </option>
+            ))}
+          </WebSelect>
+          <InputWebCreatorTools label="Units at the discounted price (optional)" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="No limit" />
           {example !== null && !problem ? (
             <p className="mk-hint" data-testid="shop-sale-preview">
               {salePrice(example, pct) < example
@@ -139,7 +129,7 @@ export function CreatorSaleForm({ collection, chainId = settlementChainId(), onC
                 : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
             </p>
           ) : null}
-          {problem ? <p className="mk-field__error">{PROBLEM_TEXT[problem]}</p> : null}
+          {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}
           <div className="mk-actions">
             <Button size="md" disabled={!!problem} onClick={() => setReviewing(true)}>
               Review discount
