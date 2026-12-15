@@ -1,6 +1,7 @@
 //! The collection and item reads: a collection's body and items, the
 //! committee's listings, an address's listings, the public search of
-//! published collections and the curation committee.
+//! published collections, the curation committee and a collection's
+//! preview access check.
 
 use axum::Json;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -54,6 +55,18 @@ pub async fn get_collection_items(
             .collection_items(&read, &q, Some(&listing))
             .await?,
     )))
+}
+
+/// `GET /v1/collections/:idOrContractAddress/preview-access`: whether a
+/// preview grant the signer makes for the collection would read any file
+/// ([`access::preview_grant`]); it grants nothing itself.
+pub async fn get_preview_access(
+    State(state): State<SharedState>,
+    Signed(signer): Signed,
+    Path(id): Path<String>,
+) -> Result<Json<ApiData<Value>>, ApiError> {
+    let read = access::preview_grant(&state, &signer, &id).await?;
+    Ok(Json(ApiData::ok(json!({ "collectionId": read.id() }))))
 }
 
 /// Whether a listing's `status` filter and MOST_RELEVANT sort read the
@@ -231,7 +244,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::tests::support::{
-        FakeCommittee, OWNER_KEY, address, cleanup, committee_index, request,
+        FakeCommittee, OWNER_KEY, address, cleanup, index_without_subgraphs, request,
     };
 
     const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -239,9 +252,10 @@ mod tests {
         "0x3333333333333333333333333333333333333333333333333333333333333333";
 
     async fn state(committee: &str) -> Option<SharedState> {
-        let pool = crate::tests::support::scratch_pool(4).await?;
+        let pool = crate::tests::support::own_pool(4).await?;
         let fake = FakeCommittee::with(&[committee]);
-        let market = committee_index(&fake).await;
+        fake.publish(&pool).await;
+        let market = index_without_subgraphs().await;
         Some(Arc::new(
             crate::tests::support::state(pool, Some(market), crate::Settings::default()).await,
         ))

@@ -464,12 +464,12 @@ async fn a_listing_charges_its_rows(
         };
         let registry = match committee {
             true => {
-                super::support::committee_index(&super::support::FakeCommittee::with(&[
-                    &super::support::address(OWNER_KEY),
-                ]))
-                .await
+                let fake =
+                    super::support::FakeCommittee::with(&[&super::support::address(OWNER_KEY)]);
+                fake.publish(&pool).await;
+                super::support::index_without_subgraphs().await
             }
-            false => super::support::registry_only_index().await,
+            false => super::support::index_without_subgraphs().await,
         };
         let (app, state) = node_over(pool, |state| {
             state.market = Some(registry);
@@ -780,8 +780,9 @@ async fn every_item_answers_the_committee_member_at_most_its_cap() {
     .execute(&pool)
     .await
     .unwrap();
-    let registry =
-        super::support::committee_index(&super::support::FakeCommittee::with(&[&member])).await;
+    let fake = super::support::FakeCommittee::with(&[&member]);
+    fake.publish(&pool).await;
+    let registry = super::support::index_without_subgraphs().await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();
@@ -820,7 +821,7 @@ async fn a_wallets_drafts_answer_at_most_their_cap_and_cost_it_by_the_row() {
     .await
     .unwrap();
     let reads = crate::limits::WALLET_READS;
-    let registry = super::support::registry_only_index().await;
+    let registry = super::support::index_without_subgraphs().await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();
@@ -1228,6 +1229,10 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ("limits::NODE_FILES", count(l::NODE_FILES)),
         ("limits::UNPUBLISHED_KEPT", span(l::UNPUBLISHED_KEPT)),
         (
+            "preview_grant::GRANT_TTL",
+            span(crate::preview_grant::GRANT_TTL.to_std().unwrap()),
+        ),
+        (
             "review::MAX_EVENTS",
             count(crate::review::MAX_EVENTS as u64),
         ),
@@ -1408,6 +1413,13 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
             "collections::publish_third_party::MAX_ITEMS",
             count(publish_third_party::MAX_ITEMS as u64),
         ),
+        ("terms::SEND_TIMEOUT", span(crate::terms::SEND_TIMEOUT)),
+        (
+            "terms::CLAIM_SECONDS",
+            span(std::time::Duration::from_secs(
+                crate::terms::CLAIM_SECONDS.try_into().unwrap(),
+            )),
+        ),
         ("terms::MAX_HASHES", count(crate::terms::MAX_HASHES as u64)),
         (
             "terms::MAX_HASH_LEN",
@@ -1493,8 +1505,9 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "collections::deployment::KEPT_CONTRACTS",
         "kept::FAILURE_TTL",
         "kept::FETCH_TIMEOUT",
+        "committee::SERVER_SLACK",
         "onchain::MAX_REVIEW_ROWS",
-        "onchain::CURATION_CHUNK",
+        "onchain::FIRST_UNSETTLED_LOGGED",
         "rarities::RARITIES_TTL",
         "rarities::MAX_RARITIES",
         "rarities::NAME_MAX",
@@ -1519,8 +1532,6 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "review::MAX_TEXT",
         "review::DEFAULT_EVENTS",
         "review::MAX_PAGE",
-        "onchain::MAX_SKIP",
-        "onchain::PAGE_SIZE",
         "validator::RETRY_BACKOFF",
         "publication::MAX_ITEMS",
         "publication_fee::WEI_PER_USD_CENT",
@@ -1535,6 +1546,14 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "validator::claims::LONG_TEXT",
         "validator::claims::MAX_FINDINGS",
         "validator::claims::LOGGED_ERROR",
+        "preview_grant::MAX_TOKEN",
+        "preview_grant::MAX_EXPIRATION",
+        "preview_grant::MAX_LOGIN_PAYLOAD",
+        "preview_grant::CLOCK_SKEW",
+        "preview_grant::COMPACT",
+        "preview_grant::FULL",
+        "preview_grant::CHECKSUMMED",
+        "preview_grant::HEADER",
     ];
     let mut wrong = numeric_constants(std::path::Path::new(concat!(
         env!("DCL_ONE_ROOT"),

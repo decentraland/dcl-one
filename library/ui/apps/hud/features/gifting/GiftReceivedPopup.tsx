@@ -1,9 +1,8 @@
-// The gift-received popup: a `transfer_received` notification from the poll opens it on its own, next to the usual
-// new-notification toast, and its row in the panel opens it again. Gifts that arrive together open one after another,
-// in turn with the rewards (../notifications/arrivalPopups), up to GIFT_POPUPS_MAX on screen or waiting; a gift on
-// screen or waiting is not opened twice. It shows who sent the gift and the item (read from the notification's
-// `tokenUri`) on its rarity tile, with rays behind. GO TO BACKPACK opens the Backpack on the item's tab, Emotes for an
-// emote; CLOSE, or a click outside, only closes it.
+// The gift-received popup: the toast of a `transfer_received` notification (./GiftToast) and its row in the
+// notifications panel open it; a gift that arrives opens nothing on its own. It takes its turn with the reward
+// popups (../notifications/arrivalPopups), and a gift on screen or waiting is not opened twice. It shows who sent
+// the gift and the item (read from the notification's `tokenUri`) on its rarity tile, with rays behind. GO TO
+// BACKPACK opens the Backpack on the item's tab, Emotes for an emote; CLOSE, or a click outside, only closes it.
 
 import { useEffect, useState } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
@@ -13,7 +12,7 @@ import { useOptionalSession } from '../session/SessionContext'
 import { nativeProfileImage } from '@hud-host'
 import { openBackpack } from '../backpack/backpackOpener'
 import { ItemTile, RaysPopup } from '../rewards/RewardPopup'
-import { clearArrivalPopups, countArrivalPopups, queueArrivalPopup } from '../notifications/arrivalPopups'
+import { clearArrivalPopups, queueArrivalPopup } from '../notifications/arrivalPopups'
 import { GIFT_SOUND } from './giftTracking'
 import styles from './GiftReceivedPopup.module.css'
 import { Button } from '@dcl/one-ui'
@@ -22,9 +21,6 @@ const GIFT_TYPE = 'transfer_received'
 export const GIFT_ON_ITS_WAY = "It's on its way to your Backpack."
 
 const UNKNOWN_ITEM_NAME = 'Unknown Item'
-/** How many gift popups the poll keeps on screen or waiting. A transfer of many items (an airdrop, a move between
- *  the player's own wallets) is one notification for each item: the rest show as toasts and in the panel only. */
-export const GIFT_POPUPS_MAX = 3
 
 export interface GiftNotice {
   /** The notification's id, by which a gift on screen or waiting is told from a new one. */
@@ -60,16 +56,6 @@ export function openGiftReceived(gift: GiftNotice): void {
     ),
     backdropClickCloses: true
   })
-}
-
-/** Open a popup for each gift in the list, in the order given (oldest first), while fewer than GIFT_POPUPS_MAX are
- *  on screen or waiting. */
-export function queueGiftPopups(list: AppNotification[]): void {
-  for (const n of list) {
-    if (countArrivalPopups('gift') >= GIFT_POPUPS_MAX) return
-    const gift = giftOf(n)
-    if (gift != null) openGiftReceived(gift)
-  }
 }
 
 /** Close the gift on screen and drop the ones waiting (logout). */

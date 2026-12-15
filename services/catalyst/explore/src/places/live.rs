@@ -8,7 +8,10 @@
 //! wallets come from the comms module's LiveKit rooms through
 //! [`Participants`], attached once comms is up (`main`), cached 30 s (15 s
 //! for an unknown answer), at most 16 lookups in flight; without comms the
-//! answer is `null` ("unknown"), never an empty room.
+//! answer is `null` ("unknown"), never an empty room. Comms reads the
+//! participants only of rooms one shared `ListRooms` lists, whatever count it
+//! reports; when that listing or a listed room's read fails the answer is
+//! unknown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -18,7 +21,7 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::rows::{PlaceListFilters, PlaceRow};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{Coalesce, TtlMap};
 
 const COUNTS_TTL: Duration = Duration::from_secs(30);
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
@@ -65,6 +68,7 @@ pub struct Live {
     pool: PgPool,
     counts: TtlMap<(), Arc<LiveUserCounts>>,
     participants: OnceLock<Arc<dyn Participants>>,
+    lookups: Coalesce<(bool, String), Option<Vec<String>>>,
     known: TtlMap<(bool, String), Option<Vec<String>>>,
     unknown: TtlMap<(bool, String), Option<Vec<String>>>,
 }
@@ -75,6 +79,7 @@ impl Live {
             pool,
             counts: TtlMap::bounded(COUNTS_TTL, 1),
             participants: OnceLock::new(),
+            lookups: Coalesce::new(),
             known: TtlMap::bounded(PARTICIPANTS_TTL, 10_000),
             unknown: TtlMap::bounded(UNKNOWN_TTL, 10_000),
         }
@@ -88,35 +93,49 @@ impl Live {
     /// The latest presence snapshot's headcounts; empty when no snapshot
     /// exists or the read fails (the old client's empty answer).
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
-        if let Some(v) = self.counts.get_fresh(&()) {
-            return v;
-        }
-        let counts = Arc::new(read_counts(&self.pool).await.unwrap_or_else(|e| {
-            tracing::debug!(error = %e, "presence headcounts read failed");
-            LiveUserCounts::default()
-        }));
-        self.counts.insert((), Arc::clone(&counts));
+        let result = self
+            .counts
+            .get_or_fetch((), || async {
+                let counts = read_counts(&self.pool).await.unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "presence headcounts read failed");
+                    LiveUserCounts::default()
+                });
+                Ok::<_, std::convert::Infallible>(Arc::new(counts))
+            })
+            .await;
+        let Ok(counts) = result;
         counts
     }
 
     async fn participants_of(&self, world: bool, key: String) -> Option<Vec<String>> {
         let cache_key = (world, key);
-        if let Some(v) = self
-            .known
-            .get_fresh(&cache_key)
-            .or_else(|| self.unknown.get_fresh(&cache_key))
-        {
-            return v;
-        }
-        let answer = match self.participants.get() {
-            Some(p) => p.participants(world, &cache_key.1).await,
-            None => None,
+        let cached = || {
+            self.known
+                .get_fresh(&cache_key)
+                .or_else(|| self.unknown.get_fresh(&cache_key))
         };
-        match &answer {
-            Some(_) => self.known.insert(cache_key, answer.clone()),
-            None => self.unknown.insert(cache_key, answer.clone()),
+        if let Some(answer) = cached() {
+            return answer;
         }
-        answer
+        self.lookups
+            .run(cache_key.clone(), || async {
+                // A previous lookup may have finished between the miss and this flight.
+                if let Some(answer) = cached() {
+                    return answer;
+                }
+                let answer = match self.participants.get() {
+                    Some(p) => p.participants(world, &cache_key.1).await,
+                    None => None,
+                };
+                let memo = if answer.is_some() {
+                    &self.known
+                } else {
+                    &self.unknown
+                };
+                memo.insert(cache_key.clone(), answer.clone());
+                answer
+            })
+            .await
     }
 
     /// One lookup per distinct location, at most 16 in flight.
@@ -124,19 +143,21 @@ impl Live {
         self: &Arc<Self>,
         keys: Vec<(bool, String)>,
     ) -> HashMap<(bool, String), Option<Vec<String>>> {
-        let sem = Arc::new(tokio::sync::Semaphore::new(COMMS_CONCURRENCY));
+        let mut keys = keys.into_iter();
         let mut set = tokio::task::JoinSet::new();
-        for (world, key) in keys {
-            let (me, sem) = (self.clone(), sem.clone());
-            set.spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let addresses = me.participants_of(world, key.clone()).await;
-                ((world, key), addresses)
-            });
-        }
         let mut out = HashMap::new();
-        while let Some(res) = set.join_next().await {
-            if let Ok((key, addresses)) = res {
+        loop {
+            for (world, key) in keys.by_ref().take(COMMS_CONCURRENCY - set.len()) {
+                let live = self.clone();
+                set.spawn(async move {
+                    let addresses = live.participants_of(world, key.clone()).await;
+                    ((world, key), addresses)
+                });
+            }
+            let Some(result) = set.join_next().await else {
+                break;
+            };
+            if let Ok((key, addresses)) = result {
                 out.insert(key, addresses);
             }
         }
@@ -274,6 +295,74 @@ mod tests {
         ) -> BoxFuture<'a, Option<Vec<String>>> {
             let v = self.0.clone();
             Box::pin(async move { v })
+        }
+    }
+
+    #[tokio::test]
+    async fn overlapping_participant_lookups_share_known_and_unknown_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Rooms(AtomicUsize);
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                world: bool,
+                _: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    world.then(Vec::new)
+                })
+            }
+        }
+        let live = Live::new(PgPool::connect_lazy("postgres://localhost/unused").unwrap());
+        let rooms = Arc::new(Rooms(AtomicUsize::new(0)));
+        live.set_participants(rooms.clone());
+        for world in [true, false] {
+            let read = || live.participants_of(world, "same-key".to_owned());
+            let expected = world.then(Vec::new);
+            assert_eq!(
+                tokio::join!(read(), read()),
+                (expected.clone(), expected.clone())
+            );
+            assert_eq!(read().await, expected);
+        }
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn connected_lookups_bound_spawned_tasks_and_keep_results_after_one_lookup_panics() {
+        struct Rooms;
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                _: bool,
+                key: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    assert_ne!(key, "0", "injected lookup panic");
+                    Some(vec![key.to_string()])
+                })
+            }
+        }
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let live = Arc::new(Live::new(pool));
+        live.set_participants(Arc::new(Rooms));
+        let keys = || (0..100).map(|i| (false, i.to_string())).collect();
+        let runtime = tokio::runtime::Handle::current().metrics();
+        let baseline = runtime.num_alive_tasks();
+        let mut cancelled = Box::pin(live.connected_by_key(keys()));
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        assert_eq!(runtime.num_alive_tasks() - baseline, COMMS_CONCURRENCY);
+        drop(cancelled);
+        assert!(crate::shared::test_wait::until(async || Arc::strong_count(&live) == 1).await);
+
+        let connected = live.connected_by_key(keys()).await;
+        assert_eq!(connected.len(), 99);
+        assert!(!connected.contains_key(&(false, "0".to_string())));
+        for i in 1..100 {
+            let key = i.to_string();
+            assert_eq!(connected[&(false, key.clone())], Some(vec![key]));
         }
     }
 

@@ -138,17 +138,15 @@ async fn gate(state: &SharedState, conn: &mut PgConnection) -> Result<Gate, ApiE
         });
     }
     let [mut dapps, mut explorer] = state.goal_flags.documents();
-    let overrides = sqlx::query("SELECT app,name,value FROM explore_api.feature_flags_local WHERE app IN ('dapps','explorer')")
-        .fetch_all(&mut *conn).await?;
-    for row in overrides {
-        let app: String = row.get("app");
-        let name: String = row.get("name");
+    let overrides =
+        crate::shared::feature_flags::local_overrides_of(&mut *conn, &["dapps", "explorer"])
+            .await?;
+    for (app, name, value) in overrides {
         if (app == "dapps" && name != "dapps-credits-server")
             || (app == "explorer" && name != "explorer-alfa-marketplace-credits")
         {
             continue;
         }
-        let value = row.get::<bool, _>("value");
         // Enabling an unavailable Explorer policy supplies no evidence of its
         // allowlist. A false override explicitly disables that gate; a genuine
         // fetched document with an empty payload retains the source's open gate.
@@ -632,6 +630,10 @@ async fn process_pass(
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     flags::spawn(state, jobs);
+    // A read-only node must never acquire a writer’s lease.
+    if !state.settings.writes_enabled {
+        return;
+    }
     reminders::spawn(state, jobs);
     let state = Arc::clone(state);
     let last_sample = Arc::new(parking_lot::Mutex::new(None));
@@ -642,9 +644,6 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
             let state = state.clone();
             let last_sample = last_sample.clone();
             async move {
-                if !state.settings.writes_enabled {
-                    return Ok(());
-                }
                 let (n, sample) = process_pass(&state, &last_sample).await?;
                 let message = format!("{n} photo goal receipts committed");
                 ctx.progress(match sample {

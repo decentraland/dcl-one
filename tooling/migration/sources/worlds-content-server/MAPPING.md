@@ -216,6 +216,12 @@ facts survive replay, retirement and deletion; imports never clear them.
 These facts support deferred legacy streaming notices without assigning
 a sibling scene or inferring authority from parcel overlap.
 
+Access type, secret-hash and NFT changes applied to an existing world run
+`worlds_host_access_change` in the import transaction. The trigger advances
+`social.world_access_rechecks` and notifies scene hosts; it preserves retained
+cutoffs when an import leaves access unchanged. Host reads do not claim or remove
+Comms retry work.
+
 The `world` and `world_scene` loads fire target statement triggers that advance
 `worlds.index_revision` in their transaction. An imported publish, undeploy or
 world block-status change invalidates every serving replica’s index projection on

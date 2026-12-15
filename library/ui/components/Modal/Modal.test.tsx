@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
@@ -390,6 +392,165 @@ describe('when a caller handles keys', () => {
   })
 })
 
+describe('when the layout is titled (the web modal with its title bar)', () => {
+  it('puts the title and the close button in one bar, the description and children below it', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal layout="titled" title="Buy MANA" description="Pay by card." onClose={onClose}>
+        <p>Body</p>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+    expect(dialog).toHaveAttribute('data-layout', 'titled')
+    const heading = screen.getByRole('heading', { name: 'Buy MANA' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(heading.parentElement).toBe(close.parentElement)
+    expect(close).toHaveAttribute('data-variant', 'thick')
+    expect(heading).not.toHaveAttribute('data-hidden')
+    expect(screen.getByText('Pay by card.').closest('[id]')).toBe(
+      document.getElementById(dialog.getAttribute('aria-describedby') ?? '')
+    )
+    expect(screen.getByText('Body')).toBeInTheDocument()
+    await userEvent.click(close)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts a subtitle under the title, inside the bar, and ignores it in the other layouts', () => {
+    const view = render(
+      <Modal
+        layout="titled"
+        title="Buy NAME"
+        subtitle={<span>My Credits Balance: 9</span>}
+        onClose={() => undefined}
+      />
+    )
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const line = screen.getByText('My Credits Balance: 9')
+    expect(heading.parentElement).toBe(line.parentElement?.parentElement)
+    expect(heading.parentElement?.parentElement).toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+    view.rerender(
+      <Modal title="Leave?" subtitle={<span>Not here</span>} onClose={() => undefined} />
+    )
+    expect(screen.queryByText('Not here')).toBeNull()
+  })
+
+  it('draws no subtitle line for a subtitle React renders as nothing, and keeps 0', () => {
+    const titled = (subtitle: ReactNode) => (
+      <Modal layout="titled" title="Buy NAME" subtitle={subtitle} onClose={() => undefined} />
+    )
+    const view = render(titled(false))
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const bar = screen.getByRole('button', { name: 'Close' }).parentElement
+    // With nothing to show, the heading sits in the bar itself, as without the prop.
+    expect(heading.parentElement).toBe(bar)
+    for (const nothing of [true, '']) {
+      view.rerender(titled(nothing))
+      expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).toBe(
+        screen.getByRole('button', { name: 'Close' }).parentElement
+      )
+    }
+    view.rerender(titled(0))
+    expect(screen.getByText('0')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).not.toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+  })
+
+  it('keeps the bar without a close button when the caller hides it', () => {
+    render(
+      <Modal layout="titled" title="Processing" closeButton={false} onClose={() => undefined} />
+    )
+    expect(screen.getByRole('heading', { name: 'Processing' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+  })
+
+  it('closes on a press on the backdrop unless the caller keeps it open', () => {
+    const onClose = vi.fn()
+    const view = render(<Modal layout="titled" title="Buy MANA" onClose={onClose} />)
+    pressBackdrop(screen.getByRole('dialog'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    view.rerender(
+      <Modal layout="titled" title="Buy MANA" closeOnBackdrop={false} onClose={onClose} />
+    )
+    pressBackdrop(screen.getByRole('dialog'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('when the layout is purchase (the shop purchase modal)', () => {
+  it('puts the icon, the title and the close button in one row, the subtitle under it, then the children and the actions', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal
+        layout="purchase"
+        title="Purchase complete!"
+        titleIcon={<svg data-testid="check" />}
+        subtitle={<span>My Credits Balance: 150</span>}
+        actions={<button type="button">My items</button>}
+        onClose={onClose}
+      >
+        <p>Body</p>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
+    expect(dialog).toHaveAttribute('data-layout', 'purchase')
+    expect(dialog).toHaveAttribute('data-actions')
+    const heading = screen.getByRole('heading', { name: 'Purchase complete!' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    const icon = screen.getByTestId('check').parentElement!
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(heading.parentElement).toBe(close.parentElement)
+    expect(icon.parentElement).toBe(heading.parentElement)
+    expect(close).toHaveAttribute('data-variant', 'thick')
+    const line = screen.getByText('My Credits Balance: 150')
+    expect(line.parentElement?.previousElementSibling).toBe(heading.parentElement)
+    const order = [
+      heading,
+      line,
+      screen.getByText('Body'),
+      screen.getByRole('button', { name: 'My items' })
+    ]
+    for (let i = 1; i < order.length; i++)
+      expect(
+        order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    await userEvent.click(close)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks a card without actions, draws no subtitle line for nothing and keeps 0', () => {
+    const purchase = (subtitle: ReactNode) => (
+      <Modal layout="purchase" title="Buy NAME" subtitle={subtitle} onClose={() => undefined}>
+        <p>Completing transaction...</p>
+      </Modal>
+    )
+    const view = render(purchase(false))
+    const dialog = screen.getByRole('dialog', { name: 'Buy NAME' })
+    expect(dialog).not.toHaveAttribute('data-actions')
+    const header = screen.getByRole('heading', { name: 'Buy NAME' }).parentElement!.parentElement!
+    expect(header.children).toHaveLength(1)
+    view.rerender(purchase(''))
+    expect(header.children).toHaveLength(1)
+    view.rerender(purchase(0))
+    expect(header.children).toHaveLength(2)
+    expect(within(header).getByText('0')).toBeInTheDocument()
+  })
+
+  it('ignores a title icon in the other layouts', () => {
+    render(
+      <Modal
+        layout="titled"
+        title="Buy MANA"
+        titleIcon={<svg data-testid="check" />}
+        onClose={() => undefined}
+      />
+    )
+    expect(screen.queryByTestId('check')).toBeNull()
+  })
+})
+
 describe('when the browser lacks showModal', () => {
   beforeEach(() => {
     // @ts-expect-error an old browser has no showModal
@@ -494,17 +655,52 @@ describe('when the modal shows an event or place detail', () => {
     expect(screen.getByRole('dialog')).toHaveAccessibleDescription('By the Foundation')
   })
 
-  it('should leave the message layout untouched: no layout attribute and the plain close button', () => {
+  it("should draw the message layout without a layout attribute and with the design's thick close", () => {
     render(<Modal title="Saved" onClose={vi.fn()} />)
     const dialog = screen.getByRole('dialog', { name: 'Saved' })
     expect(dialog).not.toHaveAttribute('data-layout')
     expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveAttribute(
       'data-variant',
-      'plain'
+      'thick'
     )
     expect(within(dialog).getByRole('heading', { name: 'Saved' })).not.toHaveAttribute(
       'data-hidden'
     )
+  })
+
+  it('should prefer explicit initial focus over the desktop cover title', () => {
+    const nativeMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === '(min-width: 768px)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    })) as unknown as typeof window.matchMedia
+
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal
+          layout="detail"
+          desktopDetailClose="cover"
+          title="Delete?"
+          onClose={vi.fn()}
+          initialFocusRef={cancel}
+          actions={
+            <button type="button" ref={cancel}>
+              Cancel
+            </button>
+          }
+        />
+      )
+    }
+
+    try {
+      render(<Confirm />)
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    } finally {
+      window.matchMedia = nativeMatchMedia
+    }
   })
 })
 
@@ -629,11 +825,215 @@ describe("when the modal is a page's own content", () => {
     expect(showModal).toHaveBeenCalledTimes(1)
   })
 
-  it('should ignore pageContent outside the scene layout', () => {
+  it('should render the canonical detail open with its page heading before hydration', () => {
     const html = renderToString(
       <Modal layout="detail" pageContent title="Genesis Plaza" onClose={vi.fn()} />
     )
+    expect(html).toMatch(/<dialog[^>]* open/)
+    expect(html).toMatch(/<h1[^>]*>Genesis Plaza<\/h1>/)
+  })
+  it('should promote a canonical detail to a native modal on a phone', () => {
+    phone = true
+    const onClose = vi.fn()
+    render(
+      <Modal
+        layout="detail"
+        pageContent
+        mobileBackLabel="Back to Places"
+        title="Genesis Plaza"
+        onClose={onClose}
+      />
+    )
+    expect(showModal).toHaveBeenCalledTimes(1)
+    expect(show).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Places' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('should leave an ordinary detail closed in the server document', () => {
+    const html = renderToString(<Modal layout="detail" title="Party" onClose={vi.fn()} />)
     expect(html).not.toMatch(/<dialog[^>]* open/)
-    expect(html).toMatch(/<h2[^>]*>Genesis Plaza<\/h2>/)
+    expect(html).toMatch(/<h2[^>]*>Party<\/h2>/)
+  })
+
+  describe('variant', () => {
+    it.each(['web', 'explorer'] as const)(
+      'marks a message card %s, keeping its name, description and actions',
+      (variant) => {
+        render(
+          <Modal
+            title="Unable to connect"
+            description="Check your connection."
+            variant={variant}
+            closeButton={false}
+            actions={<button type="button">Retry</button>}
+            onClose={() => {}}
+          />
+        )
+        const dialog = screen.getByRole('dialog', { name: 'Unable to connect' })
+        expect(dialog).toHaveAttribute('data-variant', variant)
+        expect(dialog).toHaveAccessibleDescription('Check your connection.')
+        expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull()
+      }
+    )
+
+    it('leaves the default message card unmarked', () => {
+      render(<Modal title="Leave?" onClose={() => {}} />)
+      expect(screen.getByRole('dialog', { name: 'Leave?' })).not.toHaveAttribute('data-variant')
+    })
+
+    it('ignores the variant outside the message layout', () => {
+      render(<Modal title="Buy MANA" layout="titled" variant="web" onClose={() => {}} />)
+      const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+      expect(dialog).toHaveAttribute('data-layout', 'titled')
+      expect(dialog).not.toHaveAttribute('data-variant')
+    })
+  })
+})
+
+describe('when the layout is bare (the Play host shell dialog)', () => {
+  it('draws only its children, the title out of view still naming the dialog', () => {
+    render(
+      <Modal layout="bare" title="Buy Credits" onClose={() => {}}>
+        <div data-testid="panel">
+          <button type="button">Close</button>
+        </div>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Buy Credits' })
+    expect(dialog).toHaveAttribute('data-layout', 'bare')
+    expect(screen.getByRole('heading', { name: 'Buy Credits' })).toHaveAttribute('data-hidden')
+    // No close button, description or action row of its own: the panel is the only content.
+    expect(within(dialog).getAllByRole('button')).toHaveLength(1)
+    expect(dialog).not.toHaveAttribute('aria-describedby')
+    expect(screen.getByTestId('panel')).toBeInTheDocument()
+  })
+
+  it('keeps the dismissal rules: Escape closes only while dismissible, the backdrop only when allowed', () => {
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <Modal
+        layout="bare"
+        title="Purchase"
+        onClose={onClose}
+        dismissible={false}
+        closeOnBackdrop={false}
+      >
+        <button type="button">Cancel</button>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Purchase' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    pressBackdrop(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    rerender(
+      <Modal layout="bare" title="Purchase" onClose={onClose} closeOnBackdrop={false}>
+        <button type="button">Cancel</button>
+      </Modal>
+    )
+    pressBackdrop(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('declares its fade-in only for readers who allow motion', () => {
+    const css = readFileSync(join(process.cwd(), 'components/Modal/Modal.module.css'), 'utf8')
+    const motion = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)'))
+    const block = motion.slice(0, motion.indexOf('\n  }\n') + 4)
+    expect(block).toMatch(
+      /\.root\[data-layout='bare'\]\[open\] \{\s*transition: opacity 150ms ease-out;/
+    )
+    expect(block).toMatch(
+      /@starting-style \{\s*\.root\[data-layout='bare'\]\[open\] \{\s*opacity: 0;/
+    )
+    // Outside that query nothing animates it, so reduced motion opens it at once.
+    const rest = css.replace(block, '')
+    expect(rest).not.toMatch(/data-layout='bare'\][^{]*\{[^}]*(transition|animation)/)
+  })
+})
+
+describe('when the first focus is quiet', () => {
+  let focus: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    focus = vi.spyOn(HTMLElement.prototype, 'focus')
+  })
+  afterEach(() => {
+    focus.mockRestore()
+  })
+
+  it('focuses the named control without a ring as the dialog opens', () => {
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal layout="bare" title="Donate" onClose={() => {}} initialFocusRef={cancel} quietFocus>
+          <button type="button">Amount</button>
+          <button type="button" ref={cancel}>
+            Cancel
+          </button>
+        </Modal>
+      )
+    }
+    render(<Confirm />)
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    expect(focus.mock.contexts.at(-1)).toBe(cancel)
+    expect(focus.mock.calls.at(-1)).toEqual([{ focusVisible: false }])
+  })
+
+  it('takes again, without a ring, the control the browser focused as it showed the dialog', () => {
+    // A real showModal focuses the first control; this stub does the same.
+    showModal.mockImplementationOnce(function (this: HTMLDialogElement) {
+      this.open = true
+      this.querySelector('button')?.focus()
+    })
+    render(
+      <Modal layout="bare" title="Send Gift" onClose={() => {}} quietFocus>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(close).toHaveFocus()
+    expect(focus.mock.calls.at(-1)).toEqual([{ focusVisible: false }])
+  })
+
+  it('does not reopen when quietFocus changes while it is open', () => {
+    const { rerender } = render(
+      <Modal layout="bare" title="Donate" onClose={() => {}} quietFocus>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    rerender(
+      <Modal layout="bare" title="Donate" onClose={() => {}}>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    expect(showModal).toHaveBeenCalledOnce()
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('leaves the focus as it is when nothing inside has it', () => {
+    render(
+      <Modal layout="bare" title="Empty" onClose={() => {}} quietFocus>
+        <p>Nothing to press</p>
+      </Modal>
+    )
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('rings the named control as usual without quietFocus', () => {
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal title="Delete?" onClose={() => {}} initialFocusRef={cancel}>
+          <button type="button" ref={cancel}>
+            Cancel
+          </button>
+        </Modal>
+      )
+    }
+    render(<Confirm />)
+    expect(focus.mock.calls.at(-1)).toEqual([])
   })
 })

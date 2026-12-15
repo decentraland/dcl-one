@@ -71,7 +71,10 @@ export type NameRouteProvider = "axelar" | "across";
 
 export type NameRouteExternalCall = { target: string; selector: string; data: string; expiresAt: number; salt: string };
 
-/** `GET /shop-api/v1/names/credit-route`: the server-built, server-signed route (legacy `/credits/credits-name-route`). */
+/**
+ * `GET /shop-api/v1/names/credit-route`: the server-built, server-signed route (legacy `/credits/credits-name-route`),
+ * with the NAME's credit signed beside it: a NAME's credit is signed only with its route.
+ */
 export type NameCreditRoute = {
   externalCall: NameRouteExternalCall;
   customExternalCallSignature: string;
@@ -80,6 +83,7 @@ export type NameCreditRoute = {
   fromChainId: string;
   toChainId: string;
   provider?: NameRouteProvider;
+  credit?: AuthorizedCredit;
 };
 
 export class NameRouteCostTooHighError extends Error {
@@ -120,12 +124,12 @@ export function creditsChainFor(ethereumChainId: ChainId): ChainId {
 
 export async function fetchNameCreditRoute(
   name: string,
-  opts: { chainId?: ChainId; provider?: NameRouteProvider; client?: ShopClient; signal?: AbortSignal } = {},
+  opts: { chainId?: ChainId; provider?: NameRouteProvider; creditId?: string; client?: ShopClient; signal?: AbortSignal } = {},
 ): Promise<NameCreditRoute> {
   const client = opts.client ?? shopClient();
   const chainId = opts.chainId ?? creditsChainFor(landChainId());
   try {
-    return await client.credits.nameRoute<NameCreditRoute>({ name, chainId, provider: opts.provider ?? "across" }, { signal: opts.signal });
+    return await client.credits.nameRoute<NameCreditRoute>({ name, chainId, provider: opts.provider ?? "across", creditId: opts.creditId }, { signal: opts.signal });
   } catch (e) {
     const code = isShopApiError(e) ? (e.body as { code?: unknown } | null)?.code : undefined;
     if (code === "ROUTE_COST_TOO_HIGH") throw new NameRouteCostTooHighError();
@@ -149,6 +153,25 @@ export type NameUseCreditsArgs = {
   maxUncreditedValue: string;
   maxCreditedValue: string;
 };
+
+/**
+ * The NAME's signed credit, from its route: the one this purchase authorized (same id, value, expiry and manager),
+ * with its signature. A route that carries no credit, or another one, is refused before anything is sent.
+ */
+export function routeCredit(authorized: Omit<AuthorizedCredit, "signature">, route: NameCreditRoute): AuthorizedCredit {
+  const credit = route.credit;
+  const same =
+    credit &&
+    credit.id.toLowerCase() === authorized.id.toLowerCase() &&
+    credit.amount === authorized.amount &&
+    credit.availableAmount === authorized.availableAmount &&
+    Number(credit.expiresAt) === Number(authorized.expiresAt) &&
+    credit.contract.toLowerCase() === authorized.contract.toLowerCase();
+  if (!same || typeof credit.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(credit.signature)) {
+    throw new Error("The NAME's route came without its credit");
+  }
+  return credit;
+}
 
 /**
  * useCredits arguments for a NAME: the credit pays, the server-signed route IS the operation,
@@ -362,10 +385,13 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   let origin: "unsent" | "sent" | "unobservable" = "unsent";
   progress("preparing");
   try {
-    const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", client });
     assertReviewLive(input.review);
     const authorized: CreditAuthorization = await client.authorizations.authorize({ usdPriceCents: input.creditsCents, name: input.name, source: "website" }, { review: input.review });
     salt = authorized.credit.id;
+    // The node signs a route only for a live NAME credit, and binds it to the one named here.
+    const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", creditId: salt, client });
+    // The credit is signed only with its route: it comes back with it, and must be the one authorized above.
+    const credit = routeCredit(authorized.credit, route);
     if (!payingWithMana && BigInt(authorized.maxCreditedValue) < NAME_PRICE_WEI) throw new Error("Credit under-sized for the name price");
     if (payingWithMana) {
       const gap = NAME_PRICE_WEI - BigInt(authorized.credit.availableAmount);
@@ -384,7 +410,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
       }
     }
     progress("awaiting-confirmation");
-    const args = buildNameUseCreditsArgs(authorized.credit, route);
+    const args = buildNameUseCreditsArgs(credit, route);
     const submit = input.submit ?? walletUseCreditsSubmitter(input.provider);
     let originTxHash: string;
     try {

@@ -7,10 +7,19 @@ import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { GeneralSearch } from '../../foundations/icons/general'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
-import { RARITIES } from '../../../shop/discovery/lib/rarity'
 import { ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
+import { ShopSkeletonCards } from './ShopLoading'
 import styles from './ShopMyItemsView.module.css'
+
+/** The owned grid while it loads: the catalogue's skeleton cards in the same grid, announced by `label`. */
+export function ShopInventorySkeleton({ label, count = 10 }: { label: string; count?: number }) {
+  return (
+    <div className={styles.grid} role="status" aria-label={label} data-testid="grid-loading">
+      <ShopSkeletonCards count={count} />
+    </div>
+  )
+}
 
 export function ShopInventoryGrid({
   empty,
@@ -74,8 +83,9 @@ export function ShopInventoryGrid({
   }
   return (
     <>
-      <div className={styles.grid} data-testid="grid">
+      <div className={styles.grid} data-testid="grid" aria-busy={loadingMore || undefined}>
         {children}
+        {loadingMore ? <ShopSkeletonCards count={5} /> : null}
       </div>
       {hasMore && (
         <div className={styles.more}>
@@ -103,25 +113,25 @@ export function ShopInventorySearch({
       value={value}
       onValueChange={onChange}
       onClear={() => onChange('')}
-      leading={<GeneralSearch size={18} />}
+      leading={<GeneralSearch size={20} />}
+      inputClassName={styles.searchInput}
     />
   )
 }
 
+/** My Items' Rarity (for wearables and emotes) and Status: shop-filters' filter-rarity and filter-status, each with its divider. */
 export function ShopInventoryFilters({
   rarities,
   showRarity,
   onRarity,
   status,
-  onStatus,
-  statusLabel
+  onStatus
 }: {
   rarities: readonly string[]
   showRarity: boolean
   onRarity: (rarity: string) => void
   status: FilterStatus
   onStatus: (status: FilterStatus) => void
-  statusLabel: string
 }) {
   const [rarityOpen, setRarityOpen] = useState(false)
   const [statusOpen, setStatusOpen] = useState(true)
@@ -129,19 +139,21 @@ export function ShopInventoryFilters({
     <>
       {showRarity && (
         <ShopFilterSection
+          variant="filterSection"
+          divider
           title="Rarity"
           open={rarityOpen}
           onToggle={() => setRarityOpen(!rarityOpen)}
-          summary={RARITIES.filter((r) => rarities.includes(r)).join(', ')}
         >
           <ShopRarityFilter rarities={[...rarities]} onToggle={onRarity} />
         </ShopFilterSection>
       )}
       <ShopFilterSection
+        variant="filterSection"
+        divider
         title="Status"
         open={statusOpen}
         onToggle={() => setStatusOpen(!statusOpen)}
-        summary={status === 'all' ? '' : statusLabel}
       >
         <ShopStatusFilter status={status} onChange={onStatus} />
       </ShopFilterSection>

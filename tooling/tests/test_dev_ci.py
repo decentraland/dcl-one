@@ -37,7 +37,7 @@ class DevCiTest(unittest.TestCase):
                         ['services/catalyst/db/src/lib.rs'], ['library/protocol/proto/a.proto'],
                         ['schemas/50_create.sql'], ['apps/creator-hub/packages/zip-extract/index.js'],
                         ['.github/workflows/closed-pr-cache.yml'], ['.github/workflows/creator-hub-ci.yml'],
-                        ['.github/workflows/bevy-explorer-benchmark.yml']):
+                        ['.github/workflows/bevy-explorer-benchmark-dispatch.yml']):
             with self.subTest(changed=changed):
                 self.assertFalse(self.macos(*changed))
 
@@ -133,7 +133,7 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(dev.watched_changes(['docs/development.md', 'README.md'], self.dev), [])
         self.assertEqual(dev.watched_changes(['docs/a.md', 'apps/sites/src/a.ts'], self.dev), ['apps/sites/src/a.ts'])
         self.assertTrue(dev.watched_changes(['services/catalyst/db/src/lib.rs'], self.dev))
-        for path in ('.github/workflows/bevy-explorer-benchmark.yml', 'infra/gateway/smoke.py', '.github/workflows/closed-pr-cache.yml'):
+        for path in ('.github/workflows/bevy-explorer-benchmark-dispatch.yml', 'infra/gateway/smoke.py', '.github/workflows/closed-pr-cache.yml'):
             with self.subTest(path=path):
                 self.assertEqual(dev.watched_changes([path], self.dev), [path])
         # No change and an unfiltered workflow: nothing to skip on, so everything runs.
@@ -180,7 +180,7 @@ class DevCiTest(unittest.TestCase):
         with patch.object(dev, 'load_ci_local', side_effect=FileNotFoundError('ci-local.py')):
             self.assertTrue(dev.plan('pull_request', 'HEAD', 'HEAD')[2])
 
-    def test_the_gate_always_reports_and_requires_rust_clippy_smoke_tooling_and_web(self):
+    def test_the_gate_reports_unless_the_pr_run_was_cancelled_and_requires_rust_clippy_smoke_tooling_and_web(self):
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         on = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
         pull_request = on.split('  pull_request:', 1)[1]
@@ -190,7 +190,7 @@ class DevCiTest(unittest.TestCase):
         self.assertIn('name: CI gate', gate)
         self.assertIn('needs: [changes, rust, clippy, smoke, tooling, web]', gate)
         self.assertIn('for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do', gate)
-        self.assertIn('if: ${{ always() }}', gate)
+        self.assertIn('if: ${{ (!cancelled() || github.event_name != \'pull_request\') }}', gate)
         self.assertIn('success|skipped)', gate)
         for job in ('rust', 'clippy', 'smoke', 'tooling', 'web'):
             body = workflow.split(f'\n  {job}:\n', 1)[1].split('\n  ', 1)[0] + workflow.split(f'\n  {job}:\n', 1)[1][:600]

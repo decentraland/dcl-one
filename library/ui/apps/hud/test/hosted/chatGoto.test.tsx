@@ -89,22 +89,19 @@ describe("chat's /goto", () => {
     expect(h.session().travellingTo).toBeNull()
     act(() => h.driver.emit({ kind: 'travelResult', travelId: -1, realm: '', ok: true }))
     expect(systemLines(h)).toEqual(['🟢 You teleported to 10,20.'])
-    // held to the world's bounds, not Genesis City's
+    // the engine holds it to the world's terrain, and its refusal is told in its words
     act(() => h.session().chat.send('/goto 160,155'))
-    expect(h.driver.sentOf('teleport')).toHaveLength(1)
+    expect(h.driver.sentOf('teleport')[1]).toEqual({ kind: 'teleport', x: 160, y: 155, spawnPoint: undefined, travelId: -2 })
+    act(() => h.driver.emit({ kind: 'travelResult', travelId: -2, realm: '', ok: false, message: 'Parcel (160, 155) is outside of the bounds.' }))
     expect(systemLines(h).at(-1)).toBe('🔴 Error: Parcel (160, 155) is outside of the bounds.')
 
     inGenesis(h)
     act(() => h.session().chat.send('/goto 10,20/plaza'))
-    expect(h.driver.sentOf('teleport')[1]).toEqual({ kind: 'teleport', x: 10, y: 20, spawnPoint: 'plaza', travelId: -2 })
+    expect(h.driver.sentOf('teleport')[2]).toEqual({ kind: 'teleport', x: 10, y: 20, spawnPoint: 'plaza', travelId: -3 })
     // no realm is left: no loader
     expect(h.session().travellingTo).toBeNull()
-    act(() => h.driver.emit({ kind: 'travelResult', travelId: -2, realm: '', ok: false, message: 'Something went wrong' }))
+    act(() => h.driver.emit({ kind: 'travelResult', travelId: -3, realm: '', ok: false, message: 'Something went wrong' }))
     expect(systemLines(h).at(-1)).toBe('🔴 Error: Something went wrong')
-
-    act(() => h.session().chat.send('/goto 152,0'))
-    expect(h.driver.sentOf('teleport')).toHaveLength(2)
-    expect(systemLines(h).at(-1)).toBe('🔴 Error: Parcel (152, 0) is outside of the bounds.')
   })
 
   it('x,y in a scene preview, or before the realm is known, moves inside the realm', async () => {
@@ -160,14 +157,13 @@ describe("chat's /goto", () => {
     inGenesis(h)
     act(() => h.session().chat.send('/goto boedo'))
     act(() => h.driver.emit({ kind: 'travelResult', travelId: 2, realm: 'boedo.dcl.eth', ok: true }))
-    // no realmInfo yet: the last one still says Genesis City, whose extension is outside a world
-    act(() => h.session().chat.send('/goto 160,155'))
-    expect(h.driver.sentOf('teleport')).toEqual([])
-    expect(systemLines(h).at(-1)).toBe('🔴 Error: Parcel (160, 155) is outside of the bounds.')
+    // no realmInfo yet: the last one still says Genesis City
+    act(() => h.session().chat.send('/goto boedo'))
+    expect(systemLines(h).at(-1)).toBe('🟡 You are already in boedo!')
     act(() => h.session().chat.send('/goto genesis/10,20'))
     expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 3 }])
     act(() => h.driver.emit({ kind: 'travelResult', travelId: 3, realm: DEFAULT_REALM, ok: true }))
-    // and back in the city that parcel is one of the realm
+    // and back in the city a parcel alone is one of the realm
     act(() => h.session().chat.send('/goto 160,155'))
     expect(h.driver.sentOf('teleport')[1]).toEqual({ kind: 'teleport', x: 160, y: 155, travelId: -1 })
     // the engine's report takes over once it comes
@@ -236,8 +232,9 @@ describe("chat's /goto", () => {
     act(() => h.driver.emit({ kind: 'travelResult', travelId: 2, realm: 'https://other.example/main', ok: true }))
     act(() => h.session().chat.send('/goto genesis'))
     expect(systemLines(h).at(-1)).toBe('🟡 You are already in genesis!')
+    // a parcel alone is a teleport inside Genesis City, not that travel again
     act(() => h.session().chat.send('/goto 200,200'))
-    expect(systemLines(h).at(-1)).toBe('🔴 Error: Parcel (200, 200) is outside of the bounds.')
+    expect(h.driver.sentOf('teleport').at(-1)).toEqual({ kind: 'teleport', x: 200, y: 200, travelId: -1 })
   })
 
   it('crowd answered after a sign-out neither travels nor posts', async () => {

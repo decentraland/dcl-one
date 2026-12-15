@@ -1,6 +1,6 @@
 import { DeepReadonlyObject, PBAvatarLocomotionSettings, PBInputModifier } from "@dcl/sdk/ecs";
 import { settings } from "./settings";
-import { AIR_JUMP_COUNT, DOUBLE_JUMP_HEIGHT, GLIDE_FALL_SPEED, GLIDE_HORIZONTAL_SPEED, LANDING_STUN_TIME } from "./constants";
+import { AIR_JUMP_COUNT, DOUBLE_JUMP_HEIGHT, GLIDE_FALL_SPEED, GLIDE_HORIZONTAL_SPEED, LANDING_STUN_TIME, MAX_SPEED } from "./constants";
 import type { Gait } from "./animation-parameters";
 
 // The gait key held with the movement input: the run key wins over the walk key.
@@ -46,7 +46,10 @@ export function initParameters(
     // Double-jump height and glide speeds have no entry in settings.ts, so the constants are their defaults.
     doubleJumpHeight = locomotion?.doubleJumpHeight ?? DOUBLE_JUMP_HEIGHT;
     glidingSpeed = locomotion?.glidingSpeed ?? GLIDE_HORIZONTAL_SPEED;
-    glidingFallingSpeed = locomotion?.glidingFallingSpeed ?? GLIDE_FALL_SPEED;
+    // The sink speed sets the glide's time constant (vertical.ts), so a value that isn't finite falls back to the
+    // default, and it stays within the fall limit.
+    const sink = locomotion?.glidingFallingSpeed ?? GLIDE_FALL_SPEED;
+    glidingFallingSpeed = Number.isFinite(sink) ? Math.min(Math.max(0, sink), MAX_SPEED) : GLIDE_FALL_SPEED;
     // taken as set: 0 or less means no stun
     landingStunTime = locomotion?.hardLandingCooldown ?? LANDING_STUN_TIME;
 

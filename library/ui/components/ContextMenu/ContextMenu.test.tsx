@@ -21,6 +21,27 @@ describe('ContextMenu', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
+  it('greys out a row that carries its reason, says it, and keeps the keys off it', () => {
+    const onClick = vi.fn()
+    render(
+      <ContextMenu
+        aria-label="Member options"
+        items={[{ label: 'View profile' }, { label: 'Make owner', onClick, disabledReason: 'Needs a NAME.' }, { label: 'Block' }]}
+      />
+    )
+    const row = screen.getByRole('menuitem', { name: 'Make owner' })
+    expect(row).toHaveAttribute('aria-disabled', 'true')
+    expect(row).not.toBeDisabled()
+    expect(row).toHaveAccessibleDescription('Needs a NAME.')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Needs a NAME.')
+    fireEvent.click(row)
+    expect(onClick).not.toHaveBeenCalled()
+    const first = screen.getByRole('menuitem', { name: 'View profile' })
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(screen.getByRole('menuitem', { name: 'Block' })).toHaveFocus()
+  })
+
   it('draws nothing but the surface for an empty list', () => {
     render(<ContextMenu items={[]} />)
     expect(screen.getByRole('menu')).toBeEmptyDOMElement()
@@ -115,10 +136,55 @@ describe('ContextMenu', () => {
     expect(row).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('draws its switch for its state only: the row is the one control', () => {
+    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', checked: true }]} />)
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Mute', checked: true })
+    expect(screen.queryByRole('switch')).toBeNull()
+    const input = row.querySelector('input')
+    expect(input).toBeChecked()
+    expect(input?.closest('[inert]')).not.toBeNull()
+  })
+
+  it('names a switch row by its label alone when the label is not a string', () => {
+    render(
+      <ContextMenu
+        items={[
+          {
+            kind: 'toggle',
+            label: (
+              <>
+                <strong>Auto</strong>-Translate
+              </>
+            ),
+            checked: true
+          }
+        ]}
+      />
+    )
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Auto-Translate', checked: true })
+    expect(row).not.toHaveAttribute('aria-label')
+    expect(row.querySelector('label')?.textContent).not.toContain('Toggle')
+  })
+
+  it('toggles once for a held key: its repeats are taken and change nothing', () => {
+    const onChange = vi.fn()
+    const outer = vi.fn()
+    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Mute' })
+    document.addEventListener('keydown', outer)
+    fireEvent.keyDown(row, { key: ' ' })
+    fireEvent.keyDown(row, { key: ' ', repeat: true })
+    fireEvent.keyDown(row, { key: ' ', repeat: true })
+    document.removeEventListener('keydown', outer)
+    expect(onChange.mock.calls).toEqual([[true]])
+    expect(row).toHaveAttribute('aria-checked', 'true')
+    expect(outer).not.toHaveBeenCalled()
+  })
+
   it('toggles once, not twice, from a click on the switch itself', () => {
     const onChange = vi.fn()
-    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
-    fireEvent.click(screen.getByRole('switch'))
+    const view = render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
+    fireEvent.click(view.container.querySelector('input')!)
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenLastCalledWith(true)
   })
@@ -199,6 +265,19 @@ describe('ContextMenu', () => {
     const plain = screen.getByRole('menu').className
     view.rerender(<ContextMenu items={[]} scroll />)
     expect(screen.getByRole('menu').className).not.toBe(plain)
+  })
+
+  it("takes the user surface, and the list a row opens beside it keeps the default one", () => {
+    const items = [{ kind: 'submenu' as const, label: 'Invite', items: [{ label: 'Pixel Builders' }] }]
+    const view = render(<ContextMenu aria-label="Player" items={items} />)
+    const plain = screen.getByRole('menu', { name: 'Player' }).className
+    view.rerender(<ContextMenu aria-label="Player" surface="user" items={items} />)
+    const user = screen.getByRole('menu', { name: 'Player' }).className
+    expect(user.split(' ')).toHaveLength(plain.split(' ').length + 1)
+    const added = user.split(' ').filter((name) => !plain.split(' ').includes(name))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite' }))
+    const list = screen.getByRole('menuitem', { name: 'Pixel Builders' }).closest('[role="menu"]') as HTMLElement
+    expect(list.className.split(' ')).not.toContain(added[0])
   })
 
   it('fits its rows unless given a width, which it takes in px', () => {

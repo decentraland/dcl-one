@@ -7,7 +7,7 @@
 
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
 import { type ShopClient } from "../../api/shop";
-import { catalogRowsByIds } from "../../discovery/lib/catalogRows";
+import { catalogRowsByIds, firstRowPerKey } from "../../discovery/lib/catalogRows";
 
 export type FavoriteItem = {
   id: string;
@@ -24,6 +24,9 @@ export type FavoriteItem = {
   available: number;
   /** The server's credit price for the creator's listing; null when it could not quote one. */
   priceCredits: number | null;
+  /** The creator's listing, which the cart buys; absent on items saved before it was kept. */
+  tradeId?: string | null;
+  urn?: string;
 };
 
 type Row = CatalogItem & { priceCredits?: number | null };
@@ -43,11 +46,14 @@ export function toFavoriteItem(row: Row): FavoriteItem {
     isOnSale: row.isOnSale && row.available > 0,
     available: row.available,
     priceCredits: typeof row.priceCredits === "number" && row.priceCredits > 0 ? row.priceCredits : null,
+    tradeId: row.tradeId ?? null,
+    ...(row.urn ? { urn: row.urn } : {}),
   };
 }
 
 export async function fetchCatalogByIds(ids: string[], client: ShopClient): Promise<FavoriteItem[]> {
   const rows = await catalogRowsByIds<Row>(client, ids);
-  const byKey = new Map(rows.map((row) => [`${row.contractAddress.toLowerCase()}-${row.itemId}`, toFavoriteItem(row)]));
-  return ids.map((id) => byKey.get(id.toLowerCase())).filter((item): item is FavoriteItem => !!item);
+  // One item per ID: the first row the catalogue lists, as when the read took one row per ID.
+  const byKey = firstRowPerKey(rows, (row) => `${row.contractAddress.toLowerCase()}-${row.itemId}`);
+  return ids.map((id) => byKey.get(id.toLowerCase())).filter((row): row is Row => !!row).map(toFavoriteItem);
 }

@@ -4,7 +4,8 @@
 //! contract is: connect to `host:port`, then move bytes between two channels — outbound
 //! [`PulseFrame`]s (with a reliability tag the driver maps to ENet channel flags / WebTransport
 //! stream-vs-datagram, and a [`FrameKind`] it reads only to collapse queued inputs) and inbound raw
-//! `ServerMessage` bytes — and report [`PulseStatus`]. Because the seam is bytes, everything above
+//! `ServerMessage` bytes, stamped with the time it read them ([`PulseInbound`]) — and report
+//! [`PulseStatus`]. Because the seam is bytes, everything above
 //! it (handshake, decode, state, glue) is shared and written once, regardless of whether the driver
 //! is the native ENet thread or the wasm WebTransport task.
 
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bevy::platform::time::Instant;
 use tokio::sync::mpsc;
 
 /// Channel/reliability selector, mirroring the server's `PacketMode`. The driver maps this to its
@@ -71,6 +73,30 @@ pub fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
     collapsed
 }
 
+/// One inbound `ServerMessage`'s bytes, stamped with the time the driver read them off the
+/// transport. Each driver stamps on its own read, the earliest point both share: the protocol
+/// layer drains the queue once a frame, and a receive time taken there would count a slow frame
+/// of this client as network lateness.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PulseInbound {
+    pub bytes: Vec<u8>,
+    /// The monotonic clock `Time<Real>` also reads.
+    pub received_at: Instant,
+    /// Read off the reliable stream rather than as a datagram.
+    pub reliable: bool,
+}
+
+impl PulseInbound {
+    /// `bytes`, read now, off the reliable stream or not.
+    pub fn now(bytes: Vec<u8>, reliable: bool) -> Self {
+        Self {
+            bytes,
+            received_at: Instant::now(),
+            reliable,
+        }
+    }
+}
+
 /// Connection lifecycle, surfaced from the driver to the protocol layer.
 #[derive(Debug, Clone)]
 pub enum PulseStatus {
@@ -120,7 +146,8 @@ pub enum PulseDisconnect {
     InvalidTeleportField,
     /// A handshake with the same (wallet, timestamp) was replayed inside the anti-replay window.
     HandshakeReplayRejected,
-    /// `HandshakeRequest` carried a malformed `PlayerInitialState`.
+    /// A handshake carried an invalid field: a `HandshakeRequest`'s malformed `PlayerInitialState`,
+    /// or a `SceneListenerHandshakeRequest`'s AoI (malformed, or over the server's parcel budget).
     InvalidHandshakeField,
     /// Sustained corrupt/oversized packets (buggy client, fuzzer, or amplification probe).
     PacketCorrupted,
@@ -133,6 +160,9 @@ pub enum PulseDisconnect {
     /// `SceneListenerUpdate` carried an invalid AoI (no rects, inverted/out-of-range rect, or over
     /// the server's parcel budget). The AoI in force when it arrived is untouched.
     InvalidSceneListenerField,
+    /// The scene-listener grant was refused (missing, expired, wrongly signed or bound, or the
+    /// AoI outside it). Never retried with the same grant.
+    SceneListenerGrantRejected,
     /// A code this client build doesn't recognise. Treated as terminal to be safe.
     Unknown(u32),
 }
@@ -166,6 +196,7 @@ impl PulseDisconnect {
             17 => Self::IpConnectionLimitExceeded,
             18 => Self::SceneListenerIpLimitExceeded,
             19 => Self::InvalidSceneListenerField,
+            20 => Self::SceneListenerGrantRejected,
             other => Self::Unknown(other),
         }
     }
@@ -220,7 +251,7 @@ pub struct PulseLink {
     outbound: mpsc::Sender<PulseFrame>,
     pub(super) traffic: crate::traffic::PayloadTraffic,
     pub(super) uplink: UplinkReport,
-    pub inbound: mpsc::Receiver<Vec<u8>>,
+    pub(crate) inbound: mpsc::Receiver<PulseInbound>,
     pub status: mpsc::Receiver<PulseStatus>,
 }
 
@@ -234,10 +265,10 @@ impl PulseLink {
         true
     }
 
-    pub(crate) fn receive(&mut self) -> Option<Vec<u8>> {
-        let bytes = self.inbound.try_recv().ok()?;
-        self.traffic.record_received(bytes.len());
-        Some(bytes)
+    pub(crate) fn receive(&mut self) -> Option<PulseInbound> {
+        let inbound = self.inbound.try_recv().ok()?;
+        self.traffic.record_received(inbound.bytes.len());
+        Some(inbound)
     }
 
     /// Tell the driver to drop a teleport it holds back. In band, so a teleport sent after this is
@@ -261,7 +292,7 @@ impl PulseLink {
 /// Driver end of the boundary (moved into the native thread / wasm task).
 pub struct PulseDriverChannels {
     pub outbound: mpsc::Receiver<PulseFrame>,
-    pub inbound: mpsc::Sender<Vec<u8>>,
+    pub(crate) inbound: mpsc::Sender<PulseInbound>,
     pub status: mpsc::Sender<PulseStatus>,
     pub uplink: UplinkReport,
 }
@@ -304,6 +335,9 @@ impl PulseDriverHandle {
     }
 }
 
+// R14 exception: the join is short and ordered on purpose. `PulseSession` drops the link before
+// this handle, which ends the driver's loop; the driver then sends its graceful disconnect and
+// exits, so the old peer is gone before the next dial.
 impl Drop for PulseDriverHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

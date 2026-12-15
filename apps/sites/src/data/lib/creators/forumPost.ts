@@ -1,6 +1,6 @@
 // The collection's Discourse topic on the Decentraland forum: the creator ↔ curation committee channel, ported
 // from the legacy builder (modules/forum). builder-server writes the topic itself; replies are posted in English.
-import { config } from './config'
+import { catalystUrl } from '../catalyst/bases'
 import { errorCode, track } from './analytics'
 import { BuilderServerError } from './builder'
 import { CollectionDisplayStatus, canManageCollectionItems, toSafeLink, type Collection } from './collections'
@@ -32,13 +32,13 @@ export function openForumPost(collection: Collection, surface: ForumPostSurface)
 export function buildAssigneeReply(assignee: string | null, assigneeName?: string): string {
   if (!assignee) return 'The collection has been unassigned.'
   if (!assigneeName) return `The collection has been assigned to ${assignee}`
-  const profileUrl = `${config.get('SITES_URL')}/profile/accounts/${assignee}`
+  const profileUrl = `${catalystUrl()}/profile/${assignee.toLowerCase()}`
   return `The collection has been assigned to <a target="_blank" href="${profileUrl}">${assigneeName}</a>`
 }
 
 const CONFLICT = 409
 
-// The server checks publication against the subgraph, which can lag behind the sync that triggered the post.
+// The server checks publication against its chain copy, which can lag behind the sync that triggered the post.
 // Nothing else is retried: the server opens the topic before saving its link, so a retried 5xx or timeout could
 // open a second one. Recovery covers those instead.
 const isNotPublishedYet = (error: unknown) =>

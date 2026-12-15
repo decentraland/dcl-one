@@ -2,7 +2,7 @@
 //! The credits program's Prometheus families. `catalyst serve` records every
 //! one: the Stripe webhook, the authorize and admin routes and the credits
 //! jobs (`credits-usage-index`, `credits-settlement`,
-//! `credits-purchase-receipts`, the outbox tick) all run there, and serve
+//! `credits-purchase-receipts`, the maintenance tick) all run there, and serve
 //! registers [`FAMILIES`] on its registry (`serve_lifecycle::registry`);
 //! `catalyst index` records none.
 //!
@@ -261,10 +261,10 @@ pub fn pledges(transition: Pledge, count: u64) {
 
 /// A CreditUsed log settled into a ledger debit. Call it after the commit.
 pub fn settlement(kind: &str, recovered: bool) {
-    let kind = if kind == "purchase" {
-        "purchase"
-    } else {
-        "remainder"
+    let kind = match kind {
+        "purchase" => "purchase",
+        super::settlement::NAME_ROUTE_OTHER_CREDIT => super::settlement::NAME_ROUTE_OTHER_CREDIT,
+        _ => "remainder",
     };
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);
 }

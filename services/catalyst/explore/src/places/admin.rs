@@ -37,9 +37,10 @@
 //! Every write is an operator decision behind `OPS_WRITES_ENABLED`: disable,
 //! highlight and rating through `places::moderation` (the console's writer),
 //! the rankings through `places::ranking`; both are overlays the mirror
-//! re-applies. A POI is its parcel in the `dcl-lists` `pois` list, as the
-//! console keeps it (`explore::api::lists`): the old row's title,
-//! description and entity id have nowhere to be served and answer `null`.
+//! re-applies. The Places POI routes edit the local parcel overrides used by
+//! `explore::api::lists`. The operator console can also hide stored base
+//! parcels. The POI response fields for title, description and entity ID
+//! answer `null`.
 //! The content rating body takes the old route's codes (`PR`, `E`, `T`,
 //! `A`, `R`, places `Place/schemas.ts:343`) and the stored pending code
 //! `RP`; `RP` is what is stored and answered (`places::moderation`). As the
@@ -1765,7 +1766,7 @@ mod tests {
     /// queue round trip.
     #[tokio::test]
     async fn the_admin_routes_decide_with_their_credentials_and_outlive_a_pass() {
-        let Some(pool) = crate::db::scratch::pool(4).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
         let (place, other, plain) = (
@@ -2578,7 +2579,7 @@ mod tests {
     /// place records nothing but echoes it.
     #[tokio::test]
     async fn the_highlight_routes_set_keep_and_clear_the_highlighted_image() {
-        let Some(pool) = crate::db::scratch::pool(2).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         let (place, disabled) = (

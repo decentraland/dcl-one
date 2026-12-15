@@ -30,7 +30,9 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeOracle, address, committee_index, fresh_pass, request};
+use super::support::{
+    FakeCommittee, FakeOracle, address, fresh_pass, index_without_subgraphs, request,
+};
 use super::upstream_routes::{Route, UPSTREAM};
 use crate::shared::validator_signature::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -60,7 +62,7 @@ enum Caller {
     Validator,
     /// A wallet `BUILDER_ADMIN_ADDRESSES` lists.
     Admin,
-    /// A wallet the collections subgraph no longer lists on the committee.
+    /// A wallet the committee index no longer holds on the committee.
     FormerCommittee,
     /// A minter the copy lists for an on-chain collection.
     Minter,
@@ -663,6 +665,7 @@ enum Op {
     ReadCollection,
     SaveCollection,
     CollectionItems,
+    PreviewAccess,
     ReadItem,
     SaveItem,
     DeleteItem,
@@ -676,6 +679,10 @@ enum Op {
     StorageGet,
     StorageHead,
     StorageExists,
+    GrantedGet,
+    GrantedHead,
+    GrantedStrayGet,
+    GrantedStrayHead,
     Newsletter,
     DraftCollections,
     DraftItems,
@@ -796,6 +803,7 @@ impl Op {
             ("GET", "/v1/collections/{id}") => Op::ReadCollection,
             ("PUT", "/v1/collections/{id}") => Op::SaveCollection,
             ("GET", "/v1/collections/{id}/items") => Op::CollectionItems,
+            ("GET", "/v1/collections/{id}/preview-access") => Op::PreviewAccess,
             ("GET", "/v1/items/{id}") => Op::ReadItem,
             ("PUT", "/v1/items/{id}") => Op::SaveItem,
             ("DELETE", "/v1/items/{id}") => Op::DeleteItem,
@@ -809,6 +817,20 @@ impl Op {
             ("GET", "/v1/storage/contents/{hash}") => Op::StorageGet,
             ("HEAD", "/v1/storage/contents/{hash}") => Op::StorageHead,
             ("GET", "/v1/storage/contents/{hash}/exists") => Op::StorageExists,
+            ("GET", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedGet,
+            ("HEAD", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedHead,
+            (
+                "GET",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayGet,
+            (
+                "HEAD",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayHead,
             ("POST", "/v1/newsletter") => Op::Newsletter,
             ("GET", "/v1/drafts/collections") => Op::DraftCollections,
             ("GET", "/v1/drafts/items") => Op::DraftItems,
@@ -934,6 +956,7 @@ impl Op {
                 | Op::ApprovalData
                 | Op::SaveCollection
                 | Op::CollectionItems
+                | Op::PreviewAccess
                 | Op::ReadItem
                 | Op::SaveItem
                 | Op::DeleteItem
@@ -1054,6 +1077,11 @@ impl Op {
             Op::CollectionItems => (
                 "GET",
                 format!("/v1/collections/{}/items", f.collection_id(kind)),
+                Payload::None,
+            ),
+            Op::PreviewAccess => (
+                "GET",
+                format!("/v1/collections/{}/preview-access", f.collection_id(kind)),
                 Payload::None,
             ),
             Op::Lock | Op::OwnerSync | Op::Terms | Op::Publish => {
@@ -1195,6 +1223,26 @@ impl Op {
                 format!("/v1/storage/contents/{cid}/exists"),
                 Payload::None,
             ),
+            Op::GrantedGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
+                Payload::None,
+            ),
+            Op::GrantedHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
+                Payload::None,
+            ),
+            Op::GrantedStrayGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
+            Op::GrantedStrayHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
             Op::Newsletter => ("POST", "/v1/newsletter".into(), Payload::Json(json!({}))),
             Op::DraftCollections => ("GET", "/v1/drafts/collections".into(), Payload::None),
             Op::DraftItems => ("GET", "/v1/drafts/items".into(), Payload::None),
@@ -1313,6 +1361,12 @@ impl Op {
         if self == Op::Ping {
             return ok();
         }
+        if self == Op::GrantedStrayGet {
+            return refused(404, "Not Found");
+        }
+        if self == Op::GrantedStrayHead {
+            return refused(404, "");
+        }
         if self.small_read() {
             let minted = matches!(kind, Published | Approved | Transferred);
             return match self {
@@ -1331,6 +1385,8 @@ impl Op {
                     | Op::StorageGet
                     | Op::StorageHead
                     | Op::StorageExists
+                    | Op::GrantedGet
+                    | Op::GrantedHead
                     | Op::Newsletter
             )
         {
@@ -1397,6 +1453,8 @@ impl Op {
                 Op::Committee => ok(),
                 Op::StorageGet => refused(404, "Not Found"),
                 Op::StorageHead | Op::StorageExists => refused(404, ""),
+                Op::GrantedGet => refused(401, "Unauthenticated"),
+                Op::GrantedHead => refused(401, ""),
                 _ => refused(400, "email is required"),
             };
         }
@@ -1488,6 +1546,15 @@ impl Op {
                     format!("Invalid collection ID or contract address format: {collection}"),
                 ),
                 _ if kind.published() || owner || manager || committee => ok(),
+                _ => unauthorized(),
+            },
+            Op::PreviewAccess => match kind {
+                Missing => not_found(&collection, "collections"),
+                Malformed => refused(
+                    400,
+                    format!("Invalid collection ID or contract address format: {collection}"),
+                ),
+                _ if kind.published() || owner || manager => ok(),
                 _ => unauthorized(),
             },
             Op::ReadItem => match kind {
@@ -1660,6 +1727,7 @@ struct Matrix {
     app: Router,
     state: crate::SharedState,
     forum: crate::curation::forum::fake::FakeForum,
+    oracle: FakeOracle,
     sibling: Uuid,
 }
 
@@ -1694,12 +1762,13 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
     .execute(&pool)
     .await
     .unwrap();
-    committee.set_rarities(Some(&[("common", "10000000000000000000", "100000")]));
+    committee.publish(&pool).await;
     let oracle = FakeOracle::with(&[("common", "4000000000000000000")]);
+    oracle.list(Some(&[("common", "10000000000000000000", "100000")]));
     let forum = crate::curation::forum::fake::FakeForum::default();
     let mut state = super::support::state(
         pool.clone(),
-        Some(committee_index(committee).await),
+        Some(index_without_subgraphs().await),
         crate::Settings {
             writes_enabled: true,
             polygon_rpc_url: if rpc { Some(oracle.url().await) } else { None },
@@ -1716,7 +1785,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         crate::shared::limits::RateLimiter::new(1_000_000, std::time::Duration::from_secs(60));
     state.limits = crate::limits::Limits::unbounded();
     let shared = Arc::new(state);
-    let app = super::support::mounted(&shared);
+    let app = committee.published(&pool, super::support::mounted(&shared));
     sqlx::query(
         "INSERT INTO builder.virtual_third_parties (id, managers, raw_metadata) VALUES ($1, $2, 'tp:1:Matrix:')",
     )
@@ -1737,6 +1806,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         app,
         state: shared,
         forum,
+        oracle,
         sibling,
     })
 }
@@ -1997,7 +2067,7 @@ async fn matrix_in(condition: Condition) -> Option<Matrix> {
                 .await
                 .unwrap();
         }
-        Condition::RaritiesDown => committee.set_rarities(None),
+        Condition::RaritiesDown => m.oracle.list(None),
         _ => {}
     }
     Some(m)
@@ -2143,8 +2213,8 @@ async fn cannot_tell_cell(
 }
 
 /// With the copy stale (`stale`) or without a complete pass, every by-id
-/// decision answers 503, but a stored owner's read of their own draft
-/// (standard, not on chain, or third-party) while the copy is only stale:
+/// decision answers 503, but a stored owner's read of their own draft, its
+/// items and a preview grant for it (standard, not on chain, or third-party) while the copy is only stale:
 /// no chain fact can change that answer. `approvalData` reads no chain fact.
 async fn assert_cannot_tell(stale: bool) {
     let mut cells = Vec::new();
@@ -2166,7 +2236,10 @@ async fn assert_cannot_tell(stale: bool) {
                         continue;
                     };
                     if stale
-                        && op == Op::ReadCollection
+                        && matches!(
+                            op,
+                            Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess
+                        )
                         && caller == Owner
                         && kind.base() != Published
                     {
@@ -2238,6 +2311,9 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
+                    // Refused without a committee read before review; after it, the
+                    // committee only widens the listing's view.
+                    Op::PreviewAccess => false,
                     Op::ReadItem => {
                         !matches!(
                             kind.base(),
@@ -2504,11 +2580,11 @@ async fn the_loser_of_a_concurrent_creation_is_refused_as_a_stranger() {
 
 /// What any signer sees of published content never depends on the
 /// committee; a committee member gets the wide view of a published
-/// collection's items and of a minted item only while the collections
-/// subgraph lists it: not once it stops listing it (past the read window),
-/// nor while the subgraph can't tell.
+/// collection's items and of a minted item only while the committee index
+/// holds it: not once it stops holding it (past the read window), nor while
+/// the index can't tell.
 #[tokio::test]
-async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it() {
+async fn the_committee_widens_published_content_only_while_the_index_holds_it() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;
@@ -2553,9 +2629,9 @@ async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it
     check(Committee, true, "listed again").await;
     committee.set(None);
     m.state.committee.outdate();
-    check(Committee, false, "subgraph down").await;
-    check(Owner, true, "subgraph down").await;
-    check(Stranger, false, "subgraph down").await;
+    check(Committee, false, "the index can't tell").await;
+    check(Owner, true, "the index can't tell").await;
+    check(Stranger, false, "the index can't tell").await;
 }
 
 #[tokio::test]
@@ -2871,4 +2947,55 @@ async fn independent_forum_cells_can_post_each_third_party_collection() {
             assert!(failure.is_none(), "{failure:?}");
         }
     }
+}
+
+/// The preview access check answers each caller as the collection's item
+/// listing does, by id and by contract address, except the committee on a
+/// collection not yet submitted for review, which the listing admits and
+/// the check refuses.
+#[tokio::test]
+async fn preview_access_is_decided_as_the_listing_decides_but_never_for_the_committee_before_review()
+ {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(m) = matrix(&committee).await else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for kind in KINDS {
+        let f = fixture(&m.pool, kind).await;
+        let mut ids = vec![f.collection_id(kind)];
+        ids.extend(f.contract.clone());
+        for id in &ids {
+            for caller in CALLERS {
+                for mount in MOUNTS {
+                    let listing = format!("{mount}/v1/collections/{id}/items");
+                    let grant = format!("{mount}/v1/collections/{id}/preview-access");
+                    let (listed, listed_body) =
+                        call(&m.app, caller, "GET", &listing, Payload::None).await;
+                    let (granted, body) = call(&m.app, caller, "GET", &grant, Payload::None).await;
+                    let committee_only = caller == Committee
+                        && !kind.published()
+                        && !kind.owner(caller)
+                        && listed == StatusCode::OK;
+                    let expected = if committee_only {
+                        (StatusCode::FORBIDDEN, json!("Unauthorized"))
+                    } else {
+                        (listed, listed_body["error"].clone())
+                    };
+                    if (granted, body["error"].clone()) != expected {
+                        wrong.push(format!(
+                            "{kind:?} {grant} as {caller:?}: {granted} {body}, expected {expected:?}"
+                        ));
+                    }
+                    if granted.is_success()
+                        && body["data"]
+                            != json!({ "collectionId": f.collection.unwrap().to_string() })
+                    {
+                        wrong.push(format!("{kind:?} {grant} as {caller:?}: body {body}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
