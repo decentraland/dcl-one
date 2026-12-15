@@ -147,6 +147,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0134_shop_account_listing_token_right_guard",
             "0135_shop_land_data_time",
             "0136_shop_account_listing_authz_event_guard",
+            "0137_credits_name_route_settlement",
         ])
         .collect()
 }
@@ -552,6 +553,71 @@ async fn sale_accounting_upgrade_preserves_unverified_historical_rows() {
         .await
         .unwrap();
     assert!(validated().await.unwrap());
+    old.drop().await;
+}
+
+#[tokio::test]
+async fn name_route_settlement_upgrade_keeps_settled_rows_and_adds_the_route_name_check_unvalidated()
+ {
+    let Some(old) = prepared_v2(None).await else {
+        return;
+    };
+    // A settlement written before the step, under the narrower kind set.
+    sqlx::raw_sql(
+        "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref) \
+         VALUES (137, 10, 0, '0x' || repeat('a', 64), '0x' || repeat('b', 40), 'purchase', 1, 1, '0x' || repeat('c', 64))",
+    )
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    let migration = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0137_credits_name_route_settlement.sql"
+    ));
+    sqlx::raw_sql(migration).execute(&old.pool).await.unwrap();
+    let row: (String, Option<String>) =
+        sqlx::query_as("SELECT kind, route_name FROM credits.usage_settlements")
+            .fetch_one(&old.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        ("purchase".into(), None),
+        "the settled row is kept as it was"
+    );
+    let validated = |name: &'static str| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT convalidated FROM pg_constraint WHERE conrelid = 'credits.usage_settlements'::regclass AND conname = $1",
+        )
+        .bind(name)
+        .fetch_one(&old.pool)
+    };
+    // The kind check replaces a validated one with a wider set: validated.
+    assert!(validated("usage_settlements_kind_check").await.unwrap());
+    // The route name check covers a column NULL on every row: added NOT VALID,
+    // and it still refuses a new row that breaks it.
+    assert!(
+        !validated("usage_settlements_route_name_check")
+            .await
+            .unwrap()
+    );
+    assert!(
+        sqlx::query(
+            "UPDATE credits.usage_settlements SET route_name = 'routename' WHERE kind = 'purchase'"
+        )
+        .execute(&old.pool)
+        .await
+        .is_err()
+    );
+    sqlx::query("ALTER TABLE credits.usage_settlements VALIDATE CONSTRAINT usage_settlements_route_name_check")
+        .execute(&old.pool)
+        .await
+        .unwrap();
+    assert!(
+        validated("usage_settlements_route_name_check")
+            .await
+            .unwrap()
+    );
     old.drop().await;
 }
 
