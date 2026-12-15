@@ -18,7 +18,8 @@ pub struct Flags {
 }
 
 impl Flags {
-    pub fn new(source: Source, pool: PgPool) -> Self {
+    pub fn new(mut source: Source, pool: PgPool) -> Self {
+        source.refresh = source.refresh.max(feature_flags::MIN_REFRESH);
         Self {
             source,
             pool,
@@ -94,6 +95,36 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn short_refresh_uses_two_effective_publisher_intervals() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/credits_flags_test")
+            .unwrap();
+        for seconds in [1, 4, 10, 12] {
+            let flags = Flags::new(
+                Source {
+                    enabled: true,
+                    refresh: Duration::from_secs(seconds),
+                },
+                pool.clone(),
+            );
+            let doc = flags
+                .policy(
+                    Some(feature_flags::Published {
+                        document: json!({"flags": {}, "variants": {}}),
+                        age: Duration::ZERO,
+                        healthy: true,
+                    }),
+                    Instant::now(),
+                )
+                .unwrap();
+            tokio::time::advance(Duration::from_secs(2 * seconds.max(10) - 1)).await;
+            assert!(doc.current().is_some());
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(doc.current().is_none());
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn reward_policy_expires_from_upstream_success_even_if_the_reader_stops() {

@@ -504,7 +504,7 @@ impl Settings {
         let mut goal_flags_source = raw.goal_flags_source;
         goal_flags_source.refresh = goal_flags_source
             .refresh
-            .max(std::time::Duration::from_secs(10));
+            .max(crate::shared::feature_flags::MIN_REFRESH);
         let stripe_api_base = raw.stripe_api_base.trim().trim_end_matches('/').to_string();
         let stripe_api_base = if stripe_api_base.is_empty() {
             stripe::DEFAULT_STRIPE_API_BASE.to_string()

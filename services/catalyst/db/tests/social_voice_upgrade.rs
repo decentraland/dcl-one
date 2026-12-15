@@ -899,7 +899,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0134_shop_account_listing_token_right_guard",
             "0135_shop_land_data_time",
             "0136_shop_account_listing_authz_event_guard",
-            "0137_shared_feature_flags",
+            "0138_shared_feature_flags",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

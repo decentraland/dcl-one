@@ -118,7 +118,9 @@ impl Publisher {
             );
         }
         self.sources.insert(app.to_owned(), url);
-        self.interval = self.interval.min(interval.max(Duration::from_secs(10)));
+        self.interval = self
+            .interval
+            .min(interval.max(crate::shared::feature_flags::MIN_REFRESH));
         Ok(())
     }
 
@@ -188,9 +190,12 @@ impl Publisher {
         app: &str,
         url: &str,
     ) -> anyhow::Result<Option<String>> {
+        // A change of audience requires a full response even if the remote
+        // validator matches. It changes which document Explorer may serve.
+        let credits_only = app == "explorer" && !state.settings.mirrors_enabled;
         let previous: Option<String> = sqlx::query_scalar(
-            "SELECT etag FROM explore_api.feature_flags WHERE app=$1 AND published_at=fetched_at AND etag IS NOT NULL"
-        ).bind(app).fetch_optional(&state.pool).await?;
+            "SELECT etag FROM explore_api.feature_flags WHERE app=$1 AND published_at=fetched_at AND etag IS NOT NULL AND (credits_only_document IS NOT NULL) = $2"
+        ).bind(app).bind(credits_only).fetch_optional(&state.pool).await?;
         let mut headers = vec![("referer", self.origin.as_str()), ("x-debug", "false")];
         if let Some(etag) = previous.as_deref() {
             headers.push(("if-none-match", etag));
@@ -220,15 +225,29 @@ impl Publisher {
         .await
         .context("feature flag request timed out")??;
         if fetched.status == reqwest::StatusCode::NOT_MODIFIED {
-            renew(&state.pool, app, previous.as_deref(), ctx.fence()).await?;
+            renew(
+                &state.pool,
+                app,
+                previous.as_deref(),
+                credits_only,
+                ctx.fence(),
+            )
+            .await?;
             return Ok(previous);
         }
         let doc: Value =
             serde_json::from_slice(&fetched.body).context("invalid feature flag JSON")?;
         feature_flags::validate(&doc)
             .map_err(|_| anyhow::anyhow!("invalid feature flag document"))?;
-        feature_flags::store_fenced(&state.pool, app, &doc, fetched.etag.as_deref(), ctx.fence())
-            .await?;
+        feature_flags::store_fenced(
+            &state.pool,
+            app,
+            &doc,
+            fetched.etag.as_deref(),
+            credits_only,
+            ctx.fence(),
+        )
+        .await?;
         Ok(fetched.etag)
     }
 }
@@ -272,17 +291,11 @@ where
                     return Ok(());
                 }
                 let (explorer, other) = tokio::join!(
-                    async {
-                        if !state.settings.mirrors_enabled {
-                            return Ok(());
-                        }
-                        feature_flags::reload(
-                            &state.flags,
-                            &state.pool,
-                            &state.settings.feature_flags_app,
-                        )
-                        .await
-                    },
+                    feature_flags::reload(
+                        &state.flags,
+                        &state.pool,
+                        &state.settings.feature_flags_app
+                    ),
                     reload
                 );
                 explorer?;
@@ -315,16 +328,19 @@ pub(super) async fn renew(
     pool: &sqlx::PgPool,
     app: &str,
     previous: Option<&str>,
+    credits_only: bool,
     fence: Option<&crate::jobs::Fence>,
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     let changed = sqlx::query(
         "UPDATE explore_api.feature_flags SET fetched_at = timezone('UTC', now()),
                  published_at = timezone('UTC', now()), failed = false
-                 WHERE app = $1 AND published_at = fetched_at AND etag = $2",
+                 WHERE app = $1 AND published_at = fetched_at AND etag = $2
+                   AND (credits_only_document IS NOT NULL) = $3",
     )
     .bind(app)
     .bind(previous)
+    .bind(credits_only)
     .execute(&mut *tx)
     .await?;
     anyhow::ensure!(

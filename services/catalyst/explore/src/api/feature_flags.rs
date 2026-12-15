@@ -96,18 +96,29 @@ pub async fn store_fenced(
     app: &str,
     doc: &Value,
     etag: Option<&str>,
+    credits_only: bool,
     fence: Option<&crate::jobs::Fence>,
 ) -> anyhow::Result<()> {
+    // Credits can request explorer.json while the Explorer mirror is off.
+    // Keep the last served base intact, including across restarts and admin
+    // reloads. A normal mirror publication reunites both readers on one copy.
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO explore_api.feature_flags (app, document, etag, fetched_at, published_at)
-         VALUES ($1, $2, $3, timezone('UTC', now()), timezone('UTC', now()))
-         ON CONFLICT (app) DO UPDATE SET document=EXCLUDED.document, etag=EXCLUDED.etag,
-         fetched_at=EXCLUDED.fetched_at, published_at=EXCLUDED.published_at, failed=false",
+        "INSERT INTO explore_api.feature_flags AS held
+            (app, document, etag, fetched_at, published_at, credits_only_document)
+         VALUES ($1, COALESCE($4::jsonb, $2::jsonb), $3, timezone('UTC', now()), timezone('UTC', now()),
+                 CASE WHEN $4::jsonb IS NOT NULL THEN $2::jsonb END)
+         ON CONFLICT (app) DO UPDATE SET
+            document = CASE WHEN EXCLUDED.credits_only_document IS NULL
+                            THEN EXCLUDED.document ELSE held.document END,
+            credits_only_document = EXCLUDED.credits_only_document,
+            etag = EXCLUDED.etag, fetched_at = EXCLUDED.fetched_at,
+            published_at = EXCLUDED.published_at, failed = false",
     )
     .bind(app)
     .bind(doc)
     .bind(etag)
+    .bind(credits_only.then(embedded_document))
     .execute(&mut *tx)
     .await?;
     crate::mirror_state::check_fence(fence, &mut tx).await?;

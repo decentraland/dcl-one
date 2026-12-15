@@ -2513,9 +2513,16 @@ async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
     };
 
     let current = json!({"flags": {"dapps-a": true}, "variants": {}});
-    feature_flags::store_fenced(&db.pool, "dapps", &current, Some("validator"), Some(&fence))
-        .await
-        .unwrap();
+    feature_flags::store_fenced(
+        &db.pool,
+        "dapps",
+        &current,
+        Some("validator"),
+        false,
+        Some(&fence),
+    )
+    .await
+    .unwrap();
     let before = stored(db.pool.clone()).await;
     assert_eq!(before.0, current, "the holder stores");
 
@@ -2525,12 +2532,12 @@ async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
         .await
         .unwrap();
     let stale = json!({"flags": {"dapps-a": false}, "variants": {}});
-    let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, Some(&fence))
+    let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, false, Some(&fence))
         .await
         .unwrap_err();
     for refused in [
         refused,
-        flag_publisher::renew(&db.pool, "dapps", Some("validator"), Some(&fence))
+        flag_publisher::renew(&db.pool, "dapps", Some("validator"), false, Some(&fence))
             .await
             .unwrap_err(),
         flag_publisher::mark_failed(&db.pool, "dapps", Some(&fence))
@@ -6834,9 +6841,17 @@ async fn flag_publisher_credits_only_leaves_the_disabled_explorer_mirror_alone()
         Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
     config.shop.credits_feature_flags_url = format!("http://{addr}");
     let plan = flag_publisher::Publisher::new(&settings, config.flag_inputs()).unwrap();
-    let node = node_with_db(settings, db.pool.clone()).await;
+    let mirrored = json!({"flags":{"last-mirror": true}, "variants":{}});
+    feature_flags::store(&db.pool, "explorer", &mirrored, None)
+        .await
+        .unwrap();
+    let node = node_with_db(settings.clone(), db.pool.clone()).await;
     let before = node.state.flags.document();
+    assert_eq!(*before, mirrored);
     let (jobs, ctx) = job_ctx().await;
+    flag_publisher::subscribe(&node.state, &jobs, Duration::from_millis(20), || async {
+        Ok(())
+    });
     plan.run(&node.state, &ctx).await.unwrap();
     let stored = crate::shared::feature_flags::published(&db.pool, "explorer")
         .await
@@ -6844,6 +6859,58 @@ async fn flag_publisher_credits_only_leaves_the_disabled_explorer_mirror_alone()
         .unwrap();
     assert_eq!(stored.document["flags"]["credits-policy"], true);
     assert_eq!(node.state.flags.document(), before);
+
+    // Startup, an explicit admin reload, and a different replica's recovery
+    // callback must all apply local changes over the same mirrored base.
+    let restarted = node_with_db(settings, db.pool.clone()).await;
+    assert_eq!(restarted.state.flags.document(), before);
+    feature_flags::set_local_flag(&db.pool, "explorer", "operator", true)
+        .await
+        .unwrap();
+    feature_flags::reload(&restarted.state.flags, &db.pool, "explorer")
+        .await
+        .unwrap();
+    let expected = json!({"flags":{"last-mirror": true, "operator":true}, "variants":{}});
+    assert_eq!(*restarted.state.flags.document(), expected);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *node.state.flags.document() != expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the disabled mirror still follows overrides");
+    feature_flags::clear_local_flag(&db.pool, "explorer", "operator")
+        .await
+        .unwrap();
+    feature_flags::reload(&restarted.state.flags, &db.pool, "explorer")
+        .await
+        .unwrap();
+    assert_eq!(restarted.state.flags.document(), before);
+
+    // Re-enabling the mirror replaces the policy-only copy, and a later
+    // Credits-only publication must preserve the new mirrored document.
+    let updated = json!({"flags":{"new-mirror":true},"variants":{}});
+    feature_flags::store_fenced(&db.pool, "explorer", &updated, Some("shared"), false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::shared::feature_flags::published(&db.pool, "explorer")
+            .await
+            .unwrap()
+            .unwrap()
+            .document,
+        updated
+    );
+    assert!(
+        flag_publisher::renew(&db.pool, "explorer", Some("shared"), true, None)
+            .await
+            .is_err()
+    );
+    plan.run(&node.state, &ctx).await.unwrap();
+    feature_flags::reload(&restarted.state.flags, &db.pool, "explorer")
+        .await
+        .unwrap();
+    assert_eq!(*restarted.state.flags.document(), updated);
     task.abort();
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;

@@ -1754,9 +1754,17 @@ Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feat
 | `builder` | The sibling of the Explorer mirror source, when configured. Builder reads it on the caller's connection. |
 | `events` | `EVENTS_FEATURE_FLAGS_URL` enables this file independently of Explorer mirrors. Event reads refresh Foundation names from this row every five minutes when in use. |
 
+Migration `0138_shared_feature_flags` adds nullable
+`credits_only_document`. When Credits alone requests `explorer.json`, the
+publisher puts the policy there and preserves the last mirrored `document`.
+The first such insert uses the bundled Explorer defaults as the served
+base. Startup, admin actions and replica reloads read `document` plus local
+overrides. Credits reads the separate policy when present. A normal mirror
+publication clears the separate policy and restores a single shared copy.
+
 Each fetch reads the prior `etag` by `app` and does HTTP outside the write
-transaction. A validated response replaces `document` and `etag`. An HTTP 304
-requires the same stored validator. Both set `fetched_at` and `published_at`
+transaction. A validated response updates the target document and `etag`.
+An HTTP 304 requires the same stored validator and publication mode. Both set `fetched_at` and `published_at`
 to the same UTC transaction time and clear `failed`. A failed attempt marks
 an existing row `failed` while preserving its bytes and success time. Before
 the first success no placeholder row is needed. Every write checks the
@@ -1775,7 +1783,7 @@ revision plus `fetched_at`, `published_at` and `failed` for `dapps` and
 document bytes are unchanged. The reader skips unchanged observations and
 records a new observation only after all consumers finish successfully.
 
-Explorer with mirrors enabled and Social with `FF_URL` check the revision
+Explorer on every replica and Social with `FF_URL` check the revision
 before reloading documents and overrides. Without `FF_URL`, Social ignores
 the stored remote document even when Shop or Credits publishes it. A
 Credits-only publication does not run a disabled Explorer mirror.
@@ -1786,7 +1794,7 @@ policy rows independently. Shop and Credits can each read the same `dapps`
 JSON on a changed observation. Database reads scale with replica count.
 
 Shop and Credits accept only rows with `published_at = fetched_at`. The
-additive migration `0137_shared_feature_flags` leaves older rows unstamped.
+additive migration `0138_shared_feature_flags` leaves older rows unstamped.
 A writer that updates only `fetched_at` invalidates the stamp. Both readers
 add elapsed monotonic time to the age observed on the database clock. A
 stopped local reader cannot keep a remote answer effective indefinitely.
@@ -1794,7 +1802,8 @@ Shop keeps the last successful document for the longer of ten Shop refresh
 periods and ten minutes. Failed publications and legacy writes cannot
 extend that deadline or replace the last stamped bytes with unstamped ones.
 Credits warns on the first use of each missing, failed or stale policy until
-it recovers. Keep the publisher interval below two Credits refresh periods.
+it recovers. Both reader and publisher floor refresh periods at ten seconds.
+Keep the publisher interval below two effective Credits refresh periods.
 Until the first Shop override read all Shop flags are off. A failed override read preserves the prior
 overrides, including after remote expiry.
 

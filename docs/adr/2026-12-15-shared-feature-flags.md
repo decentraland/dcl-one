@@ -46,15 +46,28 @@ and readers can see different rounds.
 | Consumer | Rule |
 | --- | --- |
 | Social | Without `FF_URL`, use only local settings and overrides. With it, load the shared dapps document and retain the last good answer on failure. |
-| Explorer | Load the stored snapshot or bundled defaults at startup. With mirrors off, a Credits publication cannot trigger the mirror or reload the served snapshot. |
+| Explorer | Apply local overrides to the last mirrored document or bundled defaults. Startup, explicit admin reloads and other replicas follow the same rule with mirrors on or off. Credits-only publications leave this base intact. |
 | Shop | Require an initial override read. Keep the remote answer for up to ten refresh periods or ten minutes, whichever is longer. Then apply only local overrides. |
-| Credits goals | Require each remote policy to be successful and at most two Credits refresh periods old. Keep trial and local rules. Missing Explorer evidence cannot establish an empty allowlist. |
+| Credits goals | Require each remote policy to be successful and at most two effective Credits refresh periods old. The reader and publisher both apply a ten-second minimum per period. Keep trial and local rules. Missing Explorer evidence cannot establish an empty allowlist. |
 | Builder and Events | Builder reads the stored switch on its transaction. Event reads refresh the Foundation list from storage at most once every five minutes. |
 
 ## Deployment and rollback
 
-Apply the additive `0137_shared_feature_flags` migration before starting the
-new build. Check the logged Referer and interval per app on a staging server
+Before starting the new build, apply the additive `0138_shared_feature_flags` migration.
+
+**Required environment changes before rollout**
+
+1. Select the shared site with `SHOP_FEATURE_FLAGS_ORIGIN` or `SHOP_BASE_URL`.
+2. With `FF_URL` enabled, clear `SERVICE_BASE_URL` if it still points at the
+   Social service host or any other origin. With `CREDITS_FEATURE_FLAGS_URL`
+   enabled, clear `CREDITS_SERVER_URL` if it points at a different origin.
+   Each empty setting inherits the shared site. Explicit matching origins
+   can stay. Check primaries and standbys before restarting any of them.
+3. Confirm that Explorer, Builder and Events return the expected variants
+   for this site. Set the shared origin to `https://decentraland.org` when
+   deploying the default mirror configuration.
+
+Check the logged Referer and interval per app on a staging server
 with the intended configuration. Check that every publisher supplies both
 Credits documents within the reader’s two-period deadline. Credits warns
 once per outage per document on use and withholds dependent rewards.
@@ -67,6 +80,12 @@ refresh until the next shared publication. An already running Shop reader
 can use its previously stamped bytes up to the original deadline. A cold
 reader must wait for a new publication. This guard cannot coordinate two
 generations of writers.
+
+If testing an earlier revision of this PR, drain those
+readers and writers first. A row already overwritten by a Credits-only
+request carries no history. Restore the intended Explorer base or run a
+fresh mirror before disabling it. A rollback to that build requires a fresh
+publication before relying on Credits policy.
 
 Check `published_at = fetched_at`, `failed = false` and the age of each enabled
 app before bringing new replicas into traffic. On rollback, drain new writers

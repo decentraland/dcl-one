@@ -12,6 +12,9 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::js::is_js_whitespace;
 
+/// A single lower bound for the publisher and policy freshness calculations.
+pub const MIN_REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The last canonical publication, with age measured on PostgreSQL's clock.
 /// A failed refresh keeps its bytes for readers that allow a grace period.
 pub struct Published {
@@ -22,7 +25,7 @@ pub struct Published {
 
 pub async fn published(pool: &PgPool, app: &str) -> sqlx::Result<Option<Published>> {
     let row: Option<(Value, f64, bool)> = sqlx::query_as(
-        "SELECT document, GREATEST(0, EXTRACT(EPOCH FROM timezone('UTC', now()) - fetched_at))::float8,
+        "SELECT COALESCE(credits_only_document, document), GREATEST(0, EXTRACT(EPOCH FROM timezone('UTC', now()) - fetched_at))::float8,
                 NOT failed FROM explore_api.feature_flags WHERE app = $1 AND published_at = fetched_at",
     ).bind(app).fetch_optional(pool).await?;
     Ok(row.map(|(document, seconds, healthy)| Published {

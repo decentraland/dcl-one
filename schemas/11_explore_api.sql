@@ -60,7 +60,8 @@ CREATE TABLE explore_api.feature_flags (
     etag text,
     fetched_at timestamp without time zone NOT NULL,
     published_at timestamp without time zone,
-    failed boolean NOT NULL DEFAULT false
+    failed boolean NOT NULL DEFAULT false,
+    credits_only_document jsonb
 );
 
 CREATE TABLE explore_api.feature_flags_local (
