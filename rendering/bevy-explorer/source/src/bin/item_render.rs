@@ -23,11 +23,15 @@
 //! - `id`: names the job's folder, `<out>/<id>`, which receives the pictures (letters, digits, `.`,
 //!   `_` and `-`, at most 128).
 //! - `entity` or `urn`, one of them. `entity` is the item from local files:
-//!   `{"data": {"category", "hides", "replaces", "representations"}}` for a wearable or
-//!   `{"emoteDataADR74": {"category", "loop", "representations"}}` for an emote, where each
-//!   representation is `{"bodyShapes", "mainFile", "contents": [{"key", "url"}], "overrideHides",
-//!   "overrideReplaces"}` and every `url` is a `file://` url. `urn` is a published wearable the
-//!   realm serves (a probe of the renderer).
+//!   `{"data": {"category", "hides", "replaces", "representations", ...}}` for a wearable or
+//!   `{"emoteDataADR74": {"category", "loop", "representations", ...}}` for an emote, the item's
+//!   data block as it is published, where each representation is `{"bodyShapes", "mainFile",
+//!   "contents": [{"key", "url", "hash"}], "overrideHides", "overrideReplaces"}` and every `url`
+//!   is a `file://` url. The block reaches the engine as given but for the contents, which become
+//!   content keys. `hash`, optional, is the file's published content hash (1 to 128 letters and
+//!   digits); the definition lists it for a wearable's main files only, which is how a model's
+//!   spring bone parameters are found. The item's display fields (`thumbnail`, `image`) are this
+//!   binary's own. `urn` is a published wearable the realm serves (a probe of the renderer).
 //! - `bodyShapes`: `"male"` and/or `"female"`, drawn one after the other.
 //! - `view`: `"avatar"` (the default: the item worn) or `"wearable"` (the item on its own, the body
 //!   hidden, the camera fitted to the item's bounds). An emote is drawn in the avatar view.
@@ -245,6 +249,10 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+fn valid_hash(hash: &str) -> bool {
+    (1..=128).contains(&hash.len()) && hash.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 /// A pose's emote urn: a base emote's name without its hyphens (`fist-pump` is `fistpump`), or an
 /// urn as given.
 fn pose_urn(pose: &str) -> String {
@@ -271,7 +279,12 @@ fn local_item(entity: &Value) -> Result<(Kind, Item), String> {
         .filter(|r| !r.is_empty())
         .ok_or("entity: no representations")?;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut hashes: Vec<(String, String)> = Vec::new();
+    let mut main_files: HashSet<String> = HashSet::new();
     for representation in representations.iter_mut() {
+        if let Some(main_file) = representation.get("mainFile").and_then(Value::as_str) {
+            main_files.insert(main_file.to_owned());
+        }
         let contents = representation
             .get_mut("contents")
             .and_then(Value::as_array_mut)
@@ -299,6 +312,18 @@ fn local_item(entity: &Value) -> Result<(Kind, Item), String> {
                 Some(_) => (),
                 None => files.push((key.to_owned(), path)),
             }
+            if let Some(hash) = content.get("hash") {
+                let hash = hash.as_str().filter(|h| valid_hash(h)).ok_or_else(|| {
+                    format!("entity: `{key}` has a hash that is not 1 to 128 letters and digits")
+                })?;
+                match hashes.iter().find(|(k, _)| k == key) {
+                    Some((_, known)) if known != hash => {
+                        return Err(format!("entity: `{key}` has two hashes"));
+                    }
+                    Some(_) => (),
+                    None => hashes.push((key.to_owned(), hash.to_owned())),
+                }
+            }
             keys.push(Value::String(key.to_owned()));
         }
         *contents = keys;
@@ -306,12 +331,22 @@ fn local_item(entity: &Value) -> Result<(Kind, Item), String> {
     if data.get("tags").is_none() {
         data["tags"] = json!([]);
     }
+    // the engine finds a model's spring bones under its hash; any other key could change how the
+    // item loads (a `scene.json` makes it a smart wearable), so only main files are listed
+    let content: Vec<Value> = match kind {
+        Kind::Wearable => hashes
+            .into_iter()
+            .filter(|(key, _)| main_files.contains(key))
+            .map(|(file, hash)| json!({ "file": file, "hash": hash }))
+            .collect(),
+        Kind::Emote => Vec::new(),
+    };
     let mut metadata = json!({ "name": "item", "description": "", "thumbnail": "", "image": "" });
     metadata[key] = data;
     Ok((
         kind,
         Item::Local {
-            definition: json!({ "content": [], "metadata": metadata }),
+            definition: json!({ "content": content, "metadata": metadata }),
             files,
         },
     ))
@@ -1457,18 +1492,9 @@ fn failed_files(avatars: &Avatars, avatar: Entity) -> Result<(), Failure> {
         .filter(|(parent, ..)| parent.parent() == avatar)
         .flat_map(|(_, _, images)| images)
         .collect();
-    let failed: Vec<String> = files
-        .map(AvatarLoadFailures::sorted)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .chain(images.iter().flat_map(|i| i.paths.iter().cloned()))
-        .collect();
-    if failed.is_empty() {
+    let Some((failed, definitive)) = picture::load_failures(files, &images) else {
         return Ok(());
-    }
-    let definitive = files.is_some_and(AvatarLoadFailures::definitive)
-        || images.iter().any(|images| images.definitive);
+    };
     let message = format!("failed to load: {}", failed.join(", "));
     Err(if definitive {
         Failure::input(message)
@@ -1651,6 +1677,92 @@ mod tests {
         let representation = &definition["metadata"]["data"]["representations"][0];
         assert_eq!(representation["contents"], json!(["male/a.glb"]));
         assert_eq!(definition["metadata"]["data"]["category"], "upper_body");
+        assert_eq!(definition["content"], json!([]));
+    }
+
+    /// A wearable whose main file and `scene.json` both carry a hash, with fields beyond the four.
+    const HASHED: &str = r#"{"data": {"category": "upper_body", "hides": [], "replaces": [],
+        "removesDefaultHiding": ["hands"], "outlineCompatible": false, "futureField": {"a": 1},
+        "springBones": {"version": 1, "models": {"bafkreimodel": {"Hair": {"stiffness": 2, "gravityPower": 3}}}},
+        "representations": [{"bodyShapes": ["urn:decentraland:off-chain:base-avatars:BaseMale"],
+        "mainFile": "a.glb", "contents": [{"key": "a.glb", "url": "file:///items/a.glb", "hash": "bafkreimodel"},
+        {"key": "scene.json", "url": "file:///items/scene.json", "hash": "bafkreiscene"}],
+        "overrideHides": [], "overrideReplaces": []}]}}"#;
+
+    fn local_definition(entity: &str) -> Value {
+        let (_, Item::Local { definition, .. }) =
+            local_item(&serde_json::from_str(entity).unwrap()).unwrap()
+        else {
+            panic!("a local item");
+        };
+        definition
+    }
+
+    #[test]
+    fn a_local_wearable_keeps_its_data_and_lists_the_hash_of_its_main_files_only() {
+        let definition = local_definition(HASHED);
+        let data = &definition["metadata"]["data"];
+        assert_eq!(data["removesDefaultHiding"], json!(["hands"]));
+        assert_eq!(data["outlineCompatible"], json!(false));
+        assert_eq!(data["futureField"], json!({"a": 1}));
+        assert_eq!(
+            data["representations"][0]["contents"],
+            json!(["a.glb", "scene.json"])
+        );
+        assert_eq!(
+            definition["content"],
+            json!([{"file": "a.glb", "hash": "bafkreimodel"}])
+        );
+        assert_eq!(definition["metadata"]["thumbnail"], "");
+    }
+
+    #[test]
+    fn the_definition_resolves_the_main_files_spring_bones_through_the_engine() {
+        let mut definition = local_definition(HASHED);
+        definition["metadata"]["id"] =
+            json!("urn:decentraland:off-chain:base-avatars:item-render-1");
+        let meta: collectibles::wearables::WearableMeta =
+            serde_json::from_value(definition["metadata"].clone()).unwrap();
+        let content =
+            ipfs::ContentMap::from_content(definition["content"].as_array().unwrap().iter().map(
+                |entry| {
+                    (
+                        entry["file"].as_str().unwrap().to_owned(),
+                        entry["hash"].as_str().unwrap().to_owned(),
+                    )
+                },
+            ));
+        assert!(collectibles::wearables::scene_json_files(&content).is_empty());
+        let models = collectibles::spring_bones::spring_bone_models(
+            meta.data.spring_bones.as_ref(),
+            &meta.id,
+        );
+        let bones = collectibles::spring_bones::model_spring_bones(&models, &content, "a.glb")
+            .expect("the main file's parameters");
+        assert_eq!(bones["Hair"].stiffness, 2.0);
+        assert_eq!(bones["Hair"].gravity_power, 3.0);
+        assert_eq!(
+            meta.data.removes_default_hiding,
+            Some(vec!["hands".to_owned()])
+        );
+        assert_eq!(meta.data.outline_compatible, Some(false));
+    }
+
+    #[test]
+    fn a_malformed_hash_is_the_jobs_fault_and_an_emote_lists_no_content() {
+        for hash in [
+            r#""""#,
+            r#""../x""#,
+            "3",
+            &format!(r#""{}""#, "a".repeat(129)),
+        ] {
+            let entity = HASHED.replace(r#""bafkreimodel"}"#, &format!("{hash}}}"));
+            let error = local_item(&serde_json::from_str(&entity).unwrap()).unwrap_err();
+            assert!(error.contains("`a.glb` has a hash"), "{hash}: {error}");
+        }
+        let emote = r#"{"emoteDataADR74": {"category": "dance", "loop": false, "representations": [
+            {"bodyShapes": [], "mainFile": "e.glb", "contents": [{"key": "e.glb", "url": "file:///e/e.glb", "hash": "bafkreiemote"}]}]}}"#;
+        assert_eq!(local_definition(emote)["content"], json!([]));
     }
 
     #[test]

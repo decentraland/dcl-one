@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use avatar::{AvatarFailedImages, AvatarLoadFailures};
 use bevy::{
     app::HierarchyPropagatePlugin,
     asset::RenderAssetUsages,
@@ -102,6 +103,32 @@ pub fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Hand
     );
     image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
     images.add(image)
+}
+
+/// What the engine left out of an avatar because it failed to load: the failed bodies, wearables
+/// and fetches (each sorted), then the failed images, and whether one failure is one a retry
+/// cannot fix. `None` when nothing failed, so the avatar is complete.
+pub fn load_failures(
+    files: Option<&AvatarLoadFailures>,
+    images: &[&AvatarFailedImages],
+) -> Option<(Vec<String>, bool)> {
+    let failed: Vec<String> = files
+        .map(AvatarLoadFailures::sorted)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .chain(
+            images
+                .iter()
+                .flat_map(|images| images.paths.iter().cloned()),
+        )
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    let definitive = files.is_some_and(AvatarLoadFailures::definitive)
+        || images.iter().any(|images| images.definitive);
+    Some((failed, definitive))
 }
 
 fn srgb_to_linear(value: u8) -> f32 {
@@ -292,6 +319,37 @@ mod tests {
     fn pixel(picture: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
         let i = (y * width + x) * 4;
         [picture[i], picture[i + 1], picture[i + 2], picture[i + 3]]
+    }
+
+    #[test]
+    fn failures_keep_their_order_and_are_definitive_when_one_is() {
+        assert_eq!(load_failures(None, &[]), None);
+        assert_eq!(
+            load_failures(Some(&AvatarLoadFailures::default()), &[]),
+            None
+        );
+        let empty = AvatarFailedImages::default();
+        assert_eq!(load_failures(None, &[&empty]), None);
+
+        let may_pass = AvatarFailedImages {
+            paths: vec!["b.png".into(), "a.png".into()],
+            definitive: false,
+        };
+        let broken = AvatarFailedImages {
+            paths: vec!["c.png".into()],
+            definitive: true,
+        };
+        assert_eq!(
+            load_failures(Some(&AvatarLoadFailures::default()), &[&may_pass]),
+            Some((vec!["b.png".to_owned(), "a.png".to_owned()], false))
+        );
+        assert_eq!(
+            load_failures(None, &[&may_pass, &broken]),
+            Some((
+                vec!["b.png".to_owned(), "a.png".to_owned(), "c.png".to_owned()],
+                true
+            ))
+        );
     }
 
     #[test]

@@ -617,22 +617,7 @@ fn drive_capture(
             .filter(|(parent, ..)| parent.parent() == avatar)
             .flat_map(|(_, _, images)| images)
             .collect();
-        let names = files.map(AvatarLoadFailures::sorted);
-        let failed_files: Vec<&str> = names
-            .iter()
-            .flatten()
-            .flatten()
-            .map(String::as_str)
-            .chain(
-                images
-                    .iter()
-                    .flat_map(|images| &images.paths)
-                    .map(String::as_str),
-            )
-            .collect();
-        if !failed_files.is_empty() {
-            let definitive = files.is_some_and(AvatarLoadFailures::definitive)
-                || images.iter().any(|images| images.definitive);
+        if let Some((failed_files, definitive)) = picture::load_failures(files, &images) {
             eprintln!(
                 "avatar_render: {}: {} failed to load{}",
                 live.entity,
