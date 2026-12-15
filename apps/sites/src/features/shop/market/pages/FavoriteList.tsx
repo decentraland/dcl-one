@@ -5,7 +5,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useParams } from "react-router";
 
 import {
@@ -59,24 +59,62 @@ export function timeAgo(ms: number, now = Date.now()): string {
 /** One item's removal from the list: running, or failed with its error (a successful one leaves no entry). */
 type Removal = { kind: "running"; name: string } | { kind: "failed"; name: string; error: unknown };
 
+/** A read that failed after one that worked: what is on screen stays, with this notice and a retry of the reads alone. */
+function RefreshNotice({ onRetry, testId }: { onRetry(): void; testId: string }) {
+  return (
+    <Alert
+      tone="warning"
+      title="Couldn't refresh this list"
+      data-testid={testId}
+      control={
+        <Button size="sm" variant="secondary" onClick={onRetry}>
+          Try again
+        </Button>
+      }
+    >
+      What you see may be out of date.
+    </Alert>
+  );
+}
+
+/**
+ * The list's items. Its parent mounts one for each list and viewer (its `key`), so a removal's state never carries over
+ * to another list or account.
+ */
 function ListItems({ list, viewer, editable, owner }: { list: List; viewer: string | null; editable: boolean; owner: boolean }) {
   const qc = useQueryClient();
   // Each item's removal on its own, by item key: while it runs, its Remove from list shows its spinner and ignores
-  // presses; when it fails, its own alert names it and stays until that item's removal is pressed again, so one item's
-  // reply never reports or clears another's.
+  // presses; when it fails, its own alert names it until it is dismissed, pressed again, or the item is gone from a
+  // refreshed list, so one item's reply never reports or clears another's.
   const [removals, setRemovals] = useState<Readonly<Record<string, Removal>>>({});
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
+  const itemsKey = ["favorite-list-items", list.id, viewer] as const;
   const items = useQuery({
-    queryKey: ["favorite-list-items", list.id, viewer],
+    queryKey: itemsKey,
     queryFn: async () => {
       const picks = await fetchListPicks(shopClient(), list, viewer, { first: 100 });
       return fetchCatalogByIds(picks.results.map((p) => p.itemId), shopClient());
     },
   });
+  // A refreshed list drops the failures of items it no longer holds (removed after all, or from elsewhere), so one that
+  // comes back later shows no stale alert. A removal still running keeps its entry.
+  const fresh = items.isSuccess ? items.data : null;
+  useEffect(() => {
+    if (!fresh) return;
+    const held = new Set(fresh.map((item) => item.key));
+    setRemovals((all) => {
+      const gone = Object.keys(all).filter((key) => all[key]!.kind === "failed" && !held.has(key));
+      if (gone.length === 0) return all;
+      const next = { ...all };
+      for (const key of gone) delete next[key];
+      return next;
+    });
+  }, [fresh]);
   if (items.isPending) return <ShopFavoritesGrid loading loadingLabel="Loading the list…" />;
-  if (items.isError)
+  // Only a list that never loaded is an error page: a refresh that fails keeps the grid, with a notice.
+  if (items.isError && !items.data)
     return (
       <ShopFavoriteListState
         icon={couldNotLoad}
@@ -90,22 +128,6 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
         }
       />
     );
-  if (items.data.length === 0)
-    return owner || editable ? (
-      <ShopFavoriteListState
-        icon={emptyList}
-        title="You don't have any saved items in this list"
-        subtitle="Discover amazing items."
-        testId="shop-empty"
-        actions={
-          <Button href={itemsHref} onClick={openItems} variant="secondary" size="md">
-            Explore collectibles
-          </Button>
-        }
-      />
-    ) : (
-      <ShopFavoriteListState icon={emptyList} title="The list is empty" subtitle="Try with another list." testId="shop-empty" />
-    );
   const settle = (key: string, next: Removal | null) =>
     setRemovals((all) => {
       const { [key]: _settled, ...rest } = all;
@@ -116,27 +138,68 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
     settle(item.key, { kind: "running", name: item.name });
     try {
       await bulkPick(shopClient(), item.key, [], [list.id]);
-      // The list's items and header ("Last updated"), and every lists read: My lists' counts and previews, and each
-      // item's list memberships.
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }),
-        qc.invalidateQueries({ queryKey: ["favorite-list", list.id] }),
-        qc.invalidateQueries({ queryKey: ["favorite-lists"] }),
-      ]);
-      settle(item.key, null);
     } catch (error) {
       settle(item.key, { kind: "failed", name: item.name, error });
+      return;
     }
+    // Removed: off the grid now, whatever the reads below answer.
+    qc.setQueryData<typeof items.data>(itemsKey, (shown) => shown?.filter((other) => other.key !== item.key));
+    settle(item.key, null);
+    // The list's items and header ("Last updated"), and every lists read: My lists' counts and previews, and each
+    // item's list memberships. A read that fails here keeps what is shown, with a notice; the removal is not sent again.
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }),
+      qc.invalidateQueries({ queryKey: ["favorite-list", list.id] }),
+      qc.invalidateQueries({ queryKey: ["favorite-lists"] }),
+    ]);
   };
+  const failures = Object.entries(removals).map(([key, removal]) =>
+    removal.kind === "failed" ? (
+      <Alert
+        key={key}
+        tone="error"
+        title={`Couldn't remove ${removal.name} from this list`}
+        data-testid="shop-list-remove-failed"
+        control={
+          <Button size="sm" variant="secondary" onClick={() => settle(key, null)} aria-label={`Dismiss the alert about ${removal.name}`}>
+            Dismiss
+          </Button>
+        }
+      >
+        {writeFailureText(removal.error)} If it's still in the list, you can try again.
+      </Alert>
+    ) : null,
+  );
+  const notices = (
+    <>
+      {items.isError ? <RefreshNotice onRetry={() => void items.refetch()} testId="shop-list-refresh-failed" /> : null}
+      {failures}
+    </>
+  );
+  if (items.data.length === 0)
+    return (
+      <>
+        {notices}
+        {owner || editable ? (
+          <ShopFavoriteListState
+            icon={emptyList}
+            title="You don't have any saved items in this list"
+            subtitle="Discover amazing items."
+            testId="shop-empty"
+            actions={
+              <Button href={itemsHref} onClick={openItems} variant="secondary" size="md">
+                Explore collectibles
+              </Button>
+            }
+          />
+        ) : (
+          <ShopFavoriteListState icon={emptyList} title="The list is empty" subtitle="Try with another list." testId="shop-empty" />
+        )}
+      </>
+    );
   return (
     <>
-      {Object.entries(removals).map(([key, removal]) =>
-        removal.kind === "failed" ? (
-          <Alert key={key} tone="error" title={`Couldn't remove ${removal.name} from this list`} data-testid="shop-list-remove-failed">
-            {writeFailureText(removal.error)} It's still in the list, so you can try again.
-          </Alert>
-        ) : null,
-      )}
+      {notices}
       <ShopFavoritesGrid>
         {items.data.map((item) => (
           <ItemCard
@@ -184,7 +247,9 @@ export function FavoriteListView({ listId }: { listId: string }) {
   useSeo({ title: list.data?.name ?? "List", noindex: true });
 
   if (list.isPending) return <ShopFavoritesGrid loading loadingLabel="Loading the list…" />;
-  if (list.isError) {
+  // A list that turned private or was deleted says so, even over a copy read before; any other failed read is an error
+  // page only when nothing was read yet, and otherwise a notice over what was.
+  if (list.isError && (list.error instanceof ListNotAvailableError || !list.data)) {
     if (list.error instanceof ListNotAvailableError && !account)
       return (
         <div data-testid="shop-list-signin">
@@ -256,7 +321,8 @@ export function FavoriteListView({ listId }: { listId: string }) {
       />
       {editing ? <ListEditor list={data} onCancel={() => setEditing(false)} onSaved={() => setEditing(false)} /> : null}
       {deleting ? <DeleteList list={data} onClose={() => setDeleting(false)} onDeleted={() => navigate(MY_LISTS)} /> : null}
-      <ListItems list={data} viewer={account} editable={editable} owner={owner} />
+      {list.isError ? <RefreshNotice onRetry={() => void list.refetch()} testId="shop-list-head-refresh-failed" /> : null}
+      <ListItems key={`${data.id}:${account ?? ""}`} list={data} viewer={account} editable={editable} owner={owner} />
     </>
   );
 }

@@ -13,7 +13,7 @@ import type { MyAsset } from "@shop/market/lib/api";
 import { CardViewLink } from "../../discovery/components/AssetCard";
 import PriceTag from "../../discovery/components/PriceTag";
 import { ManaAmount, manaNetworkOf } from "./kit";
-import "../../names/names.css";
+import kind from "../../names/NameKind.module.css";
 
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {
   const price = asset.listing?.price;
@@ -44,7 +44,7 @@ export default function AssetTile({ asset, subtitle, badges }: { asset: MyAsset;
       name={name}
       subtitle={
         isName ? (
-          <span className="shop-name-card__kind">Decentraland Name</span>
+          <span className={kind.kind}>Decentraland Name</span>
         ) : (
           (subtitle ?? (asset.issuedId ? `#${asset.issuedId}` : undefined))
         )
