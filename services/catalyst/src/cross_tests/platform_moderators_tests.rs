@@ -148,23 +148,46 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
     publish_once(&api, &communities).await;
     assert_eq!(listed(&gatekeeper), [ENV_WALLET], "a later refresh applies");
 
+    // The follower opted into neither the Social publisher nor remote
+    // community policy. Seed a Shop-only publication in the same database.
+    *served.lock() = json!({
+        "flags": {"dapps-communities_global_moderators": true,
+            "dapps-communities_ai_compliance": true, "dapps-referral_registration_disabled": true},
+        "variants": {"dapps-communities_global_moderators": {"payload": {"value": FLAG_WALLET}}}
+    });
+    let mut config =
+        crate::config::Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"])
+            .unwrap();
+    config.shop.shop_feature_flags_url = format!("http://{addr}");
+    let shop =
+        crate::explore::api::flag_publisher::Publisher::new(&api.settings, config.flag_inputs())
+            .unwrap();
     let jobs = crate::jobs::Jobs::new();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    jobs.spawn("shop-only", move |ctx| async move {
+        let _ = tx.send(ctx);
+        Ok(())
+    });
+    shop.run(&api, &rx.await.unwrap()).await.unwrap();
+    communities.load_flags().await.unwrap();
+    follower.load_flags().await.unwrap();
+    let wallet = Address::parse(FLAG_WALLET).unwrap();
+    assert!(communities.is_global_moderator(&wallet));
+    assert!(!follower.is_global_moderator(&wallet));
+    assert!(!follower.feature_enabled("communities_ai_compliance"));
+    assert!(!follower.feature_enabled("referral_registration_disabled"));
+    assert!(!follower.flags.is_sourced());
+    let reader = crate::jobs::Jobs::new();
     spawn_flags(
         &follower,
-        &jobs,
+        &reader,
         api.clone(),
         std::time::Duration::from_secs(60),
         std::time::Duration::from_millis(20),
     );
-    assert_eq!(jobs.report().len(), 1);
-    assert_eq!(jobs.report()[0].name, "job-wakes");
-    tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        while !follower.feature_enabled("platform_user_moderators") {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the reader should follow the published document");
+    assert_eq!(reader.report().len(), 1);
+    assert_eq!(reader.report()[0].name, "job-wakes");
+    reader.shutdown(std::time::Duration::from_secs(1)).await;
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
@@ -226,7 +249,7 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         // Beyond the test: no lease statement times out on a loaded runner.
         keepalive: Duration::from_secs(300),
     };
-    const FETCH_EVERY: Duration = Duration::from_millis(400);
+    const FETCH_EVERY: Duration = Duration::from_secs(10);
     let mut processes = Vec::new();
     for _ in 0..2 {
         let mut settings = crate::social::communities::Settings::for_tests();
@@ -258,7 +281,7 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         assert_eq!(names, ["feature-flags-publish", "job-leases", "job-wakes"]);
     }
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(50);
     while fetches.lock().is_empty() || processes.iter().any(|(c, _)| !c.flags.is_sourced()) {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -366,7 +389,8 @@ fn plan(
             .unwrap();
     config.social.social_feature_flags_url = communities.settings.features.base_url.clone();
     config.social.social_feature_flags_refresh_ms = every.as_millis().try_into().unwrap();
-    crate::explore::api::flag_publisher::Publisher::new(&api.settings, &config).unwrap()
+    crate::explore::api::flag_publisher::Publisher::new(&api.settings, config.flag_inputs())
+        .unwrap()
 }
 
 fn spawn_flags(

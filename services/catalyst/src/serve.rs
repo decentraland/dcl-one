@@ -703,8 +703,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // Its jobs start once the tile grid's sources are attached, so the first
     // build does not record them as missing.
     explorer_api.spawn_jobs(&jobs);
-    explore::api::flag_publisher::Publisher::new(&explorer_api.settings, &config)?
-        .spawn(&explorer_api, &jobs);
+    match explore::api::flag_publisher::Publisher::new(&explorer_api.settings, config.flag_inputs())
+    {
+        Ok(plan) => plan.spawn(&explorer_api, &jobs),
+        Err(error) if !jobs.fleet_jobs() => {
+            tracing::warn!(%error, "ignoring invalid publisher settings on a reader-only replica");
+        }
+        Err(error) => return Err(error),
+    }
 
     // The content server's local write path (src/content/{create_entity,
     // unpublish_scene,land_publish}): the write deployer over the ONE pool

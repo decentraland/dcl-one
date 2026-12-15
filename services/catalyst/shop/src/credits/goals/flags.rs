@@ -6,11 +6,13 @@ use crate::{market::features::TimedDocument, shared::feature_flags};
 use parking_lot::RwLock;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::time::Instant;
 
 pub struct Flags {
     source: Source,
     pool: PgPool,
+    unavailable: [AtomicBool; 2],
     documents: RwLock<[Option<TimedDocument>; 2]>,
     reload: tokio::sync::Mutex<()>,
 }
@@ -20,16 +22,29 @@ impl Flags {
         Self {
             source,
             pool,
+            unavailable: Default::default(),
             documents: RwLock::new([None, None]),
             reload: tokio::sync::Mutex::new(()),
         }
     }
 
     pub(super) fn documents(&self) -> [Option<Value>; 2] {
-        self.documents
-            .read()
-            .each_ref()
-            .map(|held| held.as_ref().and_then(TimedDocument::current).cloned())
+        let documents = self.documents.read();
+        std::array::from_fn(|i| {
+            let doc = documents[i].as_ref().and_then(TimedDocument::current);
+            if self.source.enabled {
+                let missing = doc.is_none();
+                let was_missing = self.unavailable[i].swap(missing, Ordering::Relaxed);
+                if missing && !was_missing {
+                    tracing::warn!(
+                        app = ["dapps", "explorer"][i],
+                        max_age_secs = self.source.refresh.saturating_mul(2).as_secs(),
+                        "Credits policy missing, failed or stale. Check publisher sources and refresh intervals across replicas"
+                    );
+                }
+            }
+            doc.cloned()
+        })
     }
 
     pub async fn refresh(&self) -> anyhow::Result<()> {
@@ -111,7 +126,17 @@ mod tests {
         let [dapps, explorer] = flags.documents();
         assert!(dapps.is_some());
         assert!(explorer.is_none());
+        assert!(flags.unavailable[1].load(Ordering::Relaxed));
         tokio::time::advance(Duration::from_secs(120)).await;
         assert_eq!(flags.documents(), [None, None]);
+        // A Social-only holder may need 240 s between rounds. This reader
+        // must surface the gap and wait for a fresh policy before recovery.
+        assert!(flags.unavailable[0].load(Ordering::Relaxed));
+        tokio::time::advance(Duration::from_secs(118)).await;
+        assert_eq!(flags.documents(), [None, None]);
+        *flags.documents.write() = [flags.policy(published(0, true), Instant::now()), None];
+        assert!(flags.documents()[0].is_some());
+        assert!(!flags.unavailable[0].load(Ordering::Relaxed));
+        assert!(flags.unavailable[1].load(Ordering::Relaxed));
     }
 }

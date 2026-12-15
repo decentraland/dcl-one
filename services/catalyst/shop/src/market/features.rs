@@ -112,6 +112,7 @@ impl TimedDocument {
 
 #[derive(Default)]
 struct Held {
+    stamped: bool,
     fetched: Option<TimedDocument>,
     overrides: Option<HashMap<String, bool>>,
 }
@@ -144,6 +145,7 @@ impl DappsFlags {
         // Test fixtures exercise bids, lists and resales until a test turns them off.
         #[cfg(any(test, feature = "test-support"))]
         let held = Held {
+            stamped: false,
             fetched: Some(TimedDocument::for_tests(document(true))),
             overrides: Some(HashMap::new()),
         };
@@ -198,6 +200,7 @@ impl DappsFlags {
 
     fn set_document(&self, doc: Value) {
         *self.held.write() = Held {
+            stamped: false,
             fetched: Some(TimedDocument::for_tests(doc)),
             overrides: Some(HashMap::new()),
         };
@@ -307,9 +310,19 @@ impl MarketplaceState {
             .refresh
             .saturating_mul(STALE_AFTER_REFRESHES)
             .max(STALE_AT_LEAST);
-        held.fetched = publication
-            .context("reading the shared dapps feature flags")?
-            .and_then(|doc| TimedDocument::new(doc, observed, max_age));
+        match publication.context("reading the shared dapps feature flags")? {
+            Some(doc) => {
+                held.fetched = TimedDocument::new(doc, observed, max_age);
+                held.stamped = held.fetched.is_some();
+            }
+            None if !self.flags_source.enabled || !held.stamped => {
+                held.fetched = None;
+                held.stamped = false;
+            }
+            // A legacy writer can replace the database row during rollout.
+            // Keep only our last canonical bytes, with the original deadline.
+            None => {}
+        }
         overrides
             .map(drop)
             .context("reading the dapps feature flag overrides")
@@ -433,6 +446,7 @@ mod tests {
             healthy: false,
         };
         *flags.held.write() = Held {
+            stamped: false,
             fetched: TimedDocument::new(publication, Instant::now(), STALE_AT_LEAST),
             overrides: Some(HashMap::from([(outfits, true)])),
         };
@@ -503,6 +517,23 @@ mod tests {
             state.marketplace_features(),
             "the last success is within ten refresh periods"
         );
+        let deadline = {
+            let held = state.dapps_flags.held.read();
+            let doc = held.fetched.as_ref().unwrap();
+            doc.observed + doc.valid_for
+        };
+        sqlx::query("UPDATE explore_api.feature_flags SET document=$1, fetched_at=timezone('UTC',now()) WHERE app='dapps'")
+            .bind(document(false)).execute(&db.pool).await.unwrap();
+        state.refresh_feature_flags().await.unwrap();
+        assert!(
+            state.marketplace_features(),
+            "a legacy write cannot replace held flags"
+        );
+        {
+            let held = state.dapps_flags.held.read();
+            let doc = held.fetched.as_ref().unwrap();
+            assert_eq!(doc.observed + doc.valid_for, deadline);
+        }
         let key = format!("{APP}-{MARKETPLACE_FEATURES}");
         feature_flags::set_local_flag(&db.pool, APP, &key, false)
             .await

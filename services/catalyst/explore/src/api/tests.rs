@@ -2513,7 +2513,7 @@ async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
     };
 
     let current = json!({"flags": {"dapps-a": true}, "variants": {}});
-    feature_flags::store_fenced(&db.pool, "dapps", &current, None, Some(&fence))
+    feature_flags::store_fenced(&db.pool, "dapps", &current, Some("validator"), Some(&fence))
         .await
         .unwrap();
     let before = stored(db.pool.clone()).await;
@@ -2528,11 +2528,28 @@ async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
     let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, Some(&fence))
         .await
         .unwrap_err();
+    for refused in [
+        refused,
+        flag_publisher::renew(&db.pool, "dapps", Some("validator"), Some(&fence))
+            .await
+            .unwrap_err(),
+        flag_publisher::mark_failed(&db.pool, "dapps", Some(&fence))
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            refused
+                .downcast_ref::<crate::jobs::FenceError>()
+                .is_some_and(crate::jobs::FenceError::is_fenced),
+            "{refused:#}"
+        );
+    }
     assert!(
-        refused
-            .downcast_ref::<crate::jobs::FenceError>()
-            .is_some_and(crate::jobs::FenceError::is_fenced),
-        "{refused:#}"
+        crate::shared::feature_flags::published(&db.pool, "dapps")
+            .await
+            .unwrap()
+            .unwrap()
+            .healthy
     );
     assert_eq!(
         stored(db.pool.clone()).await,
@@ -6663,7 +6680,7 @@ async fn retired_onboarding_routes_are_not_mounted() {
 
 fn flag_plan(state: &Shared) -> flag_publisher::Publisher {
     let config = Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
-    flag_publisher::Publisher::new(&state.settings, &config).unwrap()
+    flag_publisher::Publisher::new(&state.settings, config.flag_inputs()).unwrap()
 }
 
 #[tokio::test]
@@ -6706,7 +6723,9 @@ async fn flag_publisher_shares_four_parallel_requests_and_isolates_failure() {
     config.shop.credits_feature_flags_url = base.clone();
     config.social.social_feature_flags_url = format!("{base}/");
     config.shop.shop_feature_flags_origin = "https://example.org/shop".into();
-    let plan = flag_publisher::Publisher::new(&settings, &config).unwrap();
+    config.social.social_service_base_url = "https://EXAMPLE.org:443/social".into();
+    config.shop.credits_server_url = "example.org/credits".into();
+    let plan = flag_publisher::Publisher::new(&settings, config.flag_inputs()).unwrap();
     let node = node_with_db(settings, db.pool.clone()).await;
     let (jobs, ctx) = job_ctx().await;
     tokio::time::timeout(Duration::from_secs(5), plan.run(&node.state, &ctx))
@@ -6763,21 +6782,69 @@ fn flag_publisher_rejects_conflicting_sources_without_exposing_credentials() {
     let mut config =
         Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
     config.shop.shop_feature_flags_url = "https://user:secret@example.org".into();
-    let error = flag_publisher::Publisher::new(&settings, &config)
+    let error = flag_publisher::Publisher::new(&settings, config.flag_inputs())
         .err()
         .unwrap();
     assert!(!format!("{error:#}").contains("secret"));
     config.shop.shop_feature_flags_url = "https://a.example.org".into();
     for invalid in ["bad-url", "file:///tmp", "https://user:secret@example.org"] {
         config.shop.shop_base_url = invalid.into();
-        let error = flag_publisher::Publisher::new(&settings, &config)
+        let error = flag_publisher::Publisher::new(&settings, config.flag_inputs())
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains("SHOP_BASE_URL"));
         assert!(!format!("{error:#}").contains("secret"));
     }
     config.shop.shop_feature_flags_origin = "https://example.org".into();
-    assert!(flag_publisher::Publisher::new(&settings, &config).is_ok());
+    assert!(flag_publisher::Publisher::new(&settings, config.flag_inputs()).is_ok());
+    config.social.social_feature_flags_url = config.shop.shop_feature_flags_url.clone();
+    config.social.social_service_base_url = "https://other.example.org".into();
+    let mismatch = |cfg: &Config| {
+        flag_publisher::Publisher::new(&settings, cfg.flag_inputs())
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    assert!(mismatch(&config).contains("SERVICE_BASE_URL"));
+    config.social.social_service_base_url.clear();
+    config.shop.credits_feature_flags_url = config.shop.shop_feature_flags_url.clone();
+    config.shop.credits_server_url = "other.example.org".into();
+    assert!(mismatch(&config).contains("CREDITS_SERVER_URL"));
+    config.shop.credits_server_url.clear();
     config.social.social_feature_flags_url = "https://b.example.org".into();
-    assert!(flag_publisher::Publisher::new(&settings, &config).is_err());
+    assert!(flag_publisher::Publisher::new(&settings, config.flag_inputs()).is_err());
+}
+
+#[tokio::test]
+async fn flag_publisher_credits_only_leaves_the_disabled_explorer_mirror_alone() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let server = Router::new().route(
+        "/{file}",
+        get(|| async { Json(json!({"flags":{"credits-policy":true}, "variants":{}})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(axum::serve(listener, server).into_future());
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.mirrors_enabled = false;
+    settings.events_flags_url.clear();
+    let mut config =
+        Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+    config.shop.credits_feature_flags_url = format!("http://{addr}");
+    let plan = flag_publisher::Publisher::new(&settings, config.flag_inputs()).unwrap();
+    let node = node_with_db(settings, db.pool.clone()).await;
+    let before = node.state.flags.document();
+    let (jobs, ctx) = job_ctx().await;
+    plan.run(&node.state, &ctx).await.unwrap();
+    let stored = crate::shared::feature_flags::published(&db.pool, "explorer")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.document["flags"]["credits-policy"], true);
+    assert_eq!(node.state.flags.document(), before);
+    task.abort();
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
 }

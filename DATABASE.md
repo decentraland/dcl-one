@@ -1738,12 +1738,14 @@ One deployment uses one site origin and one row per enabled app in
 `explore_api.feature_flags`. The [shared publisher](docs/adr/2026-12-15-shared-feature-flags.md)
 can request four JSON documents per round, each capped at 4 MiB on input.
 The leased `feature-flags-publish` job requests the distinct documents in
-parallel at the shortest configured interval. With the default intervals
+parallel at the shortest configured interval, floored at ten seconds. With the default intervals
 this is 60 seconds when Shop or Credits is enabled, 240 seconds for Social
 alone, and 300 seconds for Explorer or Events alone. Adding replicas does
 not increase the scheduled upstream request count with leases enabled.
 A takeover can start an extra round. Enabling a shorter interval also increases
-requests for slower apps.
+requests for slower apps. The publisher logs each app's effective Referer
+and interval. Confirm that Social and Credits use the same origin as
+Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feature-flags.md#deployment-and-rollback).
 
 | App key | Source and consumers |
 | --- | --- |
@@ -1773,8 +1775,11 @@ revision plus `fetched_at`, `published_at` and `failed` for `dapps` and
 document bytes are unchanged. The reader skips unchanged observations and
 records a new observation only after all consumers finish successfully.
 
-Explorer and Social check the revision before loading documents and
-overrides. Social also observes `fetched_at` for
+Explorer with mirrors enabled and Social with `FF_URL` check the revision
+before reloading documents and overrides. Without `FF_URL`, Social ignores
+the stored remote document even when Shop or Credits publishes it. A
+Credits-only publication does not run a disabled Explorer mirror.
+Social with `FF_URL` also observes `fetched_at` for
 `social_dapps_flags_last_refresh_timestamp_seconds`. Shop reads its overrides
 by app and, when enabled, the `dapps` row. Enabled Credits reads the two
 policy rows independently. Shop and Credits can each read the same `dapps`
@@ -1786,8 +1791,11 @@ A writer that updates only `fetched_at` invalidates the stamp. Both readers
 add elapsed monotonic time to the age observed on the database clock. A
 stopped local reader cannot keep a remote answer effective indefinitely.
 Shop keeps the last successful document for the longer of ten Shop refresh
-periods and ten minutes, even after a failed publication. Until the first
-override read all flags are off. A failed override read preserves the prior
+periods and ten minutes. Failed publications and legacy writes cannot
+extend that deadline or replace the last stamped bytes with unstamped ones.
+Credits warns on the first use of each missing, failed or stale policy until
+it recovers. Keep the publisher interval below two Credits refresh periods.
+Until the first Shop override read all Shop flags are off. A failed override read preserves the prior
 overrides, including after remote expiry.
 
 ## Worlds, persistent storage and scene hosting

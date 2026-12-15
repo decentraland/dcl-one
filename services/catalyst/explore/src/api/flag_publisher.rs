@@ -9,7 +9,7 @@ use futures::future::join_all;
 use serde_json::Value;
 
 use super::{Settings, Shared, feature_flags, mirror};
-use crate::config::Config;
+use crate::config::FlagInputs;
 use crate::jobs::{self, JobContext, Jobs, PeriodicCfg};
 
 pub const JOB: &str = "feature-flags-publish";
@@ -22,8 +22,25 @@ pub struct Publisher {
     timeout: Duration,
 }
 
+fn site_origin(name: &'static str, raw: &str) -> anyhow::Result<String> {
+    let site = raw.trim();
+    let url = if name == "CREDITS_SERVER_URL" && !site.contains("://") {
+        reqwest::Url::parse(&format!("https://{site}"))
+    } else {
+        reqwest::Url::parse(site)
+    }
+    .context(name)?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "invalid {name} for feature flags"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+
 impl Publisher {
-    pub fn new(settings: &Settings, config: &Config) -> anyhow::Result<Self> {
+    pub fn new(settings: &Settings, inputs: FlagInputs<'_>) -> anyhow::Result<Self> {
         let mut plan = Self {
             sources: BTreeMap::new(),
             origin: String::new(),
@@ -51,73 +68,49 @@ impl Publisher {
                 crate::events::foundation::REFRESH_INTERVAL,
             )?;
         }
-        let social = &config.social;
-        let shop = &config.shop;
-        let social_interval = match social.social_feature_flags_refresh_ms {
-            0 => Duration::from_secs(240),
-            ms => Duration::from_millis(ms),
-        };
-        for (base, interval, apps) in [
-            (
-                &social.social_feature_flags_url,
-                social_interval,
-                &["dapps"][..],
-            ),
-            (
-                &shop.shop_feature_flags_url,
-                Duration::from_secs(shop.shop_feature_flags_refresh_secs.max(1)),
-                &["dapps"][..],
-            ),
-            (
-                &shop.credits_feature_flags_url,
-                Duration::from_secs(shop.credits_feature_flags_refresh_secs.max(10)),
-                &["dapps", "explorer"][..],
-            ),
-        ] {
-            if base.trim().is_empty() {
+        let mut audiences = Vec::new();
+        for source in inputs.sources {
+            let base = source.base.trim().trim_end_matches('/');
+            if base.is_empty() {
                 continue;
             }
-            for app in apps {
-                plan.add(
-                    app,
-                    format!("{}/{app}.json", base.trim().trim_end_matches('/')),
-                    interval,
-                )?;
+            for app in source.apps {
+                plan.add(app, format!("{base}/{app}.json"), source.interval)?;
             }
-        }
-        if !social.social_feature_flags_url.trim().is_empty()
-            && social.social_feature_flags_timeout_ms > 0
-        {
-            plan.timeout = Duration::from_millis(social.social_feature_flags_timeout_ms);
+            if let Some(audience) = source.audience {
+                audiences.push(audience);
+            }
+            if let Some(timeout) = source.timeout {
+                plan.timeout = timeout;
+            }
         }
         if plan.sources.is_empty() {
             return Ok(plan);
         }
-        let explicit = shop.shop_feature_flags_origin.trim();
-        let (name, site) = if explicit.is_empty() {
-            ("SHOP_BASE_URL", shop.shop_base_url.trim())
-        } else {
-            ("SHOP_FEATURE_FLAGS_ORIGIN", explicit)
-        };
-        let url = reqwest::Url::parse(site).context(name)?;
-        anyhow::ensure!(
-            matches!(url.scheme(), "https" | "http")
-                && url.username().is_empty()
-                && url.password().is_none(),
-            "invalid {name} for feature flags"
-        );
-        plan.origin = url.origin().ascii_serialization();
+        let (name, site) = inputs.site;
+        plan.origin = site_origin(name, site)?;
+        for (key, raw) in audiences {
+            if !raw.trim().is_empty() {
+                anyhow::ensure!(
+                    site_origin(key, raw)? == plan.origin,
+                    "{key} and {name} must have the same feature flag origin"
+                );
+            }
+        }
         for source in plan.sources.values() {
-            let parsed = settings.guarded_url(source)?;
-            anyhow::ensure!(
-                parsed.username().is_empty() && parsed.password().is_none(),
-                "feature flag source must not contain credentials"
-            );
+            settings.guarded_url(source)?;
         }
         Ok(plan)
     }
 
     fn add(&mut self, app: &str, url: String, interval: Duration) -> anyhow::Result<()> {
+        let mut parsed = reqwest::Url::parse(url.trim()).context("invalid feature flag source")?;
+        anyhow::ensure!(
+            parsed.username().is_empty() && parsed.password().is_none(),
+            "feature flag source must not contain credentials"
+        );
+        parsed.set_fragment(None);
+        let url = parsed.to_string();
         if let Some(existing) = self.sources.get(app) {
             anyhow::ensure!(
                 *existing == url,
@@ -125,13 +118,16 @@ impl Publisher {
             );
         }
         self.sources.insert(app.to_owned(), url);
-        self.interval = self.interval.min(interval);
+        self.interval = self.interval.min(interval.max(Duration::from_secs(10)));
         Ok(())
     }
 
     pub fn spawn(self, state: &Shared, jobs: &Jobs) {
         if self.sources.is_empty() {
             return;
+        }
+        for app in self.sources.keys() {
+            tracing::info!(%app,referer=%self.origin,interval_secs=self.interval.as_secs(),"feature flag publication plan");
         }
         let state = state.clone();
         let plan = Arc::new(self);
@@ -148,28 +144,30 @@ impl Publisher {
                 if outcome.is_err() {
                     // Leave the previous bytes and their original timestamp for
                     // grace-period readers. Credits must see the failure too.
-                    let mut tx = state.pool.begin().await?;
-                    sqlx::query("UPDATE explore_api.feature_flags SET failed = true WHERE app = $1 AND NOT failed")
-                        .bind(app).execute(&mut *tx).await?;
-                    crate::mirror_state::check_fence(ctx.fence(), &mut tx).await?;
-                    tx.commit().await?;
+                    mark_failed(&state.pool, app, ctx.fence()).await?;
                 }
                 outcome
             };
-            let result = if app == &state.settings.feature_flags_app {
-                mirror::run(&state.pool, feature_flags::MIRROR, ctx, || async {
-                    let cursor = publish().await?;
-                    feature_flags::reload(&state.flags, &state.pool, app).await?;
-                    Ok(mirror::PassOutcome { items: feature_flags::count_entries(&state.flags.document()), cursor })
-                }).await
-            } else {
-                publish().await.map(drop)
-            };
+            let result =
+                if state.settings.mirrors_enabled && app == &state.settings.feature_flags_app {
+                    mirror::run(&state.pool, feature_flags::MIRROR, ctx, || async {
+                        let cursor = publish().await?;
+                        feature_flags::reload(&state.flags, &state.pool, app).await?;
+                        Ok(mirror::PassOutcome {
+                            items: feature_flags::count_entries(&state.flags.document()),
+                            cursor,
+                        })
+                    })
+                    .await
+                } else {
+                    publish().await.map(drop)
+                };
             if let Err(error) = &result {
                 tracing::warn!(app, %error, "feature flag publication failed");
             }
             (app, result)
-        })).await;
+        }))
+        .await;
         jobs::notify(&state.pool, WAKE).await;
         let failed: Vec<_> = results
             .into_iter()
@@ -222,22 +220,7 @@ impl Publisher {
         .await
         .context("feature flag request timed out")??;
         if fetched.status == reqwest::StatusCode::NOT_MODIFIED {
-            let mut tx = state.pool.begin().await?;
-            let changed = sqlx::query(
-                "UPDATE explore_api.feature_flags SET fetched_at = timezone('UTC', now()),
-                 published_at = timezone('UTC', now()), failed = false
-                 WHERE app = $1 AND published_at = fetched_at AND etag = $2",
-            )
-            .bind(app)
-            .bind(&previous)
-            .execute(&mut *tx)
-            .await?;
-            anyhow::ensure!(
-                changed.rows_affected() == 1,
-                "unmatched feature flag validator"
-            );
-            crate::mirror_state::check_fence(ctx.fence(), &mut tx).await?;
-            tx.commit().await?;
+            renew(&state.pool, app, previous.as_deref(), ctx.fence()).await?;
             return Ok(previous);
         }
         let doc: Value =
@@ -289,11 +272,17 @@ where
                     return Ok(());
                 }
                 let (explorer, other) = tokio::join!(
-                    feature_flags::reload(
-                        &state.flags,
-                        &state.pool,
-                        &state.settings.feature_flags_app
-                    ),
+                    async {
+                        if !state.settings.mirrors_enabled {
+                            return Ok(());
+                        }
+                        feature_flags::reload(
+                            &state.flags,
+                            &state.pool,
+                            &state.settings.feature_flags_app,
+                        )
+                        .await
+                    },
                     reload
                 );
                 explorer?;
@@ -305,4 +294,70 @@ where
             .context("feature flag reload timed out")?
         }
     });
+}
+
+pub(super) async fn mark_failed(
+    pool: &sqlx::PgPool,
+    app: &str,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE explore_api.feature_flags SET failed = true WHERE app = $1 AND NOT failed")
+        .bind(app)
+        .execute(&mut *tx)
+        .await?;
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn renew(
+    pool: &sqlx::PgPool,
+    app: &str,
+    previous: Option<&str>,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE explore_api.feature_flags SET fetched_at = timezone('UTC', now()),
+                 published_at = timezone('UTC', now()), failed = false
+                 WHERE app = $1 AND published_at = fetched_at AND etag = $2",
+    )
+    .bind(app)
+    .bind(previous)
+    .execute(&mut *tx)
+    .await?;
+    anyhow::ensure!(
+        changed.rows_affected() == 1,
+        "unmatched feature flag validator"
+    );
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn flag_publisher_normalizes_sources_and_bounds_the_round_rate() {
+        let mut settings = Settings::for_tests(super::super::Sources::defaults());
+        settings.mirrors_enabled = false;
+        let mut config = crate::config::Config::parse_for_tests(&[
+            "x",
+            "--database-url",
+            "postgres:///catalyst",
+        ])
+        .unwrap();
+        config.shop.shop_feature_flags_url = "https://EXAMPLE.org:443/".into();
+        config.shop.shop_feature_flags_refresh_secs = 1;
+        config.social.social_feature_flags_timeout_ms = 1;
+        let plan = Publisher::new(&settings, config.flag_inputs()).unwrap();
+        assert_eq!(plan.interval, Duration::from_secs(10));
+        assert_eq!(plan.timeout, Duration::from_secs(10));
+        config.social.social_feature_flags_url = "https://example.org".into();
+        let plan = Publisher::new(&settings, config.flag_inputs()).unwrap();
+        assert_eq!(plan.sources["dapps"], "https://example.org/dapps.json");
+        assert_eq!(plan.timeout, Duration::from_millis(1));
+    }
 }

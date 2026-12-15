@@ -812,7 +812,7 @@ pub struct ShopConfig {
     /// Credits' feature service; empty uses explicit node overrides only.
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_URL", default_value = "")]
     pub credits_feature_flags_url: String,
-    /// Legacy configuration accepted for compatibility. Flag requests use SHOP_FEATURE_FLAGS_ORIGIN.
+    /// Optional Credits flag audience. With CREDITS_FEATURE_FLAGS_URL it must match the shared site origin.
     #[arg(long, env = "CREDITS_SERVER_URL", default_value = "")]
     pub credits_server_url: String,
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_REFRESH_SECS", default_value_t = 60)]
@@ -824,7 +824,7 @@ pub struct ShopConfig {
     pub shop_feature_flags_url: String,
 
     /// Shared Referer for all feature flag documents, including Social and Credits.
-    /// The mirror posture asks as decentraland.org; empty asks as the origin of `SHOP_BASE_URL`.
+    /// Empty uses the origin of `SHOP_BASE_URL`, including for Explorer, Builder and Events.
     #[arg(long, env = "SHOP_FEATURE_FLAGS_ORIGIN", default_value = "")]
     pub shop_feature_flags_origin: String,
 

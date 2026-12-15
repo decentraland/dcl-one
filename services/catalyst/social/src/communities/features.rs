@@ -71,6 +71,18 @@ impl super::State {
     /// overrides, and the refresh gauge. A
     /// failed read keeps the held snapshot.
     pub async fn load_flags(&self) -> sqlx::Result<()> {
+        if !self.flags_configured() {
+            // Shop and Credits can populate dapps even if Social never opted in.
+            // Preserve explicit local switches without importing remote variants.
+            let doc = crate::shared::feature_flags::with_local_overrides(
+                &self.pool,
+                "dapps",
+                serde_json::json!({"flags": {}, "variants": {}}),
+            )
+            .await?;
+            self.flags.replace_sourced(doc, false);
+            return Ok(());
+        }
         if let Some(at) =
             crate::explore::api::feature_flags::reload_observed(&self.flags, &self.pool, "dapps")
                 .await?
@@ -80,10 +92,9 @@ impl super::State {
         Ok(())
     }
 
-    /// Whether a flags service is configured (`FF_URL`): the refresh job and every
-    /// reader of this snapshot that falls back to local settings key on it.
+    /// Social opts into the shared remote publication only through `FF_URL`.
     pub fn flags_configured(&self) -> bool {
-        !self.settings.features.base_url.is_empty()
+        !self.settings.features.base_url.trim().is_empty()
     }
 }
 

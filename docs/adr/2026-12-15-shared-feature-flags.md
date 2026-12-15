@@ -12,11 +12,23 @@ eligibility rules, overrides and response to an outage.
 
 [Explore's publisher](../../services/catalyst/explore/src/api/flag_publisher.rs)
 takes the `feature-flags-publish` lease. It requests all configured documents
-concurrently at the shortest enabled interval. Each app has one URL. Conflicting
-URLs for the same app prevent startup. The shared `Referer` is the origin of
+concurrently at the shortest enabled interval, with at least ten seconds
+between rounds. Each area declares its apps, source and refresh interval.
+Only an enabled Social source can set the shared dapps request timeout.
+The publisher compares parsed URLs, including normalized hosts and default
+ports. Each app has one URL. The shared `Referer` is the origin of
 `SHOP_FEATURE_FLAGS_ORIGIN` or, if empty, `SHOP_BASE_URL`. When remote flags are enabled,
 the selected URL must use HTTP or HTTPS and contain no credentials.
 Only `events.json` receives the optional `X-Address-Hash`.
+
+When Social or Credits enables its source, an explicit `SERVICE_BASE_URL`
+or `CREDITS_SERVER_URL` respectively must match that origin. A bare Credits
+host implies HTTPS. An empty setting inherits the shared site. Source and
+audience conflicts stop eligible publishers at startup. Reader-only servers
+warn and continue. Explorer, Builder and Events previously requested the
+decentraland.org audience. They now use the shared site too. Check targeted
+answers before changing the origin, especially for Foundation addresses and
+reward policies.
 
 Each result commits independently under the lease fence. An unchanged response
 renews the successful fetch time only for its matching stored ETag. A failure
@@ -33,7 +45,8 @@ and readers can see different rounds.
 
 | Consumer | Rule |
 | --- | --- |
-| Explorer and Social | Apply local overrides to the stored document. A failed refresh keeps the last good answer. Explorer alone has bundled defaults. |
+| Social | Without `FF_URL`, use only local settings and overrides. With it, load the shared dapps document and retain the last good answer on failure. |
+| Explorer | Load the stored snapshot or bundled defaults at startup. With mirrors off, a Credits publication cannot trigger the mirror or reload the served snapshot. |
 | Shop | Require an initial override read. Keep the remote answer for up to ten refresh periods or ten minutes, whichever is longer. Then apply only local overrides. |
 | Credits goals | Require each remote policy to be successful and at most two Credits refresh periods old. Keep trial and local rules. Missing Explorer evidence cannot establish an empty allowlist. |
 | Builder and Events | Builder reads the stored switch on its transaction. Event reads refresh the Foundation list from storage at most once every five minutes. |
@@ -41,13 +54,19 @@ and readers can see different rounds.
 ## Deployment and rollback
 
 Apply the additive `0137_shared_feature_flags` migration before starting the
-new build. Keep URLs, site origin and intervals equal on every eligible
+new build. Check the logged Referer and interval per app on a staging server
+with the intended configuration. Check that every publisher supplies both
+Credits documents within the reader’s two-period deadline. Credits warns
+once per outage per document on use and withholds dependent rewards.
+Keep URLs, site origin and intervals equal on every eligible
 [primary and standby](2026-12-11-fleet-jobs-standby.md). Drain old flag writers
 before enabling the new publisher. Their lease names differ, and an old server
 can also write at startup. A write that changes `fetched_at` without updating
 `published_at` makes the row ineligible for Shop, Credits and conditional
-refresh until the next shared publication. This guard can temporarily close
-features. It does not coordinate two generations of writers.
+refresh until the next shared publication. An already running Shop reader
+can use its previously stamped bytes up to the original deadline. A cold
+reader must wait for a new publication. This guard cannot coordinate two
+generations of writers.
 
 Check `published_at = fetched_at`, `failed = false` and the age of each enabled
 app before bringing new replicas into traffic. On rollback, drain new writers
