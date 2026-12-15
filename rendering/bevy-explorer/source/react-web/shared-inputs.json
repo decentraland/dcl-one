@@ -7610,6 +7610,10 @@
           "kind": "regular"
         },
         {
+          "name": "cardRarity.ts",
+          "kind": "regular"
+        },
+        {
           "name": "cartStore.ts",
           "kind": "regular"
         },
@@ -7918,10 +7922,6 @@
         },
         {
           "name": "payment-check.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "payment-credits-coin.webp",
           "kind": "regular"
         },
         {
@@ -20013,7 +20013,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "03b5fa3d89b974579e3c8f3ac4e6f86c954846d02591e696013b5d90ea8e5080"
+      "sha256": "70b9b888334f5fb6d1b7aa853c78de734774704e69004dee79c77bd55b5ff927"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -20248,6 +20248,10 @@
       "sha256": "189fe31d212005684ae1966fa672f41ea77f05e68209f753b25cb409693a1153"
     },
     {
+      "path": "library/ui/apps/shop/cardRarity.ts",
+      "sha256": "1c7e02ee5a278e28c6d1f3cb18fc235699fc214ba6fb57a06b41bd04f9a53c9d"
+    },
+    {
       "path": "library/ui/apps/shop/credits/ShopCreditsCardArt.module.css",
       "sha256": "fe57cbf5c2ca1d0e56fea16d33208d1132d6e2bc29a0ad8db4718c2f12095841"
     },
@@ -20277,7 +20281,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "a2d03a79d3bf75b88cffbb21c19dc8d8f8d2fde19eb29d4ac415f22a33949565"
+      "sha256": "ca53899d5cbbafc7ca29eb6bf4fcac5353d9e0023e476319c54e65e53d42cded"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -71828,6 +71832,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/apps/shop/cardRarity.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/apps/shop/cardRarity.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/apps/shop/cardRarity.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/assets/credits-coin.svg",
       "kind": "native:runtime"
     },
@@ -73369,6 +73388,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/cardRarity.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/cardRarity.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/cardRarity.ts",
       "kind": "test:runtime"
     },
     {
@@ -97219,6 +97253,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/cardRarity.ts",
       "kind": "type"
     },
     {

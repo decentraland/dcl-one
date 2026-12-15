@@ -15,7 +15,7 @@
 import { Button } from '../../components/Button/Button'
 import { CartItem, type CartItemCreator } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
-import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import { cardRarity } from './cardRarity'
 import { CurrencyTip } from '../../components/CurrencyTip/CurrencyTip'
 import { PaymentOption } from '../../components/PaymentOption/PaymentOption'
 import { GeneralClose } from '../../foundations/icons/general'
@@ -86,23 +86,6 @@ function seed(
   if (combined) return new Set<Ticked>(['credits', 'mana'])
   if (mana) return new Set<Ticked>(['mana'])
   return new Set<Ticked>()
-}
-
-/** The rarities the item-card draws a glow for; any other is the base gray. */
-const CARD_RARITIES = new Set<string>([
-  'base',
-  'common',
-  'uncommon',
-  'rare',
-  'epic',
-  'legendary',
-  'exotic',
-  'mythic',
-  'unique'
-])
-const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
-  const key = rarity?.toLowerCase()
-  return key && CARD_RARITIES.has(key) ? (key as RarityTagRarity) : undefined
 }
 
 export type ShopPaymentMethodStepProps = {

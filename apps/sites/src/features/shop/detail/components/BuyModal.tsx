@@ -492,11 +492,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             checking={!checked || changed}
             notice={
               changed ? (
-                <DialogWarning status testId="purchase-changed">
+                <DialogWarning testId="purchase-changed">
                   This listing changed. Close and review it again.
                 </DialogWarning>
               ) : slowQuote ? (
-                <DialogWarning status testId="buy-modal-quoting">
+                <DialogWarning testId="buy-modal-quoting">
                   {TEXT.quoting}
                 </DialogWarning>
               ) : null
@@ -528,23 +528,23 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         {phase === "ready" && !methodMode ? (
           <DialogBody>
             {priceChanged ? (
-              <DialogWarning status testId="price-changed">
+              <DialogWarning testId="price-changed">
                 {TEXT.priceChanged}
               </DialogWarning>
             ) : null}
             <DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />
             {held ? (
-              <DialogWarning status testId="buy-modal-held">
+              <DialogWarning testId="buy-modal-held">
                 <HeldText block={held} wallet={co.wallet} web3={co.session.kind === "web3"} />
               </DialogWarning>
             ) : null}
             {slowQuote ? (
-              <DialogWarning status testId="buy-modal-quoting">
+              <DialogWarning testId="buy-modal-quoting">
                 {TEXT.quoting}
               </DialogWarning>
             ) : null}
             {changed ? (
-              <DialogWarning status testId="purchase-changed">
+              <DialogWarning testId="purchase-changed">
                 This listing changed. Close and review it again.
               </DialogWarning>
             ) : null}

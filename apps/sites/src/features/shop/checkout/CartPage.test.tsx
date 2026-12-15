@@ -1445,7 +1445,7 @@ describe("the cart page", () => {
     expect(within(dialog).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
     expect(dialog).toHaveTextContent("Preparing your purchase…");
     // Read out through the shell's status region, once: the bar names itself but is no live region.
-    expect(within(dialog).getByTestId("cart-checkout-status")).toHaveTextContent("Preparing your purchase…");
+    await waitFor(() => expect(within(dialog).getByTestId("cart-checkout-status")).toHaveTextContent("Preparing your purchase…"));
     expect(within(dialog).getAllByText("Preparing your purchase…")).toHaveLength(2);
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
     fireEvent.keyDown(dialog, { key: "Escape" });
