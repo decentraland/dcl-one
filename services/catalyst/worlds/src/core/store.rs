@@ -25,7 +25,7 @@ use catalyst_storage::Storage;
 use super::http::ApiError;
 use super::settings_policy::{
     DESCRIPTION_MAX_LENGTH, DESCRIPTION_MIN_LENGTH, MAX_CATEGORIES, TITLE_MAX_LENGTH,
-    TITLE_MIN_LENGTH, VALID_RATINGS, js_truthy, storable_skybox_time, storable_thumbnail_hash,
+    TITLE_MIN_LENGTH, VALID_RATINGS, js_truthy, storable_skybox_time, storable_thumbnail_hash_on,
     text_len,
 };
 
@@ -60,7 +60,9 @@ pub use queries::{
     list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
 };
 pub(crate) use settings::scene_settings_from_entity;
-pub use settings::{get_world_settings, update_world_settings, world_manifest};
+pub use settings::{
+    get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
+};
 
 #[cfg(test)]
 use queries::collect_content_hashes;

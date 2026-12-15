@@ -3,7 +3,12 @@ import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
 import log from 'electron-log/main';
 
-import { PROJECT_ASSETS_CHANGED_EVENT, type ProjectAssetsChangedEvent } from '/shared/types/ipc';
+import {
+  PROJECT_ASSETS_CHANGED_EVENT,
+  PROJECT_SCENE_SAVED_EVENT,
+  type ProjectAssetsChangedEvent,
+  type ProjectSceneSavedEvent,
+} from '/shared/types/ipc';
 
 import { MAIN_WINDOW_ID } from '../mainWindow';
 import { getWindow } from './window';
@@ -16,9 +21,9 @@ import { getWindow } from './window';
  * "Refresh assets" button used to cover.
  *
  * One watcher per open project path, started when the editor opens a project and stopped
- * when it closes (or on app quit via {@link stopAllProjectWatchers}). The signal is a
- * content-free nudge — the inspector re-lists the catalog itself — so a lost event just
- * means the next change reports again.
+ * when it closes (or on app quit via {@link stopAllProjectWatchers}). The signal names the
+ * changed files but carries no content — the inspector re-lists the catalog itself — so a
+ * lost event just means the next change reports again.
  */
 
 // Mirrors the inspector's asset-catalog extension filter
@@ -52,7 +57,12 @@ const IGNORED_DIRS = ['node_modules', '.git', 'dist', 'bin', 'coverage', '.edito
 // Collapse a burst of changes (a multi-file drop, or a folder copy) into one refresh.
 const DEBOUNCE_MS = 400;
 
-type Watch = { watcher: FSWatcher; timer?: ReturnType<typeof setTimeout> };
+type Watch = {
+  watcher: FSWatcher;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Project-relative paths changed since the last event. */
+  changed: Set<string>;
+};
 
 const watches: Map<string, Watch> = new Map();
 
@@ -78,6 +88,23 @@ export function isCatalogAsset(root: string, changed: string): boolean {
   return ASSET_EXTENSIONS.some(ext => rel.endsWith(ext));
 }
 
+/**
+ * Is this a file the editor's scene save writes: the composite the data layer dumps on
+ * every edit, or `scene.json` (scene settings)?
+ *
+ * Exported for unit testing.
+ */
+export function isSceneSaveFile(root: string, changed: string): boolean {
+  const rel = normalize(path.relative(root, changed)).toLowerCase();
+  return rel === 'scene.json' || (rel.startsWith('assets/scene/') && rel.endsWith('.composite'));
+}
+
+function sendToMainWindow(channel: string, payload: unknown): void {
+  const window = getWindow(MAIN_WINDOW_ID);
+  if (!window || window.isDestroyed()) return;
+  window.webContents.send(channel, payload);
+}
+
 export function startProjectWatcher(projectPath: string): void {
   // Idempotent: a StrictMode remount (or a duplicate start) reuses the running watcher
   // instead of stacking a second one on the same tree.
@@ -98,18 +125,27 @@ export function startProjectWatcher(projectPath: string): void {
     awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 },
   });
 
-  const entry: Watch = { watcher };
+  const entry: Watch = { watcher, changed: new Set() };
   watches.set(projectPath, entry);
 
   const onChange = (changed: string) => {
+    if (isSceneSaveFile(projectPath, changed)) {
+      // Not debounced: `awaitWriteFinish` already holds the event until the writes stop.
+      const payload: ProjectSceneSavedEvent = { path: projectPath };
+      sendToMainWindow(PROJECT_SCENE_SAVED_EVENT, payload);
+      return;
+    }
     if (!isCatalogAsset(projectPath, changed)) return;
+    // Named so the inspector can drop what it read from these files before (the catalog
+    // itself is re-listed whole).
+    entry.changed.add(normalize(path.relative(projectPath, changed)));
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
-      const window = getWindow(MAIN_WINDOW_ID);
-      if (!window || window.isDestroyed()) return;
-      const payload: ProjectAssetsChangedEvent = { path: projectPath };
-      window.webContents.send(PROJECT_ASSETS_CHANGED_EVENT, payload);
+      const files = [...entry.changed];
+      entry.changed.clear();
+      const payload: ProjectAssetsChangedEvent = { path: projectPath, files };
+      sendToMainWindow(PROJECT_ASSETS_CHANGED_EVENT, payload);
     }, DEBOUNCE_MS);
   };
 

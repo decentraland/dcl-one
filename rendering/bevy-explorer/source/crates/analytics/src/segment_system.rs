@@ -3,6 +3,7 @@ use bevy_console::ConsoleCommand;
 use chrono::{DateTime, Utc};
 use common::{
     rpc::RpcStreamSender,
+    runtime_analytics::{AvatarLoadReport, RuntimeAnalytics},
     structs::{AppConfig, CurrentRealm, PreviewMode},
     util::is_loopback_url,
 };
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     data_definition::{
         build_segment_event_batch_item, SegmentEvent, SegmentEventCommonExplorerFields,
+        UNAUTHENTICATED,
     },
     segment_queue::{flush_segment_queue_at_exit, queue_segment_events, SegmentQueue},
 };
@@ -33,20 +35,21 @@ impl Plugin for SegmentMetricPlugin {
             query: "/debug_analytics",
             fields: &[
                 ("Service", "service"),
+                ("Environment", "environment"),
+                ("Deployment", "deployment"),
                 ("Terms accepted", "consent"),
                 ("Events queued", "queued"),
+                ("Pointer summaries pending", "pointerSummaries"),
             ],
             actions: &[("Flush queued events", "/debug_analytics flush")],
             inputs: &[],
         })
+        // Realm resolution and preview changes run in PostUpdate. Capture the next frame's
+        // classification before the Update producers can enqueue an event.
+        .add_systems(PreUpdate, mark_local_scene)
         .add_systems(
             Update,
-            (
-                subscribe_analytics_listeners,
-                mark_local_scene,
-                queue_segment_events,
-            )
-                .chain(),
+            (subscribe_analytics_listeners, queue_segment_events).chain(),
         )
         // in `Last`, to see an `AppExit` sent in any schedule before it
         .add_systems(Last, flush_segment_queue_at_exit);
@@ -58,6 +61,8 @@ pub struct SegmentConfig {
     user_id: String,
     write_key: String,
     common: SegmentEventCommonExplorerFields,
+    /// First avatar report written under the current identity. The player entity survives logout.
+    pub(crate) first_avatar_report: usize,
     /// The run was asked for a scene being developed (a preview, the editor, a loopback realm):
     /// what `is_local_scene` means until the realm resolves and can say itself.
     boot_local: bool,
@@ -79,6 +84,7 @@ fn analytics_debug(
     mut cmd: ConsoleCommand<AnalyticsDebug>,
     events: Res<SegmentMetricsEvents>,
     config: Res<AppConfig>,
+    segment: Res<SegmentConfig>,
     mut timer: ResMut<SegmentMetricTimer>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
@@ -91,9 +97,22 @@ fn analytics_debug(
         timer.0.set_elapsed(duration);
         cmd.reply_ok("Flush requested");
     } else {
-        cmd.reply_ok(serde_json::json!({
-            "service": "Segment", "consent": config.terms_accepted(), "queued": events.events.len()
-        }).to_string());
+        let common = segment.common();
+        let deployment = common.deployment();
+        let mut status = serde_json::json!({
+            "service": "Segment", "consent": config.terms_accepted(), "queued": events.events.len(),
+            "environment": common.environment, "deployment": deployment,
+            "pointerSummaries": events.pointer_requests.iter().flatten().count()
+        });
+        if deployment.is_none() {
+            let reason = if common.dcl_dev_deployment {
+                "The current scene is local or in preview."
+            } else {
+                "This launch is outside the standard hosted dcl.dev configuration."
+            };
+            status["unavailable"] = serde_json::json!({ "deployment": reason });
+        }
+        cmd.reply_ok(status.to_string());
     }
 }
 
@@ -120,9 +139,63 @@ impl QueuedEvent {
     }
 }
 
+struct PointerSummary {
+    common: SegmentEventCommonExplorerFields,
+    started: DateTime<Utc>,
+    batches: u64,
+    count: usize,
+    failed_count: usize,
+    elapsed: Duration,
+}
+
+impl PointerSummary {
+    fn new(common: &SegmentEventCommonExplorerFields, started: DateTime<Utc>) -> Self {
+        let mut common = common.clone();
+        common.position = "no-position".into();
+        Self {
+            common,
+            started,
+            batches: 0,
+            count: 0,
+            failed_count: 0,
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    fn same_scope(&self, common: &SegmentEventCommonExplorerFields) -> bool {
+        self.common.session_id == common.session_id
+            && self.common.dcl_eth_address == common.dcl_eth_address
+            && self.common.dcl_is_guest == common.dcl_is_guest
+            && self.common.realm == common.realm
+            && self.common.realm_name == common.realm_name
+            && self.common.is_local_scene == common.is_local_scene
+    }
+
+    fn into_event(self, slot: usize) -> QueuedEvent {
+        QueuedEvent {
+            event: SegmentEvent::PointerRequests {
+                avatar_attachment: slot >= 2,
+                success: slot % 2 == 1,
+                batch_count: self.batches,
+                count: self.count,
+                failed_count: self.failed_count,
+                duration_ms: u64::try_from(self.elapsed.as_millis() / u128::from(self.batches))
+                    .unwrap_or(u64::MAX),
+            },
+            queued_at: self.started,
+            message_id: Uuid::new_v4().to_string(),
+            common: self.common,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct SegmentMetricsEvents {
     events: VecDeque<QueuedEvent>,
+    // One slot per pointer request kind and outcome. They cannot displace ordinary events.
+    pointer_requests: [Option<PointerSummary>; POINTER_SLOTS],
+    pointer_collection_enabled: bool,
+    last_pointer_send: Option<DateTime<Utc>>,
     overflow_logged: bool,
     /// System scenes watching the engine's events as they are queued
     /// (`SystemApi::GetAnalyticsEventStream`).
@@ -132,36 +205,53 @@ pub struct SegmentMetricsEvents {
 /// Events held while consent is pending or until the next hand-over to the Segment queue; past
 /// this the oldest go.
 const MAX_QUEUED_EVENTS: usize = 2000;
+const POINTER_SLOTS: usize = 4;
+const POINTER_INTERVAL: chrono::Duration = chrono::Duration::seconds(30);
 /// The warehouse reads two days back: an event held longer (the consent never given, a page
 /// that never reached the engine, a queue that could not send) would land where no model looks.
 pub(crate) const MAX_EVENT_AGE: chrono::Duration = chrono::Duration::hours(36);
 
-/// `prod` or `dev`, on every event: prod only against Decentraland's production site, unless the
-/// build was made with `BEVY_ANALYTICS_DEV=1` (CI does for a desktop build of a ref other than main
-/// or a tag). Natively the site is the resolved base domain (`--base-domain`, `decentraland.org` by
-/// default) in a release build, so a debug run and a build pointed at the zone staging domain are
-/// dev. The web engine is always a release build and one npm version serves every site, so there
-/// the page's host decides.
-pub fn environment() -> &'static str {
-    #[cfg(not(target_arch = "wasm32"))]
-    let production = !cfg!(debug_assertions) && is_production_site(common::base_domain::get());
-    #[cfg(target_arch = "wasm32")]
-    let production = page_host().is_some_and(|host| is_production_site(&host));
-    resolved_environment(DEV_BUILD, production)
+struct AnalyticsLaunch {
+    environment: &'static str,
+    dcl_dev_deployment: bool,
 }
 
-fn resolved_environment(dev_build: Option<&str>, production: bool) -> &'static str {
-    if production && dev_build != Some("1") {
-        "prod"
-    } else {
-        "dev"
+fn analytics_launch(boot_local: bool) -> AnalyticsLaunch {
+    let dev_build = DEV_BUILD;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let release_domain = (!cfg!(debug_assertions)).then(common::base_domain::get);
+        resolved_launch(release_domain, false, dev_build, boot_local)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let host = page_host();
+        resolved_launch(host.as_deref(), true, dev_build, boot_local)
     }
 }
 
-/// Only `decentraland.org` itself: its subdomains (the CDN, which serves every published version
-/// and PR preview, among them) are not where players play.
-fn is_production_site(host: &str) -> bool {
-    host == "decentraland.org"
+/// Classifies the analytics environment and whether the launch is eligible for the dcl.dev label.
+/// The exact production host is `decentraland.org`. Subdomains, including the CDN and PR previews,
+/// use `dev`. Native release builds use the resolved `--base-domain`, which defaults to
+/// `decentraland.org`. Native debug builds use `dev`. The web engine uses the page's host
+/// because one release serves every site. `BEVY_ANALYTICS_DEV=1` forces `dev`. Desktop CI sets it
+/// for builds of refs other than main and tags. An event from a standard launch on the exact
+/// `dcl.dev` host remains `dev` and is eligible for the label on web if the boot was non-local.
+fn resolved_launch(
+    host: Option<&str>,
+    hosted_web: bool,
+    dev_build: Option<&str>,
+    boot_local: bool,
+) -> AnalyticsLaunch {
+    let (environment, dcl_dev_deployment) = match (dev_build == Some("1"), host) {
+        (false, Some("decentraland.org")) => ("prod", false),
+        (false, Some("dcl.dev")) if hosted_web && !boot_local => ("dev", true),
+        _ => ("dev", false),
+    };
+    AnalyticsLaunch {
+        environment,
+        dcl_dev_deployment,
+    }
 }
 
 /// The host of the page running the engine, from the engine worker's own location.
@@ -198,7 +288,64 @@ pub(crate) const SEGMENT_BATCH_URL: &str = "https://api.e.decentraland.org/v1/ba
 
 impl SegmentMetricsEvents {
     pub fn add_event(&mut self, event: SegmentEvent, common: &SegmentEventCommonExplorerFields) {
+        if let SegmentEvent::Runtime(event) = &event {
+            if self.collect_pointer_request(event, common, Utc::now()) {
+                return;
+            }
+        }
         self.add_event_with_id(event, common, Uuid::new_v4().to_string());
+    }
+
+    pub(crate) fn update_pointer_scope(
+        &mut self,
+        common: Option<&SegmentEventCommonExplorerFields>,
+    ) {
+        self.pointer_collection_enabled = common.is_some();
+        for pending in &mut self.pointer_requests {
+            if pending
+                .as_ref()
+                .is_some_and(|summary| !common.is_some_and(|common| summary.same_scope(common)))
+            {
+                *pending = None;
+            }
+        }
+    }
+
+    fn collect_pointer_request(
+        &mut self,
+        event: &RuntimeAnalytics,
+        common: &SegmentEventCommonExplorerFields,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let (kind, count, failed_count, elapsed, success) = match *event {
+            RuntimeAnalytics::SceneEntitiesRetrieved {
+                count,
+                failed_count,
+                elapsed,
+                success,
+            } => (0, count, failed_count, elapsed, success),
+            RuntimeAnalytics::AvatarAttachmentRetrieved {
+                count,
+                failed_count,
+                elapsed,
+                success,
+            } => (2, count, failed_count, elapsed, success),
+            _ => return false,
+        };
+        if self.pointer_collection_enabled {
+            let slot = &mut self.pointer_requests[kind + usize::from(success)];
+            if slot.as_ref().is_some_and(|summary| {
+                now - summary.started > MAX_EVENT_AGE || !summary.same_scope(common)
+            }) {
+                *slot = None;
+            }
+            let summary = slot.get_or_insert_with(|| PointerSummary::new(common, now));
+            summary.batches = summary.batches.saturating_add(1);
+            summary.count = summary.count.saturating_add(count);
+            summary.failed_count = summary.failed_count.saturating_add(failed_count);
+            summary.elapsed = summary.elapsed.saturating_add(elapsed);
+        }
+        true
     }
 
     /// Queue an event under the messageId its sender minted: the page's own events keep theirs
@@ -216,17 +363,7 @@ impl SegmentMetricsEvents {
                 self.overflow_logged = true;
             }
         }
-        if !self.listeners.is_empty() {
-            if let Some((event, properties)) = event.name_and_properties() {
-                self.listeners.retain(|l| !l.is_closed());
-                for listener in &self.listeners {
-                    let _ = listener.send(AnalyticsEvent {
-                        event: event.clone(),
-                        properties: properties.clone(),
-                    });
-                }
-            }
-        }
+        self.notify_listeners(&event);
         self.events.push_back(QueuedEvent {
             event,
             queued_at: Utc::now(),
@@ -239,9 +376,50 @@ impl SegmentMetricsEvents {
         self.listeners.push(listener);
     }
 
-    /// The held events as Segment batches, oldest first, each serialized with the fields it was
-    /// queued with and the write key in the body. One older than the warehouse reads, or one
-    /// Segment would refuse (not serializable, over its size limit), is dropped.
+    fn notify_listeners(&mut self, event: &SegmentEvent) {
+        if self.listeners.is_empty() {
+            return;
+        }
+        if let Some((event, properties)) = event.name_and_properties() {
+            self.listeners.retain(|l| !l.is_closed());
+            for listener in &self.listeners {
+                let _ = listener.send(AnalyticsEvent {
+                    event: event.clone(),
+                    properties: properties.clone(),
+                });
+            }
+        }
+    }
+
+    /// The pointer summaries to send, at most once every [`POINTER_INTERVAL`]; one started
+    /// before the warehouse horizon is dropped. Listeners see each as it leaves.
+    fn take_pointer_summaries(&mut self, now: DateTime<Utc>) -> Vec<QueuedEvent> {
+        if self
+            .last_pointer_send
+            .is_some_and(|last| now - last < POINTER_INTERVAL)
+        {
+            return Vec::new();
+        }
+        let summaries: Vec<QueuedEvent> = std::mem::take(&mut self.pointer_requests)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, summary)| summary.map(|summary| (slot, summary)))
+            .filter(|(_, summary)| now - summary.started <= MAX_EVENT_AGE)
+            .map(|(slot, summary)| summary.into_event(slot))
+            .collect();
+        if !summaries.is_empty() {
+            self.last_pointer_send = Some(now);
+        }
+        for summary in &summaries {
+            self.notify_listeners(&summary.event);
+        }
+        summaries
+    }
+
+    /// The held events as Segment batches, oldest first and then the pointer summaries (at most
+    /// once every [`POINTER_INTERVAL`]), each serialized with the fields it was queued with and the
+    /// write key in the body. One older than the warehouse reads, or one Segment would refuse (not
+    /// serializable, over its size limit), is dropped.
     pub(crate) fn take_batches(
         &mut self,
         user_id: &str,
@@ -250,7 +428,9 @@ impl SegmentMetricsEvents {
     ) -> Vec<segment::Message> {
         let mut batches = Vec::new();
         let mut batcher = segment::Batcher::new(None);
-        for queued in self.events.drain(..) {
+        let mut held: Vec<QueuedEvent> = self.events.drain(..).collect();
+        held.extend(self.take_pointer_summaries(now));
+        for queued in held {
             if now - queued.happened_at() > MAX_EVENT_AGE {
                 continue;
             }
@@ -337,12 +517,19 @@ impl SegmentConfig {
         campaign_anon_user_id: Option<String>,
         boot_local: bool,
     ) -> Self {
-        let mut common =
-            SegmentEventCommonExplorerFields::new(session_id, version, campaign_anon_user_id);
+        let launch = analytics_launch(boot_local);
+        let mut common = SegmentEventCommonExplorerFields::new(
+            session_id,
+            version,
+            campaign_anon_user_id,
+            launch.environment,
+        );
         common.is_local_scene = boot_local;
+        common.dcl_dev_deployment = launch.dcl_dev_deployment;
         Self {
             user_id,
             common,
+            first_avatar_report: 0,
             write_key: write_key().into(),
             boot_local,
         }
@@ -360,11 +547,36 @@ impl SegmentConfig {
         &self.write_key
     }
 
-    pub fn update_realm(&mut self, realm: String) {
+    pub fn update_realm(&mut self, realm: String, name: Option<String>) {
         self.common.realm = realm;
+        self.common.realm_name = name.map(|mut name| {
+            if let Some((end, _)) = name.char_indices().nth(100) {
+                name.truncate(end);
+            }
+            name
+        });
     }
 
-    pub fn update_identity(&mut self, dcl_eth_address: String, dcl_is_guest: bool) {
+    fn update_avatar_scope(
+        &mut self,
+        address: &str,
+        guest: bool,
+        reports: &Events<AvatarLoadReport>,
+    ) {
+        if !self.common.dcl_eth_address.eq_ignore_ascii_case(address)
+            || self.common.dcl_is_guest != guest
+        {
+            self.first_avatar_report = reports.oldest_event_count() + reports.len();
+        }
+    }
+
+    pub fn update_identity(
+        &mut self,
+        dcl_eth_address: String,
+        dcl_is_guest: bool,
+        reports: &Events<AvatarLoadReport>,
+    ) {
+        self.update_avatar_scope(&dcl_eth_address, dcl_is_guest, reports);
         self.common.dcl_eth_address = dcl_eth_address;
         self.common.dcl_is_guest = dcl_is_guest;
     }
@@ -387,7 +599,8 @@ impl SegmentConfig {
     }
 
     /// Signed out: what comes next is nobody's, as before the sign-in.
-    pub fn reset_identity(&mut self) {
+    pub fn reset_identity(&mut self, reports: &Events<AvatarLoadReport>) {
+        self.update_avatar_scope(UNAUTHENTICATED, false, reports);
         self.common.reset_identity();
     }
 
@@ -524,10 +737,10 @@ pub(crate) mod tests {
     }
 
     fn common() -> SegmentEventCommonExplorerFields {
-        SegmentEventCommonExplorerFields::new("s".into(), "1.0".into(), None)
+        SegmentEventCommonExplorerFields::new("s".into(), "1.0".into(), None, "dev")
     }
 
-    fn batch_items(
+    pub(crate) fn batch_items(
         metrics: &mut SegmentMetricsEvents,
         now: DateTime<Utc>,
     ) -> Vec<serde_json::Value> {
@@ -577,14 +790,77 @@ pub(crate) mod tests {
         assert!(metrics.take_batches("user", "key", Utc::now()).is_empty());
     }
 
+    #[test]
+    fn dcl_dev_does_not_label_local_events_flushed_after_leaving_the_scene() {
+        let mut common = common();
+        common.environment = "dev".into();
+        common.dcl_dev_deployment = true;
+        common.is_local_scene = true;
+        let mut metrics = SegmentMetricsEvents::default();
+        first_move(&mut metrics, &common);
+        common.is_local_scene = false;
+        first_move(&mut metrics, &common);
+
+        let batch = batch_items(&mut metrics, Utc::now());
+        assert_eq!(batch[0]["properties"]["is_local_scene"], true);
+        assert!(batch[0]["properties"].get("deployment").is_none());
+        assert_eq!(batch[1]["properties"]["deployment"], "dcl_dev");
+    }
+
+    #[test]
+    fn update_events_use_the_local_realm_resolved_in_the_previous_frame() {
+        let mut app = App::new();
+        let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
+        config.common.environment = "dev".into();
+        config.common.dcl_dev_deployment = true;
+        app.insert_resource(config)
+            .init_resource::<AppConfig>()
+            .init_resource::<Time>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<bevy_console::ConsoleConfiguration>()
+            .add_event::<bevy_console::ConsoleCommandEntered>()
+            .add_event::<bevy_console::PrintConsoleLine>()
+            .add_event::<SystemApi>()
+            .add_plugins(SegmentMetricPlugin)
+            .add_systems(
+                PostUpdate,
+                |mut realm: ResMut<CurrentRealm>, mut resolved: Local<bool>| {
+                    if !*resolved {
+                        realm.about_url = "http://127.0.0.1:8000/about".into();
+                        *resolved = true;
+                    }
+                },
+            )
+            .add_systems(
+                Update,
+                (|mut metrics: ResMut<SegmentMetricsEvents>, config: Res<SegmentConfig>| {
+                    first_move(&mut metrics, config.common());
+                })
+                // Force the stale order if the local-scene reader moves back to Update.
+                .before(mark_local_scene),
+            );
+
+        app.update();
+        app.update();
+        let batch = batch_items(
+            &mut app.world_mut().resource_mut::<SegmentMetricsEvents>(),
+            Utc::now(),
+        );
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["properties"]["deployment"], "dcl_dev");
+        assert_eq!(batch[1]["properties"]["is_local_scene"], true);
+        assert!(batch[1]["properties"].get("deployment").is_none());
+    }
+
     // After a sign-out the events are nobody's again, as before the sign-in.
     #[test]
     fn the_signed_out_wallet_is_not_on_later_events() {
         let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
         let mut metrics = SegmentMetricsEvents::default();
-        config.update_identity("0xabc".into(), false);
+        config.update_identity("0xabc".into(), false, &Default::default());
         first_move(&mut metrics, config.common());
-        config.reset_identity();
+        config.reset_identity(&Default::default());
         first_move(&mut metrics, config.common());
 
         let batch = batch_items(&mut metrics, Utc::now());
@@ -607,7 +883,7 @@ pub(crate) mod tests {
         let mut wallet = wallet::Wallet::default();
         wallet.finalize(address, ephemeral, delegates, guest_account);
         let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
-        config.update_identity(format!("{address:#x}"), guest_account);
+        config.update_identity(format!("{address:#x}"), guest_account, &Default::default());
         (wallet, config)
     }
 
@@ -632,13 +908,17 @@ pub(crate) mod tests {
         assert!(config.client_event_common(&wallet).is_none());
 
         let (wallet, mut config) = signed_in(Utc::now().timestamp_millis(), false);
-        config.reset_identity();
+        config.reset_identity(&Default::default());
         assert!(config.client_event_common(&wallet).is_none());
 
         let mut guest = wallet::Wallet::default();
         assert!(config.client_event_common(&guest).is_none());
         guest.finalize_as_guest();
-        config.update_identity(format!("{:#x}", guest.address().unwrap()), true);
+        config.update_identity(
+            format!("{:#x}", guest.address().unwrap()),
+            true,
+            &Default::default(),
+        );
         assert!(config.client_event_common(&guest).is_none());
     }
 
@@ -656,7 +936,7 @@ pub(crate) mod tests {
                 None,
                 true,
             ))
-            .add_systems(Update, mark_local_scene);
+            .add_systems(PreUpdate, mark_local_scene);
         let local = |app: &App| {
             app.world()
                 .resource::<SegmentConfig>()
@@ -688,23 +968,55 @@ pub(crate) mod tests {
     // an unset CI variable leaves a release build prod.
     #[test]
     fn a_dev_build_is_dev_everywhere() {
-        assert_eq!(resolved_environment(Some("1"), true), "dev");
-        assert_eq!(resolved_environment(Some(""), true), "prod");
-        assert_eq!(resolved_environment(Some("0"), true), "prod");
-        assert_eq!(resolved_environment(None, true), "prod");
-        assert_eq!(resolved_environment(None, false), "dev");
+        for hosted_web in [true, false] {
+            let launch = resolved_launch(Some("decentraland.org"), hosted_web, Some("1"), false);
+            assert_eq!(launch.environment, "dev");
+            assert!(!launch.dcl_dev_deployment);
+
+            for dev_build in [None, Some(""), Some("0")] {
+                let launch =
+                    resolved_launch(Some("decentraland.org"), hosted_web, dev_build, false);
+                assert_eq!(launch.environment, "prod");
+                assert!(!launch.dcl_dev_deployment);
+            }
+        }
     }
 
-    // Only Decentraland's production site is prod: the page's host on the web, the resolved base
-    // domain natively.
     #[test]
-    fn only_the_production_site_is_prod() {
-        assert!(is_production_site("decentraland.org"));
-        assert!(!is_production_site("play.decentraland.org"));
-        assert!(!is_production_site("play.decentraland.zone"));
-        assert!(!is_production_site("localhost"));
-        assert!(!is_production_site("decentraland.org.example.com"));
-        assert!(!is_production_site("cdn.decentraland.org"));
+    fn dcl_dev_launch_requires_the_exact_host_and_a_regular_web_launch() {
+        for (hosted_web, dev_build, boot_local, eligible) in [
+            (true, None, false, true),
+            (true, Some("0"), false, true),
+            (true, Some(""), false, true),
+            (true, Some("1"), false, false),
+            (true, None, true, false),
+            (false, None, false, false),
+        ] {
+            let launch = resolved_launch(Some("dcl.dev"), hosted_web, dev_build, boot_local);
+            assert_eq!(launch.environment, "dev");
+            assert_eq!(launch.dcl_dev_deployment, eligible);
+        }
+    }
+
+    #[test]
+    fn other_hosts_are_unlabelled_dev_launches() {
+        for host in [
+            None,
+            Some("localhost"),
+            Some("127.0.0.1"),
+            Some("play.decentraland.org"),
+            Some("play.decentraland.zone"),
+            Some("decentraland.org.example.com"),
+            Some("preview.dcl.dev"),
+            Some("dcl.dev.example.org"),
+            Some("abgen-cdn.decentraland.org"),
+        ] {
+            for hosted_web in [true, false] {
+                let launch = resolved_launch(host, hosted_web, None, false);
+                assert_eq!(launch.environment, "dev", "{host:?}");
+                assert!(!launch.dcl_dev_deployment, "{host:?}");
+            }
+        }
     }
 
     // Held past what the warehouse reads, an event is dropped rather than sent late: the engine's
@@ -810,5 +1122,166 @@ pub(crate) mod tests {
             MAX_QUEUED_EVENTS as f32
         );
         assert!(metrics.overflow_logged);
+    }
+
+    #[test]
+    fn a_raw_pointer_measurement_does_not_block_the_rest_of_a_batch() {
+        let common = common();
+        let mut metrics = SegmentMetricsEvents::default();
+        metrics.add_event_with_id(
+            SegmentEvent::Runtime(RuntimeAnalytics::SceneEntitiesRetrieved {
+                count: 3,
+                failed_count: 0,
+                elapsed: Duration::from_millis(12),
+                success: true,
+            }),
+            &common,
+            "raw-measurement".into(),
+        );
+        first_move(&mut metrics, &common);
+
+        let batch = batch_items(&mut metrics, Utc::now());
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0]["event"], "First Move In World");
+        assert!(metrics.events.is_empty());
+    }
+
+    #[test]
+    fn pointer_diagnostics_keep_counts_without_displacing_ordinary_events() {
+        let common = common();
+        let mut metrics = SegmentMetricsEvents::default();
+        metrics.update_pointer_scope(Some(&common));
+        first_move(&mut metrics, &common);
+        for sample in 0..MAX_QUEUED_EVENTS {
+            metrics.add_event(
+                SegmentEvent::Runtime(RuntimeAnalytics::AvatarAttachmentRetrieved {
+                    count: 4,
+                    failed_count: 1,
+                    elapsed: Duration::from_millis(if sample % 2 == 0 { 10 } else { 40 }),
+                    success: true,
+                }),
+                &common,
+            );
+        }
+        for success in [true, false] {
+            metrics.add_event(
+                SegmentEvent::Runtime(RuntimeAnalytics::SceneEntitiesRetrieved {
+                    count: 3,
+                    failed_count: 3,
+                    elapsed: Duration::from_millis(32),
+                    success,
+                }),
+                &common,
+            );
+        }
+        assert_eq!(metrics.events.len(), 1);
+        assert!(!metrics.overflow_logged);
+
+        let now = Utc::now();
+        let batch = batch_items(&mut metrics, now);
+        assert_eq!(batch.len(), 4);
+        assert_eq!(batch[0]["event"], "First Move In World");
+        let attachments = batch
+            .iter()
+            .find(|event| event["event"] == "avatar_attachment_retrieved")
+            .unwrap();
+        assert_eq!(attachments["properties"]["count"], MAX_QUEUED_EVENTS * 4);
+        assert_eq!(attachments["properties"]["failed_count"], MAX_QUEUED_EVENTS);
+        assert_eq!(attachments["properties"]["batch_count"], MAX_QUEUED_EVENTS);
+        assert_eq!(attachments["properties"]["duration"], 25);
+        assert_eq!(attachments["properties"]["success"], true);
+        let outcomes: Vec<_> = batch
+            .iter()
+            .filter(|event| event["event"] == "scene_entities_retrieved")
+            .map(|event| event["properties"]["success"].as_bool().unwrap())
+            .collect();
+        assert!(outcomes.contains(&true) && outcomes.contains(&false));
+
+        let attachment_failure = || {
+            SegmentEvent::Runtime(RuntimeAnalytics::AvatarAttachmentRetrieved {
+                count: 2,
+                failed_count: 2,
+                elapsed: Duration::from_millis(13),
+                success: false,
+            })
+        };
+        metrics.add_event(attachment_failure(), &common);
+        assert!(batch_items(&mut metrics, now + chrono::Duration::seconds(29)).is_empty());
+        let next = batch_items(&mut metrics, now + POINTER_INTERVAL);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0]["properties"]["batch_count"], 1);
+        assert_eq!(next[0]["properties"]["success"], false);
+
+        // A summary waiting for its interval does not hold up the next ordinary event.
+        metrics.add_event(attachment_failure(), &common);
+        first_move(&mut metrics, &common);
+        let next = batch_items(&mut metrics, now + POINTER_INTERVAL);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0]["event"], "First Move In World");
+    }
+
+    #[test]
+    fn pointer_diagnostics_use_one_consented_analytics_scope() {
+        let original = common();
+        let mut metrics = SegmentMetricsEvents::default();
+        let request = |count| {
+            SegmentEvent::Runtime(RuntimeAnalytics::SceneEntitiesRetrieved {
+                count,
+                failed_count: 0,
+                elapsed: Duration::from_millis(12),
+                success: true,
+            })
+        };
+        metrics.add_event(request(100), &original); // before consent
+        first_move(&mut metrics, &original);
+        metrics.update_pointer_scope(Some(&original));
+        metrics.add_event(request(200), &original);
+        metrics.update_pointer_scope(None); // revoked
+        metrics.add_event(request(300), &original);
+        metrics.update_pointer_scope(Some(&original));
+        metrics.add_event(request(400), &original);
+
+        let mut later = original.clone();
+        later.dcl_eth_address = "next-wallet".into();
+        metrics.update_pointer_scope(Some(&later));
+        metrics.add_event(request(500), &later);
+        later.realm = "next-realm".into();
+        metrics.update_pointer_scope(Some(&later));
+        metrics.add_event(request(600), &later);
+        later.session_id = "next-session".into();
+        later.position = "1,2".into();
+        metrics.update_pointer_scope(Some(&later));
+        metrics.add_event(request(7), &later);
+        later.position = "3,4".into();
+        metrics.update_pointer_scope(Some(&later));
+        metrics.add_event(request(8), &later);
+
+        let batch = batch_items(&mut metrics, Utc::now());
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["event"], "First Move In World");
+        assert_eq!(batch[1]["context"]["dcl_eth_address"], "next-wallet");
+        assert_eq!(batch[1]["context"]["realm"], "next-realm");
+        assert_eq!(batch[1]["context"]["session_id"], "next-session");
+        assert_eq!(batch[1]["properties"]["position"], "no-position");
+        assert_eq!(batch[1]["properties"]["batch_count"], 2);
+        assert_eq!(batch[1]["properties"]["count"], 15);
+    }
+
+    #[test]
+    fn realm_name_is_bounded_at_a_unicode_character_boundary() {
+        let mut config =
+            SegmentConfig::new("user".into(), "session".into(), "1.0".into(), None, false);
+        let realm = "https://worlds-content-server.example/world/sandbox.dcl.eth";
+        config.update_realm(realm.into(), Some("sandbox.dcl.eth".into()));
+        assert_eq!(
+            config.common().realm_name.as_deref(),
+            Some("sandbox.dcl.eth")
+        );
+        let prefix = "界".repeat(100);
+        config.update_realm(realm.into(), Some(format!("{prefix}suffix")));
+        assert_eq!(config.common().realm_name.as_deref(), Some(prefix.as_str()));
+        assert_eq!(config.common().realm, realm);
+        config.update_realm(realm.into(), None);
+        assert!(config.common().realm_name.is_none());
     }
 }

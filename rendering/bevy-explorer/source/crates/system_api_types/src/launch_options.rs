@@ -63,10 +63,22 @@ pub struct LaunchOptions {
     #[arg(long, value_name = "true|false", help_heading = SETTINGS)]
     pub log_fps: Option<bool>,
 
-    /// `;`-separated portable/startup scene sources; absent = `movecontroller.dcl.eth`
-    /// (DEFAULT_PORTABLES)
+    /// Compute task-pool threads (on web, the workers the page spawns for it); absent = from the
+    /// core count. The server a web page runs has no compute workers and ignores it
+    #[arg(long, value_name = "n", help_heading = SETTINGS)]
+    pub compute_threads: Option<usize>,
+
+    /// `;`-separated portable/startup scene sources; absent = the movement scene the host ships
+    /// (`bundledPortables`: the web pages and the desktop client), else `movecontroller.dcl.eth`
+    /// (DEFAULT_PORTABLES: the headless binaries, the npm engine, a build without the export)
     #[arg(long, value_name = "a;b", help_heading = SYSTEM_SCENES)]
     pub portables: Option<String>,
+
+    /// The movement scene the build ships, run when `portables` is absent. The web pages pass
+    /// it; the desktop client finds the export in `assets/movement-scene` itself, and this flag
+    /// replaces what it finds. The headless binaries look for none
+    #[arg(long, value_name = "a;b", help_heading = SYSTEM_SCENES)]
+    pub bundled_portables: Option<String>,
 
     /// Override the content server only (normally a function of the realm)
     #[arg(long, value_name = "url", help_heading = DEBUG)]
@@ -88,14 +100,38 @@ pub struct LaunchOptions {
 }
 
 impl LaunchOptions {
-    /// The startup portable sources: `portables`, else [`DEFAULT_PORTABLES`].
+    /// The startup portable sources: `portables`, else `bundled_portables`, else
+    /// [`DEFAULT_PORTABLES`].
     ///
     /// [`DEFAULT_PORTABLES`]: crate::web_params::DEFAULT_PORTABLES
     pub fn portable_sources(&self) -> impl Iterator<Item = &str> {
         self.portables
             .as_deref()
+            .or(self.bundled_portables.as_deref())
             .unwrap_or(crate::web_params::DEFAULT_PORTABLES)
             .split(';')
+    }
+
+    /// The `portables` a page url keeps for the running set: none when a reload would run that
+    /// set anyway, so the canonical url stays clean and a reload follows the host again.
+    pub fn url_portables(&self, running: Option<String>) -> Option<String> {
+        let reloaded = self
+            .bundled_portables
+            .as_deref()
+            .unwrap_or(crate::web_params::DEFAULT_PORTABLES);
+        running.filter(|p| p != reloaded)
+    }
+
+    /// The flag of a startup scene set this run was given, if any: a server runs no startup
+    /// scenes, so the headless `--server-mode` refuses a run that names one.
+    pub fn startup_scenes_flag(&self) -> Option<&'static str> {
+        if self.portables.is_some() {
+            Some("--portables")
+        } else if self.bundled_portables.is_some() {
+            Some("--bundled-portables")
+        } else {
+            None
+        }
     }
 }
 
@@ -112,11 +148,6 @@ pub struct ClientOptions {
     /// Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited
     #[arg(long, value_name = "bytes", help_heading = SETTINGS)]
     pub gpu_bytes_per_frame: Option<usize>,
-
-    /// Compute task-pool threads (on web, the workers the page spawns for it); absent = from the
-    /// core count
-    #[arg(long, value_name = "n", help_heading = SETTINGS)]
-    pub compute_threads: Option<usize>,
 
     /// Base url of the imposter store; absent = the default store. The realm-keyed path under
     /// it is the same as the default store's
@@ -167,6 +198,15 @@ pub struct ClientOptions {
     #[arg(long, help_heading = HOST)]
     pub hold_world: bool,
 
+    /// Keep the player on these parcels (a LAND or an estate): invisible walls stand just outside
+    /// the edges of the set, a landing anywhere else moves to its first parcel, any realm change is
+    /// refused, and so are a teleport and a scene's move or walk off the set. Entries separated by
+    /// `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For
+    /// a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it
+    /// only holds the player back. Absent = no walls
+    #[arg(long, value_name = "x,y;x1,y1,x2,y2;…", allow_hyphen_values = true, help_heading = HOST)]
+    pub bounds: Option<String>,
+
     /// The host page's analytics session id (one per page load), so engine and page events
     /// share a session; absent = the engine mints one
     #[arg(long, value_name = "uuid", help_heading = HOST)]
@@ -176,6 +216,10 @@ pub struct ClientOptions {
     /// warehouse joins this session to the web visit it came from
     #[arg(long, value_name = "uuid", help_heading = HOST)]
     pub campaign_anon_user_id: Option<String>,
+
+    /// Inviter wallet (`0x` + 40 hex digits; anything else is ignored) from the launcher or web URL
+    #[arg(long, value_name = "0x…", help_heading = HOST)]
+    pub referrer: Option<String>,
 
     /// Override the remote feature flags, a comma list: `name` forces a flag on, `name:variant`
     /// on with that variant, `-name` off; `-*` ignores the service entirely (nothing is fetched
@@ -213,6 +257,89 @@ fn parse_crowd(value: &str) -> Result<usize, String> {
         .parse::<usize>()
         .map_err(|_| format!("expected a number of avatars, got '{value}'"))
         .and_then(crowd)
+}
+
+/// The most parcels `--bounds` takes: the largest estates are a few hundred.
+const BOUNDS_MAX_PARCELS: usize = 4096;
+/// The most parcels `--bounds`' entries may cover together, overlaps counted again: a value that
+/// repeats a large rectangle is refused before it is walked many times over.
+const BOUNDS_MAX_COVERED: u64 = 4 * BOUNDS_MAX_PARCELS as u64;
+/// The furthest parcel coordinate `--bounds` takes, either way: a wall's edge (`x + 1`,
+/// `-(y + 1)`) then stays in the 16-bit range the engine's scene regions use.
+const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
+
+impl ClientOptions {
+    /// Whether `bounds` holds the player to parcels (a value that is not a parcel list holds
+    /// nothing). No realm change goes through then, so nothing may hold the world waiting for one.
+    fn bounded(&self) -> bool {
+        self.bounds
+            .as_deref()
+            .is_some_and(|value| parse_bounds(value).is_ok())
+    }
+
+    /// Whether to hold the world until its first realm change, for a run that `wants` it (no
+    /// destination yet, terms to accept, a realm awaiting consent): never in preview mode or a run
+    /// held to its parcels, which refuse every realm change, so nothing could ever release it.
+    pub fn holds_world(&self, wants: bool, preview: bool) -> bool {
+        wants && !preview && !self.bounded()
+    }
+}
+
+/// `--bounds`'s parcels, each once, in the order given (a rectangle's row by row, from its
+/// lowest corner): entries separated by `;`, each `x,y` or `x1,y1,x2,y2`, with no empty entries,
+/// every coordinate within [`BOUNDS_MAX_COORD`], at most [`BOUNDS_MAX_PARCELS`] parcels, and
+/// entries covering at most [`BOUNDS_MAX_COVERED`] together.
+pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
+    let mut parcels: Vec<[i32; 2]> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut covered: u64 = 0;
+    for entry in value.split(';') {
+        let numbers = entry
+            .split(',')
+            .map(|n| n.trim().parse::<i32>().ok())
+            .collect::<Option<Vec<_>>>()
+            .filter(|numbers| numbers.len() == 2 || numbers.len() == 4)
+            .ok_or_else(|| {
+                format!("expected parcels as x,y or rectangles as x1,y1,x2,y2, got '{entry}'")
+            })?;
+        if let Some(far) = numbers
+            .iter()
+            .find(|n| n.unsigned_abs() > BOUNDS_MAX_COORD as u32)
+        {
+            return Err(format!(
+                "expected coordinates within ±{BOUNDS_MAX_COORD}, got {far}"
+            ));
+        }
+        let (x1, y1) = (numbers[0], numbers[1]);
+        let (x2, y2) = if numbers.len() == 4 {
+            (numbers[2], numbers[3])
+        } else {
+            (x1, y1)
+        };
+        let (xs, ys) = (x1.min(x2)..=x1.max(x2), y1.min(y2)..=y1.max(y2));
+        // counted before it is walked, so a huge rectangle costs nothing
+        let area = (xs.end() - xs.start() + 1) as u64 * (ys.end() - ys.start() + 1) as u64;
+        if area > BOUNDS_MAX_PARCELS as u64 {
+            return Err(format!("expected at most {BOUNDS_MAX_PARCELS} parcels"));
+        }
+        covered += area;
+        if covered > BOUNDS_MAX_COVERED {
+            return Err(format!(
+                "expected entries covering at most {BOUNDS_MAX_COVERED} parcels together"
+            ));
+        }
+        for y in ys {
+            for x in xs.clone() {
+                if seen.insert([x, y]) {
+                    parcels.push([x, y]);
+                }
+            }
+        }
+        if parcels.len() > BOUNDS_MAX_PARCELS {
+            return Err(format!("expected at most {BOUNDS_MAX_PARCELS} parcels"));
+        }
+    }
+    Ok(parcels)
 }
 
 /// The web page's `engine_run` options: both structs as ONE flat object, which is also what the
@@ -258,12 +385,14 @@ impl EngineRunOptions {
             &mut self.launch.base_domain,
             &mut self.launch.gateway,
             &mut self.launch.portables,
+            &mut self.launch.bundled_portables,
             &mut self.client.system_scene,
             &mut self.client.autopilot_walk_to,
             &mut self.client.imposter_source,
             &mut self.client.bevy_variants,
             &mut self.client.session_id,
             &mut self.client.campaign_anon_user_id,
+            &mut self.client.referrer,
             &mut self.client.ff,
         ] {
             if value.as_deref() == Some("") {
@@ -277,6 +406,23 @@ impl EngineRunOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_held_to_its_parcels_never_holds_the_world() {
+        let client = |bounds: Option<&str>| ClientOptions {
+            bounds: bounds.map(str::to_owned),
+            ..Default::default()
+        };
+        // no destination or terms to accept: held, unless in preview or bounded
+        assert!(client(None).holds_world(true, false));
+        assert!(!client(None).holds_world(true, true));
+        assert!(!client(Some("0,0;1,0")).holds_world(true, false));
+        assert!(!client(None).holds_world(false, false));
+        // a value that is not a parcel list bounds nothing, so the hold stays
+        assert!(!client(Some("nope")).bounded());
+        assert!(client(Some("nope")).holds_world(true, false));
+    }
+
     use clap::Parser;
 
     #[derive(Parser)]
@@ -316,6 +462,78 @@ mod tests {
         // the pre-table spellings are gone, not aliased
         assert!(Cli::try_parse_from(["x", "--server", "r"]).is_err());
         assert!(Cli::try_parse_from(["x", "--ui", "none"]).is_err());
+    }
+
+    /// The set the host ships runs unless the link names its own; with neither, the default set.
+    #[test]
+    fn the_shipped_portables_run_unless_the_link_names_its_own() {
+        let sources = |json: &str| {
+            EngineRunOptions::from_json(json)
+                .unwrap()
+                .without_empty_strings()
+                .launch
+                .portable_sources()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let shipped =
+            r#""bundledPortables":"https://cdn.example/movement-scene/static/MovementScene""#;
+        assert_eq!(
+            sources(&format!("{{{shipped}}}")),
+            ["https://cdn.example/movement-scene/static/MovementScene"]
+        );
+        assert_eq!(
+            sources(&format!(
+                r#"{{{shipped},"portables":"a.dcl.eth;b.dcl.eth"}}"#
+            )),
+            ["a.dcl.eth", "b.dcl.eth"]
+        );
+        assert_eq!(
+            sources(r#"{"bundledPortables":""}"#),
+            [crate::web_params::DEFAULT_PORTABLES]
+        );
+    }
+
+    #[test]
+    fn the_url_drops_only_the_portables_a_reload_would_run() {
+        let shipped = "https://cdn.example/movement-scene/static/MovementScene";
+        let host = LaunchOptions {
+            bundled_portables: Some(shipped.to_owned()),
+            ..Default::default()
+        };
+        let world = crate::web_params::DEFAULT_PORTABLES.to_owned();
+        // the host ships its scene: a link that asked for the world keeps it across a reload
+        assert_eq!(host.url_portables(Some(world.clone())), Some(world.clone()));
+        assert_eq!(host.url_portables(Some(shipped.to_owned())), None);
+        assert_eq!(host.url_portables(None), None);
+        // no shipped scene: the world is what a reload runs
+        let bare = LaunchOptions::default();
+        assert_eq!(bare.url_portables(Some(world)), None);
+        assert_eq!(
+            bare.url_portables(Some("a.dcl.eth".to_owned())),
+            Some("a.dcl.eth".to_owned())
+        );
+    }
+
+    /// Headless flattens these options, so a server is handed both startup scene flags; each
+    /// one names itself for the refusal.
+    #[test]
+    fn both_startup_scene_flags_name_themselves() {
+        let flag = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .unwrap()
+                .launch
+                .startup_scenes_flag()
+        };
+        assert_eq!(flag(&["x"]), None);
+        assert_eq!(
+            flag(&["x", "--portables", "a.dcl.eth"]),
+            Some("--portables")
+        );
+        assert_eq!(
+            flag(&["x", "--bundled-portables", "a.dcl.eth"]),
+            Some("--bundled-portables")
+        );
     }
 
     #[test]
@@ -402,5 +620,63 @@ mod tests {
             json.get("places").is_some(),
             "every service key is echoed (as null when unset)"
         );
+    }
+
+    #[test]
+    fn bounds_are_parcel_pairs_each_taken_once() {
+        assert_eq!(
+            parse_bounds("-37,-108; -36,-108;-37,-108").unwrap(),
+            vec![[-37, -108], [-36, -108]]
+        );
+        assert_eq!(parse_bounds("0,0").unwrap(), vec![[0, 0]]);
+        for bad in ["", "1", "1,", "1,2;", "a,b", "1,2,3", "1;2", "1,2,3,4,5"] {
+            assert!(parse_bounds(bad).is_err(), "{bad}");
+        }
+        let many = (0..=BOUNDS_MAX_PARCELS as i32)
+            .map(|x| format!("{x},0"))
+            .collect::<Vec<_>>()
+            .join(";");
+        assert!(parse_bounds(&many).is_err());
+    }
+
+    #[test]
+    fn bounds_take_rectangles_between_two_corners() {
+        // row by row from the lowest corner, whichever corner comes first
+        let square = vec![[1, 2], [2, 2], [1, 3], [2, 3]];
+        assert_eq!(parse_bounds("1,2,2,3").unwrap(), square);
+        assert_eq!(parse_bounds("2,3,1,2").unwrap(), square);
+        // with single parcels, each parcel once
+        assert_eq!(
+            parse_bounds("1,2,2,2;2,2;0,0").unwrap(),
+            vec![[1, 2], [2, 2], [0, 0]]
+        );
+        // an estate of 64 × 64 is one entry, and a parcel more is too many
+        assert_eq!(parse_bounds("0,0,63,63").unwrap().len(), BOUNDS_MAX_PARCELS);
+        assert!(parse_bounds("0,0,63,63;64,0").is_err());
+        assert!(parse_bounds("0,0,64,63").is_err());
+        // a rectangle as large as the coordinates allow is refused before it is walked
+        let max = BOUNDS_MAX_COORD;
+        assert!(parse_bounds(&format!("{},{},{max},{max}", -max, -max)).is_err());
+        // and so is the largest one repeated past what the entries may cover together
+        let repeated = |times| vec!["0,0,63,63"; times].join(";");
+        assert_eq!(
+            parse_bounds(&repeated(4)).unwrap().len(),
+            BOUNDS_MAX_PARCELS
+        );
+        assert!(parse_bounds(&repeated(5)).is_err());
+    }
+
+    #[test]
+    fn bounds_coordinates_stay_within_the_engines_range() {
+        let max = BOUNDS_MAX_COORD;
+        assert_eq!(
+            parse_bounds(&format!("{max},{max};{},{}", -max, -max)).unwrap(),
+            vec![[max, max], [-max, -max]]
+        );
+        for far in [max + 1, -(max + 1), i32::MAX, i32::MIN] {
+            assert!(parse_bounds(&format!("{far},0")).is_err(), "{far}");
+            assert!(parse_bounds(&format!("0,{far}")).is_err(), "{far}");
+            assert!(parse_bounds(&format!("0,0,{far},0")).is_err(), "{far}");
+        }
     }
 }

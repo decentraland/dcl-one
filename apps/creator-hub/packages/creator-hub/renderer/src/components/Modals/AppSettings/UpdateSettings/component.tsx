@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import Text from '@ui/atoms/Text';
-import { InfoOutlinedIcon as InfoOutlined } from '@ui/atoms/icons-material';
+import Button from '/@/atoms/Button';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
+import { InfoOutlinedIcon as InfoOutlined } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';
 import { useDispatch, useSelector } from '#store';
 import { checkForUpdates, downloadUpdate, installUpdate } from '/@/modules/store/settings/slice';
@@ -15,6 +16,7 @@ interface UpdateButtonProps {
   action: () => void;
   text: string;
   disabled?: boolean;
+  busy?: boolean;
   /** `progress` is the disabled button that shows the download. */
   look: 'primary' | 'neutral' | 'progress';
 }
@@ -28,6 +30,7 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     downloadingUpdate: { progress, finished, isDownloading },
     updateInfo,
     releaseNotes,
+    installingUpdate,
   } = useSelector(state => state.settings);
 
   const checkForUpdatesStatus = useSelector(state => state.settings.checkForUpdates.status);
@@ -70,6 +73,26 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
   }, []);
 
   const getButtonProps = useCallback((): UpdateButtonProps => {
+    if (installingUpdate) {
+      return {
+        action: () => {},
+        text: t('modal.app_settings.update.installing'),
+        disabled: true,
+        busy: true,
+        look: 'primary',
+      };
+    }
+
+    if (isDownloading && !(progress > 0)) {
+      return {
+        action: () => {},
+        text: t('modal.app_settings.update.downloading', { progress: 0 }),
+        disabled: true,
+        busy: true,
+        look: 'progress',
+      };
+    }
+
     if (checkForUpdatesStatus === 'loading') {
       return {
         action: () => {},
@@ -114,6 +137,7 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
       look: 'neutral',
     };
   }, [
+    installingUpdate,
     checkForUpdatesStatus,
     updateInfo,
     progress,
@@ -202,6 +226,15 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
           className={buttonProps.look === 'progress' ? 'update-settings__progress' : undefined}
           onClick={buttonProps.action}
           disabled={buttonProps.disabled}
+          aria-busy={buttonProps.busy}
+          startIcon={
+            buttonProps.busy ? (
+              <Spinner
+                size={16}
+                color="inherit"
+              />
+            ) : undefined
+          }
           fullWidth
         >
           {buttonProps.text}

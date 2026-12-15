@@ -47,12 +47,13 @@ export const SHOWCASE_INDEX = [
   { name: 'Pager', title: 'Pager', components: ['Pager'] },
   { name: 'BrowsePage', title: 'Browse page (BrowseToolbar · BrowseControl · BrowsePanel · BrowseLoading)', components: ['Tabs', 'SearchField', 'Dropdown'] },
   { name: 'ColorPicker', title: 'ColorPicker (avatar colors)', components: ['ColorPicker'] },
-  { name: 'NameColorPicker', title: 'ColorPicker (swatch, hue only: name colour)', components: ['ColorPicker'] },
+  { name: 'NameColorPicker', title: 'ColorPicker (own button, hue only: name colour)', components: ['ColorPicker'] },
   { name: 'Brand', title: 'Brand', components: [] },
   { name: 'Avatar', title: 'Avatar', components: ['Avatar'] },
   { name: 'WearableCard', title: 'WearableCard (backpack)', components: ['WearableCard'] },
   { name: 'WearableCardPick', title: 'WearableCard pick (gift picker)', components: ['WearableCard'] },
-  { name: 'EquippedItemCard', title: 'EquippedItemCard (passport)', components: ['Icon'] },
+  { name: 'EquippedItemCard', title: 'EquippedItemCard (Explore Shop page)', components: ['Icon'] },
+  { name: 'ShopCardTile', title: 'ShopCard tile (passport items: ribbon, price and actions under the lifted card)', components: ['Icon'] },
   { name: 'Toast', title: 'Toast (plain · error · keyed progress · action + dismiss)', components: ['ToastHost'] },
   { name: 'Chat', title: 'Chat components', components: [] }
 ] as const satisfies readonly ShowcaseEntry[]
@@ -80,5 +81,6 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   showDialog: 'opens a dialog on the popup layer: the Dialogs section calls it',
   showToast: 'shows a toast: the Toast section calls it',
   subscribePopups: 'the popup layer API, which PopupHost draws',
-  topPopupOrder: 'the popup layer API, which PopupHost draws'
+  topPopupOrder: 'the popup layer API, which PopupHost draws',
+  useArmed: 'a hook: whether ArmedButton’s wait has passed, for a confirm pressed on more than its button'
 }

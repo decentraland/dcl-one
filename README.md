@@ -39,6 +39,9 @@ sessions in `apps/creator-hub/`.
 | [Code reviewer][roles] | Correctness | Fresh-context PR review |
 | [`divergence-analyst`][div] | Compatibility | Compare pinned source per client version; report findings and proposed conformance checks |
 | [`comms-security-reviewer`][roles] | Exploitable comms behavior | Review identity, tokens, admission, bans, rate limits |
+| [`service-reliability-reviewer`][reliability] | Availability and recovery across replicas | Trace each issue to service code, compare external guidance and related implementations, and check failover evidence |
+| [`upstream-removal-specialist`][upstream] | Retire an upstream dependency safely | Trace client and service calls, implement a local replacement or independently verify it with the origin disabled |
+| [`worker-service-implementer`][worker] | Worker services that meet the worker service rules | Build or change a `catalyst` process that claims jobs from PostgreSQL to the worker service rules; prove it with tests and an end-to-end check of its image; self-check its diff against the worker service review |
 | [`dcl-ch-feature-architect`][ch-arch] | Coherent cross-layer Creator Hub changes | Plan a change across asset packs, inspector, app and SDK; dispatch the specialists; verify the layers together |
 | [`dcl-asset-packs-specialist`][ch-ap] | `@dcl/asset-packs` changes | Smart items, schemas, packs and catalog; a packed tarball for the next layer |
 | [`dcl-inspector-specialist`][ch-insp] | `@dcl/inspector` changes | Editor, panels, UI Designer, Bevy bridge, data layer; a packed tarball for the SDK |
@@ -50,6 +53,9 @@ sessions in `apps/creator-hub/`.
 [roles]: services/catalyst/docs/comms/implementation-pipeline.md#roles
 [arch]: services/catalyst/.claude/agents/comms-architect.md
 [ci]: services/catalyst/.claude/agents/comms-ci-engineer.md
+[reliability]: services/catalyst/.claude/agents/service-reliability-reviewer.md
+[upstream]: services/catalyst/.claude/agents/upstream-removal-specialist.md
+[worker]: services/catalyst/.claude/agents/worker-service-implementer.md
 [div]: services/catalyst/.claude/agents/divergence-analyst.md
 [ch-arch]: apps/creator-hub/.claude/agents/dcl-ch-feature-architect.md
 [ch-ap]: apps/creator-hub/.claude/agents/dcl-asset-packs-specialist.md
@@ -61,9 +67,15 @@ sessions in `apps/creator-hub/`.
 
 ## Build
 
-Needs Python 3.12+, Rust per `services/catalyst/rust-toolchain.toml`, Node 24+
-and pnpm. Images build with Nix (`nix build .#image-apis`, `.#image-sites`,
-`.#image-gateway`; see [images](infra/containers/README.md)).
+Needs Python 3.12+, Rust per `services/catalyst/rust-toolchain.toml`, Node 24.x
+and pnpm, at the versions in [`tooling/versions.toml`](tooling/versions.toml). On Linux and
+macOS, `nix develop` provides them ([development](docs/development.md); the flake's versions are
+not yet compared with the manifest, and its Node is 26); on Windows, `make windoctor`
+checks each area's tools against the manifest (`AREAS=sites` checks one area and the core tools)
+and `make windoctor-install DEPS=<name>` installs one (`make windoctor-uninstall DEPS=<name>`
+undoes what it installed or changed).
+Images build with Nix (`nix build .#image-apis`, `.#image-sites`, `.#image-gateway`; see
+[images](infra/containers/README.md)).
 
 ```sh
 make catalyst-build sites-install sites-build
@@ -80,10 +92,15 @@ and skip when unset. The test binaries run `CATALYST_TEST_JOBS` at a time
 node's integration tests link as a few grouped binaries, each file a module (filter with
 `cargo test --test <group> -- <file>::`); the socket groups (`sockets_*`) share at most
 one test thread per core. The web
-packages run `pnpm test` (`apps/ui3`, `apps/sites`, `apps/ui3/editor-scene`) and
+packages run `pnpm test` (`apps/sites`, `apps/bevy-explorer/src/play`) and
 `pnpm test` in `rendering/bevy-explorer/source/react-web` after
 `scripts/gen-ts-bindings.sh`; the protocol runs `make -C library/protocol
 test`; the workflow guards run with `python3 -m unittest discover -s tooling/tests`.
+
+On a shared PostgreSQL cluster, set `CATALYST_TEST_RUN_ID` to a fresh ID of
+one to eight ASCII letters or digits. Share it only among this run's processes
+in the same PID namespace. The scratch helper creates and reaps databases
+within that run's namespace.
 
 ## Standards
 
