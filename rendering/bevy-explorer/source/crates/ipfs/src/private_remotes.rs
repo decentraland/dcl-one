@@ -57,6 +57,15 @@ impl PrivateRemotes {
         self.prefix_of(remote).is_some()
     }
 
+    /// `base` as a scene may learn it: a private one becomes the unsigned `contents/` route under
+    /// its prefix, so no grant in the path reaches a scene.
+    pub(crate) fn scene_base(&self, base: String) -> String {
+        match normalised(&base).and_then(|url| self.prefix_of(&url)) {
+            Some(prefix) => format!("{prefix}contents/"),
+            None => base,
+        }
+    }
+
     /// `remote` for logs and error strings: a private one keeps its prefix and last segment.
     pub(crate) fn display<'a>(&self, remote: &'a str) -> Cow<'a, str> {
         match self.prefix_of(remote) {
@@ -117,8 +126,13 @@ mod tests {
     use super::*;
 
     const PREFIX: &str = "https://builder-api.example.test/v1/storage/";
-    const GRANTED: &str =
-        "https://builder-api.example.test/v1/storage/preview/v1.payload.mac/contents/bafyfile";
+    // a token of the real shape (the builder's compact-lowercase vector)
+    const TOKEN: &str = "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg";
+    const GRANTED: &str = concat!(
+        "https://builder-api.example.test/v1/storage/preview/",
+        "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+        "/contents/bafyfile"
+    );
 
     fn remotes() -> PrivateRemotes {
         let remotes = PrivateRemotes::default();
@@ -139,7 +153,7 @@ mod tests {
     fn a_private_url_is_redacted_and_a_public_one_kept() {
         let remotes = remotes();
         let shown = remotes.display(GRANTED);
-        assert!(!shown.contains("v1.payload.mac"), "{shown}");
+        assert!(!shown.contains(TOKEN), "{shown}");
         assert!(
             shown.starts_with(PREFIX) && shown.ends_with("/bafyfile"),
             "{shown}"
@@ -151,26 +165,34 @@ mod tests {
             GRANTED,
             format!("failed to retrieve `{GRANTED}`: error sending request for url ({GRANTED})"),
         );
-        assert!(!message.contains("v1.payload.mac"), "{message}");
+        assert!(!message.contains(TOKEN), "{message}");
         assert_eq!(message.matches("/bafyfile").count(), 2, "{message}");
         let kept = format!("failed to retrieve `{public}`");
         assert_eq!(remotes.redact(public, kept.clone()), kept);
     }
 
     #[test]
+    fn a_scene_sees_a_private_base_without_its_grant() {
+        let remotes = remotes();
+        assert_eq!(
+            remotes.scene_base(GRANTED.trim_end_matches("bafyfile").to_owned()),
+            format!("{PREFIX}contents/")
+        );
+        let public = "https://peer.example.test/content/contents/".to_owned();
+        assert_eq!(remotes.scene_base(public.clone()), public);
+    }
+
+    #[test]
     fn a_401_reports_its_base_once_and_other_answers_none() {
         let remotes = remotes();
         remotes.record(GRANTED, Some(401));
-        remotes.record(
-            "https://builder-api.example.test/v1/storage/preview/v1.payload.mac/contents/other",
-            Some(401),
-        );
+        remotes.record(&GRANTED.replace("bafyfile", "other"), Some(401));
         remotes.record(GRANTED, Some(404));
         remotes.record(GRANTED, None);
         remotes.record("https://peer.example.test/contents/x", Some(401));
         assert_eq!(
             remotes.take_denied(),
-            ["https://builder-api.example.test/v1/storage/preview/v1.payload.mac/contents/"]
+            [GRANTED.trim_end_matches("bafyfile")]
         );
         assert!(remotes.take_denied().is_empty());
         assert_eq!(remotes.reads(), PrivateReads { ok: 1, denied: 2 });

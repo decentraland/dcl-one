@@ -18,6 +18,7 @@ pub mod browser_auth;
 pub mod delegation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod local_guest;
+pub mod preview_grant;
 pub mod remote_signer;
 pub mod signed_login;
 

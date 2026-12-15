@@ -1700,6 +1700,16 @@ impl IpfsIo {
         self.private.display(remote)
     }
 
+    /// Whether `url` sits under a private prefix.
+    pub fn is_private_url(&self, url: &str) -> bool {
+        url::Url::parse(url).is_ok_and(|url| self.private.is_private(url.as_str()))
+    }
+
+    /// `base` as a scene may be told it: a private base loses its grant.
+    pub fn scene_base(&self, base: String) -> String {
+        self.private.scene_base(base)
+    }
+
     /// The bases of private files that answered 401 since the last call.
     pub fn take_private_denied(&self) -> Vec<String> {
         self.private.take_denied()

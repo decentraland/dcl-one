@@ -1298,7 +1298,8 @@ fn a_prefix_load_keeps_its_length_in_its_asset_path() {
     );
 }
 
-const GRANT: &str = "v1.payload.mac";
+// a token of the real shape (the builder's compact-lowercase vector)
+const GRANT: &str = "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg";
 
 /// A realm on `server` with a draft collection whose files are read under a granted private
 /// prefix; returns the path of its `model.glb`.
