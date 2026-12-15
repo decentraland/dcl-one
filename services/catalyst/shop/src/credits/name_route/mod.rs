@@ -2,10 +2,11 @@
 //! NAME registration paid with credits. The buyer gets one credit for the NAME
 //! (`POST /credits/credits/authorize` with a `name` line, `batch.rs`), then asks
 //! for the route (`GET /v1/names/credit-route`, legacy
-//! `/credits/credits-name-route`): the node asks Across for a bridge of the NAME
-//! price from Polygon MANA to Ethereum MANA, checks the answer against the
-//! allowed contracts' ABI ([`route`]) and co-signs it as the custom external
-//! call the CreditsManager runs through dcl-one's own
+//! `/credits/credits-name-route`), which is issued only while that
+//! authorization is live: the node asks Across to swap the NAME price in MANA
+//! on Polygon into USDC, delivered to Across's handler on Ethereum, checks the
+//! answer against the allowed contracts' ABI ([`route`]) and co-signs it as the
+//! custom external call the CreditsManager runs through dcl-one's own
 //! `RegisterNameCrossChainExecutor`. The buyer sends both in one `useCredits`.
 //!
 //! - **What is signed.** `externalCall = { target: our executor, selector:
@@ -13,20 +14,41 @@
 //!   with `salt = keccak256(abi.encode("dcl-one:name-route:v1", name,
 //!   beneficiary))[0:16] ‖ 16 random bytes`: the NAME and its beneficiary are
 //!   readable in a field the signature covers, and the random half keeps each
-//!   call single-use on chain. The beneficiary is always the signer, and the
-//!   call expires with Across's quote, at most [`ROUTE_TTL_SECS`] away.
+//!   call single-use on chain. The beneficiary is always the signer, never a
+//!   contract wallet (an EIP-1654 signature, or code at the address on
+//!   Polygon), which may not control its address on Ethereum; the call expires
+//!   with Across's quote, at most [`ROUTE_TTL_SECS`] away.
 //! - **Why it reaches no resale.** The manager runs a custom call only with a
 //!   co-signature of `EXTERNAL_CALL_SIGNER_ROLE`, and this node co-signs only
 //!   routes whose every Ethereum call is pinned: approve the controller,
 //!   `register(name, signer)`, return what is left. The executor is dcl-one's
 //!   own deploy, never one of the shared upstream executors, which the issuance
 //!   gate still refuses to see allowed on the manager.
-//! - **One route, one relay.** Each issued route is stored by the manager's own
-//!   hash of the call (`credits.name_routes`, [`guard_relayed`]); the relay
+//! - **The credit leaves with its route.** The NAME's credit is reserved with
+//!   its signature withheld (`credits.authorizations.signature_withheld`):
+//!   `/credits/authorize` answers it unsigned. Its signature is made here, and
+//!   only in the answer that carries a stored route: the route row is written,
+//!   and the flag cleared, in one transaction holding the authorization's row
+//!   lock. A cancel takes the same lock, so it releases a credit whose
+//!   signature never left (its balance spendable at once) and retires one
+//!   whose signature did.
+//! - **One authorization, one route, one relay.** A route is issued only for
+//!   the signer's live, authorized NAME line for that NAME on this chain and
+//!   manager (the credit the request names, else the one that expires last),
+//!   and stored by the manager's own hash of the call with that
+//!   authorization's id (`credits.name_routes`). While that route is live and
+//!   unrelayed, the same request is answered with it again, the same call
+//!   re-signed, never a new quote; with less than [`MIN_ROUTE_LIFE_SECS`] left
+//!   it answers 409 `ROUTE_PENDING` until it expires, so an authorization never
+//!   has two live routes. The relay ([`guard_relayed`])
 //!   accepts a `useCredits` to the executor only for a stored, unexpired,
-//!   unrelayed route of its sender, with the one NAME credit this node issued
-//!   for the same NAME. A route is marked relayed before the transaction is
-//!   simulated, so a send that fails takes a new route.
+//!   unrelayed route of its sender, spending that same authorization's credit,
+//!   both under one SQL condition. A route is marked relayed before the
+//!   transaction is simulated, so a send that fails takes a new route. The
+//!   chain does not bind a route to one credit: a wallet that sends
+//!   `useCredits` itself may spend its route with another credit of its own,
+//!   and settlement flags such a spend rather than settling it as that
+//!   credit's item.
 //! - **What it can cost.** A route is checked against the allow-listed
 //!   contracts' ABI and the node's own MANA rate. A wrong quote can cost at
 //!   most the fee buffer when the NAME registers. When it doesn't (the NAME
@@ -74,7 +96,8 @@ use alloy_primitives::{Address, B256, U256};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::digest::{ExternalCallIdentity, TreasuryWallet, bytes32_hex};
+use super::batch::AuthorizedCreditOut;
+use super::digest::{CreditIdentity, ExternalCallIdentity, TreasuryWallet, bytes32_hex};
 use super::errors::ApiError;
 use crate::http::Outbound;
 use crate::policy_entry::EXECUTOR_EXECUTE_SELECTOR;
@@ -85,6 +108,12 @@ use route::{NAME_PRICE_WEI, POLYGON_TO_ETHEREUM, Pins, Refusal, Terms};
 pub const SOURCE: &str = "credits-name-route";
 pub const CONFIGURE: &str = "CREDITS_NAME_ROUTE_RECOVERY";
 pub const DEFAULT_MAX_OVERHEAD_MANA: u32 = 40;
+/// The overhead cap's bounds: at least the fee buffer's floor
+/// ([`route::MIN_FEE_BUFFER_WEI`], 2 MANA), so the buffer never exceeds the
+/// cap, and at most half the NAME price, so a buffer can never fund a second
+/// registration even where MANA trades lower on Ethereum.
+pub const MIN_MAX_OVERHEAD_MANA: u32 = 2;
+pub const MAX_MAX_OVERHEAD_MANA: u32 = 50;
 pub const DEFAULT_RATE_TOLERANCE_BPS: u32 = 1_000;
 /// The furthest a tolerance may go: a deposit worth half the NAME.
 pub const MAX_RATE_TOLERANCE_BPS: u32 = 5_000;
@@ -95,8 +124,30 @@ pub const ROUTE_TTL_SECS: u64 = 600;
 pub const MIN_ROUTE_LIFE_SECS: u64 = 60;
 /// Routes one wallet may ask for a minute.
 pub const ROUTES_PER_MINUTE: u32 = 10;
-/// The authorization line a NAME credit carries (`batch.rs`).
-const NAME_SALE_KIND: &str = "primary_name_registration";
+/// A live NAME authorization `a`: of `$sender`, on `$chain` and `$manager`,
+/// still `authorized` and unexpired at `$now`, with a NAME line
+/// (`primary_name_registration`, `batch.rs`) for `$name` in any case. The one
+/// condition a route is issued under ([`issue`]) and relayed under
+/// ([`guard_relayed`]), written once so the two cannot drift.
+macro_rules! live_name_authorization {
+    ($sender:literal, $chain:literal, $manager:literal, $name:literal, $now:literal) => {
+        concat!(
+            "a.address = ",
+            $sender,
+            " AND a.chain_id = ",
+            $chain,
+            " AND a.contract = ",
+            $manager,
+            " AND a.status = 'authorized' AND a.expires_at > ",
+            $now,
+            " AND EXISTS (SELECT 1 FROM credits.authorization_lines l \
+               WHERE l.authorization_id = a.id AND l.sale_kind = 'primary_name_registration' \
+                 AND lower(l.registered_name) = lower(",
+            $name,
+            "))"
+        )
+    };
+}
 
 static ROUTES: LazyLock<RateLimiter> = LazyLock::new(|| {
     RateLimiter::new(
@@ -154,12 +205,13 @@ impl Settings {
                     "CREDITS_NAME_ROUTE_ACROSS_INTEGRATOR_ID must be 0x and 4 hex digits"
                 )
             })?;
+        if !(MIN_MAX_OVERHEAD_MANA..=MAX_MAX_OVERHEAD_MANA).contains(&max_overhead_mana) {
+            anyhow::bail!(
+                "CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA must be between {MIN_MAX_OVERHEAD_MANA} and {MAX_MAX_OVERHEAD_MANA}"
+            );
+        }
         let max_overhead_wei =
             U256::from(max_overhead_mana) * U256::from(10u8).pow(U256::from(18u8));
-        // The executor's fee buffer must never fund a second registration.
-        if max_overhead_mana == 0 || max_overhead_wei >= NAME_PRICE_WEI {
-            anyhow::bail!("CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA must be between 1 and 99");
-        }
         if rate_tolerance_bps > MAX_RATE_TOLERANCE_BPS {
             anyhow::bail!(
                 "CREDITS_NAME_ROUTE_RATE_TOLERANCE_BPS must be at most {MAX_RATE_TOLERANCE_BPS}"
@@ -407,6 +459,11 @@ pub struct Query {
     #[serde(rename = "chainId")]
     pub chain_id: Option<String>,
     pub provider: Option<String>,
+    /// The NAME credit the buyer will spend (its id, the salt): the route is
+    /// issued for that authorization only. Without it, for the signer's live
+    /// NAME authorization that expires last.
+    #[serde(rename = "creditId")]
+    pub credit_id: Option<String>,
 }
 
 /// Why no route is answered, each as upstream answers it.
@@ -417,10 +474,19 @@ pub enum RouteError {
     Closed,
     /// 400: the request is wrong, or the NAME is taken.
     Invalid(String),
+    /// 409 `NAME_NOT_AUTHORIZED`: the signer holds no live credit authorization
+    /// for this NAME; a route is signed only for one.
+    NotAuthorized,
+    /// 400 `CONTRACT_WALLET`: the signer is a contract wallet, which may not
+    /// control its own address on Ethereum, where the NAME is registered.
+    ContractWallet,
     /// 503 `ROUTE_COST_TOO_HIGH`.
     CostTooHigh,
     /// 503 `ROUTE_UNAVAILABLE`: no route passes the checks now.
     Unavailable(String),
+    /// 409 `ROUTE_PENDING`: the authorization's live route has too little life
+    /// left to answer again, and another would be a second live route.
+    Pending,
     /// 429.
     RateLimited,
 }
@@ -448,6 +514,16 @@ impl axum::response::IntoResponse for RouteError {
                 (StatusCode::BAD_REQUEST, axum::Json(json!({ "ok": false, "error": message, "message": message })))
                     .into_response()
             }
+            Self::NotAuthorized => coded(
+                StatusCode::CONFLICT,
+                "Authorize this NAME with your Credits first, then ask for its route.",
+                "NAME_NOT_AUTHORIZED",
+            ),
+            Self::ContractWallet => coded(
+                StatusCode::BAD_REQUEST,
+                "This NAME would be registered to your address on Ethereum, which a contract wallet may not control. Use a wallet that signs for itself.",
+                "CONTRACT_WALLET",
+            ),
             Self::CostTooHigh => coded(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Name registration is temporarily unavailable due to high network costs. Please try again later.",
@@ -457,6 +533,11 @@ impl axum::response::IntoResponse for RouteError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Route not available at the moment. Please try again later.",
                 "ROUTE_UNAVAILABLE",
+            ),
+            Self::Pending => coded(
+                StatusCode::CONFLICT,
+                "This NAME's route is about to expire. Please try again in a minute.",
+                "ROUTE_PENDING",
             ),
             Self::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -469,9 +550,12 @@ impl axum::response::IntoResponse for RouteError {
 }
 
 /// The route for `query`, signed for `signer` (lowercased address) at `now_s`.
+/// `contract_wallet`: the signed fetch was validated as a contract wallet's
+/// (an EIP-1654 link).
 pub async fn issue(
     state: &super::State,
     signer: &str,
+    contract_wallet: bool,
     query: &Query,
     now_s: u64,
 ) -> Result<Value, RouteError> {
@@ -518,6 +602,19 @@ pub async fn issue(
     let beneficiary = EvmAddress::parse(signer)
         .map_err(|_| ApiError::bad_request("Invalid or missing signed-fetch authentication"))?
         .address();
+    let credit_id = match query.credit_id.as_deref().map(str::trim) {
+        None => None,
+        Some(id) => {
+            let id = id.to_ascii_lowercase();
+            if id.len() != 66
+                || !id.starts_with("0x")
+                || !id[2..].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(RouteError::Invalid(format!("Invalid creditId: {id}")));
+            }
+            Some(id)
+        }
+    };
 
     let Some(holders) = state.name_holders.as_ref() else {
         return Err(RouteError::Unavailable(
@@ -536,6 +633,11 @@ pub async fn issue(
                 "the names index cannot say: {why}"
             )));
         }
+    }
+    // `register(name, signer)` mints to the signer's address on Ethereum,
+    // which a contract wallet on Polygon may not control there.
+    if contract_wallet {
+        return Err(RouteError::ContractWallet);
     }
 
     let gate = match state
@@ -564,10 +666,56 @@ pub async fn issue(
         )
         .into());
     }
+    let Some(authorization) = name_authorization(
+        &state.credits.pool,
+        signer,
+        routes.chain_id,
+        routes.manager,
+        label.as_str(),
+        credit_id.as_deref(),
+        now_s,
+    )
+    .await?
+    else {
+        return Err(RouteError::NotAuthorized);
+    };
+    // A wallet with code on Polygon is a contract (deployed, or delegated)
+    // whatever its signature looked like; one that cannot be read refuses.
+    match state.gate.account_has_code(beneficiary).await {
+        Ok(false) => {}
+        Ok(true) => return Err(RouteError::ContractWallet),
+        Err(why) => {
+            return Err(RouteError::Unavailable(format!(
+                "the signer's code cannot be read: {why}"
+            )));
+        }
+    }
+
+    // The authorization's live route, when it has one, is answered again: no new quote.
+    match under_lock(
+        &state.credits.pool,
+        &routes,
+        &authorization,
+        beneficiary,
+        label.as_str(),
+        now_s,
+        None,
+    )
+    .await?
+    {
+        Locked::Answer(answered) => {
+            let (issued, credit) = *answered;
+            tracing::info!(address = %signer, name = %label.as_str(), call_hash = %bytes32_hex(issued.call.hash()), "answered a NAME route again");
+            return Ok(signed_answer(&routes, &issued, &credit)?);
+        }
+        Locked::Pending => return Err(RouteError::Pending),
+        Locked::NotAuthorized => return Err(RouteError::NotAuthorized),
+        Locked::NoRoute => {}
+    }
 
     let rate = state.pricing.fetch_mana_usd().await?;
     let rate = ManaUsdRate::parse_usd_per_mana(&rate).ok_or_else(|| {
-        ApiError::Internal(format!("oracle rate {rate:?} is not a positive decimal"))
+        RouteError::Unavailable(format!("oracle rate {rate:?} is not a positive decimal"))
     })?;
     let min_output_amount = route::min_output_amount(
         rate.rate(),
@@ -635,13 +783,243 @@ pub async fn issue(
         expires_at,
         half,
     );
-    store(&state.credits.pool, &call, label.as_str(), &quote.id).await?;
+    let fresh = Issued {
+        call,
+        quote_id: quote.id.clone(),
+        fill_secs: quote.expected_fill_time,
+    };
+    match under_lock(
+        &state.credits.pool,
+        &routes,
+        &authorization,
+        beneficiary,
+        label.as_str(),
+        now_s,
+        Some(&fresh),
+    )
+    .await?
+    {
+        Locked::Answer(answered) => {
+            let (issued, credit) = *answered;
+            tracing::info!(address = %signer, name = %label.as_str(), quote = %issued.quote_id, call_hash = %bytes32_hex(issued.call.hash()), overhead_wei = %checked.overhead_wei, fee_buffer_wei = %checked.fee_buffer_wei, "issued a NAME route");
+            Ok(signed_answer(&routes, &issued, &credit)?)
+        }
+        Locked::Pending => Err(RouteError::Pending),
+        Locked::NotAuthorized => Err(RouteError::NotAuthorized),
+        Locked::NoRoute => {
+            Err(ApiError::Internal("a fresh NAME route was not stored".into()).into())
+        }
+    }
+}
+
+/// A route as it is answered: the signed call and the quote it came from.
+#[derive(Debug, Clone)]
+pub(crate) struct Issued {
+    pub(crate) call: ExternalCallIdentity,
+    pub(crate) quote_id: String,
+    pub(crate) fill_secs: u64,
+}
+
+/// What [`under_lock`] decided, holding the authorization's row lock.
+enum Locked {
+    /// Answer this route, with the authorization's credit signed beside it.
+    Answer(Box<(Issued, CreditIdentity)>),
+    /// The live route can't be answered again (too little life left, or a row
+    /// issued before the call was kept): no other route until it expires.
+    Pending,
+    /// The authorization is not live (cancelled, expired, consumed, another
+    /// NAME): no route, and no credit signature.
+    NotAuthorized,
+    /// No live route, and no fresh one given to store.
+    NoRoute,
+}
+
+/// Holding `authorization_id`'s row lock (`FOR UPDATE`, which a cancel's
+/// update waits on): rechecks that the authorization is live for `name`,
+/// answers its live route when it has one, and otherwise stores `fresh` and
+/// clears the credit's withheld flag in the same transaction. The credit's
+/// signature is made by the caller only from an [`Locked::Answer`], so it
+/// leaves only with a stored route.
+async fn under_lock(
+    pool: &sqlx::PgPool,
+    routes: &NameRoutes,
+    authorization_id: &str,
+    beneficiary: Address,
+    name: &str,
+    now_s: u64,
+    fresh: Option<&Issued>,
+) -> Result<Locked, ApiError> {
+    let mut tx = pool.begin().await?;
+    let sender = format!("{beneficiary:#x}");
+    let chain = crate::types::chain_id_column::<i64>(routes.chain_id)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = sqlx::query(concat!(
+        "SELECT a.id, a.amount_wei::text AS amount_wei, a.expires_at FROM credits.authorizations a WHERE a.id = $6 AND ",
+        live_name_authorization!("$1", "$2", "$3", "$4", "$5"),
+        " FOR UPDATE OF a",
+    ))
+    .bind(&sender)
+    .bind(chain)
+    .bind(format!("{:#x}", routes.manager))
+    .bind(name)
+    .bind(timestamp(now_s)?)
+    .bind(authorization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(Locked::NotAuthorized);
+    };
+    let credit = credit_identity(routes, beneficiary, &row)?;
+    if let Some(stored) =
+        live_route(&mut tx, routes, beneficiary, authorization_id, name, now_s).await?
+    {
+        tx.commit().await?;
+        return Ok(match stored {
+            Some(issued) => Locked::Answer(Box::new((issued, credit))),
+            None => Locked::Pending,
+        });
+    }
+    let Some(fresh) = fresh else {
+        tx.rollback().await?;
+        return Ok(Locked::NoRoute);
+    };
+    store(&mut tx, fresh, name, authorization_id).await?;
+    sqlx::query("UPDATE credits.authorizations SET signature_withheld = false WHERE id = $1")
+        .bind(authorization_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Locked::Answer(Box::new((fresh.clone(), credit))))
+}
+
+/// The credit a locked authorization row is signed as: for `beneficiary` on the
+/// routes' chain and manager, for its stored value and expiry, salted by its id.
+fn credit_identity(
+    routes: &NameRoutes,
+    beneficiary: Address,
+    row: &sqlx::postgres::PgRow,
+) -> Result<CreditIdentity, ApiError> {
+    use sqlx::Row;
+    let id: String = row.get("id");
+    let amount: String = row.get("amount_wei");
+    let expires: chrono::NaiveDateTime = row.get("expires_at");
+    Ok(CreditIdentity {
+        sender: beneficiary,
+        chain_id: routes.chain_id,
+        manager: routes.manager,
+        value: U256::from_str_radix(&amount, 10)
+            .map_err(|_| ApiError::Internal("a NAME credit has no value".into()))?,
+        expires_at: u64::try_from(expires.and_utc().timestamp())
+            .map_err(|_| ApiError::Internal("a NAME credit expires before 1970".into()))?,
+        salt: B256::from_str(&id)
+            .map_err(|_| ApiError::Internal("a NAME credit has a non-bytes32 id".into()))?,
+    })
+}
+
+/// The live, unrelayed route issued for `authorization_id` to `beneficiary` for
+/// `name`: `Some(Some(route))` to answer again (rebuilt from its row, and only
+/// while it is the call its hash names and has [`MIN_ROUTE_LIFE_SECS`] left),
+/// `Some(None)` when one is live but can't be answered, `None` when none is.
+async fn live_route(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    routes: &NameRoutes,
+    beneficiary: Address,
+    authorization_id: &str,
+    name: &str,
+    now_s: u64,
+) -> Result<Option<Option<Issued>>, ApiError> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT call_hash, target, call_data, salt, expires_at, quote_id, fill_secs FROM credits.name_routes \
+         WHERE authorization_id = $1 AND sender = $2 AND lower(name) = lower($3) AND relayed_at IS NULL AND expires_at > $4 \
+         ORDER BY expires_at DESC LIMIT 1",
+    )
+    .bind(authorization_id)
+    .bind(format!("{beneficiary:#x}"))
+    .bind(name)
+    .bind(timestamp(now_s)?)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let expires: chrono::NaiveDateTime = row.get("expires_at");
+    let expires_at = u64::try_from(expires.and_utc().timestamp()).unwrap_or(0);
+    if expires_at < now_s + MIN_ROUTE_LIFE_SECS {
+        return Ok(Some(None));
+    }
+    let (Some(target), Some(data), Some(salt)) = (
+        row.get::<Option<String>, _>("target"),
+        row.get::<Option<String>, _>("call_data"),
+        row.get::<Option<String>, _>("salt"),
+    ) else {
+        return Ok(Some(None));
+    };
+    let (Ok(target), Ok(data), Ok(salt)) = (
+        Address::from_str(&target),
+        hex::decode(data.trim_start_matches("0x")),
+        B256::from_str(&salt),
+    ) else {
+        return Ok(Some(None));
+    };
+    let call = ExternalCallIdentity {
+        sender: beneficiary,
+        chain_id: routes.chain_id,
+        manager: routes.manager,
+        target,
+        selector: EXECUTOR_EXECUTE_SELECTOR,
+        data,
+        expires_at: U256::from(expires_at),
+        salt,
+    };
+    // The call the row names, exactly: a manager or executor that changed since is another call.
+    if bytes32_hex(call.hash()) != row.get::<String, _>("call_hash") {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(Issued {
+        call,
+        quote_id: row.get("quote_id"),
+        fill_secs: row
+            .get::<Option<i64>, _>("fill_secs")
+            .and_then(|f| u64::try_from(f).ok())
+            .unwrap_or(0),
+    })))
+}
+
+/// The answer for `issued` with `credit` beside it: both signatures made now,
+/// deterministically, so the same route answers the same bytes again.
+fn signed_answer(
+    routes: &NameRoutes,
+    issued: &Issued,
+    credit: &CreditIdentity,
+) -> Result<Value, ApiError> {
     let signature = routes
         .co_signer
-        .sign_external_call(&call)
+        .sign_external_call(&issued.call)
         .map_err(|e| ApiError::Internal(format!("external call signing failed: {e}")))?;
-    tracing::info!(address = %signer, name = %label.as_str(), quote = %quote.id, call_hash = %bytes32_hex(call.hash()), overhead_wei = %checked.overhead_wei, fee_buffer_wei = %checked.fee_buffer_wei, "issued a NAME route");
-    Ok(answer(&routes, &call, &signature, &quote))
+    let credit_signature = routes
+        .credits_signer
+        .sign_credit(credit)
+        .map_err(|e| ApiError::Internal(format!("credit signing failed: {e}")))?;
+    let amount = credit.value.to_string();
+    let credit_out = AuthorizedCreditOut {
+        id: bytes32_hex(credit.salt),
+        amount: amount.clone(),
+        available_amount: amount,
+        expires_at: i64::try_from(credit.expires_at)
+            .map_err(|_| ApiError::Internal("credit expiry is past i64".into()))?,
+        signature: Some(credit_signature),
+        contract: format!("{:#x}", credit.manager),
+    };
+    let mut answered = answer(
+        routes,
+        &issued.call,
+        &signature,
+        &issued.quote_id,
+        issued.fill_secs,
+    );
+    answered["credit"] =
+        serde_json::to_value(credit_out).map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(answered)
 }
 
 /// The custom external call a checked quote becomes.
@@ -666,12 +1044,14 @@ pub(crate) fn signed_call(
     }
 }
 
-/// The wire shape the Shop reads (`NameCreditRoute`), upstream's.
+/// The wire shape the Shop reads (`NameCreditRoute`), upstream's; the route's
+/// credit is added beside it (`credit`, [`signed_answer`]).
 pub(crate) fn answer(
     routes: &NameRoutes,
     call: &ExternalCallIdentity,
     signature: &str,
-    quote: &across::Quote,
+    quote_id: &str,
+    fill_secs: u64,
 ) -> Value {
     json!({
         "externalCall": {
@@ -682,8 +1062,8 @@ pub(crate) fn answer(
             "salt": bytes32_hex(call.salt),
         },
         "customExternalCallSignature": signature,
-        "quoteId": quote.id,
-        "estimatedRouteDuration": quote.expected_fill_time,
+        "quoteId": quote_id,
+        "estimatedRouteDuration": fill_secs,
         "fromChainId": routes.chain_id.to_string(),
         "toChainId": routes.pins.destination_chain_id.to_string(),
         "provider": "across",
@@ -698,27 +1078,66 @@ fn timestamp(seconds: u64) -> Result<chrono::NaiveDateTime, ApiError> {
         .ok_or_else(|| ApiError::Internal("a NAME route's expiry is out of range".into()))
 }
 
-/// Records an issued route: its hash, whose it is and what it registers.
-async fn store(
+/// The id of `sender`'s live NAME authorization for `name` on this chain and
+/// manager at `now_s`: `credit_id` when given, else the latest to expire.
+async fn name_authorization(
     pool: &sqlx::PgPool,
-    call: &ExternalCallIdentity,
+    sender: &str,
+    chain_id: u64,
+    manager: Address,
     name: &str,
-    quote_id: &str,
+    credit_id: Option<&str>,
+    now_s: u64,
+) -> Result<Option<String>, ApiError> {
+    let chain = crate::types::chain_id_column::<i64>(chain_id)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT a.id FROM credits.authorizations a WHERE ($6::text IS NULL OR a.id = $6) AND ",
+        live_name_authorization!("$1", "$2", "$3", "$4", "$5"),
+        " ORDER BY a.expires_at DESC, a.id LIMIT 1",
+    ))
+    .bind(sender)
+    .bind(chain)
+    .bind(format!("{manager:#x}"))
+    .bind(name)
+    .bind(timestamp(now_s)?)
+    .bind(credit_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Records an issued route: its hash, whose it is, what it registers, the
+/// authorization it was issued for, the hash of its data (which settlement
+/// matches the executor's log against) and the rest of its call, which a
+/// repeated request is answered with ([`live_route`]).
+async fn store(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    issued: &Issued,
+    name: &str,
+    authorization_id: &str,
 ) -> Result<(), ApiError> {
+    let call = &issued.call;
     let expires_at = u64::try_from(call.expires_at)
         .map_err(|_| ApiError::Internal("a NAME route's expiry is out of range".into()))?;
     sqlx::query(
-        "INSERT INTO credits.name_routes (call_hash, sender, chain_id, manager, name, quote_id, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO credits.name_routes (call_hash, sender, chain_id, manager, name, quote_id, expires_at, authorization_id, data_hash, \
+                                          target, call_data, salt, fill_secs) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(bytes32_hex(call.hash()))
     .bind(format!("{:#x}", call.sender))
     .bind(crate::types::chain_id_column::<i64>(call.chain_id).map_err(|e| ApiError::Internal(e.to_string()))?)
     .bind(format!("{:#x}", call.manager))
     .bind(name)
-    .bind(quote_id)
+    .bind(&issued.quote_id)
     .bind(timestamp(expires_at)?)
-    .execute(pool)
+    .bind(authorization_id)
+    .bind(format!("{:#x}", route::data_hash(&call.data)))
+    .bind(format!("{:#x}", call.target))
+    .bind(format!("0x{}", hex::encode(&call.data)))
+    .bind(bytes32_hex(call.salt))
+    .bind(i64::try_from(issued.fill_secs).unwrap_or(i64::MAX))
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -770,19 +1189,15 @@ pub async fn guard_relayed(
     }
     .hash();
     let chain = crate::types::chain_id_column::<i64>(chain_id.0).map_err(|e| e.to_string())?;
-    let relayed: Option<String> = sqlx::query_scalar(
+    let relayed: Option<String> = sqlx::query_scalar(concat!(
         "UPDATE credits.name_routes r SET relayed_at = $7 \
          WHERE r.call_hash = $1 AND r.sender = $2 AND r.chain_id = $3 AND r.manager = $4 \
-           AND r.expires_at > $7 AND r.relayed_at IS NULL \
+           AND r.expires_at > $7 AND r.relayed_at IS NULL AND r.authorization_id = $5 \
            AND EXISTS (SELECT 1 FROM credits.authorizations a \
-                       WHERE a.id = $5 AND a.address = r.sender AND a.status = 'authorized' \
-                         AND a.chain_id = r.chain_id AND a.contract = r.manager \
-                         AND a.amount_wei = $6::numeric AND a.expires_at = $8 AND a.expires_at > $7 \
-                         AND EXISTS (SELECT 1 FROM credits.authorization_lines l \
-                                     WHERE l.authorization_id = a.id AND l.sale_kind = $9 \
-                                       AND lower(l.registered_name) = lower(r.name))) \
-         RETURNING r.name",
-    )
+                       WHERE a.id = $5 AND a.amount_wei = $6::numeric AND a.expires_at = $8 AND ",
+        live_name_authorization!("r.sender", "r.chain_id", "r.manager", "r.name", "$7"),
+        ") RETURNING r.name",
+    ))
     .bind(bytes32_hex(call_hash))
     .bind(sender.to_string())
     .bind(chain)
@@ -791,7 +1206,6 @@ pub async fn guard_relayed(
     .bind(credit.value.get().to_string())
     .bind(super::store::now())
     .bind(expires_at)
-    .bind(NAME_SALE_KIND)
     .fetch_optional(pool)
     .await
     .map_err(|e| {
