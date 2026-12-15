@@ -100,6 +100,15 @@ export type ModalProps = Omit<
   returnFocusFallbackRef?: RefObject<HTMLElement | null>
   /** The element that takes focus when the dialog opens. Defaults to the first control inside. */
   initialFocusRef?: RefObject<HTMLElement | null>
+  /**
+   * `message` only, opt-in. `web` is Figma's `web-modal` without a title bar: 600px wide (the screen less 32px on a
+   * phone), a 1px White 10 line along its top edge on Brand/Purple Dark under the Modal Glow, 48px of padding on top
+   * and 32px at the sides and the bottom, and a single action that spans the content. `explorer` is Figma's
+   * `explorer-modal` without a title bar: 600px wide, 24px corners on the same glow, 48px above and below and 64px at
+   * the sides, the image 16px over a heading/3 title, the body/md description 32px under it and the actions 42px
+   * under that, two of the same width 24px apart. Without it the card keeps its 560px `MessageModal` look.
+   */
+  variant?: 'web' | 'explorer'
 }
 
 // The width below which a `pageContent` dialog sits in the page instead of above it. Modal.module.css
@@ -171,6 +180,7 @@ export function Modal({
   returnFocusRef,
   returnFocusFallbackRef,
   initialFocusRef,
+  variant,
   className,
   onKeyDown,
   'aria-describedby': describedBy,
@@ -312,6 +322,7 @@ export function Modal({
       ref={setDialog}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
+      data-variant={(layout === 'message' && variant) || undefined}
       data-page={serverOpen || undefined}
       data-mobile-navigation={(layout === 'detail' && Boolean(mobileBackLabel)) || undefined}
       // The purchase card ends 16px under its actions and 32px under its children without them.

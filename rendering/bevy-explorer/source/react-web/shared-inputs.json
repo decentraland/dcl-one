@@ -7788,6 +7788,14 @@
           "kind": "regular"
         },
         {
+          "name": "illustration-pending.png",
+          "kind": "regular"
+        },
+        {
+          "name": "illustration-sign-in.png",
+          "kind": "regular"
+        },
+        {
           "name": "illustration-sign.png",
           "kind": "regular"
         },
@@ -22233,11 +22241,11 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.module.css",
-      "sha256": "b69a93ee09b92ee76a03204ab39bb0b40ba8859cc9efa90dfcd721be972a98ad"
+      "sha256": "5338c3f58b8c6b1f21afd99cdb7677a228d6c9a046f2a53df74adcba06f7237a"
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "6c51a6c206ef859d3c1dc96a9d8c7d3cdb38a876dcd889440a94a3e8cb85af1b"
+      "sha256": "cd5393da9c01d2f50a9629400a443d2689eb6f1e9cc179e83ce284dc4e061a08"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -22417,11 +22425,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "29c2de1ce47d0783e1f2d583d4384b9ceb3fe99fe73558e38117f9b6c20ff24e"
+      "sha256": "0e504b15da4107910620ee789236cfd7cd4d74cc0d07023eb0be6ce3ebb92d42"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "0c6721f9e1d8415cb1e063a13ac4d64dd3e97482caded0391e8fb043e491faad"
+      "sha256": "0bce16393fd3a1cc24c0e88c78c72757ba3c0cdbccba0e3ba4ac3805850c9d4d"
     },
     {
       "path": "library/ui/components/Modal/useMobileDialogMotion.ts",

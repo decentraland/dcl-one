@@ -853,4 +853,39 @@ describe("when the modal is a page's own content", () => {
     expect(html).not.toMatch(/<dialog[^>]* open/)
     expect(html).toMatch(/<h2[^>]*>Party<\/h2>/)
   })
+
+  describe('variant', () => {
+    it.each(['web', 'explorer'] as const)(
+      'marks a message card %s, keeping its name, description and actions',
+      (variant) => {
+        render(
+          <Modal
+            title="Unable to connect"
+            description="Check your connection."
+            variant={variant}
+            closeButton={false}
+            actions={<button type="button">Retry</button>}
+            onClose={() => {}}
+          />
+        )
+        const dialog = screen.getByRole('dialog', { name: 'Unable to connect' })
+        expect(dialog).toHaveAttribute('data-variant', variant)
+        expect(dialog).toHaveAccessibleDescription('Check your connection.')
+        expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull()
+      }
+    )
+
+    it('leaves the default message card unmarked', () => {
+      render(<Modal title="Leave?" onClose={() => {}} />)
+      expect(screen.getByRole('dialog', { name: 'Leave?' })).not.toHaveAttribute('data-variant')
+    })
+
+    it('ignores the variant outside the message layout', () => {
+      render(<Modal title="Buy MANA" layout="titled" variant="web" onClose={() => {}} />)
+      const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+      expect(dialog).toHaveAttribute('data-layout', 'titled')
+      expect(dialog).not.toHaveAttribute('data-variant')
+    })
+  })
 })
