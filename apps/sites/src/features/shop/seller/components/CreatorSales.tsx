@@ -28,7 +28,7 @@ import {
 } from "../lib/coupons";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import { ModalActions } from "./ModalActions";
+import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
 
 const DAY = 86_400_000;
@@ -62,7 +62,7 @@ export function salePrice(credits: number, pct: number): number {
  * its actions. `picker` goes at the top of the body, for a page that lets the creator choose the collection there;
  * until one is chosen (`collection` null) only the picker shows.
  */
-export function CreatorSaleModal({
+export function SellerDiscountModal({
   collection,
   picker,
   chainId = settlementChainId(),
@@ -85,16 +85,20 @@ export function CreatorSaleModal({
   // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
   // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
   const target = collection ? saleTarget(chainId, collection.contractAddress) : null;
-  const [reviewedFor, setReviewedFor] = useState<string | null>(null);
+  // The review's collection and the moment it was opened: the end date it shows is the one the signature publishes.
+  const [reviewed, setReviewed] = useState<{ target: string; at: number } | null>(null);
   const [submitted, setSubmitted] = useState<SubmittedSale | null>(null);
   const [lastTarget, setLastTarget] = useState(target);
   if (lastTarget !== target) {
     setLastTarget(target);
-    setReviewedFor(null);
+    setReviewed(null);
     // A failure belongs to the collection it was for; a write still running keeps its own terms (below).
     if (!write.busy && write.state.kind !== "done") write.reset();
   }
-  const reviewing = reviewedFor !== null && reviewedFor === target;
+  const reviewing = reviewed !== null && reviewed.target === target;
+  // A write that failed after the page swapped the collection under it: its terms and error stay on screen until the
+  // creator goes back, rather than vanishing into the new collection's form.
+  const staleFailure = !write.busy && write.state.kind === "failed" && submitted !== null && submitted.target !== target;
   const items = collection?.items ?? [];
   const example = collection?.examplePriceCredits ?? null;
   const counts = {
@@ -110,10 +114,12 @@ export function CreatorSaleModal({
   }, [pct, days, cap]);
   const subtitle = collection ? `${collection.name} · ${collection.listedCount} ${collection.listedCount === 1 ? "item" : "items"} listed` : undefined;
 
+  // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
     return (
-      <Modal layout="purchase" title="New discount" subtitle={subtitle} onClose={onClose}>
+      <Modal layout="purchase" title={t("myStore.newDiscount")} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
         {block}
+        {write.busy ? <WriteStatus state={write.state} /> : null}
       </Modal>
     );
   if (write.state.kind === "done" && submitted)
@@ -135,26 +141,35 @@ export function CreatorSaleModal({
       </Modal>
     );
 
-  // What the review shows: the terms being published while a write runs, whatever the page does meanwhile; otherwise
-  // the form's own.
-  const shown: SubmittedSale | null = write.busy
-    ? submitted
-    : reviewing && collection
-      ? { target: target!, contractAddress: collection.contractAddress, name: collection.name, pct, endsAtMs: now() + days * DAY, cap, ...counts }
-      : null;
+  // What the review shows: the terms being published while a write runs, or whose write failed after a swap, whatever
+  // the page does meanwhile; otherwise the form's own, ending a whole number of days after the review opened.
+  const shown: SubmittedSale | null =
+    write.busy || staleFailure
+      ? submitted
+      : reviewing && collection
+        ? { target: target!, contractAddress: collection.contractAddress, name: collection.name, pct, endsAtMs: reviewed!.at + days * DAY, cap, ...counts }
+        : null;
+
+  const back = () => {
+    setReviewed(null);
+    if (staleFailure) {
+      write.reset();
+      setSubmitted(null);
+    }
+  };
 
   const submit = () => {
     // Only the reviewed collection, on the reviewed chain, with the terms on screen.
-    if (!collection || !reviewing || !shown || shown.target !== target || write.busy) return;
+    if (!shown || write.busy || staleFailure) return;
     const sale = shown;
     setSubmitted(sale);
     void write.run("Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
       const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {
-        const sale = await postCoupon(payload, review);
+        const published = await postCoupon(payload, review);
         await qc.invalidateQueries({ queryKey: ["creator-sales"] });
-        return sale.id;
+        return published.id;
       } catch (e) {
         const outage = dataUnavailable(e);
         if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.");
@@ -166,31 +181,31 @@ export function CreatorSaleModal({
   return (
     <Modal
       layout="purchase"
-      title={shown ? "Review your discount" : "New discount"}
-      subtitle={shown ? `${shown.name}` : subtitle}
+      title={shown ? "Review your discount" : t("myStore.newDiscount")}
+      subtitle={shown ? shown.name : subtitle}
       dismissible={!write.busy}
       closeButton={!write.busy}
       closeOnBackdrop={false}
       onClose={onClose}
       actions={
         shown ? (
-          <ModalActions>
-            <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={() => setReviewedFor(null)}>
+          <>
+            <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={back}>
               Back
             </Button>
-            <Button size="lg" viewport="responsive" disabled={write.busy || shown.discounted === 0} onClick={submit}>
-              {write.busy ? "Starting…" : "Start discount"}
+            <Button size="lg" viewport="responsive" disabled={write.busy || staleFailure || shown.discounted === 0} onClick={submit}>
+              {write.busy ? "Starting…" : "Start"}
             </Button>
-          </ModalActions>
+          </>
         ) : (
-          <ModalActions>
+          <>
             <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
               Cancel
             </Button>
-            <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => setReviewedFor(target)}>
-              Review discount
+            <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => target && setReviewed({ target, at: now() })}>
+              Review
             </Button>
-          </ModalActions>
+          </>
         )
       }
     >
@@ -250,7 +265,7 @@ export function CreatorSaleModal({
             ) : null}
           </ul>
         )}
-        {write.busy || submitted?.target === target ? <WriteStatus state={write.state} /> : null}
+        {write.busy || staleFailure || submitted?.target === target ? <WriteStatus state={write.state} /> : null}
       </div>
     </Modal>
   );
@@ -304,7 +319,7 @@ export default function CreatorSales({ address, saleable, names }: { address: st
   return (
     <section className="mk-panel" aria-label="Discounts">
       <h2 className="mk-panel__title">Discounts</h2>
-      {collection ? <CreatorSaleModal collection={collection} onClose={() => setOpenFor(null)} /> : null}
+      {collection ? <SellerDiscountModal collection={collection} onClose={() => setOpenFor(null)} /> : null}
       {sales.isPending ? (
         <Loading label="Loading your discounts…" />
       ) : sales.isError ? (

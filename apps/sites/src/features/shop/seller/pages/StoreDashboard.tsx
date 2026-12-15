@@ -55,7 +55,7 @@ import type { StoreCollection, StoreItem } from "@shop/market/storeStats";
 import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { LoadFailure, useShopProvider } from "../../market/components/kit";
-import { CreatorSaleModal } from "../components/CreatorSales";
+import { SellerDiscountModal } from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
 import { PrimaryListModal } from "../components/PrimaryListModal";
@@ -614,7 +614,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
           {listing && listingItem ? <PrimaryListModal item={listingItem} onClose={() => setListing(null)} /> : null}
 
           {saleOpen ? (
-            <CreatorSaleModal
+            <SellerDiscountModal
               collection={salePick && !preview ? salePick : null}
               picker={
                 saleable.length > 1 ? (

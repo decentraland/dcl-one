@@ -12,7 +12,7 @@ import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
 import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import { ModalActions } from "./ModalActions";
+import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
 
 /** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
@@ -38,10 +38,12 @@ export function IssueModal({
   const valid = isIssueValid(rows, item.remainingSupply);
   const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;
 
+  // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
     return (
-      <Modal layout="purchase" title="Issue copies" subtitle={subtitle} onClose={onClose}>
+      <Modal layout="purchase" title={t("myStore.issueCopies")} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
         {block}
+        {write.busy ? <WriteStatus state={write.state} /> : null}
       </Modal>
     );
   if (write.state.kind === "done")
@@ -65,21 +67,21 @@ export function IssueModal({
   return (
     <Modal
       layout="purchase"
-      title="Issue copies"
+      title={t("myStore.issueCopies")}
       subtitle={subtitle}
       dismissible={!write.busy}
       closeButton={!write.busy}
       closeOnBackdrop={false}
       onClose={onClose}
       actions={
-        <ModalActions>
+        <>
           <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose} disabled={write.busy}>
             Cancel
           </Button>
           <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
-            {write.busy ? "Issuing…" : `Issue ${total} ${total === 1 ? "copy" : "copies"}`}
+            {write.busy ? "Issuing…" : "Issue"}
           </Button>
-        </ModalActions>
+        </>
       }
     >
       <form

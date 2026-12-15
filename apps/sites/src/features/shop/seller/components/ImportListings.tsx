@@ -21,8 +21,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
-import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
-import { ModalActions } from "./ModalActions";
+import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
 import styles from "./SellerForms.module.css";
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
@@ -107,7 +106,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
         if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
-        const message = e instanceof RelistFailedError ? e.message : gone ? new RelistFailedError(e).message : writeFailureText(e);
+        const message = gone ? RELIST_FAILED_MESSAGE : writeFailureText(e);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
       }
     }
@@ -123,27 +122,27 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
 
   const actions =
     creations.length === 0 ? (
-      <ModalActions>
+      <>
         <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
           Close
         </Button>
         <Button size="lg" viewport="responsive" href={shopPath("myItems")}>
           My items
         </Button>
-      </ModalActions>
+      </>
     ) : allListed ? (
       <Button size="lg" viewport="responsive" onClick={onClose}>
         Close
       </Button>
     ) : (
-      <ModalActions>
+      <>
         <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={onClose}>
           Cancel
         </Button>
         <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
           {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
         </Button>
-      </ModalActions>
+      </>
     );
 
   return (
@@ -217,9 +216,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                       </Link>
                     ) : o.tokenId ? (
                       // No way out of the dialog while a run is going: the busy dialog cannot be dismissed either.
-                      <span className={styles.note} aria-disabled="true">
+                      <Button variant="inline" disabled>
                         Change price
-                      </span>
+                      </Button>
                     ) : (
                       <span />
                     )}
