@@ -4,7 +4,7 @@
 // in the HUD-wide popup layer and reads the session via useSession() like the profile card.
 import { offersInvite, useInviteToCommunityItems } from '../communities/InviteToCommunity'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { openPopup, showConfirm } from '../../design'
+import { openPopup, showConfirm, topPopupOrder } from '../../design'
 import { useSession } from '../session/SessionContext'
 import type { ShopItemKind } from '../session/useEngineSession'
 import { requestPassport, useProfile } from '../session/profileStore'
@@ -14,7 +14,7 @@ import { openNameEdit } from './NameEditModal'
 import { ProfilePassport, type PassportTab } from './ProfilePassport'
 import { PassportAvatar, playPassportEmote } from './PassportAvatar'
 import styles from './ProfilePassport.module.css'
-import type { Profile } from '@explorer-core/engine/protocol'
+import type { Friend, Profile } from '@explorer-core/engine/protocol'
 import { splitName, userColor } from '@explorer-core/lib/identity'
 import { hexToColor3 } from '@explorer-core/lib/color'
 import { confirmBlock, confirmUnblock, confirmUnfriend, reportUser } from '../friends/friendDialogs'
@@ -26,6 +26,15 @@ import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
 
 const AVATAR_WAIT_MS = 5000
+
+/** The dot before the passport's name. Your own passport is online: you are here. A friend's follows their status.
+ *  Nobody else's presence is known, so theirs has no dot. */
+export function passportPresence(friends: { list: readonly Friend[] }, address: string, isSelf: boolean): 'online' | 'away' | undefined {
+  if (isSelf) return 'online'
+  const a = address.toLowerCase()
+  const status = friends.list.find((f) => f.address.toLowerCase() === a)?.status
+  return status === 'online' || status === 'away' ? status : undefined
+}
 
 export function Passport({
   userId,
@@ -85,11 +94,23 @@ export function Passport({
   const buyShopItem = session.shop.buyItem
   const showBackpack = useRef(session.backpack.show)
   showBackpack.current = session.backpack.show
+  // This passport's life, which ends as it closes: a purchase it opened is no longer followed to the Backpack, and an
+  // answer that comes later opens nothing.
+  const life = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const own = new AbortController()
+    life.current = own
+    return () => own.abort()
+  }, [])
   const buyItem = (urn: string, kind: ShopItemKind, input: 'pointer' | 'keyboard'): void => {
     if (buyShopItem == null) return shopItem(urn, kind)
     const toBackpack = (): void => leaveFor(showBackpack, (show) => show())
-    void buyShopItem(urn, input, toBackpack).then((opening) => {
-      if (opening === 'unavailable') shopItem(urn, kind)
+    const signal = life.current?.signal
+    const top = topPopupOrder()
+    void buyShopItem(urn, input, toBackpack, signal).then((opening) => {
+      // Only while this passport is still the top popup: closed, or covered by another popup, while the shell answered
+      // (up to its timeout), the Shop would take over whatever the player went to meanwhile.
+      if (opening === 'unavailable' && topPopupOrder() === top) shopItem(urn, kind)
     })
   }
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
@@ -189,6 +210,7 @@ export function Passport({
           : undefined
       }
       relationship={relationshipOf(session.friends, userId)}
+      presence={passportPresence(session.friends, userId, isSelf)}
       blockedBy={session.friends.blockedBy.includes(a)}
       onAddFriend={() => openFriendRequest('send', friendUser)}
       onMessage={(a) => {

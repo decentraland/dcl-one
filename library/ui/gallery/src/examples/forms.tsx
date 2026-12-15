@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import {
+  Button,
   Checkbox,
   CoverUploader,
   CheckboxLabel,
@@ -11,6 +12,7 @@ import {
   DateCalendarDay,
   DatePresetItem,
   DateRangeDropdown,
+  formatDateRange,
   DateRangePicker,
   DateRangePickerMobile,
   DateRangeTrigger,
@@ -162,10 +164,12 @@ type Network = (typeof networks)[number]['value']
 
 function SingleDropdownDemo({
   initial,
-  variant
+  variant,
+  description
 }: {
   initial: Network | null
   variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
+  description?: string
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -178,6 +182,7 @@ function SingleDropdownDemo({
         value={value}
         onChange={setValue}
         help="Where the purchase is paid."
+        description={description}
       />
     </div>
   )
@@ -333,13 +338,23 @@ function DateRangeDemo() {
 
 function StartingDayDemo() {
   const [value, setValue] = useState('2026-10-26')
+  // As Sites' All Events names it: the trigger is an icon on phones, so its name carries the chosen day.
   return (
     <DateRangeDropdown
       selection="day"
       value={value}
       today="2026-10-26"
       todayLabel="Today"
-      triggerLabel={value}
+      min="2026-10-26"
+      max="2027-10-26"
+      locale="en-US"
+      triggerLabel={`Starting day, ${formatDateRange({ start: value, end: value }, 'en-US')}`}
+      labels={{
+        previousMonth: 'Previous month',
+        nextMonth: 'Next month',
+        keyboardHint:
+          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+      }}
       onSelect={setValue}
     />
   )
@@ -977,7 +992,7 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title:
-          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, the field and the multi-line one at the Dropdown control's size, and a bare multi-line one, whose box is its host's",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -1025,6 +1040,15 @@ export const formEntries: GalleryEntry[] = [
               resize="none"
               label="About me"
               placeholder="Write about you"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              multiline
+              variant="bare"
+              resize="none"
+              rows={2}
+              label="New announcement"
+              placeholder="Any Announcement to share with your Community?"
             />
           </div>
         )
@@ -1253,8 +1277,14 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'white',
         title: 'White (the Explorer dropdown-field)',
-        note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
-        render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
+        note: "Figma's dropdown-field (title, description and info) over a White dropdown-trigger, and the White dropdown-panel.",
+        render: () => (
+          <SingleDropdownDemo
+            initial="ethereum"
+            variant="white"
+            description="The network the purchase settles on."
+          />
+        )
       },
       {
         id: 'semi-transparent',
@@ -1265,13 +1295,30 @@ export const formEntries: GalleryEntry[] = [
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
-        title: 'Disabled',
+        title: 'Disabled, nothing chosen and no placeholder',
         render: () => (
           <div className={layout.field}>
             <Dropdown
               label="Network"
               options={networks}
               value={null}
+              onChange={() => {}}
+              disabled
+            />
+          </div>
+        )
+      },
+      {
+        id: 'disabled-chosen',
+        title: 'Disabled, chosen (White)',
+        note: "Figma's White Disabled dropdown-trigger: the chosen value stays visible.",
+        render: () => (
+          <div className={layout.field}>
+            <Dropdown
+              variant="white"
+              label="Network"
+              options={networks}
+              value="ethereum"
               onChange={() => {}}
               disabled
             />
@@ -1500,9 +1547,9 @@ export const formEntries: GalleryEntry[] = [
         render: () => <ColorPickerExample />
       },
       {
-        id: 'swatch',
-        title: 'A swatch with the hue bar only, beside a name',
-        render: () => <ColorPickerExample swatch />
+        id: 'trigger',
+        title: 'The hue bar only, opened by a button of the page beside a name',
+        render: () => <ColorPickerExample trigger />
       }
     ]
   },
@@ -1678,9 +1725,9 @@ const HAIR_COLORS = [
 ]
 const NAME_COLORS = ['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']
 
-function ColorPickerExample({ swatch = false }: { swatch?: boolean }) {
-  const [color, setColor] = useState(swatch ? '#40eaff' : '#5b310f')
-  if (!swatch)
+function ColorPickerExample({ trigger = false }: { trigger?: boolean }) {
+  const [color, setColor] = useState(trigger ? '#40eaff' : '#5b310f')
+  if (!trigger)
     return (
       <ColorPicker label="Hair color" value={color} presets={HAIR_COLORS} onChange={setColor} />
     )
@@ -1692,7 +1739,17 @@ function ColorPickerExample({ swatch = false }: { swatch?: boolean }) {
         value={color}
         presets={NAME_COLORS}
         hueOnly
-        swatch
+        trigger={(button) => (
+          <Button
+            appearance="hud"
+            control="pill"
+            variant="solid"
+            aria-pressed={undefined}
+            {...button}
+          >
+            Color
+          </Button>
+        )}
         onChange={setColor}
       />
     </span>

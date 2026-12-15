@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { screen, act, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Passport, openPassport } from '../../features/profile/Passport'
+import { Passport, openPassport, passportPresence } from '../../features/profile/Passport'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeProfileState, fakeSession, renderSettled } from '../harness'
 import { receiveProfile, seedProfiles, setProfileRequester } from '../../features/session/profileStore'
 import { setPublicReelFetcher } from '../../features/gallery/publicReels'
-import { PopupHost, closeTopPopup, resetPopups } from '../../design'
+import { PopupHost, closeTopPopup, openPopup, resetPopups } from '../../design'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import type { Profile } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
@@ -56,7 +56,48 @@ describe('Passport container', () => {
       s.friends.mutuals = { '0xabc': [{ address: '0x1', name: 'Mojito' }, { address: '0x2', name: 'Sharknado' }] }
     })
     expect(s.friends.loadMutuals).toHaveBeenCalledWith('0xABC')
-    expect(screen.getByText('2 Mutual')).toBeTruthy()
+    expect(screen.getByText('2').parentElement).toHaveTextContent('2 Mutual')
+  })
+
+  it("shows a friend's presence, your own as online, and nobody else's", () => {
+    const friends = {
+      list: [
+        { address: '0xAAA', name: 'Ana', status: 'online' as const },
+        { address: '0xbbb', name: 'Bo', status: 'away' as const },
+        { address: '0xccc', name: 'Cy', status: 'offline' as const }
+      ]
+    }
+    expect(passportPresence(friends, '0xaaa', false)).toBe('online')
+    expect(passportPresence(friends, '0xBBB', false)).toBe('away')
+    expect(passportPresence(friends, '0xccc', false)).toBeUndefined()
+    expect(passportPresence(friends, '0xddd', false)).toBeUndefined()
+    expect(passportPresence(friends, '0xddd', true)).toBe('online')
+  })
+
+  it('draws the dot before the name of a friend whose presence the session knows', async () => {
+    receiveProfile('0xabc', RICH)
+    await renderWithSession(<Passport userId="0xABC" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.list = [{ address: '0xabc', name: 'Alice', status: 'away' }]
+    })
+    expect(screen.getByRole('img', { name: 'Away' })).toHaveAttribute('data-variant', 'name')
+  })
+
+  it('draws no dot for a player who is not a friend', async () => {
+    receiveProfile('0xabc', RICH)
+    await renderWithSession(<Passport userId="0xabc" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+      s.friends.list = [{ address: '0xother', name: 'Other', status: 'online' }]
+    })
+    expect(screen.queryByRole('img', { name: /^(Online|Away)$/ })).toBeNull()
+  })
+
+  it('draws the online dot on your own passport', async () => {
+    receiveProfile('0xme', { ...RICH, address: '0xme', name: 'Me' })
+    await renderWithSession(<Passport userId="0xme" onClose={vi.fn()} />, (s) => {
+      s.profile = fakeProfileState({ data: { ...RICH, address: '0xme', name: 'Me' } })
+    })
+    expect(screen.getByRole('img', { name: 'Online' })).toHaveAttribute('data-variant', 'name')
   })
 
   it('asks for no mutual friends on your own passport', async () => {
@@ -379,7 +420,7 @@ describe('closing a passport with unsaved edits', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
     await userEvent.type(screen.getByLabelText('About me'), '!')
     await userEvent.click(await screen.findByRole('button', { name: 'Buy' }))
-    expect(buyItem).toHaveBeenCalledWith(urn, 'pointer', expect.any(Function))
+    expect(buyItem).toHaveBeenCalledWith(urn, 'pointer', expect.any(Function), expect.any(AbortSignal))
     // the purchase opens over the passport: nothing asked, nothing closed, no Shop
     expect(screen.queryByText('Discard changes?')).toBeNull()
     expect(screen.getByLabelText('About me')).toBeTruthy()
@@ -416,6 +457,55 @@ describe('closing a passport with unsaved edits', () => {
     expect(openItem).toHaveBeenCalledTimes(opened)
     if (opened) expect(openItem).toHaveBeenCalledWith(urn, 'wearable')
     expect(s.backpack.show).not.toHaveBeenCalled()
+  })
+
+  it('lets the purchase it opened go as it closes', async () => {
+    const urn = 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:3'
+    const tiara = { urn, name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xc0ffee/3' }
+    const me = { ...RICH, address: '0xme', name: 'Me', equippedWearables: [tiara] } as Profile
+    receiveProfile('0xme', me)
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ urn, isOnSale: true, priceCredits: 13 }] })))
+    let life: AbortSignal | undefined
+    const buyItem = vi.fn(async (_urn: string, _input?: 'pointer' | 'keyboard', _onBackpack?: () => void, signal?: AbortSignal) => {
+      life = signal
+      return 'opened' as const
+    })
+    await renderWithSession(<PopupHost />, (s) => {
+      s.profile = fakeProfileState({ data: me })
+      s.shop = { ...s.shop, openItem: vi.fn(), buyItem }
+    })
+    act(() => {
+      openPassport('0xme')
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Buy' }))
+    expect(life?.aborted).toBe(false)
+    await act(async () => closeTopPopup())
+    expect(life?.aborted).toBe(true)
+  })
+
+  it.each([
+    ['the passport closed', () => closeTopPopup()],
+    ['another popup opened over the passport', () => void openPopup(() => <p>Another passport</p>)]
+  ])('opens no Shop when the host would not open the purchase after %s', async (_, meanwhile) => {
+    const urn = 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:3'
+    const tiara = { urn, name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xc0ffee/3' }
+    const me = { ...RICH, address: '0xme', name: 'Me', equippedWearables: [tiara] } as Profile
+    receiveProfile('0xme', me)
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ urn, isOnSale: true, priceCredits: 13 }] })))
+    const openItem = vi.fn()
+    let answer: (opening: 'unavailable') => void = () => {}
+    const buyItem = vi.fn(() => new Promise<'unavailable'>((resolve) => (answer = resolve)))
+    await renderWithSession(<PopupHost />, (s) => {
+      s.profile = fakeProfileState({ data: me })
+      s.shop = { ...s.shop, openItem, buyItem }
+    })
+    act(() => {
+      openPassport('0xme')
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Buy' }))
+    await act(async () => meanwhile())
+    await act(async () => answer('unavailable'))
+    expect(openItem).not.toHaveBeenCalled()
   })
 
   it('keeps the draft and the passport when the host withdraws the Shop while the player is asked', async () => {
@@ -475,7 +565,7 @@ describe('the name colour picker', () => {
     return s
   }
   const pickPreset = async (hex: string): Promise<void> => {
-    // The popup stays open after a pick, so the swatch is pressed only to open it.
+    // The popup stays open after a pick, so the button is pressed only to open it.
     if (screen.queryByRole('dialog', { name: 'Name color' }) == null) await userEvent.click(screen.getByRole('button', { name: 'Name color' }))
     await userEvent.click(screen.getByRole('radio', { name: hex }))
   }

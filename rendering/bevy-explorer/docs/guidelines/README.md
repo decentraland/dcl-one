@@ -10,6 +10,7 @@ in these pages are relative to `source/`, the engine workspace.
 - [Reviewing engine changes](review.md): the review bar for engine code, rule by rule, with severities.
 - [Running an automated engine review](review-procedure.md): neighbouring PRs, two passes and one merged review.
 - [Reuse what exists: worked examples](reuse-examples.md): duplicates the engine has had, by kind, with the search that finds each.
+- [Bevy Rust team review](team-review.md) covers the reviewer rotation and its merge check.
 - [Scheduling](scheduling.md): the frame, the scene loop, PostUpdate, and where a new system goes.
 - [Code style](code-style.md): lean into the ECS; state, cleanup, async, errors, logging.
 - [Platforms](platforms.md): what differs between native, web and headless, and what bites.
