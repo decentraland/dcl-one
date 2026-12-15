@@ -2021,7 +2021,8 @@ async fn a_failed_put_back_leaves_the_moved_file_for_the_sweep() {
         assert_eq!(std::fs::read(&moved).unwrap(), b"x", "the moved file stays");
         assert_eq!(staging_entries(&shard).len(), 2, "with its owner");
         assert!(!storage.exist(HASH).await.unwrap());
-        let sweep = crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        age_to_two_hours(&crate::staging_owner(&moved).unwrap());
+        let sweep = crate::sweep_staging(storage.root(), crate::STAGING_ORPHAN_AGE);
         assert_eq!(sweep.swept, 1, "the sweep recognizes it");
         assert!(staging_entries(&shard).is_empty());
         storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
