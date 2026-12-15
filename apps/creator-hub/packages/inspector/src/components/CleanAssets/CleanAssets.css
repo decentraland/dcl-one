@@ -1,262 +1,387 @@
-.CleanAssetsModal {
-  padding: 32px;
+/* The Remove Unused Assets modal follows the Creator Hub modal pattern of the design: the
+   Gradients/Modal Glow Dark panel (two Mythic glows over --base-20), a 1px Transparencies/White 10
+   stroke and the 24px radius, under a title bar. */
+
+.CleanAssetsModal.Modal {
+  width: 900px;
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  justify-content: flex-start;
+  border: 1px solid var(--white-10);
+  border-radius: var(--shape-borderRadiusXXLarge);
+  background:
+    radial-gradient(
+      558px 264px at calc(100% - 72px) -70px,
+      color-mix(in srgb, var(--rar-mythic) 30%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      765px 176px at 50% calc(100% + 70px),
+      color-mix(in srgb, var(--rar-mythic) 42%, transparent),
+      transparent
+    ),
+    var(--base-20);
+  color: var(--palette-neutral-softWhite);
 }
 
-.CleanAssets {
-  height: 420px;
-  display: flex;
-  flex-flow: row nowrap;
-  gap: 32px;
-}
-
-/* Header */
+/* Header (ch-modal title bar) */
 
 .CleanAssetsHeader {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 24px;
+  gap: var(--s-4);
+  height: 64px;
+  padding: 0 var(--s-4) 0 var(--s-5);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--white-10);
+  background: var(--palette-blackTransparent-soft);
 }
 
 .CleanAssetsHeader h2 {
+  flex: 1;
   margin: 0;
-  font-size: 30px;
-  font-weight: 600;
+  font-size: var(--type-h4-semi-size);
+  font-weight: var(--type-h4-semi-weight);
+  line-height: 1.25;
 }
 
 .CleanAssetsHeader .CloseButton {
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 4px;
-  color: var(--base-01);
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
   height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
+  cursor: pointer;
 }
 
-/* Left Panel */
+.CleanAssetsHeader .CloseButton:hover {
+  background: var(--palette-whiteTransparent-subtle);
+}
+
+.CleanAssetsHeader .CloseButton:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* Body */
+
+.CleanAssets {
+  display: flex;
+  flex-flow: row nowrap;
+  gap: 32px;
+  height: 444px;
+  padding: 48px 32px;
+}
+
+.CleanAssets .Divider {
+  flex-shrink: 0;
+  width: 1px;
+  background: var(--white-10);
+}
+
+/* Left column: intro and the warning alerts */
 
 .CleanAssets .LeftPanel {
-  width: 300px;
-  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding-right: 32px;
-  border-right: 1px solid var(--base-14);
+  flex-shrink: 0;
+  gap: var(--s-4);
+  width: 250px;
+  overflow: auto;
 }
 
 .CleanAssets .LeftPanel p {
-  color: var(--base-08);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.4;
   margin: 0;
 }
 
-.CleanAssets .LeftPanel .considerations {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.CleanAssets .LeftPanel .Intro {
+  color: var(--palette-neutral-gray3);
+  font-size: 13px;
+  line-height: normal;
 }
 
-/* Right Panel */
+/* Right column: the file list, the status views and the actions */
 
 .CleanAssets .RightPanel {
-  width: 600px;
-  height: 100%;
   display: flex;
-  flex-direction: column;
-}
-
-/* Scanning View */
-.CleanAssets .RightPanel .LoadingContainer {
-  height: 100%;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.CleanAssets .RightPanel .LoadingContainer .SpinnerContainer {
-  position: relative;
-  width: 40px;
-  height: 40px;
-}
-
-.CleanAssets .RightPanel .LoadingContainer p {
-  color: var(--base-08);
-  font-size: 20px;
-  font-weight: 500;
-}
-
-/* Stats */
-.CleanAssets .RightPanel .stats {
-  display: flex;
-  align-items: center;
-  padding: 10px 16px;
-  border-radius: 100px;
-  background: var(--base-17);
-}
-
-.CleanAssets .RightPanel .stats .checkbox {
-  flex-grow: 0;
-}
-
-.CleanAssets .RightPanel .stats p {
-  color: var(--base-08);
-  font-size: 14px;
-  font-weight: 400;
-  margin: 0;
-  margin-left: 24px;
-}
-
-.CleanAssets .RightPanel .stats .FilesCounter {
-  margin-left: 8px;
-  text-transform: uppercase;
-  font-size: 20px;
-  font-weight: 500;
-}
-
-.CleanAssets .RightPanel .stats .ReducedSize {
-  color: var(--text);
-  font-weight: 700;
-}
-
-/* File List */
-.CleanAssets .RightPanel .FileList {
   flex: 1;
-  overflow: auto;
-  margin: 16px 0 32px;
-  padding-right: 10px;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
 }
 
-.CleanAssets .RightPanel .FileList .EmptyFiles {
-  font-size: 24px;
-  font-weight: 500;
+.CleanAssets .RightPanel .Status {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-4);
+  padding: 0 var(--s-4);
   text-align: center;
-  height: 100%;
+}
+
+.CleanAssets .RightPanel .Status p {
+  margin: 0;
+}
+
+.CleanAssets .RightPanel .StatusTitle {
+  color: var(--palette-neutral-softWhite);
+  font-size: var(--type-h5-semi-size);
+  font-weight: var(--type-h5-semi-weight);
+  line-height: 1.25;
+}
+
+.CleanAssets .RightPanel .StatusText {
+  color: var(--palette-neutral-gray3);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.CleanAssets .RightPanel .EmptyIcon {
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  background: var(--white-10);
+  color: var(--palette-neutral-gray3);
+}
+
+.CleanAssets .RightPanel .EmptyIcon svg {
+  width: 48px;
+  height: 48px;
+}
+
+/* Summary bar */
+
+.CleanAssets .RightPanel .stats {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-2) var(--s-4);
+  border-radius: var(--r-pill);
+  background: var(--palette-whiteTransparent-faint);
+  white-space: nowrap;
+}
+
+.CleanAssets .RightPanel .stats p {
+  margin: 0;
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.CleanAssets .RightPanel .stats .FilesCounter {
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.CleanAssets .RightPanel .stats .ReducedSize {
+  color: var(--palette-neutral-softWhite);
+}
+
+/* The design's small outline checkbox: a 16px box with a 1.5px Transparencies/White 40 border,
+   filled with the brand colour when checked. */
+
+.CleanAssets .RightPanel .checkbox {
+  flex-grow: 0;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer {
+  min-height: 0;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-width: var(--borderWidth-strong);
+  border-radius: 4px;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer input[type="checkbox"]:checked::before {
+  inset: 0;
+  margin: auto;
+  width: 10px;
+  height: 8px;
+  mask-size: 10px 8px;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer input[type="checkbox"]:indeterminate::before {
+  inset: 0;
+  margin: auto;
+  width: 8px;
+  height: 2px;
+}
+
+/* File list (asset-row) */
+
+.CleanAssets .RightPanel .FileList {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
 .CleanAssets .RightPanel .FileList .FileItem {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 6px 16px;
+  align-items: flex-start;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--shape-borderRadiusMedium);
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  line-height: 1.5;
   cursor: pointer;
-  background-color: transparent;
-  transition: background-color 0.2s;
 }
 
 .CleanAssets .RightPanel .FileList .FileItem:hover {
-  background-color: var(--base-18);
-}
-
-.CleanAssets .RightPanel .FileList .FileItem:not(:last-child) {
-  border-bottom: 0.5px solid var(--base-14);
-}
-
-.CleanAssets .RightPanel .FileList .FileItem span {
-  color: var(--base-11);
-  margin: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  word-wrap: break-word;
-}
-
-.CleanAssets .RightPanel .FileList .FileItem.selected span {
-  color: var(--text);
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  word-wrap: break-word;
-}
-
-.CleanAssets .RightPanel .FileList .FileItem .size {
-  margin-left: auto;
-  min-width: max-content;
-}
-
-.CleanAssets .RightPanel .FileList .FileItem svg {
-  height: 16px;
-  width: 16px;
-  fill: var(--base-11);
-  flex-shrink: 0;
-}
-.CleanAssets .RightPanel .FileList .FileItem.selected svg {
-  fill: var(--text);
-}
-
-.CleanAssets .RightPanel .FileList .FileItem .InUse {
-  display: flex;
-  flex-shrink: 0;
-}
-
-.CleanAssets .RightPanel .FileList .FileItem .InUse svg {
-  fill: none;
-  color: var(--warning-main);
+  background: var(--hover-row);
 }
 
 .CleanAssets .RightPanel .FileList .FileItem .checkbox {
-  flex-grow: 0;
+  margin-top: 1px;
 }
 
-.CleanAssets .RightPanel .FileList .FileItem .checkbox input:not(:checked) {
-  border: 1px solid var(--base-11);
+.CleanAssets .RightPanel .FileList .FileItem .path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-/* Footer */
+.CleanAssets .RightPanel .FileList .FileItem.selected .path {
+  color: var(--palette-neutral-softWhite);
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .size {
+  flex-shrink: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .Unused,
+.CleanAssets .RightPanel .FileList .FileItem .InUse {
+  display: flex;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .Unused svg {
+  width: 16px;
+  height: 16px;
+  fill: var(--palette-neutral-softWhite);
+  opacity: 0.4;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem.selected .Unused svg {
+  opacity: 1;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .InUse svg {
+  width: 16px;
+  height: 16px;
+  color: var(--warning-main);
+}
+
+/* Actions: two buttons of the same width */
+
+.CleanAssets .RightPanel .footer,
+.CleanAssetsConfirm .actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--s-5);
+}
+
 .CleanAssets .RightPanel .footer {
-  width: 100%;
-  display: flex;
-  justify-content: flex-end;
+  padding-top: var(--s-4);
+}
+
+.CleanAssets .RightPanel .footer .btn.btn--lg,
+.CleanAssetsConfirm .actions .btn.btn--lg {
+  --ctl-weight: 700;
+  --ctl-tracking: 0.5px;
+  --ctl-fs-lg: 15px;
+  display: inline-flex;
+  flex: 1 1 0;
   align-items: center;
-  gap: 16px;
-}
-
-.CleanAssets .RightPanel .footer button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ConfirmationModal {
-  padding: 32px;
-  max-width: 400px;
-  min-width: min-content;
-}
-
-.ConfirmationModal .content {
-  margin-bottom: 32px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  justify-items: center;
-  align-items: center;
-  text-align: center;
-}
-
-.ConfirmationModal .title {
-  font-size: 24px;
-  font-weight: 500;
-  margin: 0;
-}
-
-.ConfirmationModal .warning {
-  font-size: 14px;
-  color: var(--primary);
-  margin: 0;
-}
-
-.ConfirmationModal .actions {
-  display: flex;
-  flex-direction: column;
   justify-content: center;
-  align-items: center;
-  gap: 16px;
+  gap: var(--s-2);
+  height: 48px;
+  min-width: 0;
 }
 
-.ConfirmationModal .actions button {
-  width: 100%;
+.CleanAssets .RightPanel .footer .btn svg {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+
+.CleanAssets .RightPanel .footer .btn:disabled {
+  opacity: 0.4;
+}
+
+/* In-use confirmation (ch-modal without title bar, two buttons), over a darker backdrop */
+
+.CleanAssetsConfirmOverlay.ModalOverlay {
+  background-color: rgba(0, 0, 0, 0.9);
+}
+
+.CleanAssetsConfirm.Modal {
+  gap: 32px;
+  width: 600px;
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 48px 64px;
+  overflow: hidden;
+  justify-content: center;
+  border: 1px solid var(--white-10);
+  border-radius: var(--shape-borderRadiusXXLarge);
+  background:
+    radial-gradient(
+      372px 133px at calc(100% - 48px) -36px,
+      color-mix(in srgb, var(--rar-mythic) 30%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      510px 89px at 50% calc(100% + 36px),
+      color-mix(in srgb, var(--rar-mythic) 42%, transparent),
+      transparent
+    ),
+    var(--base-20);
+}
+
+.CleanAssetsConfirm .title {
+  margin: 0;
+  color: var(--palette-neutral-softWhite);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.CleanAssetsConfirm .warning {
+  margin: 0;
+  color: var(--palette-neutral-gray4);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.CleanAssetsConfirm .actions {
+  padding-top: 10px;
 }
