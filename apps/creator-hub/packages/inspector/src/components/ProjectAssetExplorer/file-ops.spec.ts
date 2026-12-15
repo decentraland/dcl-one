@@ -5,7 +5,8 @@ import {
   getRange,
   getParentPath,
   getUniqueCopyName,
-  isOutsideAssets,
+  isFixedPath,
+  isOutsideScene,
   namesBelow,
   isProtectedPath,
   normalizePath,
@@ -130,10 +131,30 @@ describe('ProjectAssetExplorer/file-ops', () => {
 
   describe('isProtectedPath', () => {
     it('should protect the scene folder and everything inside it', () => {
-      expect(isProtectedPath('scene')).toBe(true);
-      expect(isProtectedPath('scene/main.composite')).toBe(true);
-      expect(isProtectedPath('scenery')).toBe(false);
-      expect(isProtectedPath('Models/scene/a.glb')).toBe(false);
+      expect(isProtectedPath('assets/scene')).toBe(true);
+      expect(isProtectedPath('assets/scene/main.composite')).toBe(true);
+      expect(isProtectedPath('assets/scenery')).toBe(false);
+      expect(isProtectedPath('assets/models/scene/a.glb')).toBe(false);
+      expect(isProtectedPath('scene')).toBe(false);
+    });
+    it('should protect dot files and agent instructions', () => {
+      expect(isProtectedPath('.dclignore')).toBe(true);
+      expect(isProtectedPath('src/.gitignore')).toBe(true);
+      expect(isProtectedPath('AGENTS.md')).toBe(true);
+      expect(isProtectedPath('design/gdd.md')).toBe(false);
+    });
+  });
+
+  describe('isFixedPath', () => {
+    it('should fix the folders and files the build expects by name', () => {
+      for (const path of ['assets', 'src', 'scene.json', 'package.json', 'src/index.ts']) {
+        expect(isFixedPath(path)).toBe(true);
+      }
+    });
+    it('should leave what is inside a fixed folder free to move', () => {
+      expect(isFixedPath('assets/models')).toBe(false);
+      expect(isFixedPath('src/game.ts')).toBe(false);
+      expect(isFixedPath('design')).toBe(false);
     });
   });
 
@@ -150,17 +171,22 @@ describe('ProjectAssetExplorer/file-ops', () => {
     });
   });
 
-  describe('isOutsideAssets', () => {
-    it('should flag normalized paths that climb above the assets folder', () => {
-      expect(isOutsideAssets('')).toBe(true);
-      expect(isOutsideAssets('..')).toBe(true);
-      expect(isOutsideAssets('../.env')).toBe(true);
-      expect(isOutsideAssets('models/tree.bin')).toBe(false);
-      expect(isOutsideAssets('..hidden/tree.bin')).toBe(false);
+  describe('isOutsideScene', () => {
+    it('should flag normalized paths that climb above the scene folder', () => {
+      expect(isOutsideScene('')).toBe(true);
+      expect(isOutsideScene('..')).toBe(true);
+      expect(isOutsideScene('../.env')).toBe(true);
+      expect(isOutsideScene('assets/models/tree.bin')).toBe(false);
+      expect(isOutsideScene('prototypes/tree.bin')).toBe(false);
+    });
+    it('should flag hidden files, which the explorer never lists', () => {
+      expect(isOutsideScene('.env')).toBe(true);
+      expect(isOutsideScene('..hidden/tree.bin')).toBe(true);
+      expect(isOutsideScene('assets/.cache/t.png')).toBe(true);
     });
     it('should flag drive-qualified paths', () => {
-      expect(isOutsideAssets('C:/Users/me/.env')).toBe(true);
-      expect(isOutsideAssets('models/c:t.png')).toBe(true);
+      expect(isOutsideScene('C:/Users/me/.env')).toBe(true);
+      expect(isOutsideScene('models/c:t.png')).toBe(true);
     });
   });
 

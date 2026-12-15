@@ -178,7 +178,10 @@ describe("LandTradeBuy", () => {
     await buy(LAND);
     await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING);
     // The approval to watch, on the listing's chain.
-    expect(screen.getByRole("link", { name: "View transaction" }).getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
+    const tx = screen.getByRole("link", { name: "View transaction" });
+    expect(tx.getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
+    // Too long to share a phone's row with Close: the two stack there (CheckoutDialog.browser.test.ts measures it).
+    expect(tx.parentElement).toHaveAttribute("data-stack");
     expect(screen.queryByText(/The purchase was sent/)).toBeNull();
     // No second Buy while the approval confirms: it would send a second approval.
     expect(screen.queryByTestId("order-buy")).toBeNull();
@@ -300,6 +303,8 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     const user = userEvent.setup();
     const dialog = open({ walletChainId: 1 });
     const change = await screen.findByTestId("order-switch");
+    // Too long to share a phone's row with Cancel: the two stack there.
+    expect(change.parentElement).toHaveAttribute("data-stack");
     await press(user, change);
     await tabsStayInside(user, dialog);
   });
@@ -350,7 +355,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
       await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       await screen.findByTestId("order-complete");
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "My items" })));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Go to my items" })));
       expect(here).toBe("/shop/my-items?section=land");
       cleanup();
     }

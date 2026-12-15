@@ -33,6 +33,9 @@ no database or LiveKit credentials.
   `x,y`. Probes are `/health/live` and `/health/ready`, on a listener of their own, so the API
   port is open to the gateway alone; ready also needs the node's content `/status`. The gateway
   routes `/multiplayer-scenes-insights-service/` (and that host) to it with the prefix stripped.
+  Prometheus scrapes `/metrics` on the probe listener. Service telemetry uses operation names and
+  route templates so the series count stays independent of the number of scenes and wallets.
+  Creator queries remain on the signed API routes.
 - **Errors and caching.** Every error, unknown routes and methods included, is `{"error": reason}`:
   400, 401, 403, 404, 405, 422 for a result too large to read, 429 for the caller's own limits and
   503 for the server's (both with `Retry-After`), and 504 for a query out of time. Every answer is

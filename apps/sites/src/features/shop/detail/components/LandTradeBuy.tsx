@@ -3,6 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { GeneralVerified } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -169,7 +170,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   if (typeof document === "undefined") return null;
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       balance={balance}
       testId="land-trade-buy"
@@ -205,13 +207,16 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -223,12 +228,12 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" full={!txUrl} onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -242,18 +247,19 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
+          lines={[{ key: "order", display: item, quantity: 1 }]}
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([item.category]))}>
-                My items
-              </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 Continue shopping
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([item.category]))}>
+                Go to my items
               </DialogButton>
             </DialogCtas>
           }
         >
-          <b>Your purchase was successful!</b> {name} is on its way to your wallet.
+          Your purchase was successful! {name} is on its way to your wallet.
         </CompleteBody>
       ) : null}
     </DialogShell>,

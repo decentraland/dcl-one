@@ -83,9 +83,18 @@ describe('CloseButton', () => {
     })
   })
 
+  describe('when the filled look is small', () => {
+    it('should draw the 16px thick cross and record the size', () => {
+      render(<CloseButton variant="filled" size="sm" />)
+      const button = screen.getByRole('button', { name: 'Close' })
+      expect(button).toHaveAttribute('data-size', 'sm')
+      expect(button.querySelector('svg')).toHaveAttribute('width', '16')
+    })
+  })
+
   describe('when another look is given a size', () => {
     it('should not type-check, and keep its one size for a caller without types', () => {
-      // @ts-expect-error only the thick look takes a size
+      // @ts-expect-error only the thick and filled looks take a size
       render(<CloseButton variant="plain" size="lg" />)
       expect(screen.getByRole('button', { name: 'Close' })).not.toHaveAttribute('data-size')
     })

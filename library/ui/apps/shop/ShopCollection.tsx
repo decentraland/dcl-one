@@ -116,28 +116,44 @@ export function ShopCreatorBadge({
   )
 }
 
+/** A mosaic cell whose picture the host draws, such as a resized thumbnail with its own fallback. */
+export type ShopCollectionMosaicCell = { id: string; rarity?: string | null; picture: ReactNode }
+
+/**
+ * Up to four pictures over their rarity's background, in the collection layouts: one fills it, two side by side,
+ * three with the first across the top, four two by two. `items` draws each item's thumbnail; `cells` draws pictures
+ * the host made, so it keeps their sources and fallbacks.
+ */
 export function ShopCollectionMosaic({
   items,
+  cells: pictures,
   className
-}: {
-  items: readonly CollectionMosaicItem[]
-  className?: string
-}) {
-  const cells = items.slice(0, 4)
+}: { className?: string } & (
+  | { items: readonly CollectionMosaicItem[]; cells?: never }
+  | { cells: readonly ShopCollectionMosaicCell[]; items?: never }
+)) {
+  const cells: readonly ShopCollectionMosaicCell[] = (
+    pictures ??
+    (items ?? []).map((item) => ({
+      id: item.id,
+      rarity: item.rarity,
+      picture: item.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" /> : null
+    }))
+  ).slice(0, 4)
   return (
     <span
       className={[styles.mosaic, className].filter(Boolean).join(' ')}
       data-count={cells.length}
       aria-hidden
     >
-      {cells.map((item) => (
+      {cells.map((cell) => (
         <span
-          key={item.id}
+          key={cell.id}
           className={styles.cell}
           data-testid="coll-thumb-cell"
-          style={{ backgroundImage: rarityMedia(item.rarity) }}
+          style={{ backgroundImage: rarityMedia(cell.rarity) }}
         >
-          {item.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" /> : null}
+          {cell.picture}
         </span>
       ))}
     </span>

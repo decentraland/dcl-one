@@ -737,6 +737,12 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- names the salt, however late. `submitted_tx_hash` is the transaction the
 -- client reported submitting the credit in: a fact about an attempt, never
 -- a verdict (the outcome is `status` and `usage_settlements`).
+-- `signature_withheld`: a credit holding a NAME line (it holds only that line)
+-- is reserved with its signature withheld. The signature leaves only with its
+-- NAME route, and the transaction that stores the route clears the flag
+-- (src/credits/name_route). Until then nothing spendable exists, so a cancel
+-- releases it outright, and its expiry releases it at once; neither waits
+-- for the index. A withheld credit is never submitted, alerted or revoked.
 CREATE TABLE credits.authorizations (
     id text NOT NULL,
     address text NOT NULL,
@@ -763,6 +769,7 @@ CREATE TABLE credits.authorizations (
     -- A request that names its purchase (operationId) keeps what it asked for, so the same
     -- operation with other lines is refused (src/credits/handlers/authorize.rs).
     request_digest text,
+    signature_withheld boolean NOT NULL DEFAULT false,
     CONSTRAINT authorizations_pkey PRIMARY KEY (id),
     CONSTRAINT authorizations_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorizations_status_check CHECK (status IN ('authorized', 'retired', 'released', 'consumed', 'expired')),
@@ -840,10 +847,12 @@ CREATE TABLE credits.usage_settlements (
     debited_credits numeric NOT NULL,
     tx_ref text NOT NULL,
     settled_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    route_name text,
     CONSTRAINT usage_settlements_pkey PRIMARY KEY (chain_id, block_number, log_index),
     CONSTRAINT usage_settlements_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
-    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder')),
-    CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0)
+    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit')),
+    CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0),
+    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit')
 );
 
 -- A credit's settlements (the purchases history's txHash and settled MANA, the reconciler's per-credit sum).
@@ -852,10 +861,23 @@ CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (a
 -- The NAME routes this node co-signed (src/credits/name_route): `call_hash` is
 -- the manager's own identity hash of the custom external call,
 -- `keccak256(abi.encode(sender, chainid, manager, externalCall))`, so a call
--- that differs in any field is another hash. The relay accepts a `useCredits`
--- to the NAME executor only for a row of its sender, chain and manager, before
--- `expires_at`, and once (`relayed_at`). No route body or signature is kept.
--- The maintenance tick purges rows a day past their expiry.
+-- that differs in any field is another hash. `authorization_id` is the
+-- sender's live NAME authorization the route was issued for (a route is
+-- issued only with one); the relay accepts a `useCredits` to the NAME executor
+-- only for a row of its sender, chain and manager, before `expires_at`, once
+-- (`relayed_at`), spending that authorization's credit. A row issued before
+-- the column (none: routes were never enabled) has none and never relays.
+-- `data_hash` is `keccak256` of the call's `data` (the executor's arguments),
+-- which the usage index matches against the executor's `Executed` log when it
+-- indexes it (credits.name_route_executions): the log carries no `expiresAt`
+-- or `salt`, so `call_hash` cannot be recomputed from it. `target`,
+-- `call_data` and `salt` are the rest of the signed call, and `fill_secs`
+-- Across's fill estimate: what a repeated request for the same live route is
+-- answered with, the same call re-signed (both signatures are deterministic),
+-- never a new quote. No signature is kept. The maintenance tick purges a row a
+-- day past its expiry, and only once the usage index of its chain and manager
+-- has read past that expiry, so an execution is never indexed after its
+-- route is gone.
 CREATE TABLE credits.name_routes (
     call_hash text NOT NULL,
     sender text NOT NULL,
@@ -866,15 +888,73 @@ CREATE TABLE credits.name_routes (
     expires_at timestamp without time zone NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     relayed_at timestamp without time zone,
+    authorization_id text,
+    data_hash text,
+    target text,
+    call_data text,
+    salt text,
+    fill_secs bigint,
     CONSTRAINT name_routes_pkey PRIMARY KEY (call_hash),
     CONSTRAINT name_routes_call_hash_check CHECK (call_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT name_routes_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT name_routes_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
-    CONSTRAINT name_routes_name_check CHECK (name ~ '^[A-Za-z0-9]{2,15}$')
+    CONSTRAINT name_routes_name_check CHECK (name ~ '^[A-Za-z0-9]{2,15}$'),
+    CONSTRAINT name_routes_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_target_check CHECK (target ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_call_data_check CHECK (call_data ~ '^0x([0-9a-f]{2})*$'),
+    CONSTRAINT name_routes_salt_check CHECK (salt ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_fill_secs_check CHECK (fill_secs >= 0)
 );
 
--- The maintenance tick's purge (expires_at < a day ago, oldest first).
+-- The maintenance tick's purge (expires_at a day ago and before the usage
+-- index's fold, oldest first).
 CREATE INDEX name_routes_expires_idx ON credits.name_routes (expires_at);
+
+-- The routes the usage index stamps on an indexed execution (one probe per
+-- `Executed` log, in the window's transaction).
+CREATE INDEX name_routes_data_hash_idx ON credits.name_routes (data_hash);
+-- A route request finds its authorization's live route by this (name_route::live_route).
+CREATE INDEX name_routes_authorization_idx ON credits.name_routes (authorization_id);
+
+-- The NAME executor's `Executed((address target, bytes data, bytes extra))`
+-- logs (src/credits/usage.rs), read in the usage index's request whenever the
+-- registry lists dcl-one's executor on the chain, one row per log, written in
+-- the window's transaction with its CreditUsed logs. The executor runs only
+-- for its credits manager, inside one `useCredits`, so the credits that call
+-- spent are the manager's CreditUsed logs after this one and before
+-- `credits_used_log_index`, the `CreditsUsed` log that closes the call;
+-- `sender` is that log's. `data_hash` is `keccak256` of the call's `data`, the
+-- executor's arguments re-encoded from the log, and `fee_wei` the fee buffer
+-- decoded from `extra`. `route_authorizations` and `route_name` are the
+-- authorizations and NAME of the routes this node issued for that call
+-- (credits.name_routes by data hash, sender, chain and manager), stamped when
+-- the row is written: settlement reads only this row, so a route purged after
+-- its execution is indexed still pays as its own. A call this node never
+-- signed has none. Chain facts, append-only, like credits.usages.
+CREATE TABLE credits.name_route_executions (
+    chain_id bigint NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    executor text NOT NULL,
+    manager text NOT NULL,
+    tx_hash text NOT NULL,
+    sender text NOT NULL,
+    credits_used_log_index integer NOT NULL,
+    data_hash text NOT NULL,
+    fee_wei numeric(78,0) NOT NULL,
+    route_authorizations text[] NOT NULL DEFAULT '{}',
+    route_name text,
+    indexed_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT name_route_executions_pkey PRIMARY KEY (chain_id, block_number, log_index),
+    CONSTRAINT name_route_executions_executor_check CHECK (executor ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_tx_hash_check CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_route_executions_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_route_executions_closed_check CHECK (credits_used_log_index > log_index),
+    CONSTRAINT name_route_executions_route_name_check CHECK (route_name ~ '^[A-Za-z0-9]{2,15}$'),
+    CONSTRAINT name_route_executions_route_check CHECK ((route_name IS NULL) = (cardinality(route_authorizations) = 0))
+);
 
 -- The revocation outbox: a credit hash to `revokeCredits` on the manager
 -- (docs/shop/CONTRACTS.md: as soon as a credit's first CreditUsed is
