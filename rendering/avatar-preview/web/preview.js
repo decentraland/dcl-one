@@ -55,6 +55,10 @@ const DEFAULT_TARGET_Y = 0.95;
 const DEFAULT_FOV = 26.2;
 const DEFAULT_BETA = 0.12;
 const DEFAULT_BACKGROUND = '#4b4852'; // wearable-preview's
+// the floor shadow's darkness, the light rig's own (`src/stage.rs`)
+const FLOOR_SHADOW = 0.35;
+// the Unity renderer's drag: half a turn for a drag across the panel's height, in every mode
+const DRAG_SPEED = Math.PI;
 // wearable-preview's emote names (PreviewEmote) that the catalyst's base-emotes collection has;
 // the rest (idle, walk, run, jump, fashion poses, love) are its own files and fall back to idle
 const BASE_EMOTES = {
@@ -126,6 +130,9 @@ export function parseOptions(search) {
     disableFace: flag(p.get('disableFace')),
     showSceneBoundaries: flag(p.get('showSceneBoundaries')) || flag(p.get('showAnimationReference')),
     mode: p.get('mode'),
+    // wearable-preview's floor options: `off` takes the floor's shadow or glow away
+    shadow: p.get('shadow'),
+    glow: p.get('glow'),
   };
 }
 
@@ -258,6 +265,7 @@ function onEngineEvent(json) {
     case 'metrics':
     case 'springBones':
     case 'springBonePoses':
+    case 'cameraState':
     case 'requestFailed': {
       const pending = state.pending.get(event.id);
       if (!pending) break;
@@ -670,7 +678,7 @@ function cameraFrom(o) {
       orthographic: o.projection === 'orthographic',
       autoRotate: false,
       interactive: o.camera !== 'static',
-      dragSpeed: (0.5 * Math.PI) / 180,
+      dragSpeed: DRAG_SPEED,
       lockAlpha: !!o.lockAlpha,
       lockRadius: true,
       panning: false,
@@ -681,7 +689,7 @@ function cameraFrom(o) {
     };
   }
   // the Unity renderer: input in marketplace and builder only; auto-rotation in marketplace, and
-  // there only when no emote item plays; a builder avatar turns four times faster under the drag
+  // there only when no emote item plays; the same drag speed in every mode
   const interactive = o.camera !== 'static' && (mode === 'marketplace' || mode === 'builder');
   const zoom = zoomRange(o);
   return {
@@ -692,7 +700,7 @@ function cameraFrom(o) {
     autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
-    dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
+    dragSpeed: DRAG_SPEED,
     lockAlpha: !!o.lockAlpha,
     lockBeta: !!o.lockBeta,
     lockRadius: !!o.lockRadius,
@@ -795,8 +803,13 @@ async function apply(prepared) {
     // the Unity renderer's jesus mode (the download page): its particles off the avatar
     command({ op: 'effect', shown: modeOf(o) === 'jesus' });
     // the Unity renderer's glow around the feet, at its own strength, where the shop and the
-    // builder show the avatar; the profile modes keep the shadow alone
-    command({ op: 'light', glow: ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0 });
+    // builder show the avatar; the profile modes keep the shadow alone. `shadow=off` and
+    // `glow=off` take either away, as wearable-preview's options do (the creators' thumbnail editor)
+    command({
+      op: 'light',
+      glow: o.glow !== 'off' && ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0,
+      shadow: o.shadow !== 'off' ? FLOOR_SHADOW : 0,
+    });
     command({ op: 'background', color: o.disableBackground ? null : (o.background ? (o.background.startsWith('#') ? o.background : '#' + o.background) : DEFAULT_BACKGROUND) });
     command(outfit);
     command(solo
@@ -967,9 +980,16 @@ const controller = {
 };
 
 // `?debug=1`: where each spring chain of the subject in view ends, against the bone it hangs off
-// (metres, one point a chain), for checking that the bones swing
+// (metres, one point a chain), for checking that the bones swing; and where the drag left the view
 if (new URL(location.href).searchParams.get('debug') === '1') {
-  window.__preview = { springBonePoses: async () => (await request('springBonePoses')).tips };
+  window.__preview = {
+    springBonePoses: async () => (await request('springBonePoses')).tips,
+    // the subject's turn, the camera's pitch, the item's tilt (radians) and the view
+    camera: async () => {
+      const { alpha, pitch, tilt, itemView } = await request('cameraState');
+      return { alpha, pitch, tilt, itemView };
+    },
+  };
 }
 
 // --- the Unity renderer's controls (index.html lays them out) ---
