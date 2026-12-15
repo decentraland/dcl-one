@@ -81,6 +81,8 @@ pub struct JobReport {
 
 #[derive(Default)]
 struct Trace {
+    // A healthy standby poll clears a lease error independently of pass errors.
+    lease_error: Option<String>,
     progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,

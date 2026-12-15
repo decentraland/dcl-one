@@ -215,8 +215,9 @@ impl NewNotification {
     }
 }
 
-/// For inbox-only notices. Producers that may queue mail must use
-/// [`queue_notifications`] and signal pending delivery after the outer commit.
+/// This helper sends no wake. Producers that may queue mail can use
+/// [`queue_notifications`] to signal only pending delivery, or call this
+/// helper and send [`wake::DELIVERY`] unconditionally after the outer commit.
 ///
 /// Inserts the batch with its delivery rows in one statement; returns how
 /// many were new. A repeated id refreshes metadata and time and keeps the
