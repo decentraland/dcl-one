@@ -94,6 +94,7 @@ pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> 
             events_base_url.trim_end_matches('/')
         );
         // Normalize the operator's base without broadening the stored URL projection.
+        // Parsing lowercases the host and drops the default port for the URL's scheme.
         let legacy = url::Url::parse(&image).is_ok_and(|mut url| {
             matches!(url.scheme(), "http" | "https")
                 && url.port().is_none()
