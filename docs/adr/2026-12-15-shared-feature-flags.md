@@ -41,12 +41,13 @@ It also checks on registration, on reconnection and every five seconds for
 missed signals and local overrides. These checks continue on API-only
 replicas and when no remote file is configured. Applications read locally
 and converge asynchronously. One round can contain successes and failures,
-and readers can see different rounds.
+and readers can see different rounds. When only the policy stamps change,
+the listener skips the Explorer reload and still updates policy readers.
 
 | Consumer | Rule |
 | --- | --- |
 | Social | Without `FF_URL`, use only local settings and overrides. With it, load the shared dapps document and retain the last good answer on failure. |
-| Explorer | Apply local overrides to the last mirrored document or bundled defaults. Startup, explicit admin reloads and other replicas follow the same rule with mirrors on or off. Credits-only publications leave this base intact. |
+| Explorer | Apply local overrides to the last mirrored document or bundled defaults. Startup, explicit admin reloads and other replicas follow the same rule with mirrors on or off. Credits-only publications leave this base intact. Bundled defaults remain unsourced until an actual mirror succeeds. |
 | Shop | Require an initial override read. Keep the remote answer for up to ten refresh periods or ten minutes, whichever is longer. Then apply only local overrides. |
 | Credits goals | Require each remote policy to be successful and at most two effective Credits refresh periods old. The reader and publisher both apply a ten-second minimum per period. Keep trial and local rules. Missing Explorer evidence cannot establish an empty allowlist. |
 | Builder and Events | Builder reads the stored switch on its transaction. Event reads refresh the Foundation list from storage at most once every five minutes. |
@@ -66,6 +67,9 @@ Before starting the new build, apply the additive `0138_shared_feature_flags` mi
 3. Confirm that Explorer, Builder and Events return the expected variants
    for this site. Set the shared origin to `https://decentraland.org` when
    deploying the default mirror configuration.
+4. Keep `EXPLORER_MIRRORS_ENABLED` consistent on every publisher candidate,
+   including standbys. Changing modes during takeover forces a full fetch
+   and changes whether the response updates the served Explorer document.
 
 Check the logged Referer and interval per app on a staging server
 with the intended configuration. Check that every publisher supplies both

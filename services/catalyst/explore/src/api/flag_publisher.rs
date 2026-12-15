@@ -280,7 +280,7 @@ where
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let state = state.clone();
-    let installed = Arc::new(tokio::sync::Mutex::new(None));
+    let installed = Arc::new(tokio::sync::Mutex::new(None::<Observation>));
     jobs.on_wake(WAKE, recovery, move || {
         let (state, installed, reload) = (state.clone(), installed.clone(), reload());
         async move {
@@ -290,16 +290,25 @@ where
                 if installed.as_ref() == Some(&observed) {
                     return Ok(());
                 }
-                let (explorer, other) = tokio::join!(
-                    feature_flags::reload(
-                        &state.flags,
-                        &state.pool,
-                        &state.settings.feature_flags_app
-                    ),
-                    reload
-                );
-                explorer?;
-                other?;
+                // A policy renewal or Credits-only fetch can change freshness
+                // without changing any served document or local override.
+                if installed
+                    .as_ref()
+                    .is_some_and(|last| last.revision == observed.revision)
+                {
+                    reload.await?;
+                } else {
+                    let (explorer, other) = tokio::join!(
+                        feature_flags::reload(
+                            &state.flags,
+                            &state.pool,
+                            &state.settings.feature_flags_app
+                        ),
+                        reload
+                    );
+                    explorer?;
+                    other?;
+                }
                 *installed = Some(observed);
                 Ok(())
             })

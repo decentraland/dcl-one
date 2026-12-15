@@ -195,7 +195,7 @@ pub async fn local_overrides_of<'e>(
 /// app the mirror has no row for starts with every flag off and is not sourced.
 pub async fn stored(conn: &mut PgConnection, app: &str) -> sqlx::Result<Snapshot> {
     let document: Option<Value> =
-        sqlx::query_scalar("SELECT document FROM explore_api.feature_flags WHERE app = $1")
+        sqlx::query_scalar("SELECT document FROM explore_api.feature_flags WHERE app = $1 AND document <> 'null'::jsonb")
             .bind(app)
             .fetch_optional(&mut *conn)
             .await?;

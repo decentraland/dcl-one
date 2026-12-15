@@ -6944,3 +6944,76 @@ async fn flag_publisher_credits_only_leaves_the_disabled_explorer_mirror_alone()
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }
+
+#[tokio::test]
+async fn flag_publisher_credits_only_keeps_defaults_unsourced_and_reuses_the_snapshot() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let publish = |version| {
+        let pool = db.pool.clone();
+        async move {
+            let policy = json!({"flags":{"credits-policy":true},"variants":{"version":version}});
+            feature_flags::store_fenced(&pool, "explorer", &policy, None, true, None)
+                .await
+                .unwrap();
+        }
+    };
+    publish(1).await;
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.mirrors_enabled = false;
+    let node = node_with_db(settings, db.pool.clone()).await;
+    let before = node.state.flags.document();
+    assert_eq!(*before, feature_flags::embedded_document());
+    assert!(!node.state.flags.is_sourced());
+    let (jobs, _ctx) = job_ctx().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    flag_publisher::subscribe(&node.state, &jobs, Duration::from_millis(20), move || {
+        let tx = tx.clone();
+        async move {
+            tx.send(())?;
+            Ok(())
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        rx.recv().await.unwrap();
+        // Both policy updates must reach the reader while the Explorer
+        // snapshot is locked. A redundant reload would block the next pass.
+        let _guard = node.state.flags.lock_reload().await;
+        for version in [2, 3] {
+            publish(version).await;
+            rx.recv().await.unwrap();
+        }
+    })
+    .await
+    .expect("Credits refreshes independently of the unchanged Explorer snapshot");
+    assert!(Arc::ptr_eq(&before, &node.state.flags.document()));
+    let published = crate::shared::feature_flags::published(&db.pool, "explorer")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(published.document["variants"]["version"], 3);
+    feature_flags::set_local_flag(&db.pool, "explorer", "local-only", true)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while node.state.flags.document()["flags"]["local-only"] != true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!node.state.flags.is_sourced());
+    feature_flags::store_fenced(&db.pool, "explorer", &before, None, false, None)
+        .await
+        .unwrap();
+    feature_flags::reload(&node.state.flags, &db.pool, "explorer")
+        .await
+        .unwrap();
+    assert!(
+        node.state.flags.is_sourced(),
+        "a real mirror with the same bytes is sourced"
+    );
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}

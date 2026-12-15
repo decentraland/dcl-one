@@ -1757,9 +1757,11 @@ Shop before deployment. See the [rollout checks](docs/adr/2026-12-15-shared-feat
 Migration `0138_shared_feature_flags` adds nullable
 `credits_only_document`. When Credits alone requests `explorer.json`, the
 publisher puts the policy there and preserves the last mirrored `document`.
-The first such insert uses the bundled Explorer defaults as the served
-base. Startup, admin actions and replica reloads read `document` plus local
-overrides. Credits reads the separate policy when present. A normal mirror
+Before the first mirror, the non-null `document` column contains JSON
+`null` for a Credits-only insert. The reader uses the bundled Explorer
+defaults and marks them unsourced. A real mirror is always a JSON object,
+even if it has the same flags as the defaults. Startup, admin actions and
+replica reloads apply local overrides to the same base. Credits reads the separate policy when present. A normal mirror
 publication clears the separate policy and restores a single shared copy.
 
 Each fetch reads the prior `etag` by `app` and does HTTP outside the write
@@ -1780,7 +1782,10 @@ the listener task and yields during database reads so other subscribers
 continue to receive signals. One query observes the flags projection
 revision plus `fetched_at`, `published_at` and `failed` for `dapps` and
 `explorer`. This catches conditional refreshes and failures even when the
-document bytes are unchanged. The reader skips unchanged observations and
+document bytes are unchanged. The database advances the flags revision
+when an app’s served document or a local override changes. Updating an
+existing Credits-only policy leaves that revision unchanged. The listener
+then refreshes policy readers and skips the Explorer reload query. It
 records a new observation only after all consumers finish successfully.
 
 Explorer on every replica and Social with `FF_URL` check the revision
