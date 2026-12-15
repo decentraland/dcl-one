@@ -14653,11 +14653,11 @@
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.test.ts",
-      "sha256": "6a71c142ca7e7da6adb1e4021cf5ac74062badadf31f702ae573ed4ced24d530"
+      "sha256": "5ad5244a7b388911cb7a0b5afea35488320cda48077402782997b7526b949a80"
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.ts",
-      "sha256": "3ed4363ce6c915ad4a34012881161ce69ee38f8bb1fe9059dfa211dc21c33515"
+      "sha256": "597776b2243fef8d7c542d3c4b522dcb9f870cb37cb88816179c968e68a1890d"
     },
     {
       "path": "library/explorer-core/features/chat/chatParse.ts",
@@ -14765,7 +14765,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/goto.ts",
-      "sha256": "9e1f58fca3ded358fe64eae55538a81ee561a0a2f74d964e23034195243b24a6"
+      "sha256": "e4490a34b1576d09fbfeb5adaf9a6f0e7a1ec0db3125db08073aab9c377b1ad7"
     },
     {
       "path": "library/explorer-core/features/lobby/layout.ts",
@@ -15241,7 +15241,7 @@
     },
     {
       "path": "library/explorer-core/test/lobbyGoto.test.ts",
-      "sha256": "21e2c78fda82d2a00fe043bcf28a85185500302640e961a5a6c43db405fab9c2"
+      "sha256": "305b34c26a1b552e8f41535ca005771cd5b7c60003e52ab2bf45fdc229db5904"
     },
     {
       "path": "library/explorer-core/test/lobbyLayout.test.ts",
@@ -18973,7 +18973,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatGoto.test.tsx",
-      "sha256": "2fc80074fd409694ec352e01e79cb2d3710f9442e51e071dd3e02576e8fa2c11"
+      "sha256": "09e15381a5b928acd2de54ccba5365b691a76ed59e9b9ca6e6eeed4a1a0e581c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx",

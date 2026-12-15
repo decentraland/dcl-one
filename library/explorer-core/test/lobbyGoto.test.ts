@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isDestination, isGenesisParcel, isWorldName, isWorldParcel, parseGotoTarget, randomParcel, worldName, worldOfRealm } from '../features/lobby/goto'
+import { isDestination, isGenesisParcel, isGenesisTerrainParcel, isWorldName, isWorldParcel, parseGotoTarget, randomParcel, worldName, worldOfRealm } from '../features/lobby/goto'
 
 describe('lobby go to', () => {
   it.each(['3,-5', '3, -5', 'mana.dcl.eth/3,-5', 'eax', '3', 'random', 'crowd', 'crowd.dcl.eth', 'name.eth', 'my-world.eth', 'a-b-c.eth', 'mana.dcl.eth/140,0', 'mana.dcl.eth/-150,150', 'Name.DCL.ETH', 'My-World.ETH'])('accepts %s', (text) => {
@@ -37,6 +37,11 @@ describe('lobby go to', () => {
     expect(isGenesisParcel(0, -151)).toBe(false)
     expect(isGenesisParcel(61, 155)).toBe(false)
     expect(isGenesisParcel(163, 58)).toBe(false)
+  })
+
+  it("bounds Genesis City's terrain: the rectangle around its map with a border of two parcels", () => {
+    for (const [x, y] of [[-152, -152], [165, 160], [152, 0], [0, 160], [-151, 158]]) expect(isGenesisTerrainParcel(x, y)).toBe(true)
+    for (const [x, y] of [[-153, 0], [166, 0], [0, -153], [0, 161]]) expect(isGenesisTerrainParcel(x, y)).toBe(false)
   })
 
   it('completes short world names', () => {

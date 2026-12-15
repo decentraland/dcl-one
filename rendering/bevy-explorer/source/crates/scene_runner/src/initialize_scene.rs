@@ -1191,6 +1191,8 @@ impl ScenePointers {
     /// scenes; a city only resolves pointers around the player, so use its map bounds with the
     /// terrain padding instead (Genesis is occupied out to its map edges, so this matches
     /// unity-explorer's manifest bounds).
+    ///
+    /// A teleport inside the realm lands within them.
     pub fn coast_bounds(&self) -> Option<(IVec2, IVec2)> {
         if self.terrain.is_world() {
             return self.terrain.bounds();
