@@ -154,7 +154,7 @@ describe("the send records", () => {
     const now = 10 * RECORD_TTL_MS;
     const fresh = { ...record, sentAt: now - 1 };
     const { attempt: _, ...unattempted } = fresh;
-    const bad = [{ ...record, sentAt: now - RECORD_TTL_MS }, { ...fresh, hash: "0x12" }, { ...fresh, outcome: "maybe" }, unattempted, { ...fresh, attempt: "" }, { ...fresh, outcome: "success", settledAt: 1 }, { ...fresh, outcome: "dropped" }, { ...fresh, block: "0x1" }, null];
+    const bad = [{ ...record, sentAt: now - RECORD_TTL_MS }, { ...fresh, hash: "0x12" }, { ...fresh, outcome: "maybe" }, unattempted, { ...fresh, attempt: "" }, { ...fresh, outcome: "success", settledAt: now - 1 }, { ...fresh, outcome: "dropped" }, { ...fresh, block: "0x1" }, null];
     // One sent before that and settled since is kept: how it ended is news to this browser.
     const settled = { ...record, sentAt: now - RECORD_TTL_MS, outcome: "success" as const, block: "1", settledAt: now - 1 };
     expect(liveRecords([fresh, settled, ...bad], now)).toEqual([fresh, settled]);
