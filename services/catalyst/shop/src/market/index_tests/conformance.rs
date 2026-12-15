@@ -139,10 +139,6 @@ async fn catch_up(job: &Replay<'_>, tip: u64) {
     job.assert_published(tip).await;
 }
 
-#[allow(
-    clippy::print_stderr,
-    reason = "report the seed for release verification"
-)]
 async fn exercise(ix: &impl Fixture, seed: u64) {
     let Some(db) = ScratchDb::create().await else {
         assert!(

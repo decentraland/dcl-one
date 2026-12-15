@@ -41,10 +41,6 @@ async fn snapshot(replay: &Replay<'_>) -> Value {
 
 #[tokio::test]
 #[ignore = "child of compare_index_versions on a private scratch database"]
-#[allow(
-    clippy::print_stdout,
-    reason = "versioned result for the parent test process"
-)]
 async fn run_version_phase() {
     let phase = std::env::var("INDEX_TEST_PHASE").unwrap();
     let name = std::env::var("INDEX_TEST_SCRATCH").unwrap();
