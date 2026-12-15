@@ -2137,7 +2137,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_relative_defaults_use_the_asset_origin_and_keep_the_notice_link_origin() {
+    fn queued_defaults_require_a_public_base_without_changing_notice_links() {
         let private = origins(
             "https://web.example.org",
             "https://assets.example.org/events/",
