@@ -8,6 +8,8 @@ pub mod imposter_mesh;
 pub mod imposter_spec;
 pub mod render;
 
+pub use boimp::render::{FRAGMENT_HANDLE, VERTEX_HANDLE};
+
 use std::path::PathBuf;
 
 use bake_scene::DclImposterBakeScenePlugin;

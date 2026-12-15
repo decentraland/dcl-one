@@ -77,11 +77,18 @@ across workers:
 
 ## GPU upload and render assets
 
-- The web client calls `PipelineCache::pace_pipeline_starts` when the lobby releases the world.
-  For six seconds the render queue adjusts new starts to frame spacing. Older requests get
-  priority while completions and required blits continue immediately. Any remaining backlog
-  drains at the same controlled rate. Desktop and direct launches keep the default queue.
-
+- While the web lobby holds the world, the render worker prepares one built-in shader variant
+  at a time, at least 32 ms apart. `PipelineCache::warm_shader` uses the normal shader cache and
+  its import invalidation. The definitions in `source/src/web/pipelines.rs` match specialization
+  order. A different graphics preset can miss these entries and compile on demand.
+- On release the client stops warming and calls `PipelineCache::pace_pipeline_starts`. The
+  queue estimates new work from recent render intervals, compiled shader modules,
+  observed preparation time per shader and pending WebGPU work. Older entries get a growing
+  minimum share of each pass, up to eight starts. Completions and required blits continue
+  immediately. Pacing covers the first six seconds and waits up to 30 seconds for a queue of
+  more than 16 starts if content arrives late. Outstanding work drains at the same bounded
+  rate before pacing ends. Desktop and web
+  launches without a world hold keep the default queue.
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures

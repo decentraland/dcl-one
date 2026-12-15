@@ -300,6 +300,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = "waitForPipelines")]
     fn wait_for_async_pipelines() -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = "pipelineBacklog")]
+    fn pipeline_backlog() -> bool;
 }
 
 /// Page side: forwards the browser's pointer-lock state to the engine (see platform/wasm.rs).
@@ -641,7 +644,14 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
 
     if app.world().contains_resource::<WorldHold>() {
         app.sub_app_mut(bevy::render::RenderApp)
-            .add_systems(bevy::render::ExtractSchedule, pace_world_entry);
+            .init_resource::<pipelines::Lobby>()
+            .add_systems(bevy::render::ExtractSchedule, pipelines::enter)
+            .add_systems(
+                bevy::render::Render,
+                pipelines::warm
+                    .before(bevy::render::RenderSet::Render)
+                    .run_if(resource_exists::<pipelines::Lobby>),
+            );
     }
 
     // on wasm we need to explicitly specify key binds for the platform
@@ -999,6 +1009,10 @@ fn decentraland_app_arguments(options: &EngineRunOptions) -> DecentralandArgumen
 pub struct PipelineHandler;
 
 impl PipelineCompilationHandler for PipelineHandler {
+    fn is_backlogged(&self) -> bool {
+        pipeline_backlog()
+    }
+
     fn precreate_render_pipeline<'a>(
         &self,
         device: &'a RenderDevice,
@@ -1014,14 +1028,4 @@ impl PipelineCompilationHandler for PipelineHandler {
     }
 }
 
-/// Arm the render queue once when Jump In releases the lobby.
-fn pace_world_entry(
-    hold: bevy::render::Extract<Option<Res<WorldHold>>>,
-    mut cache: ResMut<bevy::render::render_resource::PipelineCache>,
-    mut started: Local<bool>,
-) {
-    if !*started && hold.is_none() {
-        cache.pace_pipeline_starts(std::time::Duration::from_secs(6));
-        *started = true;
-    }
-}
+mod pipelines;

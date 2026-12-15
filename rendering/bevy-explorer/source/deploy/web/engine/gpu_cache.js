@@ -315,7 +315,7 @@ function patchWebgpuAdapter(fakeAsync) {
 
       globalThis.pendingAsyncPipelineCount = 0;
       globalThis.lastPipelineWasValidFlag = false;
-      globalThis.wgpuResolveIdle = [];
+      lastPipeline = undefined;
       const itemType = "pipeline";
       const placeholderPipeline = getPlaceholder(device);
 
@@ -339,18 +339,16 @@ function patchWebgpuAdapter(fakeAsync) {
         globalThis.lastPipelineWasValidFlag = false;
         globalThis.pendingAsyncPipelineCount++;
 
-        device.createRenderPipelineAsync(args[0]).then((item) => {
+        // The handler reads this promise synchronously before yielding. Only the
+        // loading indicator needs to wait for every outstanding compilation.
+        lastPipeline = device.createRenderPipelineAsync(args[0]).then((item) => {
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
-          globalThis.pendingAsyncPipelineCount--;
-
           persistItem(itemType, hash, jsonArgs);
-
+        }).finally(() => {
+          globalThis.pendingAsyncPipelineCount--;
           if (globalThis.pendingAsyncPipelineCount === 0) {
-            while (globalThis.wgpuResolveIdle.length > 0) {
-              globalThis.wgpuResolveIdle.pop()();
-            }
             globalThis.__setShaderCompiling?.(false);
           }
         });
@@ -490,11 +488,11 @@ globalThis.lastPipelineWasValid = function() {
     return globalThis.lastPipelineWasValidFlag;
 }
 
+globalThis.pipelineBacklog = () => globalThis.pendingAsyncPipelineCount >= 4;
+
+let lastPipeline;
 globalThis.waitForPipelines = function() {
-    if (globalThis.pendingAsyncPipelineCount === 0) {
-        return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-        globalThis.wgpuResolveIdle.push(resolve);
-    });
+    const pending = lastPipeline;
+    lastPipeline = undefined;
+    return pending ?? Promise.resolve();
 };

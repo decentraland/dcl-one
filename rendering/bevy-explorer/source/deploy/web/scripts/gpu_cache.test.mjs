@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { initGpuCache } from '../engine/gpu_cache.js';
 
@@ -46,8 +46,9 @@ globalThis.GPUAdapter = class {
   }
 };
 
+before(() => initGpuCache('test', false));
+
 test('a burst persists one complete GPU index and the original descriptors', async t => {
-  await initGpuCache('test', false);
   const device = await new GPUAdapter().requestDevice({});
   await setImmediate();
   const initialShaders = writes.filter(w => w.name === 'shader').map(w => w.key);
@@ -114,4 +115,38 @@ test('a burst persists one complete GPU index and the original descriptors', asy
     '[GPU Cache] failed to store pipeline',
     '[GPU Cache] failed to store requiredItems',
   ]);
+});
+
+test('each pipeline can render when its own compilation finishes', async t => {
+  const device = await new GPUAdapter().requestDevice({});
+  const pending = new Map();
+  t.mock.method(device, 'createRenderPipelineAsync', ({ label }) => {
+    return new Promise((resolve, reject) => pending.set(label, { resolve, reject }));
+  });
+  const start = label => {
+    globalThis.allowADummyPipeline();
+    device.createRenderPipeline({ label });
+    return globalThis.waitForPipelines();
+  };
+
+  let slowReady = false;
+  const slow = start('slow').then(() => { slowReady = true; });
+  const fast = start('fast');
+  const failed = start('failed');
+  const fourth = start('fourth');
+  assert.equal(globalThis.pipelineBacklog(), true);
+  const pipeline = {};
+  pending.get('fast').resolve(pipeline);
+  await fast;
+  assert.equal(globalThis.pipelineBacklog(), false);
+  assert.equal(slowReady, false);
+  assert.equal(device.createRenderPipeline({ label: 'fast' }), pipeline);
+
+  pending.get('failed').reject(new Error('compile failed'));
+  await assert.rejects(failed, /compile failed/);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 2);
+  pending.get('slow').resolve({});
+  pending.get('fourth').resolve({});
+  await Promise.all([slow, fourth]);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
 });
