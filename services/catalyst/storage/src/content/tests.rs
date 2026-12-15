@@ -2134,7 +2134,8 @@ async fn an_abandoned_file_set_aside_is_swept() {
         crate::StagingSweep {
             swept: 1,
             unowned: 0,
-            unknown: 0
+            unknown: 0,
+            ..Default::default()
         }
     );
     assert!(staging_entries(&shard).is_empty());
