@@ -188,3 +188,10 @@ export {
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'
+export {
+  ShopStoreSettingsForm,
+  ShopStoreSettingsPage,
+  type ShopStoreCover,
+  type ShopStoreLinkField,
+  type ShopStoreLinkType
+} from './ShopStoreSettings'
