@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
-import type { PreviewCollection, SelfPreviewEvent, SelfPreviewOptions } from '@explorer-core/engine/generated'
+import type { PreviewCollection, PreviewCollectionResult, SelfPreviewEvent, SelfPreviewOptions } from '@explorer-core/engine/generated'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 
 const http = vi.hoisted(() => {
@@ -32,17 +32,21 @@ vi.mock('../../bridge-scene/src/http', () => ({
 }))
 type Api = {
   getSelfPreview?: () => Promise<SelfPreviewOptions>
-  setPreviewCollection?: (collection: PreviewCollection) => Promise<void>
+  setPreviewCollection?: (collection: PreviewCollection) => Promise<PreviewCollectionResult>
+  getPreviewThumbnail?: (itemId: string) => Promise<string | null | undefined>
   getSelfPreviewEventStream?: () => Promise<AsyncIterable<SelfPreviewEvent>>
 }
 const api = vi.hoisted(() => ({ BevyApi: {} as Api }))
 vi.mock('../../bridge-scene/src/bevy-api', () => api)
 const streams = vi.hoisted(() => ({ open: null as null | (() => Promise<AsyncIterable<unknown>>), onItem: null as null | ((item: unknown) => Promise<void>) }))
+const clock = vi.hoisted(() => ({ waits: [] as Array<() => void> }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({
   relay: (_name: string, open: () => Promise<AsyncIterable<unknown>>, onItem: (item: unknown) => Promise<void>) => {
     streams.open = open
     streams.onItem = onItem
-  }
+  },
+  // the thumbnail wait ends only when a test ends it
+  waitMs: async () => await new Promise<void>((resolve) => clock.waits.push(resolve))
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
@@ -64,7 +68,7 @@ const ITEM_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ITEM_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const ITEM_E = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const BUILDER = 'https://builder.example'
-const IN_TEN_MINUTES = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+const PICTURE = 'data:image/png;base64,iVBORw0KGgo='
 
 const wearable = (id: string, name: string, category = 'hat', extra: Record<string, string> = {}) => ({
   id,
@@ -97,10 +101,10 @@ function builderAnswers(answers: Record<string, Reply | Reply[]>): void {
   })
 }
 const listing = (...items: unknown[]) => ({ ok: true, data: items })
-const grant = (token: string, expiresAt = IN_TEN_MINUTES) => ({ ok: true, data: { grant: token, collectionId: 'x', expiresAt } })
 const err = (status: number) => new http.HttpError(status, 'secret body')
 
 const registered: PreviewCollection[] = []
+const answers = { byCollection: new Map<string, PreviewCollectionResult>() }
 
 await Promise.all([
   import('../../bridge-scene/src/domains/builderPreview'),
@@ -116,7 +120,9 @@ async function load(options: SelfPreviewOptions) {
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)
+    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered' }
   }
+  api.BevyApi.getPreviewThumbnail = async () => PICTURE
   return {
     builder: await import('../../bridge-scene/src/domains/builderPreview'),
     wearables: await import('../../bridge-scene/src/domains/wearables'),
@@ -154,6 +160,8 @@ beforeEach(() => {
   http.getJson.mockReset()
   http.signedBody.mockReset()
   registered.length = 0
+  answers.byCollection.clear()
+  clock.waits.length = 0
   host.builder = BUILDER
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -162,19 +170,19 @@ beforeEach(() => {
 describe('mapping builder items', () => {
   it('fills the wearable fields the engine requires and names the draft by its item id', async () => {
     const { builder } = await load(NONE)
-    const mapped = builder.mapItem(wearable(ITEM_A.toUpperCase(), 'Hat'), `${BUILDER}/v1/storage/preview/g1/contents/`)
+    const mapped = builder.mapItem(wearable(ITEM_A.toUpperCase(), 'Hat'))
     expect(mapped?.item.id).toBe(ITEM_A)
     expect(mapped?.draft.urn).toBe(`urn:decentraland:off-chain:builder-preview:${ITEM_A}`)
     const metadata = JSON.parse(mapped!.item.metadata)
     expect(metadata.data).toMatchObject({ category: 'hat', tags: [], hides: [], replaces: [] })
     expect(metadata.data.representations[0]).toMatchObject({ overrideHides: [], overrideReplaces: [], contents: ['model.glb'] })
-    expect(mapped?.draft.def.thumbnailUrl).toBe(`${BUILDER}/v1/storage/preview/g1/contents/bafythumb`)
+    expect(mapped?.draft.def.thumbnailUrl).toBeUndefined()
     expect(mapped?.draft.isSmart).toBe(false)
   })
 
   it('wraps emote data as emoteDataADR74 and adds the first audio file to each representation', async () => {
     const { builder } = await load(NONE)
-    const metadata = JSON.parse(builder.mapItem(emote(ITEM_E), 'p/')!.item.metadata)
+    const metadata = JSON.parse(builder.mapItem(emote(ITEM_E))!.item.metadata)
     expect(metadata.emoteDataADR74).toEqual({
       category: 'dance',
       loop: true,
@@ -186,77 +194,74 @@ describe('mapping builder items', () => {
 
   it('leaves out items the engine cannot load', async () => {
     const { builder } = await load(NONE)
-    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), contents: {} }, 'p/')).toBeNull()
-    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), data: { category: 'hat', representations: [] } }, 'p/')).toBeNull()
-    expect(builder.mapItem(wearable('not-a-uuid', 'x'), 'p/')).toBeNull()
-    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { 'bad.png': '../x' }), 'p/')).toBeNull()
-    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), type: 'other' }, 'p/')).toBeNull()
+    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), contents: {} })).toBeNull()
+    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), data: { category: 'hat', representations: [] } })).toBeNull()
+    expect(builder.mapItem(wearable('not-a-uuid', 'x'))).toBeNull()
+    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { 'bad.png': '../x' }))).toBeNull()
+    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), type: 'other' })).toBeNull()
   })
 
   it('tells a smart wearable by its scene.json', async () => {
     const { builder } = await load(NONE)
-    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { 'male/scene.json': 'bafyscene' }), 'p/')?.draft.isSmart).toBe(true)
+    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { 'male/scene.json': 'bafyscene' }))?.draft.isSmart).toBe(true)
   })
 
   it('maps statuses to failures', async () => {
     const { builder } = await load(NONE)
     expect([401, 403, 404, 500, 0].map(builder.listingFailure)).toEqual(['no-access', 'no-access', 'not-found', 'unavailable', 'unavailable'])
-    const upstream = [404, 405, 403, 401, 429, 503].map((status) => builder.mintFailure(status, 'https://builder-api.decentraland.org/'))
-    expect(upstream).toEqual(['no-grants', 'no-grants', 'no-access', 'unavailable', 'unavailable', 'unavailable'])
-    expect([404, 405].map((status) => builder.mintFailure(status, BUILDER))).toEqual(['unavailable', 'unavailable'])
   })
 
   it('keeps every ordinary item of a 400-item collection, and leaves out one over the engine bounds', async () => {
     const { builder } = await load(NONE)
     const id = (n: number) => `${n.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`
     const items = Array.from({ length: 400 }, (_, n) => ({ ...wearable(id(n), 'Hat'), description: 'é'.repeat(600) }))
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...items), [`/v1/collections/${C1}/preview-grant`]: grant('g1') })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...items) })
     await builder.loadBuilderCollections([C1])
     expect(registered[0].items).toHaveLength(400)
-    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), description: 'é'.repeat(33 * 1024) }, 'p/')).toBeNull()
-    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { [`${'é'.repeat(257)}.png`]: 'bafy' }), 'p/')).toBeNull()
+    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), description: 'é'.repeat(33 * 1024) })).toBeNull()
+    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { [`${'é'.repeat(257)}.png`]: 'bafy' }))).toBeNull()
   })
 })
 
 describe('loading builder collections', () => {
-  it('registers each collection in launch order and skips one that fails', async () => {
+  it('registers each collection in launch order with its id and items only, and skips one that fails', async () => {
     const { selfPreview } = await load({ ...NONE, builderCollections: [C1, C2] })
     builderAnswers({
       [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')),
-      [`/v1/collections/${C1}/preview-grant`]: grant('g1'),
       [`/v1/collections/${C2}/items`]: err(403)
     })
     const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    expect(registered.map((c) => [c.collectionId, c.baseUrl, c.items?.length])).toEqual([[C1, `${BUILDER}/v1/storage/preview/g1/contents/`, 1]])
+    expect(registered).toHaveLength(1)
+    expect(Object.keys(registered[0]).sort()).toEqual(['collectionId', 'items'])
+    expect(registered.map((c) => [c.collectionId, c.items.length])).toEqual([[C1, 1]])
     expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C2, reason: 'no-access' }] })
-    expect(http.signedBody).toHaveBeenCalledTimes(3)
+    expect(http.signedBody).toHaveBeenCalledTimes(2)
   })
 
-  it("reports an unknown collection, and reads files unsigned from Decentraland's builder without grants", async () => {
+  it('reports an unknown collection and the reason the engine gives for another', async () => {
     const { builder } = await load(NONE)
-    host.builder = 'https://builder-api.decentraland.org'
     builderAnswers({
       [`/v1/collections/${C1}/items`]: err(404),
-      [`/v1/collections/${C2}/items`]: listing(wearable(ITEM_A, 'Hat')),
-      [`/v1/collections/${C2}/preview-grant`]: err(405)
+      [`/v1/collections/${C2}/items`]: listing(wearable(ITEM_A, 'Hat'))
     })
+    answers.byCollection.set(C2, { status: 'failed', reason: 'wallet-unsupported' })
     await builder.loadBuilderCollections([C1, C2])
-    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'not-found' }])
-    expect(registered[0]).toMatchObject({ collectionId: C2, baseUrl: 'https://builder-api.decentraland.org/v1/storage/contents/', expiresAt: null })
-
-    http.signedBody.mockClear()
-    await builder.keepReadable('tick', undefined, Date.now() + 60 * 60 * 1000)
-    await builder.keepReadable('denied', C2)
-    expect(http.signedBody).not.toHaveBeenCalled()
+    expect(builder.builderFailures()).toEqual([
+      { collectionId: C1, reason: 'not-found' },
+      { collectionId: C2, reason: 'wallet-unsupported' }
+    ])
+    expect(await builder.builderDrafts([C1, C2], 'wearable')).toEqual([])
   })
 
-  it('reports a collection on a builder without a grant route as unavailable', async () => {
+  it('reports a collection the engine refuses as unavailable', async () => {
     const { builder } = await load(NONE)
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')), [`/v1/collections/${C1}/preview-grant`]: err(404) })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    api.BevyApi.setPreviewCollection = async () => {
+      throw new Error('the session did not launch with this collection')
+    }
     await builder.loadBuilderCollections([C1])
     expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
-    expect(registered).toEqual([])
   })
 
   it('reloads for a new account and drops a load the old account started', async () => {
@@ -272,7 +277,6 @@ describe('loading builder collections', () => {
         return listing(wearable(ITEM_A, 'Old'))
       }
       if (path === `/v1/collections/${C2}/items`) return listing(wearable(ITEM_B, 'New'))
-      if (path.endsWith('/preview-grant')) return grant('g1')
       throw new http.HttpError(500, '')
     })
     const stale = builder.loadBuilderCollections([C1])
@@ -284,14 +288,6 @@ describe('loading builder collections', () => {
     expect(registered.map((c) => c.collectionId)).toEqual([C2])
   })
 
-  it('reports a collection whose grant is refused', async () => {
-    const { builder } = await load(NONE)
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(), [`/v1/collections/${C1}/preview-grant`]: err(403) })
-    await builder.loadBuilderCollections([C1])
-    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'no-access' }])
-    expect(registered).toEqual([])
-  })
-
   it('sends nothing to the builder outside a builder session', async () => {
     const { selfPreview } = await load({ ...NONE, wearables: ['urn:a'] })
     const { ask } = ctxFor(selfPreview.registerSelfPreview)
@@ -301,79 +297,68 @@ describe('loading builder collections', () => {
   })
 })
 
-describe('keeping grants readable', () => {
-  async function loaded() {
-    const { builder } = await load(NONE)
-    builderAnswers({
-      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')),
-      [`/v1/collections/${C1}/preview-grant`]: [grant('g1'), grant('g2'), grant('g3')]
-    })
-    await builder.loadBuilderCollections([C1])
-    registered.length = 0
-    return builder
-  }
-
-  it('moves the files to a new grant before the old one expires', async () => {
-    const builder = await loaded()
-    await builder.keepReadable('tick', undefined, Date.now())
-    expect(registered).toEqual([])
-    await builder.keepReadable('tick', undefined, Date.parse(IN_TEN_MINUTES) - 60 * 1000)
-    expect(registered).toEqual([{ collectionId: C1, baseUrl: `${BUILDER}/v1/storage/preview/g2/contents/`, expiresAt: Date.parse(IN_TEN_MINUTES), items: null }])
-    const drafts = await builder.builderDrafts([C1], 'wearable')
-    expect(drafts[0].def.thumbnailUrl).toBe(`${BUILDER}/v1/storage/preview/g2/contents/bafythumb`)
-  })
-
-  it('registers the items again after a refused read or a missed expiry', async () => {
-    const builder = await loaded()
-    await builder.keepReadable('denied', C1)
-    expect(registered[0]).toMatchObject({ baseUrl: `${BUILDER}/v1/storage/preview/g2/contents/` })
-    expect(registered[0].items).toHaveLength(1)
-    await builder.keepReadable('tick', undefined, Date.parse(IN_TEN_MINUTES) + 1)
-    expect(registered[1].items).toHaveLength(1)
-  })
-
-  it('registers again on a denied event from the engine', async () => {
-    const { selfPreview } = await load({ ...NONE, builderCollections: [C1] })
-    builderAnswers({
-      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')),
-      [`/v1/collections/${C1}/preview-grant`]: [grant('g1'), grant('g2')]
-    })
+describe('after registration', () => {
+  it('drops a collection the engine reports as failed and tells the page', async () => {
+    const { selfPreview, builder } = await load({ ...NONE, builderCollections: [C1] })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
     api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
-    const { ask } = ctxFor(selfPreview.registerSelfPreview)
+    const { ask, sent } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    registered.length = 0
-    await streams.onItem?.({ kind: 'denied', collectionId: C1 } satisfies SelfPreviewEvent)
-    expect(registered[0].items).toHaveLength(1)
-  })
-
-  it('renews a grant near its expiry on the 30 second tick, not before', async () => {
-    const { selfPreview } = await load({ ...NONE, builderCollections: [C1] })
-    const inAMinute = new Date(Date.now() + 60 * 1000).toISOString()
-    builderAnswers({
-      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')),
-      [`/v1/collections/${C1}/preview-grant`]: [grant('g1', inAMinute), grant('g2')]
-    })
-    const { ask, systems } = ctxFor(selfPreview.registerSelfPreview)
-    await ask('hello')
-    registered.length = 0
-    const tick = (dt: number) => {
-      for (const system of systems) system(dt)
-    }
-    tick(29)
-    await Promise.resolve()
-    expect(registered).toEqual([])
-    tick(1)
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'clock' } satisfies SelfPreviewEvent)
     await vi.waitFor(() => {
-      expect(registered).toEqual([expect.objectContaining({ collectionId: C1, baseUrl: `${BUILDER}/v1/storage/preview/g2/contents/`, items: null })])
+      expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C1, reason: 'clock' }] })
+    })
+    expect(await builder.builderDrafts([C1], 'wearable')).toEqual([])
+    expect(http.signedBody).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes draft pictures from the engine and keeps them', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt')) })
+    const asked: string[] = []
+    api.BevyApi.getPreviewThumbnail = async (itemId) => {
+      asked.push(itemId)
+      return itemId === ITEM_A ? PICTURE : null
+    }
+    const drafts = await builder.builderDrafts([C1], 'wearable')
+    expect(drafts.map((d) => d.def.thumbnailUrl)).toEqual([PICTURE, undefined])
+    await builder.builderDrafts([C1], 'wearable')
+    expect(asked.sort()).toEqual([ITEM_A, ITEM_B])
+  })
+
+  it('sends the lists again when a picture arrives after the wait', async () => {
+    const { selfPreview, catalog, emotes } = await load({ ...NONE, builderCollections: [C1] })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), emote(ITEM_E)) })
+    const pending: Array<() => void> = []
+    api.BevyApi.getPreviewThumbnail = async () =>
+      await new Promise<string>((resolve) => {
+        pending.push(() => resolve(PICTURE))
+      })
+    http.getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
+    const page = ctxFor((ctx) => {
+      selfPreview.registerSelfPreview(ctx)
+      catalog.registerCatalog(ctx)
+      emotes.registerEmotes(ctx)
+    })
+    await page.ask('hello')
+    const query = page.ask('catalogQuery', { catalog: 'wearables', page: 0, pageSize: 10, requestId: 7 })
+    const list = page.ask('getEmotes')
+    await vi.waitFor(() => expect(clock.waits.length).toBeGreaterThanOrEqual(2))
+    for (const end of clock.waits.splice(0)) end()
+    await Promise.all([query, list])
+    expect(page.sent.filter((m) => m.kind === 'catalogPage')[0]).toMatchObject({ items: [expect.objectContaining({ thumbnail: expect.not.stringContaining('data:') })] })
+    for (const resolve of pending.splice(0)) resolve()
+    await vi.waitFor(() => {
+      const pages = page.sent.filter((m) => m.kind === 'catalogPage')
+      expect(pages.at(-1)).toMatchObject({ requestId: 7, items: [expect.objectContaining({ thumbnail: PICTURE })] })
+      const last = page.sent.filter((m) => m.kind === 'emotes').at(-1)
+      expect(last?.kind === 'emotes' ? last.emotes.at(-1)?.thumbnail : null).toBe(PICTURE)
     })
   })
 
-  it('sends the shown grid page and emotes again with the renewed thumbnails', async () => {
-    const { selfPreview, catalog, emotes, builder } = await load({ ...NONE, builderCollections: [C1] })
-    builderAnswers({
-      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), emote(ITEM_E)),
-      [`/v1/collections/${C1}/preview-grant`]: [grant('g1'), grant('g2')]
-    })
+  it('sends no builder file URL to the page', async () => {
+    const { selfPreview, catalog, emotes } = await load({ ...NONE, builderCollections: [C1] })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), emote(ITEM_E)) })
     http.getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
     const page = ctxFor((ctx) => {
       selfPreview.registerSelfPreview(ctx)
@@ -383,31 +368,8 @@ describe('keeping grants readable', () => {
     await page.ask('hello')
     await page.ask('catalogQuery', { catalog: 'wearables', page: 0, pageSize: 10, requestId: 7 })
     await page.ask('getEmotes')
-    await builder.keepReadable('renew', C1)
-    const fresh = `${BUILDER}/v1/storage/preview/g2/contents/bafythumb`
-    await vi.waitFor(() => {
-      const pages = page.sent.filter((m) => m.kind === 'catalogPage')
-      expect(pages).toHaveLength(2)
-      expect(pages[1]).toMatchObject({ requestId: 7, items: [expect.objectContaining({ thumbnail: fresh })] })
-      const lists = page.sent.filter((m) => m.kind === 'emotes')
-      expect(lists).toHaveLength(2)
-      expect(lists[1].kind === 'emotes' && lists[1].emotes.at(-1)?.thumbnail).toBe(fresh)
-    })
-  })
-
-  it('reports a collection whose renewal fails', async () => {
-    const { selfPreview, builder } = await load({ ...NONE, builderCollections: [C1] })
-    builderAnswers({
-      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')),
-      [`/v1/collections/${C1}/preview-grant`]: [grant('g1'), err(503)]
-    })
-    const { ask, sent } = ctxFor(selfPreview.registerSelfPreview)
-    await ask('hello')
-    await builder.keepReadable('renew', C1)
-    await vi.waitFor(() => {
-      expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C1, reason: 'unavailable' }] })
-    })
-    expect(await builder.builderDrafts([C1], 'wearable')).toEqual([])
+    expect(page.sent.length).toBeGreaterThan(0)
+    expect(JSON.stringify(page.sent)).not.toContain('/v1/storage/')
   })
 })
 
@@ -419,15 +381,13 @@ describe('the Backpack in a builder session', () => {
     const draftUrn = `urn:decentraland:off-chain:builder-preview:${ITEM_A}`
     builderAnswers({
       [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), emote(ITEM_E)),
-      [`/v1/collections/${C1}/preview-grant`]: grant('g1'),
-      [`/v1/collections/${C2}/items`]: listing(wearable(ITEM_B, 'Shirt', 'upper_body')),
-      [`/v1/collections/${C2}/preview-grant`]: grant('g2')
+      [`/v1/collections/${C2}/items`]: listing(wearable(ITEM_B, 'Shirt', 'upper_body'))
     })
     http.getJson.mockResolvedValueOnce({ elements: [owned('urn:o1'), owned(draftUrn), owned('urn:o2')], totalAmount: 3 })
     const first = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 3 })
     expect(first.items.map((w) => w.urn)).toEqual([draftUrn, `urn:decentraland:off-chain:builder-preview:${ITEM_B}`, 'urn:o1'])
     expect([first.total, first.failed]).toEqual([4, false])
-    expect(first.items[0]).toMatchObject({ name: 'Hat', category: 'hat', thumbnail: `${BUILDER}/v1/storage/preview/g1/contents/bafythumb` })
+    expect(first.items[0]).toMatchObject({ name: 'Hat', category: 'hat', thumbnail: PICTURE })
     expect(http.getJson.mock.calls[0][0]).toContain('/explorer/0xme/wearables?pageNum=1&pageSize=200')
 
     const second = await wearables.fetchWearablesPage('0xme', { page: 1, pageSize: 3 })
@@ -441,7 +401,7 @@ describe('the Backpack in a builder session', () => {
 
   it('shows the drafts when the owned catalog fails, and fails only with nothing to show', async () => {
     const { wearables } = await load({ ...NONE, builderCollections: [C1] })
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')), [`/v1/collections/${C1}/preview-grant`]: grant('g1') })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'))})
     http.getJson.mockRejectedValue(new Error('catalyst down'))
     const withDrafts = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10 })
     expect([withDrafts.items.length, withDrafts.failed]).toEqual([1, false])
@@ -452,8 +412,7 @@ describe('the Backpack in a builder session', () => {
   it('keeps the randomizer on the owned and base catalogs, and drops base drafts for collectibles only', async () => {
     const { wearables } = await load({ ...NONE, builderCollections: [C1] })
     builderAnswers({
-      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), { ...wearable(ITEM_B, 'Rare Hat'), rarity: 'epic' }),
-      [`/v1/collections/${C1}/preview-grant`]: grant('g1')
+      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), { ...wearable(ITEM_B, 'Rare Hat'), rarity: 'epic' })
     })
     http.getJson.mockResolvedValue({ elements: [owned('urn:o1')], totalAmount: 1 })
     const randomizer = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10, collectionTypes: ['base-wearable'] })
@@ -465,7 +424,7 @@ describe('the Backpack in a builder session', () => {
 
   it('lists the drafts before a launch URN list, in place of the owned catalog', async () => {
     const { wearables } = await load({ ...NONE, builderCollections: [C1], wearables: ['urn:decentraland:matic:collections-v2:0xabc:0'] })
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')), [`/v1/collections/${C1}/preview-grant`]: grant('g1') })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'))})
     http.getJson.mockResolvedValue({ wearables: [{ id: 'urn:decentraland:matic:collections-v2:0xabc:0', name: 'Chain Hat', rarity: 'rare', data: { category: 'hat' } }] })
     const page = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10 })
     expect(page.items.map((w) => w.urn)).toEqual([`urn:decentraland:off-chain:builder-preview:${ITEM_A}`, 'urn:decentraland:matic:collections-v2:0xabc:0'])
@@ -474,16 +433,16 @@ describe('the Backpack in a builder session', () => {
 
   it('resolves an equipped draft from memory', async () => {
     const { wearables, builder } = await load(NONE)
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')), [`/v1/collections/${C1}/preview-grant`]: grant('g1') })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'))})
     await builder.loadBuilderCollections([C1])
     const [resolved] = await wearables.resolveWearables([`urn:decentraland:off-chain:builder-preview:${ITEM_A}`])
-    expect(resolved).toMatchObject({ name: 'Hat', category: 'hat', thumbnail: `${BUILDER}/v1/storage/preview/g1/contents/bafythumb` })
+    expect(resolved).toMatchObject({ name: 'Hat', category: 'hat' })
     expect(http.getJson).not.toHaveBeenCalled()
   })
 
   it('lists the base emotes and the drafts, with no owned catalog read', async () => {
     const { emotes } = await load({ ...NONE, builderCollections: [C1] })
-    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), emote(ITEM_E)), [`/v1/collections/${C1}/preview-grant`]: grant('g1') })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), emote(ITEM_E))})
     const { sent, ask } = ctxFor(emotes.registerEmotes)
     await ask('getEmotes')
     expect(http.getJson).not.toHaveBeenCalled()

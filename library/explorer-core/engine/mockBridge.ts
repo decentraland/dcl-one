@@ -344,13 +344,16 @@ const mockColors: { skin?: Color3; hair?: Color3; eyes?: Color3 } = {
   eyes: { r: 32 / 255, g: 179 / 255, b: 246 / 255 }
 }
 
-// ?mockSelfPreview=on: a self-preview session; =failed adds a builder collection it could not load.
+// ?mockSelfPreview=on: a self-preview session; =failed adds a builder collection it could not load,
+// =clock one whose grant the builder refused for its times, =wallet one this wallet cannot sign for.
 function mockSelfPreview(): SelfPreviewMessage {
   const mode = new URLSearchParams(location.search).get('mockSelfPreview')
+  const reasons: Record<string, SelfPreviewMessage['failures'][number]['reason']> = { failed: 'no-access', clock: 'clock', wallet: 'wallet-unsupported' }
+  const reason = mode != null ? reasons[mode] : undefined
   return {
     kind: 'selfPreview',
-    active: mode === 'on' || mode === 'failed',
-    failures: mode === 'failed' ? [{ collectionId: '00000000-0000-4000-8000-000000000001', reason: 'no-access' }] : []
+    active: mode === 'on' || reason != null,
+    failures: reason != null ? [{ collectionId: '00000000-0000-4000-8000-000000000001', reason }] : []
   }
 }
 

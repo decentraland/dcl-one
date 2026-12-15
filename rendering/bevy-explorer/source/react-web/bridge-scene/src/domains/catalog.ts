@@ -4,7 +4,7 @@
 //   emotes    → TODO: reuse the same pattern (currently served by the getEmotes domain, uncapped).
 import { getPlayer } from '@dcl/sdk/players'
 import { fetchWearablesPage } from './wearables'
-import { onRenewed } from './builderPreview'
+import { onDraftsChanged } from './builderPreview'
 import type { Ctx } from '../bridge'
 import type { CatalogQueryRequest, Wearable } from '@explorer-core/engine/protocol'
 
@@ -38,7 +38,7 @@ export function registerCatalog(ctx: Ctx): void {
   }
   ctx.on('catalogQuery', answer)
   // the page keeps the newest request's answer, so the last query answered again replaces its items
-  onRenewed(() => {
-    if (lastWearables != null) answer(lastWearables).catch((err: unknown) => console.error('[catalog] resend after a grant renewal failed', err))
+  onDraftsChanged(() => {
+    if (lastWearables != null) answer(lastWearables).catch((err: unknown) => console.error('[catalog] resend after the drafts changed failed', err))
   })
 }

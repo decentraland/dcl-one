@@ -18,7 +18,7 @@ import { currentLook, editLook } from './avatarDraft'
 import { identity } from '../identity'
 import { BASE_EMOTE_PREFIX, BASE_EMOTES, lookSlots } from './emoteSlots'
 import { previewBuilderCollections, previewEmoteUrns } from './selfPreview'
-import { builderDrafts, onRenewed } from './builderPreview'
+import { builderDrafts, onDraftsChanged } from './builderPreview'
 
 // getPlayer().emotes stores base emotes by SHORT name ("handsair"), not the full off-chain urn:
 // the engine strips base emotes to their short form when it writes the profile (see the explorer's
@@ -225,8 +225,8 @@ export function registerEmotes(ctx: Ctx): void {
     ctx.send({ kind: 'emotes', emotes })
   }
   ctx.on('getEmotes', sendEmotes)
-  // draft thumbnails carry the read grant: a list already sent is sent again with the new one
-  onRenewed(() => {
-    if (asked) sendEmotes().catch((err: unknown) => console.error('[emotes] resend after a grant renewal failed', err))
+  // a list already sent is sent again with late draft pictures
+  onDraftsChanged(() => {
+    if (asked) sendEmotes().catch((err: unknown) => console.error('[emotes] resend after the drafts changed failed', err))
   })
 }

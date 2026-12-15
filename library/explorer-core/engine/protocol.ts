@@ -1334,7 +1334,7 @@ export interface SceneBanMessage {
 /** A builder collection the self-preview session could not load, and why. */
 export interface SelfPreviewFailure {
   collectionId: string
-  reason: 'no-access' | 'not-found' | 'unavailable'
+  reason: 'no-access' | 'not-found' | 'unavailable' | 'clock' | 'wallet-unsupported'
 }
 
 /** The self-preview session (scene → page), on `hello` and on `getSelfPreview`, and again once its

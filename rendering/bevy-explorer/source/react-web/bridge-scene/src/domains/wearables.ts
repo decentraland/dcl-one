@@ -16,7 +16,7 @@ import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
 import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
 import { identity } from '../identity'
 import { previewBuilderCollections, previewWearableUrns } from './selfPreview'
-import { builderDrafts, onRenewed } from './builderPreview'
+import { builderDrafts, onDraftsChanged } from './builderPreview'
 import { readAllPages, type Page } from '@explorer-core/engine/paging'
 
 // An item's shown name: its `i18n` English text when there is one, else `name`. Base wearables need it: their `name` is the item id
@@ -388,8 +388,8 @@ export function registerWearables(ctx: Ctx): void {
     asked = true
     await sendEquipped(ctx)
   })
-  // an equipped draft's thumbnail carries the read grant
-  onRenewed(() => {
-    if (asked) sendEquipped(ctx).catch((err: unknown) => console.error('[wearables] resend after a grant renewal failed', err))
+  // an equipped draft's picture can arrive late
+  onDraftsChanged(() => {
+    if (asked) sendEquipped(ctx).catch((err: unknown) => console.error('[wearables] resend after the drafts changed failed', err))
   })
 }

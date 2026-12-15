@@ -1,15 +1,14 @@
 // Builder-collection preview: a self-preview session's unpublished wearables and emotes, listed by
-// the builder, registered with the engine under a short-lived read grant, and kept readable.
-//   from: builder GET /v1/collections/:id/items and /v1/collections/:id/preview-grant (signed),
-//         SystemApi.getSelfPreviewEventStream (a file read that answered 401, a debug renew)
+// the builder and handed to the engine, which reads their files under a grant it holds itself.
+//   from: builder GET /v1/collections/:id/items (signed); SystemApi.getSelfPreviewEventStream (a
+//         collection the engine can no longer read); SystemApi.getPreviewThumbnail (draft pictures)
 //   to:   SystemApi.setPreviewCollection; ./collections (primed definitions); ./wearables and
 //         ./emotes read the drafts; ./selfPreview reports the failures to the page
 import { BevyApi } from '../bevy-api'
 import { HttpError, serviceBase, signedBody } from '../http'
 import { identity } from '../identity'
-import { relay } from '../system-helpers'
+import { relay, waitMs } from '../system-helpers'
 import { primeDefs, type ItemDef } from './collections'
-import type { Ctx } from '../bridge'
 import type { PreviewItem, PreviewItemKind } from '@explorer-core/engine/generated'
 import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 
@@ -25,11 +24,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HASH = /^[A-Za-z0-9]{1,128}$/
 const AUDIO = /\.(mp3|ogg)$/i
 
-const RENEW_BEFORE_MS = 3 * 60 * 1000
-const TICK_SECONDS = 30
-// Decentraland's own builder has no grant route and serves draft files unsigned; any other builder
-// without one can't serve the drafts.
-const UPSTREAM_BUILDER = /^https:\/\/builder-api\.decentraland\.(org|zone|today)$/
+const THUMBNAILS_AT_ONCE = 4
+const THUMBNAIL_WAIT_MS = 3000
 
 // Both scene runtimes provide TextEncoder, but the scene SDK's lib types don't declare it.
 declare const TextEncoder: { new (): { encode(input: string): Uint8Array } }
@@ -59,16 +55,9 @@ export type Draft = {
   def: ItemDef
 }
 
-type Mapped = { item: PreviewItem; draft: Draft; thumbnailFile?: string; contents: Record<string, string> }
+type Mapped = { item: PreviewItem; draft: Draft; thumbnailHash?: string }
 
-type Loaded = {
-  id: string
-  prefix: string
-  /** Unix ms; null on Decentraland's own builder without grants, which is never renewed. */
-  expiresAt: number | null
-  items: PreviewItem[]
-  mapped: Mapped[]
-}
+type Loaded = { id: string; mapped: Mapped[] }
 
 function previewUrn(itemId: string): string {
   return `${PREVIEW_URN_PREFIX}${itemId.toLowerCase()}`
@@ -86,19 +75,11 @@ export function listingFailure(status: number): SelfPreviewFailure['reason'] {
   return 'unavailable'
 }
 
-/** What a failed mint on `builder` means: Decentraland's builder without grants (read files
- *  unsigned), or a failure. */
-export function mintFailure(status: number, builder: string): 'no-grants' | SelfPreviewFailure['reason'] {
-  if ((status === 404 || status === 405) && UPSTREAM_BUILDER.test(builder.replace(/\/+$/, ''))) return 'no-grants'
-  if (status === 403) return 'no-access'
-  return 'unavailable'
-}
-
 const statusOf = (e: unknown): number => (e instanceof HttpError ? e.status : 0)
 
 /** An item's metadata in the catalyst's wearable or emote shape, the engine's message for it and
  *  the Backpack's draft; null for an item the engine can't load. */
-export function mapItem(raw: BuilderItem, prefix: string): Mapped | null {
+export function mapItem(raw: BuilderItem): Mapped | null {
   const id = text(raw.id)
   const kind = raw.type === 'wearable' || raw.type === 'emote' ? raw.type : null
   if (id == null || !UUID.test(id) || kind == null) return null
@@ -154,8 +135,7 @@ export function mapItem(raw: BuilderItem, prefix: string): Mapped | null {
   const isSmart = files.some(([file]) => file.toLowerCase() === 'scene.json' || file.toLowerCase().endsWith('/scene.json'))
   return {
     item: { kind, id: id.toLowerCase(), metadata: json, contents: files },
-    contents,
-    thumbnailFile,
+    thumbnailHash: thumbnailFile != null ? contents[thumbnailFile] : undefined,
     draft: {
       urn,
       kind,
@@ -164,14 +144,9 @@ export function mapItem(raw: BuilderItem, prefix: string): Mapped | null {
       rarity,
       category,
       isSmart,
-      def: { id: urn, name, rarity, thumbnail: thumbnailFile, data: { ...defData, category }, thumbnailUrl: thumbnailUrlOf(prefix, contents, thumbnailFile) }
+      def: { id: urn, name, rarity, thumbnail: thumbnailFile, data: { ...defData, category } }
     }
   }
-}
-
-function thumbnailUrlOf(prefix: string, contents: Record<string, string>, file: string | undefined): string | undefined {
-  const hash = file != null ? contents[file] : undefined
-  return hash != null ? `${prefix}${hash}` : undefined
 }
 
 async function listItems(builder: string, id: string): Promise<BuilderItem[]> {
@@ -179,27 +154,22 @@ async function listItems(builder: string, id: string): Promise<BuilderItem[]> {
   return Array.isArray(answer?.data) ? (answer.data as BuilderItem[]) : []
 }
 
-type Grant = { prefix: string; expiresAt: number | null }
-
-async function mint(builder: string, id: string): Promise<Grant> {
-  const answer = await signedBody<{ data?: { grant?: unknown; expiresAt?: unknown } }>(`${builder}/v1/collections/${id}/preview-grant`)
-  const grant = text(answer?.data?.grant)
-  const expiresAt = Date.parse(text(answer?.data?.expiresAt) ?? '')
-  if (grant == null || grant === '' || !Number.isFinite(expiresAt)) throw new HttpError(502, '', 'malformed grant')
-  return { prefix: `${builder}/v1/storage/preview/${grant}/contents/`, expiresAt }
-}
-
 let loaded: Loaded[] = []
 let failures: SelfPreviewFailure[] = []
 let loading: Promise<void> | null = null
 let generation = 0
 let changed: (() => void) | null = null
+// data URLs by item id and thumbnail hash, so an edited thumbnail is read again
+const thumbnails = new Map<string, string | null>()
+const fetchingThumbnails = new Map<string, Promise<void>>()
 
 identity.onChange(() => {
   generation += 1
   loaded = []
   failures = []
   loading = null
+  thumbnails.clear()
+  fetchingThumbnails.clear()
   changed?.()
 })
 
@@ -209,7 +179,6 @@ function fail(id: string, reason: SelfPreviewFailure['reason']): void {
 }
 
 function prime(collection: Loaded): void {
-  for (const m of collection.mapped) m.draft.def.thumbnailUrl = thumbnailUrlOf(collection.prefix, m.contents, m.thumbnailFile)
   primeDefs('wearables', collection.mapped.filter((m) => m.draft.kind === 'wearable').map((m) => m.draft.def))
   primeDefs('emotes', collection.mapped.filter((m) => m.draft.kind === 'emote').map((m) => m.draft.def))
 }
@@ -222,26 +191,18 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   } catch (e) {
     return { collectionId: id, reason: listingFailure(statusOf(e)) }
   }
-  let grant: Grant
-  try {
-    grant = await mint(builder, id)
-  } catch (e) {
-    const outcome = mintFailure(statusOf(e), builder)
-    if (outcome !== 'no-grants') return { collectionId: id, reason: outcome }
-    grant = { prefix: `${builder}/v1/storage/contents/`, expiresAt: null }
-  }
-  const mapped = listed.flatMap((raw) => mapItem(raw, grant.prefix) ?? []).slice(0, MAX_ITEMS)
+  const mapped = listed.flatMap((raw) => mapItem(raw) ?? []).slice(0, MAX_ITEMS)
   const left = listed.length - mapped.length
   if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
-  const items = mapped.map((m) => m.item)
   if (started !== generation) return null
   try {
-    await BevyApi.setPreviewCollection?.({ collectionId: id, baseUrl: grant.prefix, expiresAt: grant.expiresAt, items })
+    const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
+    if (result?.status === 'failed') return { collectionId: id, reason: result.reason }
   } catch (e) {
     console.error('[builderPreview] the engine refused a collection', String(e))
     return { collectionId: id, reason: 'unavailable' }
   }
-  return { id, ...grant, items, mapped }
+  return { id, mapped }
 }
 
 /** Loads the session's builder collections once per account, one after another in launch order. */
@@ -276,74 +237,77 @@ export function builderFailures(): SelfPreviewFailure[] {
   return failures
 }
 
-/** The drafts of `kind`, collections in launch order and items in the builder's order. */
-export async function builderDrafts(ids: string[], kind: PreviewItemKind): Promise<Draft[]> {
-  await loadBuilderCollections(ids)
-  return loaded.flatMap((c) => c.mapped.filter((m) => m.draft.kind === kind).map((m) => m.draft))
+const thumbnailKey = (m: Mapped): string => `${m.item.id}:${m.thumbnailHash ?? ''}`
+
+function withThumbnail(m: Mapped): Draft {
+  const url = thumbnails.get(thumbnailKey(m))
+  m.draft.def.thumbnailUrl = url ?? undefined
+  return m.draft
 }
 
-/** Moves a collection to a new grant; `items` registers them again, null keeps the registered ones. */
-async function renew(collection: Loaded, items: PreviewItem[] | null): Promise<void> {
-  const builder = await serviceBase('builderApi')
-  const grant = await mint(builder, collection.id)
-  await BevyApi.setPreviewCollection?.({ collectionId: collection.id, baseUrl: grant.prefix, expiresAt: grant.expiresAt, items })
-  Object.assign(collection, grant)
-  prime(collection)
-}
-
-/** Keeps each granted collection readable: a new grant before the old one expires, and the items
- *  registered again after an expiry the tick missed (a throttled tab) or a refused read. */
-export async function keepReadable(how: 'tick' | 'denied' | 'renew', collectionId?: string, now = Date.now()): Promise<void> {
+/** Asks the engine for the pictures `mapped` lacks, a few at a time; a late one sends the lists
+ *  again. */
+async function fetchThumbnails(mapped: Mapped[]): Promise<void> {
+  const read = BevyApi.getPreviewThumbnail
+  if (read == null) return
   const started = generation
-  let renewed = false
-  // fail() replaces `loaded`, so this walks the list as it was
-  for (const collection of loaded) {
-    if (collection.expiresAt == null) continue
-    if (collectionId != null && collection.id !== collectionId) continue
-    const expired = how === 'denied' || (how === 'tick' && now >= collection.expiresAt)
-    const due = how === 'renew' || now > collection.expiresAt - RENEW_BEFORE_MS
-    if (!expired && !due) continue
-    try {
-      await renew(collection, expired ? collection.items : null)
-      renewed = true
-    } catch (e) {
-      if (started !== generation) return
-      fail(collection.id, statusOf(e) === 403 ? 'no-access' : 'unavailable')
-      changed?.()
+  const missing = mapped.filter((m) => m.thumbnailHash != null && !thumbnails.has(thumbnailKey(m)) && !fetchingThumbnails.has(thumbnailKey(m)))
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < missing.length) {
+      const m = missing[next++]
+      const key = thumbnailKey(m)
+      const fetching = read(m.item.id)
+        .then((url) => {
+          if (started === generation) thumbnails.set(key, typeof url === 'string' && url.startsWith('data:image/') ? url : null)
+        })
+        .catch(() => {
+          if (started === generation) thumbnails.set(key, null)
+        })
+        .finally(() => fetchingThumbnails.delete(key))
+      fetchingThumbnails.set(key, fetching)
+      await fetching
     }
   }
-  // thumbnail URLs carry the grant, so lists already shown are sent again with the new one
-  if (renewed && started === generation) for (const listener of renewedListeners) listener()
+  await Promise.all(Array.from({ length: Math.min(THUMBNAILS_AT_ONCE, missing.length) }, worker))
 }
 
-const renewedListeners: Array<() => void> = []
+/** The drafts of `kind`, collections in launch order and items in the builder's order. Pictures not
+ *  read within a short wait come later, through onDraftsChanged. */
+export async function builderDrafts(ids: string[], kind: PreviewItemKind): Promise<Draft[]> {
+  await loadBuilderCollections(ids)
+  const mapped = loaded.flatMap((c) => c.mapped.filter((m) => m.draft.kind === kind))
+  const started = generation
+  let waited = false
+  const all = fetchThumbnails(mapped).then(() => {
+    if (waited && started === generation) for (const listener of draftsChangedListeners) listener()
+  })
+  await Promise.race([all, waitMs(THUMBNAIL_WAIT_MS)])
+  waited = true
+  return mapped.map(withThumbnail)
+}
 
-/** Runs `listener` after a renewal moved a collection's files to a new grant. */
-export function onRenewed(listener: () => void): void {
-  renewedListeners.push(listener)
+const draftsChangedListeners: Array<() => void> = []
+
+/** Runs `listener` when drafts already sent changed: their pictures arrived late, or a collection
+ *  failed. */
+export function onDraftsChanged(listener: () => void): void {
+  draftsChangedListeners.push(listener)
 }
 
 /** `onChange` runs when the failures change after the first load, or the account changes. */
-export function registerBuilderPreview(ctx: Ctx, onChange: () => void): void {
+export function registerBuilderPreview(onChange: () => void): void {
   changed = onChange
-  let busy = false
-  let elapsed = 0
-  ctx.push((dt) => {
-    elapsed += dt
-    if (elapsed < TICK_SECONDS || busy || loaded.length === 0) return
-    elapsed = 0
-    busy = true
-    void keepReadable('tick').finally(() => {
-      busy = false
-    })
-  })
   if (BevyApi.getSelfPreviewEventStream != null) {
     const open = BevyApi.getSelfPreviewEventStream
     relay(
       'selfPreviewEvents',
       async () => await open(),
-      async (event) => {
-        await keepReadable(event.kind, event.collectionId)
+      (event) => {
+        if (event.kind !== 'failed' || !loaded.some((c) => c.id === event.collectionId)) return
+        fail(event.collectionId, event.reason ?? 'unavailable')
+        changed?.()
+        for (const listener of draftsChangedListeners) listener()
       }
     )
   }

@@ -66,7 +66,7 @@ export function registerSelfPreview(ctx: Ctx): void {
     await loadBuilderCollections(options.builderCollections)
     ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
   }
-  registerBuilderPreview(ctx, () => {
+  registerBuilderPreview(() => {
     send().catch((e: unknown) => console.error('[selfPreview] send failed', e))
   })
   ctx.on('hello', send)

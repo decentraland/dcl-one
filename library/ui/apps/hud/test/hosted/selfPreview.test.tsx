@@ -106,4 +106,11 @@ describe('failureNotice', () => {
     expect(failureNotice([failure('unavailable')])).toBe('A collection could not be loaded: the Builder could not be reached.')
     expect(failureNotice([failure('no-access'), failure('not-found')])).toBe('2 collections could not be loaded.')
   })
+
+  it("asks to check the device clock or says the wallet can't preview, whatever else failed", () => {
+    expect(failureNotice([failure('clock')])).toBe("Check your device's date and time, then reopen the preview.")
+    expect(failureNotice([failure('not-found'), failure('clock')])).toBe("Check your device's date and time, then reopen the preview.")
+    expect(failureNotice([failure('wallet-unsupported')])).toBe("Preview isn't available for this wallet type.")
+    expect(failureNotice([failure('wallet-unsupported'), failure('clock')])).toBe("Check your device's date and time, then reopen the preview.")
+  })
 })
